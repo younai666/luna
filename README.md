@@ -1,45 +1,63 @@
 <p align="center">
-  <img src="assets/icon/luna_icon.png" alt="Luna app icon" width="112">
+  <img src="assets/icon/luna_icon.png" alt="Luna app icon" width="96">
 </p>
 
 <h1 align="center">Luna</h1>
 
-<p align="center"><strong>A personal AI chat space for Android.</strong><br>
-Bring your own model. Shape a character. Keep the conversation close.</p>
+<p align="center">
+  <strong>An immersive, messenger-style personal AI tavern for Android.</strong><br>
+  WeChat-like natural chat cadence · Character cards &amp; isolated long-term memory · Impeller Liquid Glass optics · BYOK Rust core.
+</p>
 
-<p align="center"><a href="https://github.com/younai666/luna/releases">Download the Beta</a> · <a href="docs/PRIVACY.md">Privacy</a> · <a href="#中文简介">中文简介</a></p>
+<p align="center">
+  <a href="https://github.com/younai666/luna/releases">Download Beta APK</a> ·
+  <a href="#features">Features</a> ·
+  <a href="docs/PRIVACY.md">Privacy</a> ·
+  <a href="#中文简介">中文简介</a>
+</p>
 
-Luna pairs a quiet, OLED-friendly interface with character-driven AI chat. It is built for conversations you return to: a character can keep a long-term memory, your history is saved on your device, and you choose which model service does the thinking.
+<p align="center">
+  <img src="docs/images/preview_chat.png" alt="Luna immersive chat preview" width="320">
+</p>
 
-## What you can do
+Luna is an Android-only, **bring-your-own-key (BYOK)** personal AI companion and tavern app built with **Flutter**, **Impeller GLSL shaders**, **Rust (`flutter_rust_bridge`)**, and **Kotlin**. Designed to feel like texting a real person rather than prompting a dashboard, it combines natural multi-bubble messenger pacing, per-character long-term memory, and true pure-black OLED Liquid Glass refraction—while keeping your conversations and API keys on your own device.
 
-- **Make the chat your own.** Create character cards with distinct personalities and prompts. Use immersive replies, edit a character's memory, and let context summaries keep longer conversations manageable.
-- **Choose your model.** Connect to OpenAI-compatible, Anthropic, or Gemini text APIs. Send photos to vision-capable models. Image and GIF generation can use a separate provider; availability depends on the model and protocol.
-- **Look things up without leaving the chat.** Automatic search can pull in current information or weather when needed. It sends a query to third-party search or weather services.
-- **Keep a local record.** Conversations, attachments, and character memories are saved on the device. Luna uses Android Keystore to protect API keys at rest.
-- **Set the mood.** Customize wallpaper and chat colors. The Android interface uses Impeller shaders for Liquid Glass refraction and softly blurred scroll edges.
+## Features
+
+- **Immersive Messenger-Style Tavern** — Create and switch between custom character cards (`PersonaScreen`) with distinct remarks, prompts, and styles. Enable **Immersive Mode** for multi-sentence segmented replies with natural typing cadence, merge-send batching, optional punctuation stripping, emoji reactions on user messages, and a dynamic top status pill that reflects live actions (such as typing or looking through photos).
+- **Per-Character Long-Term Memory & Silent Context Compaction** — Each character card keeps an isolated, editable long-term memory vault (`CharacterMemoryScreen`) distilled automatically from dialogue, paired with silent rolling context compaction (`context_compaction.rs`) once a conversation crosses your configured token threshold—keeping long chats coherent without cluttering the chat feed.
+- **Multi-Protocol LLM & Vision Support** — Connect directly to **OpenAI-compatible**, **Anthropic**, or **Gemini** text endpoints with configurable reasoning effort and `<think>` block stripping. Attach photos via Android's zero-permission system Photo Picker for multimodal vision requests.
+- **4K Image & Looping GIF Studio** — Configure a dedicated **OpenAI** or **Gemini** image provider (with its own key slot or inheriting your text key) and quality presets (`auto` / `low` / `medium` / `high`). Supports text-to-image, silent image-to-image referencing recent chat photos, native GIF generation, and an Android native 2×2 sprite-sheet-to-GIF89a fallback.
+- **Zero-Key Automatic Web Search & Weather** — Built-in Rust search engine (`web_search.rs`) with an Open-Meteo weather fast path, multi-source parallel search with circuit breakers, weighted RRF fusion, deduplication, and short-TTL caching so characters can look up timely information when needed—no separate search API key required.
+- **Impeller Liquid Glass & Pure-Black OLED UI** — Real-time GLSL refractive glass (`shaders/liquid_glass.frag`) on the composer, top status pill, and floating controls, paired with two-pass progressive soft scroll edges (`shaders/soft_scroll_edge.frag`), customizable accent colors, chat bubbles, and custom wallpapers (`AppearanceScreen`).
+- **On-Device History & Hardware-Backed Key Security** — Conversations, summaries, reactions, and promoted chat media persist locally in Android app-private storage (`luna_chat_storage.dart`) via background atomic writes, and deleting a conversation removes its history and app-owned media. API keys are encrypted at rest with **Android Keystore (AES-256-GCM)** and held in **Rust `Zeroizing<String>`** memory—never written to plaintext config JSON.
 
 ## Install the Android Beta
 
-Luna needs **Android 7.0 (API 24) or newer**. Go to [GitHub Releases](https://github.com/younai666/luna/releases) and download one APK; no ZIP is required.
+Luna requires **Android 7.0 (API 24) or newer**. Download one APK directly from [GitHub Releases](https://github.com/younai666/luna/releases):
 
-| APK architecture | Choose this for |
+| APK architecture | Best for |
 | --- | --- |
 | `arm64-v8a` | Most Android phones and tablets |
 | `armeabi-v7a` | Older 32-bit ARM devices |
 | `x86_64` | Most x86_64 Android emulators |
 
-The Beta installs as **Luna Beta**, alongside earlier Luna builds. It uses its own app data: chats and settings from an earlier installation do not carry over. Install later Beta updates over the existing Beta to retain its data. For live AI replies, open the sidebar, choose **自定义** (Customize), then **文本模型** (Text model), and configure a provider. The interface is currently primarily Simplified Chinese. Providers may charge for API calls.
+- The Beta installs as **Luna Beta** (`com.luna.luna.beta`) and can coexist with earlier Luna builds without sharing their local data.
+- To enable live AI replies, open the sidebar → **自定义** (Customize) → **文本模型** (Text model) and configure your provider. The app UI is currently primarily Simplified Chinese. Providers may charge for API usage.
+- Report reproducible bugs in [GitHub Issues](https://github.com/younai666/luna/issues) using synthetic data only—never share API keys, real chats, or personal media. See [SECURITY.md](SECURITY.md) for private security reports.
 
-**This is a pre-release.** Report reproducible problems in [GitHub Issues](https://github.com/younai666/luna/issues), with the app version, device, Android version, and steps using synthetic data. Do not post keys, private chat, or personal media. See [security reporting](SECURITY.md) for sensitive findings.
+## Architecture & Tech Stack
 
-## Privacy
+| Layer | Technology & Role |
+| --- | --- |
+| **UI & Interaction** | **Flutter / Dart** (`lib/`) — OLED chat feed, spring sidebar, teardrop text selection, status pill, and state management |
+| **Optical Shaders** | **GLSL / Impeller** (`shaders/`) — Real-time Liquid Glass refraction, chromatic rim highlights, and progressive soft scroll edges |
+| **Core Engine** | **Rust** (`rust/`, `flutter_rust_bridge 2.13.0`) — Multi-protocol LLM client, 4K/GIF image pipeline, zero-key web search, silent compaction, isolated memory vaults, and `Zeroizing` key handling |
+| **Android Host** | **Kotlin** (`android/`) — Android Keystore AES-256-GCM secret vault, zero-permission Photo Picker, bounded off-UI media decoding, and native GIF89a encoding |
 
-Local storage does not mean offline inference. Luna sends relevant text, images, and context to the provider you configure; automatic search sends query text to external services. See [what remains on the device and what is sent](docs/PRIVACY.md) before entering sensitive content.
+## Build from Source
 
-## Build and contribute
-
-The Android app uses Flutter/Dart for UI, GLSL for its effects, Rust for requests and memory, and Kotlin for the Android host. Use Flutter **3.47.9**, Rust **1.99.0**, JDK **17**, and Android SDK **36**.
+Toolchain: **Flutter 3.47.9** (Dart 3.13.7), **Rust 1.99.0**, **JDK 17**, and **Android SDK 36** (NDK 28.2.13676358).
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -47,21 +65,26 @@ flutter analyze --no-pub
 flutter build apk --release --target-platform android-arm64 --split-per-abi --no-pub
 ```
 
-A plain Release build is unsigned. See the [build and signing guide](docs/HANDOFF.md), [developer summary](docs/DEV_SUMMARY.md), [performance notes](docs/PERFORMANCE.md), and [contribution guide](CONTRIBUTING.md).
+Plain Release builds are unsigned by default. See the [build and signing guide](docs/HANDOFF.md), [developer summary](docs/DEV_SUMMARY.md), [performance verification](docs/PERFORMANCE.md), and [contributing guide](CONTRIBUTING.md).
 
-| Directory | Role |
-| --- | --- |
-| [`lib/`](lib/) and [`shaders/`](shaders/) | Flutter UI, state, and Impeller effects |
-| [`rust/`](rust/) | Provider logic, network requests, context, and character memory |
-| [`android/`](android/) and [`rust_builder/`](rust_builder/) | Android host and native build integration |
-| [`test/`](test/) and [`tool/`](tool/) | Regression tests and optional benchmarks |
+## Privacy
 
-## License status
+Local storage does not mean offline inference. Chat, memory, and image generation requests send relevant text, context, or images to the providers you configure; automatic web search sends query terms to third-party search and weather services. Review [docs/PRIVACY.md](docs/PRIVACY.md) before entering sensitive information.
 
-The source is publicly visible, but no project-wide license has been declared. Third-party license notices apply to their respective components. Public visibility does not grant reuse rights.
+## License Status
+
+The source code is publicly visible, but no project-wide license has been declared yet. Existing third-party license notices apply to their respective components. Public visibility does not grant reuse rights.
+
+---
 
 ## 中文简介
 
-Luna 是一款 Android AI 陪伴聊天应用，可自行配置 OpenAI 兼容、Anthropic 或 Gemini 服务。支持角色卡、沉浸式回复、可编辑的长期记忆、图片理解、按模型能力生图或生成 GIF，以及自动搜索。聊天记录保存在本机；模型与搜索请求仍会把所需内容发给相应服务，详见[隐私说明](docs/PRIVACY.md)。
+**Luna** 是一款面向 Android 的 **AI 个人沉浸式类微信酒馆**（自带 API Key / BYOK），基于 **Flutter + Impeller GLSL + Rust + Kotlin** 打造，注重私密、顺滑、像真人即时聊天一样的陪伴体验：
 
-到 [Releases](https://github.com/younai666/luna/releases) 下载 APK。大多数手机选 `arm64-v8a`，x86_64 模拟器选 `x86_64`。Beta 与旧版可并存，数据不共享。反馈请走 [Issues](https://github.com/younai666/luna/issues)，不要贴密钥或真实聊天内容。
+- **类微信沉浸式对话与角色酒馆**：支持多角色卡切换、沉浸式分段气泡回复、消息合并发送、自然打字间隔、表情互动（Reaction），以及随状态动态变形的顶部 Liquid Glass 状态胶囊。
+- **独立长期记忆与静默上下文压缩**：每张角色卡拥有彼此隔离、可随时编辑的长期记忆库；长对话超过阈值后由 Rust 静默压缩历史上下文，既保留连贯记忆又不打断聊天流。
+- **多协议文本、视觉与生图 / 动图**：支持接入 OpenAI 兼容、Anthropic、Gemini 文本模型与图片理解；支持独立配置生图服务（最高 4K、隐式图生图、原生 GIF 及 Android 原生 2×2 精灵图合成循环 GIF89a）。
+- **免 Key 自动联网搜索**：内置 Rust 多源联网检索与天气快通路，按需补充实时信息，无需额外配置搜索 API Key。
+- **Liquid Glass 视觉与本地隐私保护**：纯黑 OLED 画布配合 GLSL 实时液态玻璃折射与渐进软边模糊；聊天记录与媒体保存在本机私有目录，API Key 使用 Android Keystore（AES-256-GCM）加密存储并在 Rust 内存中以 `Zeroizing` 管理。
+
+前往 [GitHub Releases](https://github.com/younai666/luna/releases) 直接下载 APK 安装（多数手机选 `arm64-v8a`，x86_64 模拟器选 `x86_64`）。Beta 版显示为 **Luna Beta**，可与旧版并存且数据独立。请先在侧栏 **自定义 → 文本模型** 中填入你自己的模型服务。使用前可查看[隐私说明](docs/PRIVACY.md)，问题反馈请提交至 [Issues](https://github.com/younai666/luna/issues)（切勿附带密钥或真实聊天记录）。
