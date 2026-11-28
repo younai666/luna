@@ -1,0 +1,26 @@
+[package]
+name = "rust_lib_luna"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "json", "gzip"] }
+url = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[profile.release]
+# Size-optimized release binary; keep default panic="unwind" so
+# flutter_rust_bridge's catch_unwind / PanicBacktrace guards remain intact.
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

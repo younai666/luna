@@ -1,0 +1,6 @@
+cargo:
+  debug: &luna_cargo
+    toolchain: '1.99.0'
+    extra_flags: ['--locked']
+  profile: *luna_cargo
+  release: *luna_cargo

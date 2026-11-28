@@ -1,0 +1,62 @@
+# Performance verification
+
+Baseline: `204f6e7`, rebuilt from a separate checkout. Tests use generated conversations, not production data. Measurements are workload-specific, not release budgets.
+
+## History: event-loop delay vs. wall time
+
+Run this optional benchmark with the same script and toolchain on both revisions:
+
+```sh
+flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
+```
+
+The fixture has 40 conversations, 20,000 messages and 8,712,509 bytes of JSON. These are medians of seven samples after warm-up on the same Windows host. A 5 ms timer measures the largest event-loop delay per operation beyond the expected interval. This is a Dart test-runner measurement, not an Android frame benchmark.
+
+| Operation | Baseline delay | Updated delay | Baseline wall time | Updated wall time |
+| --- | ---: | ---: | ---: | ---: |
+| Load and parse history | 25.3 ms | 4.0 ms | 30.3 ms | 41.9 ms |
+| Flush a history snapshot | 47.2 ms | 3.3 ms | 52.2 ms | 62.3 ms |
+
+The full operation takes longer in this fixture, while the caller's event loop is available for much more of that time. Queued writes merge to the newest snapshot; the benchmark waits after each save, so it does not measure that additional benefit. A kill can still interrupt an uncommitted write. The storage schema and recovery path are retained.
+
+## Image decode and rendering
+
+The cover-image regression verifies that a 768×384 landscape image displayed in a 100×100 logical box at DPR 1 decodes at 256×128; its portrait counterpart decodes at 128×256. This is one ninth of the original pixel count in this fixture. The source files are preserved. Original chat GIF playback, glass shader kernels and optical parameters are unchanged.
+
+## Release artifacts
+
+| Android ABI | Baseline APK | Updated mmap APK | Optional compact APK | Compact vs. baseline |
+| --- | ---: | ---: | ---: | ---: |
+| `arm64-v8a` | 20,364,446 B | 20,358,354 B | 9,652,206 B | −52.60% |
+| `armeabi-v7a` | 17,103,488 B | 17,129,444 B | 8,827,968 B | −48.38% |
+| `x86_64` | 22,218,597 B | 22,215,177 B | 9,875,501 B | −55.55% |
+
+The original Gradle build used a debug signature; both updated distribution variants in this table are unsigned. The two updated variants contain the same libraries per ABI. Compact APKs compress those libraries in the download and Android extracts them during installation. This is not a 48–56% reduction in installed size. The default mmap variant avoids the extraction step. Both ZIP layouts passed `zipalign -c -P 16 4`; the arm64/x86_64 ELF load segments also meet at least 16 KiB alignment. No 16 KiB device boot was performed.
+
+The unsigned multi-ABI AAB is **57,963,013 B** and contains all nine expected native libraries. It includes native-symbol and R8 mapping metadata for build and crash diagnosis; the AAB upload size is not a consumer download size. Distribution APKs contain only their target ABI.
+
+## Android emulator comparison
+
+The paired run used Android 15 x86_64, 1080×2424 at 60 Hz, Impeller/OpenGLES, and isolated package IDs. Both apps sent the same 16 synthetic prompts to the same local OpenAI-compatible fixture; no requests were sent during timing. Phone MCP drove the conversations and scrolling. ADB supplied `am start -W`, memory samples, and Flutter surface presentation intervals. The two chat content crops at the same scroll position were pixel-identical in this scenario.
+
+| Metric | Baseline | Updated mmap |
+| --- | ---: | ---: |
+| Process-cold initial display, median of 7 | 1,855 ms | 1,418 ms |
+| Presentation interval p50 / p90 across 8 gestures | 28.57 / 34.96 ms | 27.32 / 33.30 ms |
+| Intervals over 25 ms | 224/374 (59.9%) | 210/397 (52.9%) |
+| PSS / RSS after scrolling | 76,459 / 195,572 KiB | 75,589 / 194,896 KiB |
+
+Other runs produced cold-start medians from 1,344 to 1,855 ms on the baseline and 1,418 to 1,654 ms on the updated build. GPU presentation timing varied substantially between emulator runs as well. The paired sample does not establish a consistent cold-start or frame-rate gain. It was taken on the mmap optimization build before the final history-recovery and initial scroll compatibility adjustments; a separate smoke test checks the final build.
+
+## Reproducing a device run
+
+Use the same emulator image, resolution, renderer, network fixture, and conversation before and after. Compare repeated process-cold `am start -W` launches, foreground PSS/RSS, and presentation intervals during identical scrolling gestures. Record whether startup includes history already on screen: Android `TotalTime` is time to initial display, not necessarily time until restored messages become visible. Emulator graphics are useful for regression checks but not a substitute for hardware raster and memory profiling. Avoid comparing emulator timings while another test or build is competing for host resources.
+
+For functional tests, use an isolated emulator user or the separate application ID in the [build guide](HANDOFF.md). The development team can drive synthetic chat, screenshots, and UI navigation through [Phone MCP](https://github.com/hao-cyber/phone-mcp) over stdio and use `adb` for performance metrics. Never attach screenshots of private conversations or provider credentials to an issue.
+
+## Remaining work
+
+- Measure Impeller filter cost and frame-time distributions on representative physical devices. The [composer refinement](DEV_SUMMARY.md#composer-only-soft-edge-refinement) reduces bottom kernel samples without changing the two full-viewport passes. A future local-texture implementation needs before/after comparisons including motion, keyboard transitions, and ancestor transforms.
+- The history snapshot is still serialized as a whole in the background. Very large archives may benefit from incremental, per-conversation storage and deferred hydration.
+- Image bytes still cross the Rust/Dart/Android boundary as Base64; a private-file handoff would reduce peak copies further. True high-resolution animated media is deliberately not downscaled by the static thumbnail path.
+- Search uses a best-effort time budget; an underlying blocking DNS lookup may outlive it. Real-model latency and rate limits depend on the provider.

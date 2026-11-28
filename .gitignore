@@ -1,0 +1,73 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+Thumbs.db
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# IDE & Editors
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/.ropeproject
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/launch.json
+
+# Flutter / Dart / Pub
+**/doc/api/
+**/ios/Flutter/.last_build_id
+**/.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+/build/
+/coverage/
+.widget_preview/
+
+# Symbolication & Obfuscation
+app.*.symbols
+app.*.map.json
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/key.properties
+*.p12
+*.pem
+android/captures/
+android/.cxx/
+/android/app/debug
+/android/app/profile
+/android/app/release
+*.apk
+*.ap_
+*.aab
+*.dex
+*.jks
+*.keystore
+
+# Rust / Cargo / flutter_rust_bridge
+rust/target/
+**/*.rs.bk
+*.pdb
+*.so
+*.dll
+*.dylib

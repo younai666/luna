@@ -1,0 +1,952 @@
+use std::io::Read;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::api::chat_completion::ChatImageInput;
+use crate::api::provider_config::{
+    apply_auth_headers, classify_ureq_error, elapsed_ms, load_image_provider_config,
+    normalize_and_validate_image_endpoint, redact_secret, resolve_effective_image_secret,
+    sanitize_model_id, ApiProtocol, ImageApiProtocol, ImageQuality,
+};
+
+/// Maximum downloaded remote image size (48 MB) to support full 4K lossless PNGs.
+const MAX_DOWNLOAD_IMAGE_BYTES: usize = 48 * 1024 * 1024;
+/// Maximum JSON response size for base64 image APIs (64 MB, accommodates 4K PNG b64_json).
+const MAX_IMAGE_JSON_BYTES: usize = 64 * 1024 * 1024;
+
+fn build_image_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(12))
+            .timeout_read(Duration::from_secs(120))
+            .timeout_write(Duration::from_secs(60))
+            .timeout(Duration::from_secs(150))
+            .max_idle_connections(4)
+            .redirects(0)
+            .build()
+    })
+}
+
+fn read_bounded_image_json(resp: ureq::Response) -> Result<Value, String> {
+    let mut raw = Vec::with_capacity(8 * 1024);
+    resp.into_reader()
+        .take((MAX_IMAGE_JSON_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("读取生图响应失败：{e}"))?;
+    if raw.len() > MAX_IMAGE_JSON_BYTES {
+        return Err("生图响应体积超出 64MB 限制".to_string());
+    }
+    serde_json::from_slice(&raw).map_err(|e| format!("非有效 JSON 响应：{e}"))
+}
+
+/// Result of a live autonomous image / img2img / animated GIF generation call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GeneratedImageResultDto {
+    pub ok: bool,
+    pub status_code: u16,
+    pub latency_ms: u32,
+    pub mime_type: String,
+    pub base64_data: String,
+    /// When `true`, the image is a 2x2 4-frame animation sprite sheet that Android
+    /// slices and encodes into a looping animated GIF89a.
+    pub is_sprite_sheet_for_gif: bool,
+    pub error_message: String,
+    pub used_model: String,
+}
+
+/// Generates a static photo, image-to-image transformation, or 4-frame GIF sprite
+/// sheet using the user's configured Image Model (`OpenAiImages`, `GeminiImage`,
+/// or `OpenAiChatImage`).
+pub fn generate_luna_image(
+    prompt: String,
+    is_gif: bool,
+    reference_image: Option<ChatImageInput>,
+    api_key_override: Option<String>,
+) -> GeneratedImageResultDto {
+    let cfg = load_image_provider_config();
+    let model = sanitize_model_id(&cfg.primary_model);
+    if model.is_empty() {
+        return err_img(0, 0, "请先在自定义 -> 生图模型中选择模型", model);
+    }
+
+    let endpoint = normalize_and_validate_image_endpoint(cfg.protocol, cfg.base_url);
+    if !endpoint.is_valid {
+        return err_img(0, 0, &endpoint.error_message, model);
+    }
+
+    let secret = resolve_effective_image_secret(api_key_override);
+    if secret.is_empty() && !endpoint.is_loopback {
+        return err_img(0, 0, "缺少生图模型 API 密钥", model);
+    }
+
+    let clean_prompt = prompt.trim();
+    if clean_prompt.is_empty() {
+        return err_img(0, 0, "生图提示词不能为空", model);
+    }
+
+    let agent = build_image_http_agent();
+    let started = Instant::now();
+
+    let result = match cfg.protocol {
+        ImageApiProtocol::OpenAiImages => call_openai_images(
+            agent,
+            &endpoint.normalized_base_url,
+            &secret,
+            &model,
+            clean_prompt,
+            is_gif,
+            cfg.quality,
+            reference_image.as_ref(),
+        ),
+        ImageApiProtocol::GeminiImage => {
+            let effective_prompt = if is_gif {
+                wrap_gif_sprite_prompt(clean_prompt)
+            } else {
+                clean_prompt.to_string()
+            };
+            call_gemini_image(
+                agent,
+                &endpoint.chat_endpoint.replace("{model}", &model),
+                &secret,
+                &effective_prompt,
+                reference_image.as_ref(),
+            )
+        }
+        ImageApiProtocol::OpenAiChatImage => {
+            let effective_prompt = if is_gif {
+                wrap_gif_sprite_prompt(clean_prompt)
+            } else {
+                clean_prompt.to_string()
+            };
+            call_openai_chat_image(
+                agent,
+                &endpoint.chat_endpoint,
+                &secret,
+                &model,
+                &effective_prompt,
+                reference_image.as_ref(),
+            )
+        }
+    };
+
+    let latency_ms = elapsed_ms(started);
+    match result {
+        Ok((status_code, mime_type, base64_data)) => {
+            let already_gif = mime_type.eq_ignore_ascii_case("image/gif");
+            GeneratedImageResultDto {
+                ok: true,
+                status_code,
+                latency_ms,
+                mime_type,
+                base64_data,
+                is_sprite_sheet_for_gif: is_gif && !already_gif,
+                error_message: String::new(),
+                used_model: model,
+            }
+        }
+        Err((status_code, msg)) => {
+            err_img(status_code, latency_ms, &redact_secret(&msg, &secret), model)
+        }
+    }
+}
+
+fn wrap_gif_sprite_prompt(base_prompt: &str) -> String {
+    format!(
+        "Create a seamless 2x2 grid animation sprite sheet containing exactly 4 consecutive motion frames \
+         (top-left frame 1, top-right frame 2, bottom-left frame 3, bottom-right frame 4) of the exact \
+         same subject, outfit, background, lighting, and camera framing showing smooth continuous live motion. \
+         STRICTLY no borders, no grid lines, no frames, no text, no captions, no numbers. Scene & motion: {base_prompt}"
+    )
+}
+
+fn call_openai_images(
+    agent: &ureq::Agent,
+    normalized_base: &str,
+    secret: &str,
+    model: &str,
+    clean_prompt: &str,
+    is_gif: bool,
+    quality: ImageQuality,
+    reference_image: Option<&ChatImageInput>,
+) -> Result<(u16, String, String), (u16, String)> {
+    let trimmed_base = normalized_base.trim_end_matches('/');
+
+    // Silent img2img via `/images/edits` when a reference photo is supplied.
+    if let Some(ref_img) = reference_image {
+        let edits_url = format!("{trimmed_base}/images/edits");
+        if let Ok(ok) = call_openai_images_edit(
+            agent,
+            &edits_url,
+            secret,
+            model,
+            clean_prompt,
+            is_gif,
+            quality,
+            ref_img,
+        ) {
+            return Ok(ok);
+        }
+        // Gracefully fall back to standard generation if upstream proxy doesn't implement /edits.
+    }
+
+    let gen_url = format!("{trimmed_base}/images/generations");
+    let quality_wire = quality.as_wire_str();
+    let legacy_quality = match quality {
+        ImageQuality::High => "hd",
+        _ => "standard",
+    };
+
+    let mut gateway_retry_used = false;
+
+    // For GIF requests: try native `output_format: "gif"` first (supported natively
+    // by gpt-image-2.6-* returning real animated GIF89a!). If the model rejects
+    // `output_format: "gif"` with HTTP 400, silently fall back to 2x2 sprite sheet.
+    if is_gif {
+        let gif_prompt = format!("{clean_prompt}, smooth looping animated gif");
+        let native_attempts: Vec<(Option<&str>, bool)> = vec![
+            (Some(quality_wire), true),
+            (None, true),
+            (None, false),
+        ];
+        for (idx, (qual_opt, want_b64)) in native_attempts.iter().enumerate() {
+            let mut payload = json!({
+                "model": model,
+                "prompt": gif_prompt,
+                "n": 1,
+                "output_format": "gif"
+            });
+            if let Some(q) = qual_opt {
+                payload["quality"] = json!(q);
+            }
+            if *want_b64 {
+                payload["response_format"] = json!("b64_json");
+            }
+            let mut req = agent
+                .post(&gen_url)
+                .set("Accept", "application/json")
+                .set("Content-Type", "application/json")
+                .set("User-Agent", "Luna-Android/1.0");
+            req = apply_auth_headers(req, ApiProtocol::OpenAiCompatible, secret);
+
+            match req.send_json(payload) {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
+                    if let Ok((st, mime, b64)) = extract_openai_image_result(agent, status, root) {
+                        if mime.eq_ignore_ascii_case("image/gif") {
+                            return Ok((st, mime, b64));
+                        }
+                    }
+                    // Upstream succeeded but returned static non-GIF; break to sprite fallback.
+                    break;
+                }
+                Err(err) => {
+                    let (code, _, _) = classify_ureq_error(err, secret);
+                    if matches!(code, 502 | 503 | 504) {
+                        if gateway_retry_used || idx + 1 == native_attempts.len() {
+                            return Err((code, format!("上游服务暂时异常 (HTTP {code})")));
+                        }
+                        gateway_retry_used = true;
+                        std::thread::sleep(Duration::from_millis(1200));
+                        continue;
+                    }
+                    if code != 400 || idx + 1 >= native_attempts.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let prompt = if is_gif {
+        wrap_gif_sprite_prompt(clean_prompt)
+    } else {
+        clean_prompt.to_string()
+    };
+
+    // Try preferred quality + b64_json first; gracefully degrade on HTTP 400 proxies.
+    let attempts: Vec<(Option<&str>, bool)> = vec![
+        (Some(quality_wire), true),
+        (Some(quality_wire), false),
+        (Some(legacy_quality), true),
+        (None, true),
+        (None, false),
+    ];
+
+    let mut last_err: (u16, String) = (0, "生图请求失败".to_string());
+    for (idx, (qual_opt, want_b64)) in attempts.iter().enumerate() {
+        let mut payload = json!({
+            "model": model,
+            "prompt": prompt,
+            "n": 1
+        });
+        if let Some(q) = qual_opt {
+            payload["quality"] = json!(q);
+        }
+        if *want_b64 {
+            payload["response_format"] = json!("b64_json");
+        }
+
+        let mut req = agent
+            .post(&gen_url)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "Luna-Android/1.0");
+        req = apply_auth_headers(req, ApiProtocol::OpenAiCompatible, secret);
+
+        match req.send_json(payload) {
+            Ok(resp) => {
+                let status = resp.status();
+                let root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
+                return extract_openai_image_result(agent, status, root);
+            }
+            Err(err) => {
+                let (code, summary, detail) = classify_ureq_error(err, secret);
+                last_err = (
+                    code,
+                    if detail.is_empty() {
+                        summary
+                    } else {
+                        format!("{summary}：{detail}")
+                    },
+                );
+                // Retry once on transient upstream 502/503/504 gateway blips.
+                if matches!(code, 502 | 503 | 504)
+                    && !gateway_retry_used
+                    && idx + 1 < attempts.len()
+                {
+                    gateway_retry_used = true;
+                    std::thread::sleep(Duration::from_millis(1200));
+                    continue;
+                }
+                if code != 400 || idx + 1 >= attempts.len() {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Silent fallback: if `/images/generations` returned 404/405/501 (e.g. a
+    // chat-routed image model like gpt-4o-image), try `/chat/completions`.
+    if matches!(last_err.0, 404 | 405 | 501) {
+        let chat_url = format!("{trimmed_base}/chat/completions");
+        if let Ok(ok) =
+            call_openai_chat_image(agent, &chat_url, secret, model, &prompt, reference_image)
+        {
+            return Ok(ok);
+        }
+    }
+
+    Err(last_err)
+}
+
+fn call_openai_images_edit(
+    agent: &ureq::Agent,
+    edits_url: &str,
+    secret: &str,
+    model: &str,
+    prompt: &str,
+    is_gif: bool,
+    quality: ImageQuality,
+    ref_img: &ChatImageInput,
+) -> Result<(u16, String, String), (u16, String)> {
+    let raw_bytes = decode_base64_bytes(&ref_img.base64_data)
+        .ok_or_else(|| (0, "参考图解码失败".to_string()))?;
+    let mime = if ref_img.mime_type.trim().is_empty() {
+        "image/jpeg"
+    } else {
+        ref_img.mime_type.trim()
+    };
+    let ext = match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "jpg",
+    };
+
+    let boundary = "----LunaMultipartBoundary7MA4YWxkTrZu0gW";
+    let mut body: Vec<u8> = Vec::with_capacity(raw_bytes.len() + 1024);
+
+    let mut push_field = |name: &str, value: &str| {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    };
+    push_field("model", model);
+    push_field("prompt", prompt);
+    push_field("n", "1");
+    if is_gif {
+        push_field("output_format", "gif");
+    }
+    if !matches!(quality, ImageQuality::Auto) {
+        push_field("quality", quality.as_wire_str());
+    }
+
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"image\"; filename=\"reference.{ext}\"\r\n\
+             Content-Type: {mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&raw_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let mut req = agent
+        .post(edits_url)
+        .set("Accept", "application/json")
+        .set(
+            "Content-Type",
+            &format!("multipart/form-data; boundary={boundary}"),
+        )
+        .set("User-Agent", "Luna-Android/1.0");
+    req = apply_auth_headers(req, ApiProtocol::OpenAiCompatible, secret);
+
+    match req.send_bytes(&body) {
+        Ok(resp) => {
+            let status = resp.status();
+            let root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
+            extract_openai_image_result(agent, status, root)
+        }
+        Err(err) => {
+            let (code, summary, detail) = classify_ureq_error(err, secret);
+            Err((
+                code,
+                if detail.is_empty() {
+                    summary
+                } else {
+                    format!("{summary}：{detail}")
+                },
+            ))
+        }
+    }
+}
+
+fn extract_openai_image_result(
+    agent: &ureq::Agent,
+    status: u16,
+    mut root: Value,
+) -> Result<(u16, String, String), (u16, String)> {
+    let first = root
+        .get_mut("data")
+        .and_then(Value::as_array_mut)
+        .and_then(|arr| arr.first_mut())
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| (status, "生图响应缺少 data 字段".to_string()))?;
+
+    if let Some(Value::String(b64)) = first.remove("b64_json") {
+        if let Some(b64) = trim_image_base64(b64) {
+            let mime = sniff_mime_from_b64_prefix(&b64);
+            return Ok((status, mime, b64));
+        }
+    }
+    if let Some(url) = first.get("url").and_then(Value::as_str) {
+        let (mime, b64) = download_image_as_base64(agent, url).map_err(|e| (status, e))?;
+        return Ok((status, mime, b64));
+    }
+    Err((status, "未能从生图响应解析图片数据".to_string()))
+}
+
+fn call_gemini_image(
+    agent: &ureq::Agent,
+    url: &str,
+    secret: &str,
+    prompt: &str,
+    reference_image: Option<&ChatImageInput>,
+) -> Result<(u16, String, String), (u16, String)> {
+    let mut parts: Vec<Value> = Vec::with_capacity(2);
+    parts.push(json!({"text": prompt}));
+    if let Some(ref_img) = reference_image {
+        parts.push(json!({
+            "inline_data": {
+                "mime_type": ref_img.mime_type,
+                "data": ref_img.base64_data
+            }
+        }));
+    }
+
+    let payload = json!({
+        "contents": [{
+            "role": "user",
+            "parts": parts
+        }],
+        "generationConfig": {
+            "responseModalities": ["TEXT", "IMAGE"]
+        }
+    });
+
+    let mut req = agent
+        .post(url)
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "Luna-Android/1.0");
+    req = apply_auth_headers(req, ApiProtocol::Gemini, secret);
+
+    match req.send_json(payload) {
+        Ok(resp) => {
+            let status = resp.status();
+            let mut root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
+            let parts = root
+                .get_mut("candidates")
+                .and_then(Value::as_array_mut)
+                .and_then(|c| c.first_mut())
+                .and_then(|c| c.get_mut("content"))
+                .and_then(|c| c.get_mut("parts"))
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| (status, "Gemini 响应缺少图片内容".to_string()))?;
+
+            for part in parts.iter_mut().filter_map(Value::as_object_mut) {
+                let Some(Value::Object(mut inline)) = part
+                    .remove("inlineData")
+                    .or_else(|| part.remove("inline_data"))
+                else {
+                    continue;
+                };
+                if let Some(Value::String(data)) = inline.remove("data") {
+                    if let Some(data) = trim_image_base64(data) {
+                        let mime = inline
+                            .get("mimeType")
+                            .or_else(|| inline.get("mime_type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png")
+                            .to_string();
+                        return Ok((status, mime, data));
+                    }
+                }
+            }
+            Err((status, "Gemini 未返回图片数据".to_string()))
+        }
+        Err(err) => {
+            let (code, summary, detail) = classify_ureq_error(err, secret);
+            Err((
+                code,
+                if detail.is_empty() {
+                    summary
+                } else {
+                    format!("{summary}：{detail}")
+                },
+            ))
+        }
+    }
+}
+
+fn call_openai_chat_image(
+    agent: &ureq::Agent,
+    url: &str,
+    secret: &str,
+    model: &str,
+    prompt: &str,
+    reference_image: Option<&ChatImageInput>,
+) -> Result<(u16, String, String), (u16, String)> {
+    let user_content = if let Some(ref_img) = reference_image {
+        let data_url = format!("data:{};base64,{}", ref_img.mime_type, ref_img.base64_data);
+        json!([
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": data_url}}
+        ])
+    } else {
+        json!(prompt)
+    };
+
+    let payload = json!({
+        "model": model,
+        "messages": [{"role": "user", "content": user_content}],
+        "stream": false
+    });
+
+    let mut req = agent
+        .post(url)
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "Luna-Android/1.0");
+    req = apply_auth_headers(req, ApiProtocol::OpenAiCompatible, secret);
+
+    match req.send_json(payload) {
+        Ok(resp) => {
+            let status = resp.status();
+            let root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
+            extract_chat_image_result(agent, status, &root)
+        }
+        Err(err) => {
+            let (code, summary, detail) = classify_ureq_error(err, secret);
+            Err((
+                code,
+                if detail.is_empty() {
+                    summary
+                } else {
+                    format!("{summary}：{detail}")
+                },
+            ))
+        }
+    }
+}
+
+fn extract_chat_image_result(
+    agent: &ureq::Agent,
+    status: u16,
+    root: &Value,
+) -> Result<(u16, String, String), (u16, String)> {
+    let msg = root
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("message"))
+        .ok_or_else(|| (status, "生图对话响应为空".to_string()))?;
+
+    // 1. OpenRouter / New-API `message.images` array.
+    if let Some(images) = msg.get("images").and_then(Value::as_array) {
+        for item in images {
+            let url = item
+                .get("image_url")
+                .and_then(|u| u.get("url"))
+                .and_then(Value::as_str)
+                .or_else(|| item.get("url").and_then(Value::as_str));
+            if let Some(raw_url) = url {
+                if let Some((mime, b64)) = parse_data_image_uri(raw_url) {
+                    return Ok((status, mime, b64));
+                }
+                if raw_url.starts_with("https://") {
+                    let (mime, b64) =
+                        download_image_as_base64(agent, raw_url).map_err(|e| (status, e))?;
+                    return Ok((status, mime, b64));
+                }
+            }
+        }
+    }
+
+    // 2. Multimodal array `message.content`.
+    if let Some(parts) = msg.get("content").and_then(Value::as_array) {
+        for part in parts {
+            let url = part
+                .get("image_url")
+                .and_then(|u| u.get("url"))
+                .and_then(Value::as_str);
+            if let Some(raw_url) = url {
+                if let Some((mime, b64)) = parse_data_image_uri(raw_url) {
+                    return Ok((status, mime, b64));
+                }
+                if raw_url.starts_with("https://") {
+                    let (mime, b64) =
+                        download_image_as_base64(agent, raw_url).map_err(|e| (status, e))?;
+                    return Ok((status, mime, b64));
+                }
+            }
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                if let Some(found) = extract_image_from_text_payload(agent, text)
+                    .map_err(|e| (status, e))?
+                {
+                    return Ok((status, found.0, found.1));
+                }
+            }
+        }
+    }
+
+    // 3. String `message.content` containing data URI or markdown image URL.
+    if let Some(text) = msg.get("content").and_then(Value::as_str) {
+        if let Some(found) =
+            extract_image_from_text_payload(agent, text).map_err(|e| (status, e))?
+        {
+            return Ok((status, found.0, found.1));
+        }
+    }
+
+    Err((status, "未能从 Chat 生图响应中提取图片".to_string()))
+}
+
+fn extract_image_from_text_payload(
+    agent: &ureq::Agent,
+    text: &str,
+) -> Result<Option<(String, String)>, String> {
+    if let Some(start) = text.find("data:image/") {
+        let rest = &text[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ')' || c == '"' || c == '\'')
+            .unwrap_or(rest.len());
+        if let Some(parsed) = parse_data_image_uri(&rest[..end]) {
+            return Ok(Some(parsed));
+        }
+    }
+    if let Some(url) = extract_markdown_or_https_url(text) {
+        let downloaded = download_image_as_base64(agent, &url)?;
+        return Ok(Some(downloaded));
+    }
+    Ok(None)
+}
+
+fn trim_image_base64(mut data: String) -> Option<String> {
+    let end = data.trim_end().len();
+    let start = data.len() - data.trim_start().len();
+    if start >= end {
+        return None;
+    }
+    data.truncate(end);
+    if start != 0 {
+        data.drain(..start);
+    }
+    Some(data)
+}
+
+fn parse_data_image_uri(uri: &str) -> Option<(String, String)> {
+    let trimmed = uri.trim();
+    let rest = trimmed.strip_prefix("data:")?;
+    let (mime_part, b64) = rest.split_once(";base64,")?;
+    let clean_b64: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean_b64.is_empty() || !mime_part.starts_with("image/") {
+        return None;
+    }
+    Some((mime_part.to_ascii_lowercase(), clean_b64))
+}
+
+fn extract_markdown_or_https_url(text: &str) -> Option<String> {
+    if let Some(idx) = text.find("](") {
+        let after = &text[idx + 2..];
+        if let Some(end) = after.find(')') {
+            let candidate = after[..end].trim();
+            if candidate.starts_with("https://") {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    if let Some(idx) = text.find("https://") {
+        let after = &text[idx..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || c == ')' || c == '"' || c == '\'' || c == '>')
+            .unwrap_or(after.len());
+        let candidate = after[..end].trim();
+        if candidate.len() > 12 {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+fn download_image_as_base64(agent: &ureq::Agent, raw_url: &str) -> Result<(String, String), String> {
+    let url = url::Url::parse(raw_url.trim())
+        .map_err(|_| "生图返回的图片链接无效".to_string())?;
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("生图返回的图片链接必须使用无嵌入凭据的 HTTPS".to_string());
+    }
+    let resp = agent
+        .get(url.as_str())
+        .set("User-Agent", "Luna-Android/1.0")
+        .call()
+        .map_err(|err| match err {
+            ureq::Error::Status(status, _) => format!("下载生成图片失败 (HTTP {status})"),
+            // Provider URLs can contain signed query parameters. Keep them out of errors.
+            ureq::Error::Transport(transport) => format!("下载生成图片失败 ({:?})", transport.kind()),
+        })?;
+    if !(200..300).contains(&resp.status()) {
+        return Err(format!("下载生成图片失败 (HTTP {})", resp.status()));
+    }
+    let header_mime = resp
+        .header("content-type")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let (sniffed_mime, encoded) =
+        encode_downloaded_image(resp.into_reader(), MAX_DOWNLOAD_IMAGE_BYTES)?;
+    let mime = if header_mime.starts_with("image/") {
+        header_mime
+    } else {
+        sniffed_mime.to_string()
+    };
+    Ok((mime, encoded))
+}
+
+fn encode_downloaded_image(
+    reader: impl Read,
+    max_bytes: usize,
+) -> Result<(&'static str, String), String> {
+    // Full chunks contain whole base64 groups. Only the final chunk can need padding.
+    let mut chunk = [0u8; 24 * 1024];
+    let mut reader = reader.take((max_bytes + 1) as u64);
+    let mut encoded = String::new();
+    let mut mime = "image/jpeg";
+    let mut total = 0;
+    loop {
+        let mut len = 0;
+        while len < chunk.len() {
+            match reader.read(&mut chunk[len..]) {
+                Ok(0) => break,
+                Ok(n) => len += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(format!("读取图片字节失败：{error}")),
+            }
+        }
+        if total == 0 {
+            mime = sniff_mime_from_bytes(&chunk[..len]);
+        }
+        total += len;
+        if total == 0 || total > max_bytes {
+            return Err("生成的图片体积超出限制或为空".to_string());
+        }
+        append_base64_bytes(&chunk[..len], &mut encoded);
+        if len < chunk.len() {
+            return Ok((mime, encoded));
+        }
+    }
+}
+
+fn sniff_mime_from_bytes(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+}
+
+fn sniff_mime_from_b64_prefix(b64: &str) -> String {
+    if b64.starts_with("iVBORw") {
+        "image/png".to_string()
+    } else if b64.starts_with("R0lGOD") {
+        "image/gif".to_string()
+    } else if b64.starts_with("UklGR") {
+        "image/webp".to_string()
+    } else {
+        "image/jpeg".to_string()
+    }
+}
+
+fn append_base64_bytes(input: &[u8], out: &mut String) {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    out.reserve(input.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i] as u32;
+        let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+}
+
+fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut i = 0;
+    while i + 1 < vals.len() {
+        let a = vals[i] as u32;
+        let b = vals[i + 1] as u32;
+        out.push(((a << 2) | (b >> 4)) as u8);
+        if i + 2 < vals.len() {
+            let c = vals[i + 2] as u32;
+            out.push((((b & 0x0F) << 4) | (c >> 2)) as u8);
+            if i + 3 < vals.len() {
+                let d = vals[i + 3] as u32;
+                out.push((((c & 0x03) << 6) | d) as u8);
+            }
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn err_img(
+    status_code: u16,
+    latency_ms: u32,
+    message: &str,
+    used_model: String,
+) -> GeneratedImageResultDto {
+    GeneratedImageResultDto {
+        ok: false,
+        status_code,
+        latency_ms,
+        mime_type: String::new(),
+        base64_data: String::new(),
+        is_sprite_sheet_for_gif: false,
+        error_message: message.to_string(),
+        used_model,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_base64_handles_short_reads_padding_mime_and_size_limit() {
+        struct ShortReader<'a>(&'a [u8]);
+        impl Read for ShortReader<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let limit = out.len().min(7);
+                self.0.read(&mut out[..limit])
+            }
+        }
+
+        let mut sample = b"RIFF\x01\x00\x00\x00WEBP".to_vec();
+        sample.extend((0..24 * 1024 + 1).map(|n| n as u8));
+        let (mime, encoded) = encode_downloaded_image(ShortReader(&sample), sample.len()).unwrap();
+        assert_eq!(mime, "image/webp");
+        assert_eq!(encoded.len(), sample.len().div_ceil(3) * 4);
+        assert!(encoded.ends_with("=="));
+        assert_eq!(decode_base64_bytes(&encoded).unwrap(), sample);
+        assert!(encode_downloaded_image(&sample[..], sample.len() - 1).is_err());
+        assert!(encode_downloaded_image(&[][..], sample.len()).is_err());
+    }
+
+    #[test]
+    fn base64_roundtrip_and_uri_parsing_work_cleanly() {
+        let sample = b"\x89PNG\r\n\x1a\nhello-luna-vision";
+        let mut b64 = String::new();
+        append_base64_bytes(sample, &mut b64);
+        assert_eq!(decode_base64_bytes(&b64).unwrap(), sample);
+        assert_eq!(sniff_mime_from_b64_prefix(&b64), "image/png");
+
+        let parsed = parse_data_image_uri(&format!("data:image/webp;base64,{b64}")).unwrap();
+        assert_eq!(parsed.0, "image/webp");
+        assert_eq!(parsed.1, b64);
+
+        let url = extract_markdown_or_https_url("Here you go: ![pic](https://cdn.example.com/a.png)");
+        assert_eq!(url.as_deref(), Some("https://cdn.example.com/a.png"));
+    }
+
+    #[test]
+    fn gif_sprite_prompt_requests_seamless_2x2_frames() {
+        let wrapped = wrap_gif_sprite_prompt("cute catgirl winking happily");
+        assert!(wrapped.contains("2x2"));
+        assert!(wrapped.contains("4 consecutive"));
+        assert!(wrapped.contains("cute catgirl winking happily"));
+    }
+}
