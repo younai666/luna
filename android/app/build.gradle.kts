@@ -76,7 +76,7 @@ android {
             }
             if (publicBeta) {
                 applicationIdSuffix = ".beta"
-                manifestPlaceholders["lunaAppLabel"] = "Luna Beta"
+                manifestPlaceholders["lunaAppLabel"] = "Luna"
             } else if (localTestSigning && providers.environmentVariable("LUNA_ISOLATED_TEST").orNull == "true") {
                 applicationIdSuffix = ".validation"
             }

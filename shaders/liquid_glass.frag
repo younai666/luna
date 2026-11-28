@@ -257,31 +257,24 @@ void main() {
     float gainBoost = mix(1.0, 1.06, lumaGate);
     vec3 vibrantRefract = mix(vec3(envLuma), refracted, satBoost) * gainBoost;
 
-    // Crystal-clear hue-faithful translucent glass interior:
-    // - On pure OLED black (#000000), settles softly to clean obsidian (#111111).
+    // Unified crystal-clear translucent liquid glass interior across all pills,
+    // buttons, and cards regardless of height:
+    // - On pure OLED black (#000000), keeps the same clean translucent crystal
+    //   finish instead of switching taller cards into a heavier opaque grey fill.
     // - On colored backdrops or wallpapers, lifts the true backdrop hue cleanly
     //   with pure neutral crystal luminance (zero muddy grey/maroon color cast).
-    // Keep single/two-line floating pills & typing bars at pure crystal clarity
-    // (`cardBodyFactor = 0.0`), reserving the calmer obsidian tint strictly for
-    // tall settings cards (`height >= ~76dp+`).
-    float cardBodyFactor = smoothstep(38.0, 74.0, minHalfDp);
     float isNearBlack = 1.0 - smoothstep(0.008, 0.055, envLuma);
     vec3 pureCrystalLift = clamp(vibrantRefract * 0.90 + vec3(0.052), vec3(0.0), vec3(1.0));
-    vec3 obsidianBase = mix(
-        vec3(0.050, 0.050, 0.050),
-        vec3(0.066, 0.066, 0.066),
-        cardBodyFactor
-    );
+    vec3 obsidianBase = vec3(0.050, 0.050, 0.050);
     vec3 targetGlassTint = mix(pureCrystalLift, obsidianBase, isNearBlack);
     float glassTintAlpha = mix(0.18, 0.28, frostStrength)
-        + 0.020 * uFocus * rimStrength
-        + cardBodyFactor * 0.44;
+        + 0.020 * uFocus * rimStrength;
     vec3 glassColor = mix(vibrantRefract, targetGlassTint, clamp(glassTintAlpha, 0.0, 0.82));
 
     // Single, razor-clean optical Fresnel edge — strictly NO parallel double/triple
     // borders, NO dark molded-plastic trench, and NO chalky inner caustic ring.
     float lipCenterDp = 0.55;
-    float lipHalfWidthDp = mix(0.46, 0.42, cardBodyFactor);
+    float lipHalfWidthDp = 0.45;
     float oDist = (edgeDp - lipCenterDp) * (1.0 / lipHalfWidthDp);
     float outerLip = exp(-(oDist * oDist));
 
@@ -310,11 +303,7 @@ void main() {
     // Sculpt specular energy onto curved end-caps & rounded corners so long straight
     // horizontal spans dissolve softly instead of forming rigid plastic bars.
     float absNx = abs(n2.x);
-    float curvedArcWeight = mix(
-        0.16 + 0.84 * pow(absNx, 0.85),
-        0.10 + 0.90 * pow(absNx, 1.10),
-        cardBodyFactor
-    );
+    float curvedArcWeight = 0.14 + 0.86 * pow(absNx, 0.92);
 
     // Gentle orbital specular drift strictly during interaction impulses.
     float aspectScale = localHalf.x / max(localHalf.y, 1.0);
@@ -332,7 +321,7 @@ void main() {
     float keyPowBroad = clamp(4.2 - lightSpread * 0.9, 2.8, 6.0);
     float keyPowSharp = clamp(14.0 - lightSpread * 3.0, 9.0, 20.0);
     float bouncePowBroad = clamp(4.8 - lightSpread * 0.8, 3.2, 6.8);
-    float cardDamp = mix(0.76, 0.54, cardBodyFactor);
+    float cardDamp = 0.72;
 
     float keySpec = (keyAlign > 0.001)
         ? (pow(keyAlign, keyPowBroad) * 0.42 + pow(keyAlign, keyPowSharp) * 0.34)
@@ -343,7 +332,7 @@ void main() {
             * curvedArcWeight * cardDamp
         : 0.0;
     float endCapSheen = (absNx > 0.001)
-        ? pow(absNx, 3.2) * mix(0.11, 0.05, cardBodyFactor)
+        ? pow(absNx, 3.2) * 0.09
         : 0.0;
 
     // Ultra-subtle shadow-side hairline so unlit edges melt seamlessly into OLED black.

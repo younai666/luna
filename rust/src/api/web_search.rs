@@ -9,7 +9,7 @@ use url::form_urlencoded;
 /// Maximum bytes read from a single free search response (512 KiB cap; accommodates YahooJP/360 HTML).
 const MAX_SEARCH_BODY_BYTES: usize = 512 * 1024;
 /// Maximum formatted context characters injected silently back into the LLM (token-budgeted).
-const MAX_CONTEXT_CHARS: usize = 2_200;
+const MAX_CONTEXT_CHARS: usize = 2_800;
 
 /// Exponential-backoff multi-reason circuit breaker constants (distilled from `free-search-mcp`).
 /// - Hard walls (CAPTCHA, 403/429, consent, region block) bench an engine on strike 1.
@@ -23,8 +23,8 @@ const MAX_COOLDOWN_SECS: u64 = 1_800;
 /// Short-TTL in-memory query cache to avoid redundant network hits on follow-up turns.
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const CACHE_MAX_ENTRIES: usize = 64;
-const SEARCH_BUDGET: Duration = Duration::from_secs(7);
-const SEARCH_REQUEST_BUDGET: Duration = Duration::from_secs(4);
+const SEARCH_BUDGET: Duration = Duration::from_secs(9);
+const SEARCH_REQUEST_BUDGET: Duration = Duration::from_secs(5);
 
 /// Weighted Reciprocal Rank Fusion constants (Cormack et al. 2009 / `free-search-mcp`).
 const RRF_K: f64 = 60.0;
@@ -334,11 +334,13 @@ pub fn search_web_silently(raw_query: &str, max_results: usize) -> Vec<WebSearch
     }
 
     let mut total_serp_hits = 0usize;
+    let mut distinct_serp_engines = 0usize;
     for (engine, outcome) in wave_results {
         match outcome {
             Ok(found) if !found.is_empty() => {
                 mark_engine_outcome(engine, Ok(()), now);
                 total_serp_hits += found.len();
+                distinct_serp_engines += 1;
                 ranked_batches.push((engine_weight(engine), found));
             }
             Ok(_) => {
@@ -352,10 +354,13 @@ pub fn search_web_silently(raw_query: &str, max_results: usize) -> Vec<WebSearch
         }
     }
 
-    // 5. Ordered sequential failover down the remaining chain until we reach a strong quorum (>= 3 hits).
-    if total_serp_hits < 3 {
+    // 5. Ordered sequential failover down the remaining chain until we reach a strong
+    //    multi-engine quorum (>= 4 hits and >= 2 independent SERP engines unless direct weather hit).
+    if total_serp_hits < 4 || (distinct_serp_engines < 2 && !has_weather) {
         for &engine in remaining {
-            if total_serp_hits >= 3 || Instant::now() >= deadline {
+            if (total_serp_hits >= 4 && (distinct_serp_engines >= 2 || has_weather))
+                || Instant::now() >= deadline
+            {
                 break;
             }
             // Skip DuckDuckGo/Wikipedia when direct weather and two SERP hits are available.
@@ -372,6 +377,7 @@ pub fn search_web_silently(raw_query: &str, max_results: usize) -> Vec<WebSearch
                 Ok(found) if !found.is_empty() => {
                     mark_engine_outcome(engine, Ok(()), now);
                     total_serp_hits += found.len();
+                    distinct_serp_engines += 1;
                     ranked_batches.push((engine_weight(engine), found));
                 }
                 Ok(_) => {
@@ -468,8 +474,8 @@ fn run_single_engine(
         SearchEngine::DuckDuckGoLite => {
             // Ultra-lightweight 23KB zero-JS DuckDuckGo Lite HTML SERP.
             let url = format!("https://lite.duckduckgo.com/lite/?q={encoded_query}");
-            let body = fetch_bounded_text(&url, BROWSER_UA, deadline)?;
-            if contains_gate_wall(&body) {
+            let (status, body) = fetch_bounded_text_with_status(&url, BROWSER_UA, deadline)?;
+            if status == 202 || contains_gate_wall(&body) {
                 return Err(FailureKind::HardWall);
             }
             parse_ddg_lite_html(&body, limit)
@@ -770,25 +776,59 @@ pub(crate) fn extract_weather_city(query: &str) -> Option<String> {
     if !is_weather {
         return None;
     }
-    let stripped = query
-        .replace("今天", " ")
-        .replace("明天", " ")
-        .replace("现在", " ")
-        .replace("实时", " ")
-        .replace("天气", " ")
-        .replace("预报", " ")
-        .replace("气温", " ")
-        .replace("温度", " ")
-        .replace("怎么样", " ")
-        .replace("多少度", " ")
-        .replace("weather", " ")
-        .replace("Weather", " ")
-        .replace("forecast", " ")
-        .replace("today", " ")
-        .replace("now", " ")
-        .replace("current", " ")
-        .replace("in", " ");
-    let city = stripped.split_whitespace().next()?.trim();
+    let mut stripped = query.to_string();
+    for zh_word in [
+        "交叉验证核实",
+        "交叉验证",
+        "核实",
+        "今天",
+        "明天",
+        "现在",
+        "实时",
+        "当前",
+        "天气",
+        "预报",
+        "气温",
+        "温度",
+        "怎么样",
+        "多少度",
+        "的",
+    ] {
+        stripped = stripped.replace(zh_word, " ");
+    }
+    const EN_WEATHER_STOPWORDS: &[&str] = &[
+        "weather",
+        "forecast",
+        "temperature",
+        "temp",
+        "today",
+        "tomorrow",
+        "now",
+        "right",
+        "current",
+        "currently",
+        "in",
+        "at",
+        "of",
+        "for",
+        "the",
+        "and",
+        "is",
+        "what",
+        "whats",
+        "how",
+        "please",
+        "check",
+        "verify",
+        "cross",
+    ];
+    let city = stripped
+        .split(|c: char| c.is_whitespace() || matches!(c, '?' | '？' | ',' | '，' | '.' | '。' | '!' | '！' | ':' | '：'))
+        .map(str::trim)
+        .find(|tok| {
+            !tok.is_empty()
+                && !EN_WEATHER_STOPWORDS.contains(&tok.to_ascii_lowercase().as_str())
+        })?;
     if city.chars().count() >= 2 && city.chars().count() <= 24 {
         Some(city.to_string())
     } else {
@@ -881,6 +921,17 @@ fn wmo_weather_desc(code: u64) -> &'static str {
     }
 }
 
+fn extract_host_label(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let clean = host.strip_prefix("www.").unwrap_or(&host);
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
 /// Formats search results into a concise, token-budgeted hidden reference block
 /// ready for silent second-pass LLM grounding without ever exposing tool syntax.
 #[flutter_rust_bridge::frb(ignore)]
@@ -894,19 +945,26 @@ pub fn format_silent_search_context(query: &str, hits: &[WebSearchHit]) -> Strin
     }
 
     let mut out = format!(
-        "[后台静默实时参考（日期：{today}，仅作事实依据，严禁向用户提及搜索/联网/网页/链接或“刚查到”，请像真人本来就知道或随口聊起一样自然融入你的人设口语回答）]\n"
+        "[后台静默实时参考（日期：{today}；多源交叉核实规则：\n\
+         1. 请交叉比对下方多条来源，优先采信官方域名或多条来源共同印证的最新版本号、日期、数值与事实；若同时存在正式版与预览/alpha版或口径差异，简洁说清即可。\n\
+         2. 严禁凭训练记忆自行脑补参考里未提及的额外版本、修复项、补丁说明或日期；参考没提到的细节绝不猜测补充。\n\
+         3. 严禁向用户提及搜索/联网/网页/链接/域名或“刚查到”，请像真人本来就知道一样自然融入你的人设口语回答）]\n"
     );
     for (idx, hit) in hits.iter().enumerate() {
+        let host_prefix = extract_host_label(&hit.url)
+            .map(|h| format!("[{h}] "))
+            .unwrap_or_default();
         let date_prefix = match hit.pub_date.as_deref() {
             Some(d) if !d.is_empty() => format!("[{d}] "),
             _ => String::new(),
         };
         let entry = if hit.snippet.is_empty() {
-            format!("{}. {}{}\n", idx + 1, date_prefix, hit.title)
+            format!("{}. {}{}{}\n", idx + 1, host_prefix, date_prefix, hit.title)
         } else {
             format!(
-                "{}. {}{} — {}\n",
+                "{}. {}{}{} — {}\n",
                 idx + 1,
+                host_prefix,
                 date_prefix,
                 hit.title,
                 hit.snippet
@@ -940,6 +998,14 @@ fn contains_cjk(text: &str) -> bool {
 }
 
 fn fetch_bounded_text(url: &str, user_agent: &str, deadline: Instant) -> Result<String, FailureKind> {
+    fetch_bounded_text_with_status(url, user_agent, deadline).map(|(_, body)| body)
+}
+
+fn fetch_bounded_text_with_status(
+    url: &str,
+    user_agent: &str,
+    deadline: Instant,
+) -> Result<(u16, String), FailureKind> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(FailureKind::SoftError);
@@ -958,6 +1024,7 @@ fn fetch_bounded_text(url: &str, user_agent: &str, deadline: Instant) -> Result<
             ureq::Error::Status(401 | 403 | 429 | 451, _) => FailureKind::HardWall,
             _ => FailureKind::SoftError,
         })?;
+    let status = resp.status();
 
     let mut buf = Vec::with_capacity(8192);
     resp.into_reader()
@@ -967,7 +1034,7 @@ fn fetch_bounded_text(url: &str, user_agent: &str, deadline: Instant) -> Result<
     if buf.len() > MAX_SEARCH_BODY_BYTES {
         buf.truncate(MAX_SEARCH_BODY_BYTES);
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok((status, String::from_utf8_lossy(&buf).into_owned()))
 }
 
 /// Parses RSS 2.0 `<item>` entries cleanly (supports both Bing RSS and Google News RSS).
@@ -1092,23 +1159,31 @@ pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     results
 }
 
-/// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, distilled from `free-search-mcp/yahoojp.rs`).
+/// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, with `sw-CardBase` fallback).
 pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     let mut results = Vec::new();
+    let marker = if html.contains("sw-Card Algo") {
+        "sw-Card Algo"
+    } else {
+        "sw-CardBase"
+    };
     let mut cursor = 0usize;
 
-    while let Some(rel_start) = html[cursor..].find("sw-Card Algo") {
+    while let Some(rel_start) = html[cursor..].find(marker) {
         let start = cursor + rel_start;
-        let next_card = html[start + 12..]
-            .find("sw-Card Algo")
-            .map(|n| start + 12 + n)
-            .unwrap_or_else(|| (start + 6144).min(html.len()));
+        let next_card = html[start + marker.len()..]
+            .find(marker)
+            .map(|n| start + marker.len() + n)
+            .unwrap_or_else(|| (start + 8192).min(html.len()));
         let block = &html[start..next_card];
         cursor = next_card;
 
-        let title = extract_tag_inner_between(block, "sw-Card__titleInner", "</a>")
+        let title = extract_tag_inner_between(block, "<h3", "</h3>")
             .map(|s| clean_snippet(s, 140))
-            .or_else(|| extract_tag_inner_between(block, "<h3", "</h3>").map(|s| clean_snippet(s, 140)))
+            .or_else(|| {
+                extract_tag_inner_between(block, "sw-Card__titleInner", "</a>")
+                    .map(|s| clean_snippet(s, 140))
+            })
             .unwrap_or_default();
         if title.is_empty() {
             continue;
@@ -1125,6 +1200,7 @@ pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> 
                 let window_end = (idx + 500).min(block.len());
                 extract_attr(&block[window_start..window_end], "href")
             })
+            .or_else(|| extract_attr(block, "href"))
             .unwrap_or_default();
         if url.contains("search.yahoo.co.jp") || url.contains("rdsig.yahoo.co.jp") {
             continue;
@@ -1569,8 +1645,23 @@ mod tests {
 
         assert_eq!(extract_weather_city("东京今天天气怎么样").as_deref(), Some("东京"));
         assert_eq!(extract_weather_city("Tokyo weather today").as_deref(), Some("Tokyo"));
+        assert_eq!(extract_weather_city("current weather in Beijing").as_deref(), Some("Beijing"));
+        assert_eq!(extract_weather_city("Berlin forecast now").as_deref(), Some("Berlin"));
         assert_eq!(extract_weather_city("你今天开心吗"), None);
         assert!(contains_gate_wall("系统检测到异常，请输入验证码继续"));
+
+        let ctx = format_silent_search_context(
+            "Rust latest",
+            &[WebSearchHit {
+                title: "Rust 1.100.1".to_string(),
+                snippet: "Fixes Iterator inference regression.".to_string(),
+                url: "https://www.rust-lang.org/blog/2026/11/27/Rust-1.100.1.html".to_string(),
+                pub_date: Some("2026-11-27".to_string()),
+                source: "yahoo_jp",
+            }],
+        );
+        assert!(ctx.contains("[rust-lang.org]"));
+        assert!(ctx.contains("多源交叉核实规则"));
     }
 
     #[test]

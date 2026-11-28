@@ -160,51 +160,83 @@ pub fn send_chat_completion(
         ),
     };
 
-    let mut result = call_provider(&full_system, &clean_turns);
+    let mut result;
+    let mut parsed_reply;
+    let mut pre_grounded = false;
+
+    // 0. High-confidence proactive silent grounding:
+    //    For explicit search/cross-check/verify requests or obvious live-fact queries
+    //    (latest software versions, weather, prices, breaking news), pre-fetch multi-source
+    //    live results BEFORE the first LLM pass. This prevents non-thinking fast models from
+    //    confidently answering with stale cutoff versions (needing follow-up correction)
+    //    and cuts an entire LLM round-trip of latency.
+    if let Some(proactive_query) = maybe_proactive_realtime_search_query(&clean_turns) {
+        let hits = search_web_silently(&proactive_query, 6);
+        if !hits.is_empty() {
+            let search_context = format_silent_search_context(&proactive_query, &hits);
+            let grounded_base = if base_with_memory.trim().is_empty() {
+                search_context
+            } else {
+                format!("{}\n\n{search_context}", base_with_memory.trim())
+            };
+            let grounded_system =
+                append_silent_companion_capabilities(&grounded_base, image_ready, false);
+            result = call_provider(&grounded_system, &clean_turns);
+            parsed_reply = result.as_ref().ok().map(|(_, raw)| {
+                extract_silent_directives(&strip_thinking_blocks(raw))
+            });
+            pre_grounded = true;
+        } else {
+            result = call_provider(&full_system, &clean_turns);
+            parsed_reply = result.as_ref().ok().map(|(_, raw)| {
+                extract_silent_directives(&strip_thinking_blocks(raw))
+            });
+        }
+    } else {
+        result = call_provider(&full_system, &clean_turns);
+        parsed_reply = result.as_ref().ok().map(|(_, raw)| {
+            extract_silent_directives(&strip_thinking_blocks(raw))
+        });
+    }
 
     // Silent dark-text zero-key web search pass (capped at 1 round per turn):
     // 1. Direct path: LLM emitted `[[WEB_SEARCH:<query>]]`.
-    // 2. Non-thinking safety net: if a fast model (thinking=off) skipped the tag
-    //    on an obvious real-time query and replied with knowledge-cutoff hedging,
-    //    silently ground it with live results before replying to the user!
-    let mut parsed_reply = result.as_ref().ok().map(|(_, raw)| {
-        extract_silent_directives(&strip_thinking_blocks(raw))
-    });
-    if let Some(first_parsed) = &mut parsed_reply {
-        let fallback_query = if first_parsed.web_search_query.is_none() {
-            let last_user_text = clean_turns
-                .iter()
-                .rev()
-                .find(|t| t.role == "user")
-                .map(|t| t.content.as_str())
-                .unwrap_or("");
-            maybe_rescue_ungrounded_realtime_reply(last_user_text, &first_parsed.visible_text)
-        } else {
-            None
-        };
-        if let Some(search_query) = first_parsed.web_search_query.take().or(fallback_query) {
-            let hits = search_web_silently(&search_query, 5);
-            // A directive-only response still needs a second pass to produce a visible reply.
-            if !hits.is_empty()
-                || (first_parsed.visible_text.is_empty() && first_parsed.image_gen_request.is_none())
-            {
-                let search_context = format_silent_search_context(&search_query, &hits);
-                let grounded_base = if base_with_memory.trim().is_empty() {
-                    search_context
-                } else {
-                    format!("{}\n\n{search_context}", base_with_memory.trim())
-                };
-                let grounded_system =
-                    append_silent_companion_capabilities(&grounded_base, image_ready, false);
-                let grounded = call_provider(&grounded_system, &clean_turns);
-                if let Ok((_, raw)) = &grounded {
-                    let parsed = extract_silent_directives(&strip_thinking_blocks(raw));
-                    if !parsed.visible_text.is_empty() || parsed.image_gen_request.is_some() {
-                        parsed_reply = Some(parsed);
+    // 2. Fallback safety net: if the model skipped the tag on a real-time query
+    //    and replied with hedging or stale years, silently ground it with live results.
+    if !pre_grounded {
+        if let Some(first_parsed) = &mut parsed_reply {
+            let fallback_query = if first_parsed.web_search_query.is_none() {
+                maybe_rescue_ungrounded_realtime_reply(&clean_turns, &first_parsed.visible_text)
+            } else {
+                None
+            };
+            if let Some(search_query) = first_parsed.web_search_query.take().or(fallback_query) {
+                let hits = search_web_silently(&search_query, 6);
+                // A directive-only response still needs a second pass to produce a visible reply.
+                if !hits.is_empty()
+                    || (first_parsed.visible_text.is_empty()
+                        && first_parsed.image_gen_request.is_none())
+                {
+                    let search_context = format_silent_search_context(&search_query, &hits);
+                    let grounded_base = if base_with_memory.trim().is_empty() {
+                        search_context
+                    } else {
+                        format!("{}\n\n{search_context}", base_with_memory.trim())
+                    };
+                    let grounded_system =
+                        append_silent_companion_capabilities(&grounded_base, image_ready, false);
+                    let grounded = call_provider(&grounded_system, &clean_turns);
+                    if let Ok((_, raw)) = &grounded {
+                        let parsed = extract_silent_directives(&strip_thinking_blocks(raw));
+                        if !parsed.visible_text.is_empty() || parsed.image_gen_request.is_some() {
+                            parsed_reply = Some(parsed);
+                            result = grounded;
+                        }
+                    } else if first_parsed.visible_text.is_empty()
+                        && first_parsed.image_gen_request.is_none()
+                    {
                         result = grounded;
                     }
-                } else if first_parsed.visible_text.is_empty() && first_parsed.image_gen_request.is_none() {
-                    result = grounded;
                 }
             }
         }
@@ -838,21 +870,446 @@ pub fn generate_live_status_hint(
     }
 }
 
-fn maybe_rescue_ungrounded_realtime_reply(user_text: &str, reply_text: &str) -> Option<String> {
-    let u = user_text.trim();
-    if u.is_empty() || reply_text.is_empty() {
+fn is_explicit_search_command(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    text.contains("搜索")
+        || text.contains("搜一下")
+        || text.contains("再搜")
+        || text.contains("查一下")
+        || text.contains("再查")
+        || text.contains("帮我查")
+        || text.contains("联网")
+        || text.contains("上网查")
+        || text.contains("交叉验证")
+        || text.contains("核实")
+        || text.contains("查证")
+        || text.contains("核对")
+        || low.contains("search again")
+        || low.contains("web search")
+        || low.contains("look it up")
+        || low.contains("google it")
+        || low.contains("cross-check")
+        || low.contains("cross check")
+        || low.contains("double-check")
+        || low.contains("double check")
+        || low.contains("fact-check")
+        || low.contains("fact check")
+        || low.contains("verify")
+}
+
+fn is_bare_followup_search_command(text: &str) -> bool {
+    if !is_explicit_search_command(text) {
+        return false;
+    }
+    let mut stripped = text.to_ascii_lowercase();
+    for phrase in [
+        // English command wrappers
+        "please",
+        "can you",
+        "could you",
+        "search again",
+        "web search",
+        "look it up",
+        "google it",
+        "cross-check",
+        "cross check",
+        "double-check",
+        "double check",
+        "fact-check",
+        "fact check",
+        "verify",
+        "search",
+        "again",
+        "and",
+        "it",
+        // Chinese command wrappers
+        "交叉验证核实",
+        "交叉验证",
+        "核实一下",
+        "核实",
+        "查证一下",
+        "查证",
+        "核对一下",
+        "核对",
+        "再去",
+        "再帮我",
+        "帮我",
+        "请你",
+        "请",
+        "去",
+        "再",
+        "搜索",
+        "搜一下",
+        "搜搜",
+        "查一下",
+        "查查",
+        "上网",
+        "联网",
+        "一下",
+        "看看",
+        "呗",
+        "吧",
+        "啊",
+        "呢",
+    ] {
+        stripped = stripped.replace(phrase, " ");
+    }
+    let remaining: String = stripped
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    remaining.chars().count() < 2
+}
+
+fn strip_ascii_phrase_ci(input: &str, phrase_lower: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let phrase_bytes = phrase_lower.as_bytes();
+    let p_len = phrase_bytes.len();
+    let mut i = 0usize;
+    while i < input.len() {
+        if i + p_len <= lower_bytes.len() && &lower_bytes[i..i + p_len] == phrase_bytes {
+            let before_ok = i == 0 || !lower_bytes[i - 1].is_ascii_alphanumeric();
+            let after_ok =
+                i + p_len == lower_bytes.len() || !lower_bytes[i + p_len].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                out.push(' ');
+                i += p_len;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn contains_four_digit_year(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_digit()).any(|tok| {
+        tok.len() == 4
+            && tok
+                .parse::<u16>()
+                .map(|y| (2000..=2099).contains(&y))
+                .unwrap_or(false)
+    })
+}
+
+fn trim_edge_punctuation_preserve_semver(tok: &str) -> &str {
+    tok.trim_matches(|c: char| {
+        matches!(
+            c,
+            '.' | ',' | '?' | '!' | ';' | ':' | '"' | '\'' | '(' | ')' | '[' | ']'
+                | '，' | '。' | '？' | '！' | '；' | '：' | '“' | '”' | '（' | '）'
+        )
+    })
+}
+
+fn clean_fallback_search_query(raw: &str) -> String {
+    let mut stripped = raw.to_string();
+    for zh_phrase in [
+        "交叉验证核实",
+        "交叉验证",
+        "核实一下",
+        "核实",
+        "查证一下",
+        "查证",
+        "核对一下",
+        "核对",
+        "你知道吗",
+        "知道吗",
+        "是什么版本",
+        "是什么",
+        "帮我搜索",
+        "帮我查一下",
+        "帮我查",
+        "搜索一下",
+        "搜一下",
+        "查一下",
+        "请问",
+        "联网",
+        "？",
+        "?",
+        "。",
+        "，",
+        ",",
+        "！",
+        "!",
+    ] {
+        let replacement = if zh_phrase == "是什么版本" {
+            " 最新版本"
+        } else {
+            " "
+        };
+        stripped = stripped.replace(zh_phrase, replacement);
+    }
+    for en_phrase in [
+        "cross-check and verify",
+        "cross check and verify",
+        "cross-check",
+        "cross check",
+        "double-check",
+        "double check",
+        "fact-check",
+        "fact check",
+        "search again",
+        "web search",
+        "look it up",
+        "google it",
+        "are you sure about",
+        "are you sure",
+        "when was it released",
+        "what is the",
+        "what's the",
+        "what is",
+        "right now",
+        "please",
+        "can you",
+        "could you",
+        "verify",
+    ] {
+        stripped = strip_ascii_phrase_ci(&stripped, en_phrase);
+    }
+
+    // Strip edge/stray punctuation per token without harming semver (e.g. 1.100.1) or domains (kernel.org).
+    let mut tokens: Vec<String> = stripped
+        .split_whitespace()
+        .map(trim_edge_punctuation_preserve_semver)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    // Trim trailing dangling conjunctions/prepositions left behind after phrase stripping (e.g. "... version and").
+    const DANGLING_TAILS: &[&str] = &["and", "or", "for", "of", "in", "on", "to", "the", "a", "an", "with"];
+    while tokens
+        .last()
+        .map(|t| DANGLING_TAILS.contains(&t.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+    {
+        tokens.pop();
+    }
+
+    // Compact verbose English multi-clause questions (> 6 words) by removing low-signal interrogative filler
+    // so long-lived software queries don't get hijacked by old CVE/forum threads.
+    if tokens.len() > 6 {
+        const VERBOSE_FILLER: &[&str] = &[
+            "and", "what", "which", "who", "when", "where", "how", "did", "does", "do",
+            "was", "were", "is", "are", "it", "its", "their", "they", "for", "of", "the",
+            "a", "an", "that", "this", "recently",
+        ];
+        let compacted: Vec<String> = tokens
+            .iter()
+            .filter(|t| !VERBOSE_FILLER.contains(&t.to_ascii_lowercase().as_str()))
+            .cloned()
+            .collect();
+        if compacted.len() >= 3 {
+            tokens = compacted;
+        }
+    }
+
+    let mut q = sanitize_search_query(&tokens.join(" "));
+    if q.is_empty() {
+        return q;
+    }
+
+    // Anchor timeless "latest/current" non-weather queries to the current calendar year
+    // when no year or explicit semver is present, preventing decades-old archives from outranking 2026 releases.
+    let q_low = q.to_ascii_lowercase();
+    let asks_fresh_non_weather = (q.contains("最新")
+        || q.contains("目前")
+        || q.contains("当前")
+        || q.contains("近期")
+        || q_low.contains("latest")
+        || q_low.contains("newest")
+        || q_low.contains("current")
+        || q_low.contains("recent"))
+        && !(q.contains("天气")
+            || q.contains("气温")
+            || q_low.contains("weather")
+            || q_low.contains("forecast"));
+    if asks_fresh_non_weather && !contains_four_digit_year(&q) && !contains_semver_like_token(&q) {
+        let today = current_date_ymd();
+        if let Some(year) = today.get(0..4) {
+            q = format!("{q} {year}");
+        }
+    }
+
+    q
+}
+
+fn contains_semver_like_token(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .any(|tok| {
+            let trimmed = tok.trim_start_matches(['v', 'V']);
+            let mut parts = trimmed.split('.');
+            let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
+                return false;
+            };
+            !a.is_empty()
+                && !b.is_empty()
+                && a.chars().all(|c| c.is_ascii_digit())
+                && b.chars().all(|c| c.is_ascii_digit())
+        })
+}
+
+fn looks_like_high_confidence_realtime_query(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 220 {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+
+    // 1. Live weather / temperature queries.
+    let asks_weather = trimmed.contains("天气")
+        || trimmed.contains("气温")
+        || (trimmed.contains("温度") && (trimmed.contains("今天") || trimmed.contains("现在") || trimmed.contains("实时")))
+        || low.contains("weather")
+        || low.contains("forecast")
+        || (low.contains("temperature") && (low.contains("now") || low.contains("today") || low.contains("current")));
+    if asks_weather {
+        return true;
+    }
+
+    // 2. Live software / product versions & release-note / patch-fix queries.
+    let has_freshness = trimmed.contains("最新")
+        || trimmed.contains("目前")
+        || trimmed.contains("当前")
+        || trimmed.contains("现在")
+        || trimmed.contains("近期")
+        || trimmed.contains("刚刚")
+        || low.contains("latest")
+        || low.contains("newest")
+        || low.contains("current")
+        || low.contains("recent")
+        || low.contains("right now");
+    let has_release_entity = trimmed.contains("版本")
+        || trimmed.contains("稳定版")
+        || trimmed.contains("正式版")
+        || trimmed.contains("测试版")
+        || trimmed.contains("发布")
+        || trimmed.contains("更新")
+        || low.contains("version")
+        || low.contains("release")
+        || low.contains("stable")
+        || low.contains("changelog")
+        || low.contains("patch");
+    if has_freshness && has_release_entity {
+        return true;
+    }
+    let asks_version_fix = contains_semver_like_token(trimmed)
+        && (trimmed.contains("修复")
+            || trimmed.contains("修了")
+            || trimmed.contains("更新")
+            || trimmed.contains("改了")
+            || trimmed.contains("什么")
+            || low.contains("fix")
+            || low.contains("bug")
+            || low.contains("change")
+            || low.contains("release"));
+    if asks_version_fix {
+        return true;
+    }
+
+    // 3. Live market quotes / breaking news / trending topics.
+    trimmed.contains("汇率")
+        || trimmed.contains("股价")
+        || trimmed.contains("金价")
+        || trimmed.contains("油价")
+        || trimmed.contains("币价")
+        || trimmed.contains("热搜")
+        || trimmed.contains("今日新闻")
+        || trimmed.contains("最新新闻")
+        || low.contains("exchange rate")
+        || low.contains("stock price")
+        || low.contains("breaking news")
+        || low.contains("latest news")
+}
+
+fn maybe_proactive_realtime_search_query(clean_turns: &[ChatTurnInput]) -> Option<String> {
+    let mut user_turns = clean_turns
+        .iter()
+        .rev()
+        .filter(|t| t.role == "user")
+        .filter(|t| !t.content.trim().is_empty());
+    let latest = user_turns.next()?;
+    // Keep image-attached turns on the normal multimodal path unless explicitly asked to search.
+    let u = latest.content.trim();
+    let prev_user = user_turns.next().map(|t| t.content.trim());
+
+    let explicit = is_explicit_search_command(u);
+    if !explicit && !latest.images.is_empty() {
         return None;
     }
-    let u_low = u.to_ascii_lowercase();
-    let asks_realtime = u.contains("最新")
-        || u.contains("今天")
-        || u.contains("现在")
-        || u.contains("天气")
-        || u.contains("新闻")
-        || u.contains("版本")
-        || u.contains("价格")
-        || u.contains("汇率")
-        || u.contains("热搜")
+    if !explicit && !looks_like_high_confidence_realtime_query(u) {
+        return None;
+    }
+
+    let source = if is_bare_followup_search_command(u) {
+        prev_user?
+    } else {
+        u
+    };
+    let q = clean_fallback_search_query(source);
+    if q.chars().count() < 2 {
+        None
+    } else {
+        Some(q)
+    }
+}
+
+fn reply_cites_stale_year_without_current(reply_text: &str) -> bool {
+    let today = current_date_ymd();
+    let Some(cur_year) = today.get(0..4).and_then(|s| s.parse::<i32>().ok()) else {
+        return false;
+    };
+    let cur_s = cur_year.to_string();
+    if reply_text.contains(&cur_s) {
+        return false;
+    }
+    let prev1 = (cur_year - 1).to_string();
+    let prev2 = (cur_year - 2).to_string();
+    reply_text.contains(&prev1) || reply_text.contains(&prev2)
+}
+
+fn maybe_rescue_ungrounded_realtime_reply(
+    clean_turns: &[ChatTurnInput],
+    reply_text: &str,
+) -> Option<String> {
+    let mut user_turns = clean_turns
+        .iter()
+        .rev()
+        .filter(|t| t.role == "user")
+        .map(|t| t.content.trim())
+        .filter(|s| !s.is_empty());
+    let u = user_turns.next()?;
+    let prev_user = user_turns.next();
+
+    let explicit_cmd = is_explicit_search_command(u);
+    let target_source = if is_bare_followup_search_command(u) {
+        prev_user?
+    } else {
+        u
+    };
+
+    if explicit_cmd {
+        let q = clean_fallback_search_query(target_source);
+        return if q.is_empty() { None } else { Some(q) };
+    }
+
+    if reply_text.is_empty() {
+        return None;
+    }
+    let u_low = target_source.to_ascii_lowercase();
+    let asks_realtime = target_source.contains("最新")
+        || target_source.contains("今天")
+        || target_source.contains("现在")
+        || target_source.contains("天气")
+        || target_source.contains("新闻")
+        || target_source.contains("版本")
+        || target_source.contains("价格")
+        || target_source.contains("汇率")
+        || target_source.contains("热搜")
         || u_low.contains("latest")
         || u_low.contains("weather")
         || u_low.contains("news")
@@ -867,21 +1324,28 @@ fn maybe_rescue_ungrounded_realtime_reply(user_text: &str, reply_text: &str) -> 
     let admits_uncertainty = reply_text.contains("不太准")
         || reply_text.contains("答不上来")
         || reply_text.contains("不太清楚")
+        || reply_text.contains("不太确定")
         || reply_text.contains("不确定")
         || reply_text.contains("知识截止")
         || reply_text.contains("无法获取")
+        || reply_text.contains("不是实时")
         || reply_text.contains("实时")
+        || reply_text.contains("看不到")
         || reply_text.contains("看一眼官方")
         || reply_text.contains("自己去看")
+        || reply_text.contains("瞅一眼")
+        || reply_text.contains("看一眼")
+        || reply_text.contains("记错")
         || r_low.contains("don't know the latest")
         || r_low.contains("can't check")
         || r_low.contains("cannot verify")
         || r_low.contains("release notes")
         || r_low.contains("knowledge cutoff");
-    if !admits_uncertainty {
+    let stale_year_answer = reply_cites_stale_year_without_current(reply_text);
+    if !admits_uncertainty && !stale_year_answer {
         return None;
     }
-    let q = sanitize_search_query(u);
+    let q = clean_fallback_search_query(target_source);
     if q.is_empty() { None } else { Some(q) }
 }
 
@@ -1144,6 +1608,56 @@ mod tests {
         assert!(out.contains("你是猫娘角色"));
         assert!(out.contains("[对话长期记忆]"));
         assert!(out.contains("用户叫宝宝"));
+    }
+
+    #[test]
+    fn proactive_search_and_query_cleaning_handle_crosscheck_and_followups() {
+        let cur_year = current_date_ymd()[0..4].to_string();
+        let py_turns = vec![ChatTurnInput {
+            role: "user".to_string(),
+            content: "What is the latest stable Python version and when was it released? Cross-check and verify.".to_string(),
+            images: Vec::new(),
+        }];
+        let py_q = maybe_proactive_realtime_search_query(&py_turns).expect("proactive python query");
+        assert!(py_q.contains("Python"));
+        assert!(py_q.contains(&cur_year));
+        assert!(!py_q.to_ascii_lowercase().contains("cross-check"));
+        assert!(!py_q.ends_with('.'));
+        assert!(!py_q.ends_with("and"));
+
+        let followup_turns = vec![
+            ChatTurnInput {
+                role: "user".to_string(),
+                content: "Rust 最新稳定版本是什么？".to_string(),
+                images: Vec::new(),
+            },
+            ChatTurnInput {
+                role: "assistant".to_string(),
+                content: "我不太确定".to_string(),
+                images: Vec::new(),
+            },
+            ChatTurnInput {
+                role: "user".to_string(),
+                content: "Search again and verify".to_string(),
+                images: Vec::new(),
+            },
+        ];
+        assert!(is_bare_followup_search_command("Search again and verify"));
+        assert!(is_bare_followup_search_command("再去交叉验证核实一下"));
+        let follow_q = maybe_proactive_realtime_search_query(&followup_turns).expect("followup query");
+        assert!(follow_q.contains("Rust"));
+
+        // Normal casual chat must NOT trigger proactive search.
+        let casual = vec![ChatTurnInput {
+            role: "user".to_string(),
+            content: "宝宝我下班好累呀，想抱抱你".to_string(),
+            images: Vec::new(),
+        }];
+        assert!(maybe_proactive_realtime_search_query(&casual).is_none());
+
+        // Stale prior-year confident answer on a realtime question triggers rescue.
+        let stale_reply = format!("The latest stable Python is 3.14.0, released in {}", cur_year.parse::<i32>().unwrap() - 1);
+        assert!(maybe_rescue_ungrounded_realtime_reply(&py_turns, &stale_reply).is_some());
     }
 
     #[test]

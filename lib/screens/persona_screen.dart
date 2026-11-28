@@ -239,7 +239,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                   return LiquidGlassCard(
                                     borderRadius: 26.0,
                                     rimIntensity: 0.60,
-                                    frostStrength: 0.39,
+                                    frostStrength: 0.38,
                                     rimAngleRad: 0.44,
                                     interactive: true,
                                     onTap: () {
@@ -302,7 +302,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                               // Card 1: 角色名称 & 角色简介
                               LiquidGlassCard(
                                 borderRadius: 26.0,
-                                rimIntensity: 0.62,
+                                rimIntensity: 0.60,
                                 frostStrength: 0.38,
                                 rimAngleRad: -0.40,
                                 child: Column(
@@ -469,7 +469,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                               LiquidGlassCard(
                                 borderRadius: 26.0,
                                 rimIntensity: 0.60,
-                                frostStrength: 0.40,
+                                frostStrength: 0.38,
                                 rimAngleRad: 0.64,
                                 padding: const EdgeInsets.fromLTRB(
                                   18.0,
@@ -526,8 +526,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                               // Card 3: 对话风格与称呼 (Operit otherContentChat)
                               LiquidGlassCard(
                                 borderRadius: 26.0,
-                                rimIntensity: 0.58,
-                                frostStrength: 0.40,
+                                rimIntensity: 0.60,
+                                frostStrength: 0.38,
                                 rimAngleRad: -0.82,
                                 padding: const EdgeInsets.fromLTRB(
                                   18.0,
@@ -587,8 +587,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                               // Card 4: 高级指令 + 个人备注 (Operit advancedCustomPrompt + marks)
                               LiquidGlassCard(
                                 borderRadius: 26.0,
-                                rimIntensity: 0.56,
-                                frostStrength: 0.40,
+                                rimIntensity: 0.60,
+                                frostStrength: 0.38,
                                 rimAngleRad: 0.94,
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -714,8 +714,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                         ),
                                         child: LiquidGlassCard(
                                           borderRadius: 24.0,
-                                          rimIntensity: 0.54,
-                                          frostStrength: 0.36,
+                                          rimIntensity: 0.60,
+                                          frostStrength: 0.38,
                                           rimAngleRad: -0.52,
                                           interactive: true,
                                           onTap: _deleteCurrentCard,

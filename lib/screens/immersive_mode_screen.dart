@@ -91,8 +91,8 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                               // Bound Character Card badge
                               LiquidGlassCard(
                                 borderRadius: 24.0,
-                                rimIntensity: 0.56,
-                                frostStrength: 0.36,
+                                rimIntensity: 0.60,
+                                frostStrength: 0.38,
                                 rimAngleRad: -0.34,
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 18.0,
@@ -131,7 +131,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                               // Master toggle + Remove punctuation
                               LiquidGlassCard(
                                 borderRadius: 26.0,
-                                rimIntensity: 0.62,
+                                rimIntensity: 0.60,
                                 frostStrength: 0.38,
                                 rimAngleRad: 0.48,
                                 child: Column(
@@ -202,7 +202,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                               LiquidGlassCard(
                                 borderRadius: 26.0,
                                 rimIntensity: 0.60,
-                                frostStrength: 0.40,
+                                frostStrength: 0.38,
                                 rimAngleRad: -0.76,
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -312,7 +312,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                               LiquidGlassCard(
                                 borderRadius: 26.0,
                                 rimIntensity: 0.60,
-                                frostStrength: 0.40,
+                                frostStrength: 0.38,
                                 rimAngleRad: 0.86,
                                 padding: const EdgeInsets.fromLTRB(
                                   18.0,
@@ -407,8 +407,8 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                               // Immersive custom dialogue rule prompt
                               LiquidGlassCard(
                                 borderRadius: 26.0,
-                                rimIntensity: 0.58,
-                                frostStrength: 0.40,
+                                rimIntensity: 0.60,
+                                frostStrength: 0.38,
                                 rimAngleRad: -0.45,
                                 padding: const EdgeInsets.fromLTRB(
                                   18.0,
