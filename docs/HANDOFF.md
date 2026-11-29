@@ -81,7 +81,7 @@ Use an absolute keystore path to avoid path resolution differences. Keep the key
 
 ### GitHub release channel
 
-Keep `com.luna.luna.beta` and the original Beta keystore (`luna-beta.p12`) for every GitHub APK. The expected certificate SHA-256 is pinned in `android/github-release.properties` and checked during signing and artifact verification. Beta 1 and Beta 2 used Flutter's ABI offsets, with a highest published code of `4002`. The checkout still declares `1.0.0-beta.2+2`. For Beta 3, set `pubspec.yaml` to `1.0.0-beta.3+4003`. Use one code across all APK ABIs and increase it with each release. Create the matching version tag on `main` before packaging.
+Keep `com.luna.luna.beta` and the original Beta keystore (`luna-beta.p12`) for every GitHub APK. The expected certificate SHA-256 is pinned in `android/github-release.properties` and checked during signing and artifact verification. Beta 1 and Beta 2 used Flutter's ABI offsets, with a highest published code of `4002`. Beta 3 declares `1.0.0-beta.3+4003` in `pubspec.yaml`. Use one code across all APK ABIs and increase it with each release. Create the matching version tag on `main` before packaging.
 
 For a local release build, check out the release tag, set `LUNA_PUBLIC_BETA=true`, and supply the four signing values above. Set `LUNA_COMPACT_APK=true` to match the GitHub build. With Python 3.11+ and `ANDROID_HOME` configured, run:
 
