@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
@@ -110,7 +111,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
       setActive: true,
     );
     if (!mounted) return;
-    setState(() => _loadCardIntoControllers(LunaRustBridge.activeCharacterCard));
+    setState(
+      () => _loadCardIntoControllers(LunaRustBridge.activeCharacterCard),
+    );
     showLunaToast(context, '已新建角色卡');
   }
 
@@ -121,7 +124,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
     try {
       await LunaRustBridge.deleteCharacterCardEntry(_editingCardId);
       if (!mounted) return;
-      setState(() => _loadCardIntoControllers(LunaRustBridge.activeCharacterCard));
+      setState(
+        () => _loadCardIntoControllers(LunaRustBridge.activeCharacterCard),
+      );
       showLunaToast(context, '已删除角色卡');
     } catch (e) {
       if (mounted) {
@@ -176,61 +181,60 @@ class _PersonaScreenState extends State<PersonaScreen> {
       valueListenable: LunaRustBridge.personaLibrary,
       builder: (BuildContext context, PersonaLibraryDto library, _) {
         return Scaffold(
-              key: PersonaScreen.screenKey,
-              backgroundColor: LunaColors.pureBlack,
-              body: LunaPageBackdrop(
-                isChat: false,
-                child: Stack(
-                  children: <Widget>[
-                    Positioned.fill(
-                      child: LiquidGlassTransformScope(
-                        repaint: _scrollController,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: () =>
-                              FocusManager.instance.primaryFocus?.unfocus(),
-                          child: ListView(
-                            controller: _scrollController,
-                            physics: const BouncingScrollPhysics(
-                              parent: AlwaysScrollableScrollPhysics(),
-                            ),
-                            padding: EdgeInsets.fromLTRB(
-                              16.0,
-                              headerClearance,
-                              16.0,
-                              safe.bottom + 36.0,
-                            ),
-                            children: <Widget>[
-                              // Unified global character card selector (`当前人设`), matching Settings
-                              LunaCurrentPersonaDropletBar(
-                                barKey: PersonaScreen.currentPersonaKey,
-                                rimAngleRad: 0.28,
-                                onCardSelected: (CharacterCardDto picked) {
-                                  if (!mounted) return;
-                                  setState(
-                                    () => _loadCardIntoControllers(picked),
-                                  );
-                                  WidgetsBinding.instance.addPostFrameCallback((
-                                    _,
-                                  ) {
-                                    LiquidGlassFastMotion.notifyLayoutShift();
-                                  });
-                                },
-                                onCreateNewCard: _createNewCard,
-                              ),
+          key: PersonaScreen.screenKey,
+          backgroundColor: LunaColors.pureBlack,
+          body: LunaPageBackdrop(
+            isChat: false,
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: LiquidGlassTransformScope(
+                    repaint: _scrollController,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      child: ListView(
+                        controller: _scrollController,
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                        padding: EdgeInsets.fromLTRB(
+                          16.0,
+                          headerClearance,
+                          16.0,
+                          safe.bottom + 36.0,
+                        ),
+                        children: <Widget>[
+                          // Unified global character card selector (`当前人设`), matching Settings
+                          LunaCurrentPersonaDropletBar(
+                            barKey: PersonaScreen.currentPersonaKey,
+                            rimAngleRad: 0.28,
+                            onCardSelected: (CharacterCardDto picked) {
+                              if (!mounted) return;
+                              setState(() => _loadCardIntoControllers(picked));
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                LiquidGlassFastMotion.notifyLayoutShift();
+                              });
+                            },
+                            onCreateNewCard: _createNewCard,
+                          ),
 
-                              const SizedBox(height: 14.0),
+                          const SizedBox(height: 14.0),
 
-                              // Per-character isolated Memory Vault & Summary entry (`记忆摘要`)
-                              ValueListenableBuilder<CharacterMemoryVaultDto>(
-                                valueListenable:
-                                    LunaRustBridge.activeCharacterMemory,
-                                builder: (
+                          // Per-character isolated Memory Vault & Summary entry (`记忆摘要`)
+                          ValueListenableBuilder<CharacterMemoryVaultDto>(
+                            valueListenable:
+                                LunaRustBridge.activeCharacterMemory,
+                            builder:
+                                (
                                   BuildContext context,
                                   CharacterMemoryVaultDto vault,
                                   _,
                                 ) {
-                                  final int count = vault.entries.length;
+                                  final int count = vault.entries
+                                      .where((entry) => entry.active)
+                                      .length;
                                   final String trailing = count > 0
                                       ? '$count 条'
                                       : (vault.summary.trim().isNotEmpty
@@ -291,14 +295,14 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                     ),
                                   );
                                 },
-                              ),
+                          ),
 
-                              const SizedBox(height: 16.0),
+                          const SizedBox(height: 16.0),
 
-                              // Single stable form card stack (avoids duplicating 8 BackdropFilter
-                              // glass cards simultaneously during card switches for silky 120Hz motion).
-                              Column(
-                                children: <Widget>[
+                          // Single stable form card stack (avoids duplicating 8 BackdropFilter
+                          // glass cards simultaneously during card switches for silky 120Hz motion).
+                          Column(
+                            children: <Widget>[
                               // Card 1: 角色名称 & 角色简介
                               LiquidGlassCard(
                                 borderRadius: 26.0,
@@ -329,6 +333,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                           const SizedBox(width: 14.0),
                                           Expanded(
                                             child: TextField(
+                                              contextMenuBuilder:
+                                                  buildLunaTextMenu,
                                               key: PersonaScreen.nameFieldKey,
                                               controller: _nameController,
                                               textAlign: TextAlign.end,
@@ -336,8 +342,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                                 color: LunaColors.primaryText,
                                                 fontSize: 14.5,
                                               ),
-                                              decoration:
-                                                  const InputDecoration(
+                                              decoration: const InputDecoration(
                                                 isDense: true,
                                                 border: InputBorder.none,
                                                 contentPadding:
@@ -381,6 +386,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                           const SizedBox(width: 14.0),
                                           Expanded(
                                             child: TextField(
+                                              contextMenuBuilder:
+                                                  buildLunaTextMenu,
                                               key: PersonaScreen
                                                   .remarkNameFieldKey,
                                               controller: _remarkNameController,
@@ -389,8 +396,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                                 color: LunaColors.primaryText,
                                                 fontSize: 14.5,
                                               ),
-                                              decoration:
-                                                  const InputDecoration(
+                                              decoration: const InputDecoration(
                                                 isDense: true,
                                                 border: InputBorder.none,
                                                 contentPadding:
@@ -431,6 +437,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                           const SizedBox(width: 14.0),
                                           Expanded(
                                             child: TextField(
+                                              contextMenuBuilder:
+                                                  buildLunaTextMenu,
                                               key: PersonaScreen
                                                   .descriptionFieldKey,
                                               controller:
@@ -440,8 +448,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                                 color: LunaColors.primaryText,
                                                 fontSize: 14.0,
                                               ),
-                                              decoration:
-                                                  const InputDecoration(
+                                              decoration: const InputDecoration(
                                                 isDense: true,
                                                 border: InputBorder.none,
                                                 contentPadding:
@@ -496,6 +503,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                     ),
                                     const SizedBox(height: 11.0),
                                     TextField(
+                                      contextMenuBuilder: buildLunaTextMenu,
                                       key: PersonaScreen.promptFieldKey,
                                       controller: _settingController,
                                       minLines: 5,
@@ -557,6 +565,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                     ),
                                     const SizedBox(height: 10.0),
                                     TextField(
+                                      contextMenuBuilder: buildLunaTextMenu,
                                       key: PersonaScreen.chatStyleFieldKey,
                                       controller: _chatStyleController,
                                       minLines: 2,
@@ -620,6 +629,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                           ),
                                           const SizedBox(height: 9.0),
                                           TextField(
+                                            contextMenuBuilder:
+                                                buildLunaTextMenu,
                                             key: PersonaScreen
                                                 .advancedPromptFieldKey,
                                             controller: _advancedController,
@@ -674,6 +685,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                           ),
                                           const SizedBox(height: 9.0),
                                           TextField(
+                                            contextMenuBuilder:
+                                                buildLunaTextMenu,
                                             key: PersonaScreen.marksFieldKey,
                                             controller: _marksController,
                                             minLines: 1,
@@ -744,43 +757,43 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                         ),
                                       ),
                               ),
-                                ],
-                              ),
                             ],
                           ),
-                        ),
+                        ],
                       ),
                     ),
-
-                    Positioned(
-                      left: 0.0,
-                      right: 0.0,
-                      top: 0.0,
-                      child: LunaGlassPageHeader(
-                        title: '人设',
-                        backButtonKey: PersonaScreen.backButtonKey,
-                        backRimAngleRad: -0.30,
-                        onBack: () => Navigator.of(context).maybePop(),
-                        trailing: LiquidGlassCircleButton(
-                          key: PersonaScreen.saveButtonKey,
-                          size: 46.0,
-                          rimIntensity: 0.68,
-                          rimAngleRad: 0.52,
-                          motion: LiquidButtonMotion.composeJelly,
-                          semanticsLabel: '保存角色卡',
-                          onTap: _handleSave,
-                          child: const LunaCheckGlyph(
-                            size: 20.0,
-                            color: LunaColors.pureWhite,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            );
-          },
+
+                Positioned(
+                  left: 0.0,
+                  right: 0.0,
+                  top: 0.0,
+                  child: LunaGlassPageHeader(
+                    title: '人设',
+                    backButtonKey: PersonaScreen.backButtonKey,
+                    backRimAngleRad: -0.30,
+                    onBack: () => Navigator.of(context).maybePop(),
+                    trailing: LiquidGlassCircleButton(
+                      key: PersonaScreen.saveButtonKey,
+                      size: 46.0,
+                      rimIntensity: 0.68,
+                      rimAngleRad: 0.52,
+                      motion: LiquidButtonMotion.composeJelly,
+                      semanticsLabel: '保存角色卡',
+                      onTap: _handleSave,
+                      child: const LunaCheckGlyph(
+                        size: 20.0,
+                        color: LunaColors.pureWhite,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
+      },
+    );
   }
 }

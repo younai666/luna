@@ -1,0 +1,87 @@
+name: Publish GitHub APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag on main, e.g. v1.0.0-beta.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: luna-github-release
+  cancel-in-progress: false
+
+jobs:
+  releases:
+    if: github.repository == 'younai666/luna' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      FLUTTER_VERSION: '3.47.9'
+      FLUTTER_REVISION: c197ca5199e9ee5661e865596c9c07294dfab51c
+      ANDROID_BUILD_TOOLS: '36.0.0'
+      ANDROID_NDK_VERSION: '28.2.13676358'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the release tag and version code
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          python3 tool/prepare_github_release.py "$RELEASE_TAG" --check-version
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17.0.20+8'
+      - name: Set up Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_REVISION"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Set up Android SDK and Rust targets
+        run: |
+          sdkmanager="${ANDROID_HOME:?Android SDK location is required}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -Vr | head -n 1)
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - run: flutter pub get --enforce-lockfile
+      - name: Build signed per-ABI APKs
+        env:
+          LUNA_KEYSTORE_BASE64: ${{ secrets.LUNA_KEYSTORE_BASE64 }}
+          LUNA_KEYSTORE_PASSWORD: ${{ secrets.LUNA_KEYSTORE_PASSWORD }}
+          LUNA_KEY_ALIAS: ${{ secrets.LUNA_KEY_ALIAS }}
+          LUNA_KEY_PASSWORD: ${{ secrets.LUNA_KEY_PASSWORD }}
+          LUNA_PUBLIC_BETA: 'true'
+          LUNA_COMPACT_APK: 'true'
+        run: |
+          umask 077
+          export LUNA_KEYSTORE_FILE="$RUNNER_TEMP/luna-release.p12"
+          trap 'rm -f -- "$LUNA_KEYSTORE_FILE"' EXIT
+          printf '%s' "${LUNA_KEYSTORE_BASE64:?Set the LUNA_KEYSTORE_BASE64 secret}" | base64 --decode > "$LUNA_KEYSTORE_FILE"
+          unset LUNA_KEYSTORE_BASE64
+          flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
+      - name: Verify package, version, ABI and signing certificate
+        run: python3 tool/prepare_github_release.py "$RELEASE_TAG" --output "$RUNNER_TEMP/luna-release"
+      - name: Publish the verified APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          flags=()
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Luna $version" --generate-notes "${flags[@]}" \
+            "$RUNNER_TEMP/luna-release"/Luna-"$version"-*.apk \
+            "$RUNNER_TEMP/luna-release/SHA256SUMS.txt"

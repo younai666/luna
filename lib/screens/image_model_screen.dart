@@ -4,18 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/widgets/luna_text_menu.dart';
+import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_model_key_island.dart';
 
-enum _ImageDropletMode {
-  closed,
-  pickPrimary,
-  catalog,
-}
+enum _ImageDropletMode { closed, pickPrimary, catalog }
 
 /// Fullscreen OLED Liquid Glass `生图模型` configuration screen.
 ///
@@ -83,11 +82,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   late String _primaryModel;
   late List<ModelCatalogEntry> _models;
   late ImageQuality _quality;
-  bool _hasSavedApiKey = false;
-  bool _inheritsTextKey = false;
-  String _savedKeyPreview = '';
-
-  bool _obscureApiKey = true;
   bool _isSaving = false;
   bool _isFetchingModels = false;
   bool _isTestingConnection = false;
@@ -109,14 +103,10 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     _primaryModel = initial.primaryModel;
     _models = List<ModelCatalogEntry>.from(initial.models);
     _quality = initial.quality;
-    _hasSavedApiKey = initial.hasApiKey;
-    _inheritsTextKey = initial.inheritsTextApiKey;
-    _savedKeyPreview = initial.apiKeyPreview;
 
     _baseUrlController = TextEditingController(text: initial.baseUrl)
       ..addListener(_handleBaseUrlChanged);
-    _apiKeyController = TextEditingController()
-      ..addListener(() => setState(() {}));
+    _apiKeyController = TextEditingController();
 
     _endpointCheck = LunaRustBridge.validateImageEndpoint(
       protocol: _protocol,
@@ -127,10 +117,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    _dropletController = AnimationController.unbounded(
-      vsync: this,
-      value: 0.0,
-    );
+    _dropletController = AnimationController.unbounded(vsync: this, value: 0.0);
     _pageTransformRepaint = Listenable.merge(<Listenable>[
       _scrollController,
       _dropletController,
@@ -261,9 +248,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
         _primaryModel = saved.primaryModel;
         _models = List<ModelCatalogEntry>.from(saved.models);
         _quality = saved.quality;
-        _hasSavedApiKey = saved.hasApiKey;
-        _inheritsTextKey = saved.inheritsTextApiKey;
-        _savedKeyPreview = saved.apiKeyPreview;
       });
       HapticFeedback.lightImpact();
       showLunaToast(context, '已保存生图配置');
@@ -276,20 +260,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     }
   }
 
-  Future<void> _clearDedicatedKey() async {
-    HapticFeedback.lightImpact();
-    await LunaRustBridge.deleteSavedImageApiKey();
-    if (!mounted) return;
-    _apiKeyController.clear();
-    final ImageProviderConfigDto cur = LunaRustBridge.imageProviderConfig.value;
-    setState(() {
-      _hasSavedApiKey = cur.hasApiKey;
-      _inheritsTextKey = cur.inheritsTextApiKey;
-      _savedKeyPreview = cur.apiKeyPreview;
-    });
-    showLunaToast(context, '已清除独立生图密钥');
-  }
-
   Future<void> _fetchModels() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isFetchingModels) return;
@@ -298,22 +268,29 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
       return;
     }
 
+    final protocol = _protocol;
+    final baseUrl = _endpointCheck.normalizedBaseUrl;
     setState(() => _isFetchingModels = true);
     _spinController.repeat();
     try {
       final FetchModelsResultDto res =
           await LunaRustBridge.fetchImageModelsList(
-            protocol: _protocol,
-            baseUrl: _baseUrlController.text,
+            protocol: protocol,
+            baseUrl: baseUrl,
             apiKeyOverride: _apiKeyController.text.trim(),
           );
-      if (!mounted) return;
+      if (!mounted ||
+          _protocol != protocol ||
+          _endpointCheck.normalizedBaseUrl != baseUrl) {
+        return;
+      }
       if (res.ok) {
         final List<ModelCatalogEntry> merged = <ModelCatalogEntry>[
           ..._models.where((ModelCatalogEntry m) => m.isManual),
           ...res.models.where(
-            (ModelCatalogEntry remote) =>
-                !_models.any((ModelCatalogEntry m) => m.id == remote.id && m.isManual),
+            (ModelCatalogEntry remote) => !_models.any(
+              (ModelCatalogEntry m) => m.id == remote.id && m.isManual,
+            ),
           ),
         ];
         setState(() {
@@ -328,10 +305,12 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
         showLunaToast(context, res.message, isError: true);
       }
     } finally {
-      _spinController
-        ..stop()
-        ..value = 0.0;
-      if (mounted) setState(() => _isFetchingModels = false);
+      if (mounted) {
+        _spinController
+          ..stop()
+          ..value = 0.0;
+        setState(() => _isFetchingModels = false);
+      }
     }
   }
 
@@ -401,6 +380,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                       borderRadius: BorderRadius.circular(16.0),
                     ),
                     child: TextField(
+                      contextMenuBuilder: buildLunaTextMenu,
                       controller: ctrl,
                       autofocus: true,
                       textInputAction: TextInputAction.done,
@@ -669,12 +649,16 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   Widget build(BuildContext context) {
     final EdgeInsets safe = MediaQuery.paddingOf(context);
     final double headerClearance = safe.top + 82.0;
-    final Color accent = Color(LunaRustBridge.appearanceConfig.value.accentColor);
-    final int rawProtoIdx =
-        ImageModelConfigScreen.visibleProtocols.indexOf(_protocol);
+    final Color accent = Color(
+      LunaRustBridge.appearanceConfig.value.accentColor,
+    );
+    final int rawProtoIdx = ImageModelConfigScreen.visibleProtocols.indexOf(
+      _protocol,
+    );
     final int selectedProtocolIdx = rawProtoIdx < 0 ? 0 : rawProtoIdx;
-    final int selectedQualityIdx =
-        ImageModelConfigScreen.qualities.indexOf(_quality);
+    final int selectedQualityIdx = ImageModelConfigScreen.qualities.indexOf(
+      _quality,
+    );
 
     return Scaffold(
       key: ImageModelConfigScreen.screenKey,
@@ -698,7 +682,18 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                     safe.bottom + 32.0,
                   ),
                   children: <Widget>[
-                    // Card 1: Image API Protocol + Endpoint + Key
+                    LunaModelKeyIsland(
+                      scope: LunaModelKeyScope.image,
+                      controller: _apiKeyController,
+                      fieldKey: ImageModelConfigScreen.apiKeyFieldKey,
+                      enabled:
+                          !_isSaving &&
+                          !_isFetchingModels &&
+                          !_isTestingConnection,
+                    ),
+                    const SizedBox(height: 14),
+
+                    // Card 1: Image API Protocol + Endpoint
                     LiquidGlassCard(
                       borderRadius: 26.0,
                       rimIntensity: 0.62,
@@ -734,7 +729,8 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                 ),
                                 const SizedBox(height: 12.0),
                                 LunaSlidingLiquidSegment(
-                                  labels: ImageModelConfigScreen.visibleProtocols
+                                  labels: ImageModelConfigScreen
+                                      .visibleProtocols
                                       .map(
                                         LunaRustBridge.imageProtocolShortLabel,
                                       )
@@ -744,7 +740,8 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                   height: 38.0,
                                   fontSize: 13.0,
                                   onSelected: (int idx) => _selectProtocol(
-                                    ImageModelConfigScreen.visibleProtocols[idx],
+                                    ImageModelConfigScreen
+                                        .visibleProtocols[idx],
                                   ),
                                 ),
                               ],
@@ -771,6 +768,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                 const SizedBox(width: 12.0),
                                 Expanded(
                                   child: TextField(
+                                    contextMenuBuilder: buildLunaTextMenu,
                                     key: ImageModelConfigScreen.baseUrlFieldKey,
                                     controller: _baseUrlController,
                                     textAlign: TextAlign.right,
@@ -808,78 +806,6 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                 ),
                               ),
                             ),
-                          const LunaGlassCardDivider(),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18.0,
-                              vertical: 4.0,
-                            ),
-                            child: Row(
-                              children: <Widget>[
-                                const LunaKeyGlyph(size: 19.0),
-                                const SizedBox(width: 12.0),
-                                const Text(
-                                  'API 密钥',
-                                  style: TextStyle(
-                                    color: LunaColors.pureWhite,
-                                    fontSize: 15.0,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                                const SizedBox(width: 10.0),
-                                Expanded(
-                                  child: TextField(
-                                    key: ImageModelConfigScreen.apiKeyFieldKey,
-                                    controller: _apiKeyController,
-                                    obscureText: _obscureApiKey,
-                                    textAlign: TextAlign.right,
-                                    style: const TextStyle(
-                                      color: Color(0xD8FFFFFF),
-                                      fontSize: 14.0,
-                                    ),
-                                    decoration: InputDecoration(
-                                      border: InputBorder.none,
-                                      hintText: _hasSavedApiKey
-                                          ? (_inheritsTextKey
-                                                ? '复用文本密钥 ($_savedKeyPreview)'
-                                                : _savedKeyPreview)
-                                          : '留空则复用文本模型密钥',
-                                      hintStyle: TextStyle(
-                                        color: _hasSavedApiKey
-                                            ? const Color(0xFF6CD4A0)
-                                            : const Color(0x45FFFFFF),
-                                        fontSize: 13.0,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                GestureDetector(
-                                  onTap: () => setState(
-                                    () => _obscureApiKey = !_obscureApiKey,
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(6.0),
-                                    child: LunaEyeGlyph(
-                                      size: 17.5,
-                                      obscured: _obscureApiKey,
-                                      color: const Color(0x88FFFFFF),
-                                    ),
-                                  ),
-                                ),
-                                if (_hasSavedApiKey && !_inheritsTextKey)
-                                  GestureDetector(
-                                    onTap: _clearDedicatedKey,
-                                    child: const Padding(
-                                      padding: EdgeInsets.all(6.0),
-                                      child: LunaTrashGlyph(
-                                        size: 17.0,
-                                        color: Color(0x88FFFFFF),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
                         ],
                       ),
                     ),
@@ -908,9 +834,9 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               ),
                               child: Row(
                                 children: <Widget>[
-                                  LunaSparkleStarGlyph(
+                                  const LunaSparkleStarGlyph(
                                     size: 19.5,
-                                    color: accent,
+                                    color: LunaColors.pureWhite,
                                   ),
                                   const SizedBox(width: 12.0),
                                   const Text(
@@ -933,7 +859,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                       style: TextStyle(
                                         color: _primaryModel.isEmpty
                                             ? const Color(0x66FFFFFF)
-                                            : accent,
+                                            : LunaColors.primaryText,
                                         fontSize: 14.0,
                                         fontWeight: FontWeight.w500,
                                       ),
@@ -1017,9 +943,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                     ),
                                     const Spacer(),
                                     Text(
-                                      LunaRustBridge.imageQualityLabel(_quality),
-                                      style: TextStyle(
-                                        color: accent,
+                                      LunaRustBridge.imageQualityLabel(
+                                        _quality,
+                                      ),
+                                      style: const TextStyle(
+                                        color: LunaColors.primaryText,
                                         fontSize: 14.0,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -1109,8 +1037,8 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                             interactive: true,
                             onTap: _testConnection,
                             child: SizedBox(
-                              key:
-                                  ImageModelConfigScreen.testConnectionButtonKey,
+                              key: ImageModelConfigScreen
+                                  .testConnectionButtonKey,
                               height: 52.0,
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,

@@ -1,0 +1,217 @@
+part of 'main.dart';
+
+extension _LunaConversationMaintenance on _LunaHomePageState {
+  Future<void> _reconcileMemory(
+    List<LunaConversationSummary> conversations,
+  ) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!mounted || !LunaRustBridge.hasMemoryStorage) return;
+    try {
+      await LunaRustBridge.reconcileStoredMemory([
+        for (final conversation in conversations) conversation.id,
+      ]);
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.memoryFailed);
+    }
+  }
+
+  Future<void> _backfillMemory(LunaChatHistorySnapshot saved) async {
+    await _memoryReconciliation;
+    if (!mounted || !LunaRustBridge.hasMemoryStorage) return;
+    if (_activeConversationId case final String activeId) {
+      _scheduleMaintenance(activeId);
+    }
+    for (final conversation in saved.conversations) {
+      if (!mounted) break;
+      final id = conversation.id;
+      final cardId = conversation.characterCardId;
+      if (id == _activeConversationId ||
+          cardId == null ||
+          !_maintaining.add(id)) {
+        continue;
+      }
+      try {
+        await _indexMemoryHistory(id, cardId);
+      } catch (_) {
+        LunaDiagnostics.record(LunaEvent.memoryFailed);
+      } finally {
+        _maintaining.remove(id);
+        if (_queuedMaintenance.contains(id)) _scheduleMaintenance(id);
+      }
+    }
+    if (!mounted) return;
+    for (final card in LunaRustBridge.personaLibrary.value.cards) {
+      _scheduleReflection(card.id);
+    }
+  }
+
+  void _scheduleMaintenance(String conversationId) {
+    if (!LunaRustBridge.hasMemoryStorage) return;
+    if (_conversation(conversationId)?.characterCardId
+        case final String cardId) {
+      _scheduleReflection(cardId);
+    }
+    _queuedMaintenance.add(conversationId);
+    if (_maintaining.add(conversationId)) {
+      _runDetached(_drainMaintenance(conversationId), LunaEvent.memoryFailed);
+    }
+  }
+
+  Future<void> _drainMaintenance(String conversationId) async {
+    try {
+      await _memoryReconciliation;
+      while (mounted && _queuedMaintenance.remove(conversationId)) {
+        final cardId = _conversation(conversationId)?.characterCardId;
+        if (cardId == null || !await LunaChatStorage.flushPending()) continue;
+        final indexed = await _indexMemoryHistory(conversationId, cardId);
+        if (!indexed ||
+            !mounted ||
+            _activeConversationId != conversationId ||
+            !LunaRustBridge.isLiveProviderReady) {
+          continue;
+        }
+        final request = LunaRustBridge.beginRequest();
+        if (request == null) continue;
+        _memoryRequests[conversationId] = request;
+        try {
+          final result = await LunaRustBridge.observeMemory(
+            conversationId: conversationId,
+            cardId: cardId,
+            requestId: request,
+          );
+          if (!mounted || _activeConversationId != conversationId) continue;
+          if (result.reflectionDue) _scheduleReflection(cardId, doNow: true);
+          if (result.hasMore) _queuedMaintenance.add(conversationId);
+        } finally {
+          _memoryRequests.remove(conversationId);
+          LunaRustBridge.cancelRequest(request);
+        }
+      }
+    } finally {
+      _maintaining.remove(conversationId);
+      if (mounted && _queuedMaintenance.contains(conversationId)) {
+        _scheduleMaintenance(conversationId);
+      }
+    }
+  }
+
+  Future<bool> _indexMemoryHistory(String conversationId, String cardId) async {
+    final messages = _messagesByConversation[conversationId];
+    if (messages == null || LunaRustBridge.characterCard(cardId) == null) {
+      return false;
+    }
+    var checkpoint = await LunaRustBridge.conversationMemoryCheckpoint(
+      conversationId: conversationId,
+      cardId: cardId,
+    );
+    if (checkpoint == null) return false;
+    var reset = !_matchesIndexedHistory(checkpoint, messages);
+    var start = reset ? 0 : checkpoint.indexedCount;
+    while (reset || start < messages.length) {
+      if (!mounted ||
+          _conversation(conversationId)?.characterCardId != cardId) {
+        return false;
+      }
+      final end = (start + 96).clamp(start, messages.length);
+      final next = await LunaRustBridge.syncMemoryHistory(
+        MemoryHistorySyncDto(
+          conversationId: conversationId,
+          cardId: cardId,
+          expectedCount: checkpoint!.indexedCount,
+          expectedLastId: checkpoint.lastMessageId,
+          expectedHistoryVersion: checkpoint.historyVersion,
+          reset: reset,
+          messages: [
+            for (var index = start; index < end; index++)
+              _memoryMessage(messages[index]),
+          ],
+        ),
+      );
+      if (next == null) return false;
+      checkpoint = next;
+      start = next.indexedCount;
+      reset = false;
+    }
+    return true;
+  }
+
+  MemoryHistoryMessageDto _memoryMessage(LunaChatMessage message) =>
+      MemoryHistoryMessageDto(
+        id: message.id,
+        isUser: message.isUser,
+        content: message.isRecalled
+            ? message.recall!.text
+            : message.isUser
+            ? message.text
+            : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(message.text),
+        images: message.photos.length,
+        recalled: message.isRecalled,
+        sentAtMs: message.sentAtMs ?? 0,
+        localDate: message.localDate ?? '',
+      );
+
+  bool _matchesIndexedHistory(
+    MemoryCheckpointDto checkpoint,
+    List<LunaChatMessage> messages,
+  ) {
+    final count = checkpoint.indexedCount;
+    if (count == 0) return true;
+    if (count > messages.length) return false;
+    final anchor = messages[count - 1];
+    return anchor.id == checkpoint.lastMessageId &&
+        (anchor.sentAtMs ?? 0) == checkpoint.lastSentAtMs &&
+        anchor.isUser == checkpoint.lastIsUser;
+  }
+
+  Future<int> _memoryPromptStart(
+    String conversationId,
+    String cardId,
+    List<LunaChatMessage> messages,
+  ) async {
+    await _memoryReconciliation;
+    try {
+      final checkpoint = await LunaRustBridge.conversationMemoryCheckpoint(
+        conversationId: conversationId,
+        cardId: cardId,
+      );
+      if (checkpoint != null && _matchesIndexedHistory(checkpoint, messages)) {
+        return checkpoint.retainedStart.clamp(0, messages.length);
+      }
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.memoryFailed);
+    }
+    return 0;
+  }
+
+  void _scheduleReflection(String cardId, {bool doNow = false}) {
+    if (!LunaRustBridge.hasMemoryStorage) return;
+    _reflectionTimers.remove(cardId)?.cancel();
+    _reflectionTimers[cardId] = Timer(
+      doNow ? Duration.zero : const Duration(seconds: 25),
+      () {
+        _reflectionTimers.remove(cardId);
+        if (!mounted || LunaRustBridge.characterCard(cardId) == null) return;
+        _runDetached(
+          _reflectMemory(cardId, idle: !doNow),
+          LunaEvent.memoryFailed,
+        );
+      },
+    );
+  }
+
+  Future<void> _reflectMemory(String cardId, {required bool idle}) async {
+    final request = LunaRustBridge.beginRequest();
+    if (request == null) return;
+    _reflectionRequests.add(request);
+    try {
+      await LunaRustBridge.reflectMemory(
+        cardId,
+        idle: idle,
+        requestId: request,
+      );
+    } finally {
+      _reflectionRequests.remove(request);
+      LunaRustBridge.cancelRequest(request);
+    }
+  }
+}

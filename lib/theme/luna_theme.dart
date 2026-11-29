@@ -21,9 +21,7 @@ class LunaColors {
   static const Color wineRed = userBubbleWine;
   static const Color userBubbleBorder = Color(0x18FFFFFF);
 
-  /// Warm candlelit cocoa-rosewood capsule for Luna AI replies (left) on OLED black.
-  /// Strictly B < G < R (RGB 56, 29, 26) for zero purple/pink cast.
-  static const Color aiBubbleCocoa = Color(0xFF381D1A);
+  static const int defaultAiBubbleArgb = 0xFF23262E;
   static const Color aiBubbleBorder = Color(0x1FFFD9C8);
 }
 

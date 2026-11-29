@@ -3,10 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 
 /// Identifies who authored a message in Luna's conversation feed.
-enum LunaMessageSender {
-  user,
-  ai,
-}
+enum LunaMessageSender { user, ai }
 
 /// Lightweight immutable in-memory message entry for Luna's conversation feed.
 @immutable
@@ -17,6 +14,10 @@ class LunaChatMessage {
     this.text = '',
     this.photos = const <LunaPickedPhoto>[],
     this.reactionEmoji,
+    this.sentAtMs,
+    this.localDate,
+    this.recall,
+    this.replyToMessageId,
   });
 
   final String id;
@@ -27,10 +28,15 @@ class LunaChatMessage {
   /// Optional native Android emoji reaction added by the AI onto a specific
   /// meaningful user message (e.g. `👍`, `❤️`, `🥰`).
   final String? reactionEmoji;
+  final int? sentAtMs;
+  final String? localDate;
+  final ({String text, int atMs})? recall;
+  final String? replyToMessageId;
 
   bool get isUser => sender == LunaMessageSender.user;
   bool get hasText => text.trim().isNotEmpty;
   bool get hasPhotos => photos.isNotEmpty;
+  bool get isRecalled => recall != null;
   bool get hasReaction =>
       reactionEmoji != null && reactionEmoji!.trim().isNotEmpty;
 
@@ -38,6 +44,7 @@ class LunaChatMessage {
     String? text,
     List<LunaPickedPhoto>? photos,
     String? reactionEmoji,
+    ({String text, int atMs})? recall,
     bool clearReaction = false,
   }) {
     return LunaChatMessage(
@@ -45,9 +52,46 @@ class LunaChatMessage {
       sender: sender,
       text: text ?? this.text,
       photos: photos ?? this.photos,
+      sentAtMs: sentAtMs,
+      localDate: localDate,
+      replyToMessageId: replyToMessageId,
+      recall: recall ?? this.recall,
       reactionEmoji: clearReaction
           ? null
           : (reactionEmoji ?? this.reactionEmoji),
+    );
+  }
+}
+
+/// Lightweight summary model for a conversation item in the sidebar history.
+@immutable
+class LunaConversationSummary {
+  const LunaConversationSummary({
+    required this.id,
+    required this.title,
+    this.characterCardId,
+    this.isPinned = false,
+    this.isArchived = false,
+  });
+
+  final String id;
+  final String title;
+  final String? characterCardId;
+  final bool isPinned;
+  final bool isArchived;
+
+  LunaConversationSummary copyWith({
+    String? title,
+    String? characterCardId,
+    bool? isPinned,
+    bool? isArchived,
+  }) {
+    return LunaConversationSummary(
+      id: id,
+      title: title ?? this.title,
+      characterCardId: characterCardId ?? this.characterCardId,
+      isPinned: isPinned ?? this.isPinned,
+      isArchived: isArchived ?? this.isArchived,
     );
   }
 }

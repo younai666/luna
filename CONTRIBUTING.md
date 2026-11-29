@@ -8,3 +8,7 @@ Use the project's GitHub Issues page for public bugs and feature requests when a
 4. Describe the behavior changed and the checks actually run in the pull request.
 
 Keep Android signing files, local SDK paths, emulator data, logs, generated build outputs, and provider credentials out of commits. Preserve existing third-party license notices.
+
+## Interface constraint
+
+不允许出现任何小字注释和多余冗余 UI 噪声。保留操作所需的标签、状态和错误提示。

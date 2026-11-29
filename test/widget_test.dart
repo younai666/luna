@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -17,7 +18,6 @@ import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
-import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
@@ -26,25 +26,97 @@ import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_liquid_sidebar.dart';
+import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 Finder _findUserBubbles() => find.byWidgetPredicate((Widget w) {
-      final Key? key = w.key;
-      return key is ValueKey<String> && key.value.startsWith('luna_msg_user_');
-    });
+  final Key? key = w.key;
+  return key is ValueKey<String> && key.value.startsWith('luna_msg_user_');
+});
 
 Finder _findAiBubbles() => find.byWidgetPredicate((Widget w) {
-      final Key? key = w.key;
-      return key is ValueKey<String> && key.value.startsWith('luna_msg_ai_');
-    });
+  final Key? key = w.key;
+  return key is ValueKey<String> && key.value.startsWith('luna_msg_ai_');
+});
+
+void _expectWhiteSparkle(WidgetTester tester, Key rowKey) {
+  final sparkle = tester.widget<LunaSparkleStarGlyph>(
+    find.descendant(
+      of: find.byKey(rowKey),
+      matching: find.byType(LunaSparkleStarGlyph),
+    ),
+  );
+  expect(sparkle.color, LunaColors.pureWhite);
+}
 
 const List<int> _kOnePixelPng = <int>[
-  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
-  0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
-  0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
-  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-  0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x06,
+  0x00,
+  0x00,
+  0x00,
+  0x1F,
+  0x15,
+  0xC4,
+  0x89,
+  0x00,
+  0x00,
+  0x00,
+  0x0A,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x78,
+  0x9C,
+  0x63,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x05,
+  0x00,
+  0x01,
+  0x0D,
+  0x0A,
+  0x2D,
+  0xB4,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4E,
+  0x44,
+  0xAE,
+  0x42,
+  0x60,
+  0x82,
 ];
 
 void main() {
@@ -63,8 +135,8 @@ void main() {
       expect(find.byKey(LunaHomePage.topCenterCapsuleKey), findsOneWidget);
       expect(find.byKey(LunaHomePage.topNewChatButtonKey), findsOneWidget);
 
-      final LunaTopStatusLiquidPill topPill =
-          tester.widget<LunaTopStatusLiquidPill>(
+      final LunaTopStatusLiquidPill topPill = tester
+          .widget<LunaTopStatusLiquidPill>(
             find.byKey(LunaHomePage.topCenterCapsuleKey),
           );
       expect(topPill.displayName, 'Luna');
@@ -92,14 +164,8 @@ void main() {
         centerCapsuleRect.center.dx,
         closeTo(homeScreenSize.width * 0.5, 1.0),
       );
-      expect(
-        centerCapsuleRect.center.dy,
-        closeTo(leftBtnRect.center.dy, 1.0),
-      );
-      expect(
-        centerCapsuleRect.center.dy,
-        closeTo(rightBtnRect.center.dy, 1.0),
-      );
+      expect(centerCapsuleRect.center.dy, closeTo(leftBtnRect.center.dy, 1.0));
+      expect(centerCapsuleRect.center.dy, closeTo(rightBtnRect.center.dy, 1.0));
 
       // Input bar controls exist; strictly zero mic, search, or avatar clutter.
       expect(find.byType(LiquidGlassInputBar), findsOneWidget);
@@ -151,10 +217,19 @@ void main() {
       await tester.pumpAndSettle();
 
       // Strictly required sidebar IA: Luna wordmark, 自定义, 人设, history item, 聊天 pill, icon-only settings gear.
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsOneWidget,
+      );
       expect(find.byType(LunaWordmark), findsOneWidget);
-      expect(find.byKey(LunaLiquidSidebarOverlay.customizeItemKey), findsOneWidget);
-      expect(find.byKey(LunaLiquidSidebarOverlay.personaItemKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.customizeItemKey),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.personaItemKey),
+        findsOneWidget,
+      );
       expect(find.text('自定义'), findsOneWidget);
       expect(find.text('人设'), findsOneWidget);
       expect(
@@ -164,9 +239,15 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.byKey(LunaLiquidSidebarOverlay.newChatPillKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.newChatPillKey),
+        findsOneWidget,
+      );
       expect(find.text('聊天'), findsOneWidget);
-      expect(find.byKey(LunaLiquidSidebarOverlay.settingsItemKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.settingsItemKey),
+        findsOneWidget,
+      );
       expect(find.text('设置'), findsNothing);
       expect(find.byType(LunaSettingsGearGlyph), findsOneWidget);
       expect(find.bySemanticsLabel('设置'), findsOneWidget);
@@ -225,7 +306,10 @@ void main() {
       final Transform restingCushion = tester.widget<Transform>(
         cushionTransformFinder,
       );
-      expect(restingCushion.transform.getMaxScaleOnAxis(), closeTo(1.0, 0.0001));
+      expect(
+        restingCushion.transform.getMaxScaleOnAxis(),
+        closeTo(1.0, 0.0001),
+      );
 
       final TestGesture press = await tester.startGesture(
         Offset(drawerWidth - 14.0, blankY),
@@ -289,21 +373,30 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.chatActionMenuKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.chatActionMenuKey),
+        findsOneWidget,
+      );
       expect(find.text('置顶'), findsOneWidget);
       expect(find.text('重命名'), findsOneWidget);
       expect(find.text('归档对话'), findsOneWidget);
       expect(find.text('删除对话'), findsOneWidget);
       await tester.tap(find.text('置顶'));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.chatActionMenuKey), findsNothing);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.chatActionMenuKey),
+        findsNothing,
+      );
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
       // 4. Tapping the dark scrim OUTSIDE the sidebar (x > drawerWidth) closes it.
       await tester.tapAt(Offset(drawerWidth + 24.0, blankY));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsNothing);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsNothing,
+      );
     },
   );
 
@@ -321,7 +414,10 @@ void main() {
       // Open & swipe left to close.
       await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsOneWidget,
+      );
 
       await tester.fling(
         find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
@@ -329,7 +425,10 @@ void main() {
         900.0,
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsNothing);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsNothing,
+      );
 
       // Re-open & tap conversation item to close.
       await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
@@ -341,14 +440,20 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsNothing);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsNothing,
+      );
 
       // Re-open, enter draft text on reopen check? Let's tap `聊天` pill to start new chat & close.
       await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(LunaLiquidSidebarOverlay.newChatPillKey));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsNothing);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsNothing,
+      );
     },
   );
 
@@ -436,7 +541,10 @@ void main() {
       // 1. Open sidebar -> PopScope intercepts Back and closes sidebar without popping home.
       await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsOneWidget);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsOneWidget,
+      );
       expect(tester.widget<PopScope<Object?>>(popScopeFinder).canPop, isFalse);
 
       final NavigatorState nav = tester.state<NavigatorState>(
@@ -447,7 +555,10 @@ void main() {
       expect(handledSidebarBack, isTrue);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey), findsNothing);
+      expect(
+        find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
+        findsNothing,
+      );
       expect(find.byType(LunaHomePage), findsOneWidget);
       expect(tester.widget<PopScope<Object?>>(popScopeFinder).canPop, isTrue);
 
@@ -468,7 +579,7 @@ void main() {
   );
 
   testWidgets(
-    'Chat feed renders right-aligned #470125 wine-red user capsule and left-aligned #381D1A cocoa AI reply capsule',
+    'Chat feed renders right-aligned #470125 wine-red user capsule and left-aligned #23262E charcoal AI reply capsule',
     (WidgetTester tester) async {
       await tester.pumpWidget(const LunaApp());
       await tester.pumpAndSettle();
@@ -495,24 +606,17 @@ void main() {
       expect(userDecoration.color, LunaColors.userBubbleWine);
       expect(userDecoration.color, const Color(0xFF470125));
       expect(userDecoration.boxShadow, isNull);
-      expect(
-        userDecoration.borderRadius,
-        BorderRadius.circular(22.0),
-      );
+      expect(userDecoration.borderRadius, BorderRadius.circular(22.0));
 
       final Align userAlign = tester.widget<Align>(
-        find.ancestor(
-          of: _findUserBubbles(),
-          matching: find.byType(Align),
-        ).first,
+        find
+            .ancestor(of: _findUserBubbles(), matching: find.byType(Align))
+            .first,
       );
       expect(userAlign.alignment, Alignment.centerRight);
 
       final Text userText = tester.widget<Text>(
-        find.descendant(
-          of: _findUserBubbles(),
-          matching: find.text('你好 Luna'),
-        ),
+        find.descendant(of: _findUserBubbles(), matching: find.text('你好 Luna')),
       );
       expect(userText.style?.color, LunaColors.primaryText);
 
@@ -520,7 +624,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(_findAiBubbles(), findsNothing);
 
-      // After ~600ms total, AI reply arrives on the left in #381D1A cocoa-rosewood.
+      // After ~600ms total, AI reply arrives on the left in #23262E charcoal.
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
@@ -530,8 +634,7 @@ void main() {
       final Container aiContainer = tester.widget<Container>(_findAiBubbles());
       final BoxDecoration aiDecoration =
           aiContainer.decoration! as BoxDecoration;
-      expect(aiDecoration.color, LunaColors.aiBubbleCocoa);
-      expect(aiDecoration.color, const Color(0xFF381D1A));
+      expect(aiDecoration.color, const Color(0xFF23262E));
       expect(aiDecoration.boxShadow, isNull);
       expect(aiDecoration.borderRadius, BorderRadius.circular(22.0));
       final Border aiBorder = aiDecoration.border! as Border;
@@ -539,18 +642,12 @@ void main() {
       expect(aiBorder.top.width, closeTo(0.6, 0.01));
 
       final Align aiAlign = tester.widget<Align>(
-        find.ancestor(
-          of: _findAiBubbles(),
-          matching: find.byType(Align),
-        ).first,
+        find.ancestor(of: _findAiBubbles(), matching: find.byType(Align)).first,
       );
       expect(aiAlign.alignment, Alignment.centerLeft);
 
       final Text aiText = tester.widget<Text>(
-        find.descendant(
-          of: _findAiBubbles(),
-          matching: find.byType(Text),
-        ),
+        find.descendant(of: _findAiBubbles(), matching: find.byType(Text)),
       );
       expect(aiText.data, '在的呀，今天想聊点什么？');
       expect(aiText.style?.color, LunaColors.primaryText);
@@ -653,94 +750,88 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Sending a photo message renders cleanly in the feed',
-    (WidgetTester tester) async {
-      final Directory tempDir = Directory.systemTemp.createTempSync(
-        'luna_photo_test_',
-      );
-      final File photoFile = File('${tempDir.path}${Platform.pathSeparator}sample.png')
-        ..writeAsBytesSync(_kOnePixelPng);
-      const MethodChannel mediaChannel = MethodChannel('com.luna.luna/media');
+  testWidgets('Sending a photo message renders cleanly in the feed', (
+    WidgetTester tester,
+  ) async {
+    final Directory tempDir = Directory.systemTemp.createTempSync(
+      'luna_photo_test_',
+    );
+    final File photoFile = File(
+      '${tempDir.path}${Platform.pathSeparator}sample.png',
+    )..writeAsBytesSync(_kOnePixelPng);
+    const MethodChannel mediaChannel = MethodChannel('com.luna.luna/media');
 
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mediaChannel, (MethodCall call) async {
+          if (call.method == 'pickPhoto') {
+            return <String, String>{
+              'path': photoFile.path,
+              'name': 'sample.png',
+            };
+          }
+          return null;
+        });
+    addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(mediaChannel, (MethodCall call) async {
-        if (call.method == 'pickPhoto') {
-          return <String, String>{
-            'path': photoFile.path,
-            'name': 'sample.png',
-          };
-        }
-        return null;
-      });
-      addTearDown(() {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(mediaChannel, null);
-        if (tempDir.existsSync()) {
-          tempDir.deleteSync(recursive: true);
-        }
-      });
+          .setMockMethodCallHandler(mediaChannel, null);
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
 
-      await tester.pumpWidget(const LunaApp());
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(const LunaApp());
+    await tester.pumpAndSettle();
 
-      // 1. Photo + caption message.
-      await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
-      await tester.pumpAndSettle();
+    // 1. Photo + caption message.
+    await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
+    await tester.pumpAndSettle();
 
-      expect(find.byKey(LiquidGlassInputBar.photoStripKey), findsOneWidget);
-      await tester.enterText(find.byType(TextField), '看看这张图');
-      await tester.pump();
-      await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+    expect(find.byKey(LiquidGlassInputBar.photoStripKey), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '看看这张图');
+    await tester.pump();
+    await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
 
-      expect(_findUserBubbles(), findsOneWidget);
-      expect(_findAiBubbles(), findsOneWidget);
-      expect(
-        find.descendant(
-          of: _findUserBubbles(),
-          matching: find.byType(Image),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: _findUserBubbles(),
-          matching: find.text('看看这张图'),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: _findAiBubbles(),
-          matching: find.text('看到你发的照片啦，我在这儿听着呢，继续和我说说吧。'),
-        ),
-        findsOneWidget,
-      );
+    expect(_findUserBubbles(), findsOneWidget);
+    expect(_findAiBubbles(), findsOneWidget);
+    expect(
+      find.descendant(of: _findUserBubbles(), matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: _findUserBubbles(), matching: find.text('看看这张图')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: _findAiBubbles(),
+        matching: find.text('看到你发的照片啦，我在这儿听着呢，继续和我说说吧。'),
+      ),
+      findsOneWidget,
+    );
 
-      // 2. Photo-only message without text caption.
-      await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+    // 2. Photo-only message without text caption.
+    await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
 
-      expect(_findUserBubbles(), findsNWidgets(2));
-      expect(_findAiBubbles(), findsNWidgets(2));
-      expect(
-        find.descendant(
-          of: _findAiBubbles(),
-          matching: find.text('收到这张照片啦，画面很有质感，想让我帮你看看什么？'),
-        ),
-        findsOneWidget,
-      );
-    },
-  );
+    expect(_findUserBubbles(), findsNWidgets(2));
+    expect(_findAiBubbles(), findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: _findAiBubbles(),
+        matching: find.text('收到这张照片啦，画面很有质感，想让我帮你看看什么？'),
+      ),
+      findsOneWidget,
+    );
+  });
 
   testWidgets(
     'Chat feed orders messages top-down starting below top header and supports scrolling on long chats',
@@ -829,35 +920,29 @@ void main() {
   testWidgets(
     'Customize fullscreen screen renders pure-black Liquid Glass IA with varied rim angles, HTTPS validation, vault save, and manual model catalog',
     (WidgetTester tester) async {
-      String? storedVaultSecret;
+      String? storedKeySet;
       const MethodChannel vaultChannel = MethodChannel('com.luna.luna/vault');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(vaultChannel, (MethodCall call) async {
-        switch (call.method) {
-          case 'saveApiKey':
-            storedVaultSecret = (call.arguments as Map<Object?, Object?>)['secret'] as String?;
-            return true;
-          case 'loadApiKey':
-            return storedVaultSecret ?? '';
-          case 'deleteApiKey':
-            storedVaultSecret = null;
-            return true;
-          case 'hasApiKey':
-            return storedVaultSecret != null && storedVaultSecret!.isNotEmpty;
-          default:
-            return null;
-        }
-      });
+            switch (call.method) {
+              case 'saveApiKeySet':
+                storedKeySet = (call.arguments as Map)['secret'] as String;
+                return true;
+              case 'loadApiKeySet':
+                return storedKeySet == null
+                    ? const <String, Object>{}
+                    : {'version': 3, 'value': storedKeySet!};
+              default:
+                return null;
+            }
+          });
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(vaultChannel, null);
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          theme: buildLunaTheme(),
-          home: const CustomizeScreen(),
-        ),
+        MaterialApp(theme: buildLunaTheme(), home: const CustomizeScreen()),
       );
       await tester.pumpAndSettle();
 
@@ -906,6 +991,9 @@ void main() {
         find.byKey(CustomizeScreen.baseUrlFieldKey),
         'https://api.anthropic.com/v1',
       );
+      final keyIsland = find.byKey(LunaModelKeyIsland.toggleKey);
+      await tester.tap(keyIsland);
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(CustomizeScreen.apiKeyFieldKey),
         'sk-ant-api03-testkey9988',
@@ -914,10 +1002,34 @@ void main() {
       await tester.tap(find.byKey(CustomizeScreen.saveButtonKey));
       await tester.pumpAndSettle();
 
-      expect(storedVaultSecret, 'sk-ant-api03-testkey9988');
+      expect(jsonDecode(storedKeySet!), {
+        'keys': ['sk-ant-api03-testkey9988'],
+        'active': 0,
+      });
+      await tester.enterText(
+        find.byKey(CustomizeScreen.apiKeyFieldKey),
+        'sk-test-second7823',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(LunaModelKeyIsland.saveKey));
+      await tester.pumpAndSettle();
+      expect(find.text('sk-t••••••7823'), findsOneWidget);
+      expect(find.text('sk-test-second7823'), findsNothing);
+      await tester.tap(keyIsland);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('sk-ant-••••••9988'));
+      await tester.pumpAndSettle();
+      expect(find.text('sk-ant-••••••9988'), findsOneWidget);
+      expect(jsonDecode(storedKeySet!)['active'], 0);
+      expect(LunaRustBridge.providerConfig.value.primaryModel, isEmpty);
+      expect(
+        LunaRustBridge.providerConfig.value.baseUrl,
+        'https://api.anthropic.com/v1',
+      );
 
       // Tapping `选择主模型` smoothly flows out a fluid liquid droplet capsule
       // (zero full-screen manual-ID modal).
+      _expectWhiteSparkle(tester, CustomizeScreen.primaryModelRowKey);
       await tester.tap(find.byKey(CustomizeScreen.primaryModelRowKey));
       await tester.pumpAndSettle();
       expect(find.byKey(CustomizeScreen.dropletCapsuleKey), findsOneWidget);
@@ -987,15 +1099,12 @@ void main() {
           settingsBgColor: 0xFF000000,
           settingsBgImagePath: '',
           userBubbleColor: 0xFF470125,
-          aiBubbleColor: 0xFF381D1A,
+          aiBubbleColor: 0xFF23262E,
         );
       });
 
       await tester.pumpWidget(
-        MaterialApp(
-          theme: buildLunaTheme(),
-          home: const SettingsScreen(),
-        ),
+        MaterialApp(theme: buildLunaTheme(), home: const SettingsScreen()),
       );
       await tester.pumpAndSettle();
 
@@ -1010,11 +1119,11 @@ void main() {
       expect(find.text('当前人设'), findsOneWidget);
       expect(find.text('外观'), findsOneWidget);
       expect(find.text('关于 Luna'), findsOneWidget);
+      _expectWhiteSparkle(tester, SettingsScreen.currentPersonaKey);
 
       // Verify Settings `自定义` glyph is pure white matching sidebar.
-      final LunaCustomizeGlyph customizeIcon = tester.widget<LunaCustomizeGlyph>(
-        find.byType(LunaCustomizeGlyph),
-      );
+      final LunaCustomizeGlyph customizeIcon = tester
+          .widget<LunaCustomizeGlyph>(find.byType(LunaCustomizeGlyph));
       expect(customizeIcon.color, LunaColors.pureWhite);
 
       // Open Persona screen, confirm unified 当前人设 selector & no 开场白, save name, and pop back.
@@ -1022,6 +1131,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(PersonaScreen.screenKey), findsOneWidget);
       expect(find.text('当前人设'), findsOneWidget);
+      _expectWhiteSparkle(tester, PersonaScreen.currentPersonaKey);
       expect(find.text('开场白'), findsNothing);
       await tester.enterText(find.byKey(PersonaScreen.nameFieldKey), '星野');
       await tester.tap(find.byKey(PersonaScreen.saveButtonKey));
@@ -1030,7 +1140,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('星野'), findsWidgets);
 
-      // Open Immersive Mode (Operit Waifu Mode) screen, confirm bound character card, toggle on, and pop back.
+      // Verify the bound character, initial settings and enable switch.
       await tester.tap(find.byKey(SettingsScreen.immersiveEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(ImmersiveModeScreen.screenKey), findsOneWidget);
@@ -1038,7 +1148,13 @@ void main() {
       expect(find.text('星野'), findsOneWidget);
       expect(find.text('启用沉浸模式'), findsOneWidget);
       expect(find.text('合并发送'), findsOneWidget);
-      await tester.tap(find.byKey(ImmersiveModeScreen.enableSwitchKey));
+      expect(LunaRustBridge.immersiveConfig.value.enabled, isTrue);
+      expect(find.text('每秒 2.0 字'), findsOneWidget);
+      final enableSwitch = find.byKey(ImmersiveModeScreen.enableSwitchKey);
+      await tester.tap(enableSwitch);
+      await tester.pumpAndSettle();
+      expect(LunaRustBridge.immersiveConfig.value.enabled, isFalse);
+      await tester.tap(enableSwitch);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(ImmersiveModeScreen.backButtonKey));
       await tester.pumpAndSettle();
@@ -1060,15 +1176,22 @@ void main() {
       await tester.tap(find.byKey(AppearanceScreen.backButtonKey));
       await tester.pumpAndSettle();
 
-      // Open About sheet and confirm AI immersive chat description + languages.
+      // Open About sheet and confirm repository and authorship.
+      await tester.ensureVisible(find.byKey(SettingsScreen.aboutRowKey));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(SettingsScreen.aboutRowKey));
       await tester.pumpAndSettle();
-      expect(find.text('AI 沉浸式对话聊天应用'), findsOneWidget);
-      expect(find.textContaining('Rust'), findsOneWidget);
+      expect(find.text('https://github.com/younai666/luna'), findsOneWidget);
+      expect(find.text('作者 · younai666'), findsOneWidget);
       await tester.tap(find.text('好的'));
       await tester.pumpAndSettle();
 
       // Jump into Customize hub -> `文本模型` and confirm pure-white checkmark & bolt icons.
+      await tester.drag(
+        find.byKey(SettingsScreen.screenKey),
+        const Offset(0, 550),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(SettingsScreen.customizeEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(CustomizeScreen.screenKey), findsOneWidget);
@@ -1117,7 +1240,6 @@ void main() {
       );
       await LunaRustBridge.saveMemoryEntry(
         cardId: 'card_mem_a',
-        category: MemoryCategory.profile,
         content: '最爱樱花拿铁，对花生严重过敏',
         importance: 5,
         pinned: true,
@@ -1140,20 +1262,18 @@ void main() {
       );
       await LunaRustBridge.saveMemoryEntry(
         cardId: 'card_mem_b',
-        category: MemoryCategory.promise,
         content: '月圆之夜在竹林相见',
         importance: 5,
         pinned: false,
       );
 
-      await tester.pumpWidget(
-        const MaterialApp(home: CharacterMemoryScreen()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
       await tester.pumpAndSettle();
 
       expect(find.text('记忆摘要'), findsOneWidget);
       expect(find.textContaining('月圆之夜在竹林相见'), findsWidgets);
       expect(find.textContaining('樱花拿铁'), findsNothing);
+      _expectWhiteSparkle(tester, LunaCurrentPersonaDropletBar.defaultBarKey);
 
       // Open fluid droplet selector and switch to 小星 — retraction & memory switch stay isolated.
       await tester.tap(find.byKey(LunaCurrentPersonaDropletBar.defaultBarKey));
@@ -1172,7 +1292,7 @@ void main() {
   );
 
   testWidgets(
-    'Top Liquid Glass status pill displays remarkName, stretches smoothly to 对方正在输入中 while typing, and contracts back',
+    'Top Liquid Glass status pill displays remarkName, stretches smoothly to 对方正在输入 while typing, and contracts back',
     (WidgetTester tester) async {
       await LunaRustBridge.saveCharacterCardEntry(
         const CharacterCardDto(
@@ -1205,20 +1325,22 @@ void main() {
           .getSize(find.byKey(LunaHomePage.topCenterCapsuleKey))
           .width;
 
-      // Send a message -> pill fluidly widens into `对方正在输入中`.
+      // Send a message -> pill fluidly widens into `对方正在输入`.
       await tester.enterText(find.byType(TextField), '晚安呀');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 260));
-
-      expect(
-        find.descendant(
-          of: find.byKey(LunaHomePage.topCenterCapsuleKey),
-          matching: find.text(LunaTopStatusLiquidPill.typingLabel),
-        ),
-        findsOneWidget,
-      );
+      final pill = find.byKey(LunaHomePage.topCenterCapsuleKey);
+      final name = find.descendant(of: pill, matching: find.text('小月亮'));
+      final typing = find.descendant(of: pill, matching: find.text('对方正在输入'));
+      for (int frame = 0; frame < 16; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(
+          name.evaluate().isNotEmpty && typing.evaluate().isNotEmpty,
+          isFalse,
+        );
+      }
+      expect(typing, findsOneWidget);
       final double typingWidth = tester
           .getSize(find.byKey(LunaHomePage.topCenterCapsuleKey))
           .width;
@@ -1248,17 +1370,35 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: PersonaScreen()));
       await tester.pumpAndSettle();
       expect(find.text('人设'), findsOneWidget);
-      expect(find.byKey(LunaGlassPageHeader.titleToastCapsuleKey), findsNothing);
+      expect(
+        find.byKey(LunaGlassPageHeader.titleToastCapsuleKey),
+        findsNothing,
+      );
 
       await tester.tap(find.byKey(PersonaScreen.saveButtonKey));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.byKey(LunaGlassPageHeader.titleToastCapsuleKey), findsOneWidget);
+      expect(
+        find.byKey(LunaGlassPageHeader.titleToastCapsuleKey),
+        findsOneWidget,
+      );
       expect(find.text('已保存角色卡'), findsOneWidget);
+      expect(
+        tester.getCenter(find.text('已保存角色卡')).dx,
+        closeTo(
+          tester
+              .getCenter(find.byKey(LunaGlassPageHeader.titleToastCapsuleKey))
+              .dx,
+          .1,
+        ),
+      );
 
       await tester.pump(const Duration(milliseconds: 2600));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaGlassPageHeader.titleToastCapsuleKey), findsNothing);
+      expect(
+        find.byKey(LunaGlassPageHeader.titleToastCapsuleKey),
+        findsNothing,
+      );
       expect(find.text('人设'), findsOneWidget);
 
       // 2. Sidebar suppresses redundant pin toast, elevates archive toast above 聊天 pill.
@@ -1319,15 +1459,13 @@ void main() {
     (WidgetTester tester) async {
       // 1. Customize Hub -> 生图模型 screen verification.
       await tester.pumpWidget(
-        MaterialApp(
-          theme: buildLunaTheme(),
-          home: const CustomizeScreen(),
-        ),
+        MaterialApp(theme: buildLunaTheme(), home: const CustomizeScreen()),
       );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(CustomizeScreen.imageModelEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(ImageModelConfigScreen.screenKey), findsOneWidget);
+      _expectWhiteSparkle(tester, ImageModelConfigScreen.primaryModelRowKey);
       expect(find.text('生图协议'), findsOneWidget);
       expect(find.text('OpenAI'), findsOneWidget);
       expect(find.text('Gemini'), findsOneWidget);
@@ -1341,7 +1479,6 @@ void main() {
 
       // 2. Top MyLuna pill tap feedback + hearts easter egg + adaptive AI status width.
       LunaTopPillStatus pillStatus = LunaTopPillStatus.idle;
-      String? customStatus;
       late StateSetter setPillState;
       await tester.pumpWidget(
         MaterialApp(
@@ -1358,7 +1495,6 @@ void main() {
                     displayName: 'MyLuna',
                     isTyping: pillStatus != LunaTopPillStatus.idle,
                     status: pillStatus,
-                    customStatusText: customStatus,
                     accentColor: LunaColors.sakuraPink,
                     maxWidth: 264.0,
                     heartEasterEggChance: 1.0,
@@ -1374,39 +1510,34 @@ void main() {
       await tester.pump(const Duration(milliseconds: 180));
       await tester.pumpAndSettle();
 
-      setPillState(() {
-        pillStatus = LunaTopPillStatus.searchingAlbum;
-        customStatus = '翻相册';
-      });
+      setPillState(() => pillStatus = LunaTopPillStatus.searchingAlbum);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
-      expect(find.text('翻相册'), findsOneWidget);
-      final double shortPillWidth = tester
-          .getSize(find.byKey(const Key('test_dynamic_pill')))
-          .width;
+      expect(
+        find.text(LunaTopStatusLiquidPill.searchingAlbumLabel),
+        findsOneWidget,
+      );
 
-      setPillState(() {
-        customStatus = '正在翻相册挑可爱自拍';
-      });
+      setPillState(() => pillStatus = LunaTopPillStatus.idle);
+      await tester.pumpAndSettle();
+      expect(find.text('MyLuna'), findsOneWidget);
+      setPillState(() => pillStatus = LunaTopPillStatus.typing);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 520));
-      expect(find.text('正在翻相册挑可爱自拍'), findsOneWidget);
-      final double longPillWidth = tester
-          .getSize(find.byKey(const Key('test_dynamic_pill')))
-          .width;
-      expect(longPillWidth, greaterThan(shortPillWidth + 28.0));
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(find.text(LunaTopStatusLiquidPill.typingLabel), findsOneWidget);
 
       // 3. Emoji reaction badge + draggable handles + widened `复制 | 全选` capsule (zero `已复制` toast).
       String? copiedText;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, (
-        MethodCall call,
-      ) async {
-        if (call.method == 'Clipboard.setData') {
-          copiedText = (call.arguments as Map<Object?, Object?>)['text'] as String?;
-        }
-        return null;
-      });
+            MethodCall call,
+          ) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText =
+                  (call.arguments as Map<Object?, Object?>)['text'] as String?;
+            }
+            return null;
+          });
       addTearDown(() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(SystemChannels.platform, null);
@@ -1484,110 +1615,98 @@ void main() {
     },
   );
 
-  test(
-    'LunaChatStorage atomically saves, promotes photos to permanent storage, reloads, and completely purges deleted conversation media',
-    () async {
-      final Directory tempRoot = Directory.systemTemp.createTempSync(
-        'luna_persist_unit_',
-      );
-      final File srcPhoto = File(
-        '${tempRoot.path}${Platform.pathSeparator}picked.png',
-      )..writeAsBytesSync(_kOnePixelPng);
-      LunaChatStorage.storageDirOverride = tempRoot.path;
-      addTearDown(() {
-        LunaChatStorage.resetForTest();
-        if (tempRoot.existsSync()) {
-          tempRoot.deleteSync(recursive: true);
-        }
-      });
+  test('LunaChatStorage atomically saves, promotes photos to permanent storage, reloads, and completely purges deleted conversation media', () async {
+    final Directory tempRoot = Directory.systemTemp.createTempSync(
+      'luna_persist_unit_',
+    );
+    final File srcPhoto = File(
+      '${tempRoot.path}${Platform.pathSeparator}picked.png',
+    )..writeAsBytesSync(_kOnePixelPng);
+    LunaChatStorage.storageDirOverride = tempRoot.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      if (tempRoot.existsSync()) {
+        tempRoot.deleteSync(recursive: true);
+      }
+    });
 
-      final List<LunaPickedPhoto> promoted =
-          await LunaChatStorage.persistConversationPhotos(
-            conversationId: 'chat_1',
-            photos: <LunaPickedPhoto>[
-              LunaPickedPhoto(path: srcPhoto.path, name: 'picked.png'),
-            ],
-          );
-      expect(promoted.length, 1);
-      expect(promoted.first.path, contains('luna_chat_media'));
-      expect(File(promoted.first.path).existsSync(), isTrue);
+    final List<LunaPickedPhoto> promoted =
+        await LunaChatStorage.persistConversationPhotos(
+          conversationId: 'chat_1',
+          photos: <LunaPickedPhoto>[
+            LunaPickedPhoto(path: srcPhoto.path, name: 'picked.png'),
+          ],
+        );
+    expect(promoted.length, 1);
+    expect(promoted.first.path, contains('luna_chat_media'));
+    expect(File(promoted.first.path).existsSync(), isTrue);
 
-      await LunaChatStorage.save(
-        LunaChatHistorySnapshot(
-          conversations: const <LunaConversationSummary>[
-            LunaConversationSummary(
-              id: 'chat_1',
-              title: '永久保存的回忆',
-              isPinned: true,
+    await LunaChatStorage.save(
+      LunaChatHistorySnapshot(
+        conversations: const <LunaConversationSummary>[
+          LunaConversationSummary(
+            id: 'chat_1',
+            title: '永久保存的回忆',
+            isPinned: true,
+          ),
+        ],
+        messagesByConversation: <String, List<LunaChatMessage>>{
+          'chat_1': <LunaChatMessage>[
+            LunaChatMessage(
+              id: 'msg_1',
+              sender: LunaMessageSender.user,
+              text: '退出后台也不能丢哦',
+              photos: promoted,
+              reactionEmoji: '❤️',
+            ),
+            const LunaChatMessage(
+              id: 'msg_2',
+              sender: LunaMessageSender.ai,
+              text: '放心啦，我都好好收着呢。',
             ),
           ],
-          messagesByConversation: <String, List<LunaChatMessage>>{
-            'chat_1': <LunaChatMessage>[
-              LunaChatMessage(
-                id: 'msg_1',
-                sender: LunaMessageSender.user,
-                text: '退出后台也不能丢哦',
-                photos: promoted,
-                reactionEmoji: '❤️',
-              ),
-              const LunaChatMessage(
-                id: 'msg_2',
-                sender: LunaMessageSender.ai,
-                text: '放心啦，我都好好收着呢。',
-              ),
-            ],
-          },
-          rollingSummaryByConversation: const <String, String>{
-            'chat_1': '核心记忆',
-          },
-          compactedTailStartByConversation: const <String, int>{'chat_1': 0},
-          activeConversationId: 'chat_1',
-          conversationSeq: 1,
-          messageSeq: 2,
-        ),
-      );
-      await LunaChatStorage.flushPending();
+        },
+        activeConversationId: 'chat_1',
+        conversationSeq: 1,
+        messageSeq: 2,
+      ),
+    );
+    await LunaChatStorage.flushPending();
 
-      final LunaChatHistorySnapshot? loaded = await LunaChatStorage.load();
-      expect(loaded, isNotNull);
-      expect(loaded!.conversations.length, 1);
-      expect(loaded.conversations.first.title, '永久保存的回忆');
-      expect(loaded.conversations.first.isPinned, isTrue);
-      expect(loaded.activeConversationId, 'chat_1');
-      expect(loaded.messagesByConversation['chat_1']?.length, 2);
-      expect(
-        loaded.messagesByConversation['chat_1']?.first.reactionEmoji,
-        '❤️',
-      );
-      expect(
-        loaded.messagesByConversation['chat_1']?.first.photos.first.path,
-        promoted.first.path,
-      );
+    final LunaChatHistorySnapshot? loaded = await LunaChatStorage.load();
+    expect(loaded, isNotNull);
+    expect(loaded!.conversations.length, 1);
+    expect(loaded.conversations.first.title, '永久保存的回忆');
+    expect(loaded.conversations.first.isPinned, isTrue);
+    expect(loaded.activeConversationId, 'chat_1');
+    expect(loaded.messagesByConversation['chat_1']?.length, 2);
+    expect(loaded.messagesByConversation['chat_1']?.first.reactionEmoji, '❤️');
+    expect(
+      loaded.messagesByConversation['chat_1']?.first.photos.first.path,
+      promoted.first.path,
+    );
 
-      // Complete deletion removes media directory and history record cleanly.
-      await LunaChatStorage.deleteConversationMedia(
-        'chat_1',
-        deletedMessages: loaded.messagesByConversation['chat_1']!,
-      );
-      expect(File(promoted.first.path).existsSync(), isFalse);
-      await LunaChatStorage.save(
-        const LunaChatHistorySnapshot(
-          conversations: <LunaConversationSummary>[],
-          messagesByConversation: <String, List<LunaChatMessage>>{},
-          rollingSummaryByConversation: <String, String>{},
-          compactedTailStartByConversation: <String, int>{},
-          activeConversationId: null,
-          conversationSeq: 1,
-          messageSeq: 2,
-        ),
-      );
-      await LunaChatStorage.flushPending();
-      final LunaChatHistorySnapshot? afterDelete = await LunaChatStorage.load();
-      expect(afterDelete, isNotNull);
-      expect(afterDelete!.conversations, isEmpty);
-      expect(afterDelete.messagesByConversation, isEmpty);
-    },
-  );
+    // Complete deletion removes media directory and history record cleanly.
+    await LunaChatStorage.deleteConversationMedia(
+      'chat_1',
+      deletedMessages: loaded.messagesByConversation['chat_1']!,
+    );
+    expect(File(promoted.first.path).existsSync(), isFalse);
+    await LunaChatStorage.save(
+      const LunaChatHistorySnapshot(
+        conversations: <LunaConversationSummary>[],
+        messagesByConversation: <String, List<LunaChatMessage>>{},
+        activeConversationId: null,
+        conversationSeq: 1,
+        messageSeq: 2,
+      ),
+    );
+    await LunaChatStorage.flushPending();
+    final LunaChatHistorySnapshot? afterDelete = await LunaChatStorage.load();
+    expect(afterDelete, isNotNull);
+    expect(afterDelete!.conversations, isEmpty);
+    expect(afterDelete.messagesByConversation, isEmpty);
+  });
 
   testWidgets(
     'LunaApp hydrates persisted chat history on cold start and completely deletes on sidebar removal',

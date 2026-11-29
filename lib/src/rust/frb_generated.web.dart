@@ -6,9 +6,9 @@
 // Static analysis wrongly picks the IO variant, thus ignore this
 // ignore_for_file: argument_type_not_assignable
 
+import 'api/app_update.dart';
 import 'api/character_memory.dart';
 import 'api/chat_completion.dart';
-import 'api/context_compaction.dart';
 import 'api/image_generation.dart';
 import 'api/luna_core.dart';
 import 'api/provider_config.dart';
@@ -66,6 +66,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LunaRelease dco_decode_box_autoadd_luna_release(dynamic raw);
+
+  @protected
+  MemoryCheckpointDto dco_decode_box_autoadd_memory_checkpoint_dto(dynamic raw);
+
+  @protected
+  MemoryHistorySyncDto dco_decode_box_autoadd_memory_history_sync_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
+
+  @protected
+  RecallHistoryDto dco_decode_box_autoadd_recall_history_dto(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
   CharacterCardDto dco_decode_character_card_dto(dynamic raw);
 
   @protected
@@ -81,16 +101,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatTurnInput dco_decode_chat_turn_input(dynamic raw);
 
   @protected
-  CompactionResultDto dco_decode_compaction_result_dto(dynamic raw);
-
-  @protected
   ConnectionTestResultDto dco_decode_connection_test_result_dto(dynamic raw);
-
-  @protected
-  ContextMessageDto dco_decode_context_message_dto(dynamic raw);
-
-  @protected
-  DraftState dco_decode_draft_state(dynamic raw);
 
   @protected
   EndpointValidationDto dco_decode_endpoint_validation_dto(dynamic raw);
@@ -135,10 +146,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatTurnInput> dco_decode_list_chat_turn_input(dynamic raw);
 
   @protected
-  List<ContextMessageDto> dco_decode_list_context_message_dto(dynamic raw);
+  List<MemoryEntryDto> dco_decode_list_memory_entry_dto(dynamic raw);
 
   @protected
-  List<MemoryEntryDto> dco_decode_list_memory_entry_dto(dynamic raw);
+  List<MemoryHistoryMessageDto> dco_decode_list_memory_history_message_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ModelCatalogEntry> dco_decode_list_model_catalog_entry(dynamic raw);
@@ -147,13 +160,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
-  MemoryCategory dco_decode_memory_category(dynamic raw);
+  List<ReplyQuoteInput> dco_decode_list_reply_quote_input(dynamic raw);
+
+  @protected
+  List<ReplyTargetInput> dco_decode_list_reply_target_input(dynamic raw);
+
+  @protected
+  LunaDownloadStatus dco_decode_luna_download_status(dynamic raw);
+
+  @protected
+  LunaRelease dco_decode_luna_release(dynamic raw);
+
+  @protected
+  LunaUpdateCheck dco_decode_luna_update_check(dynamic raw);
+
+  @protected
+  MemoryCheckpointDto dco_decode_memory_checkpoint_dto(dynamic raw);
 
   @protected
   MemoryEntryDto dco_decode_memory_entry_dto(dynamic raw);
 
   @protected
-  MemoryIngestionResultDto dco_decode_memory_ingestion_result_dto(dynamic raw);
+  MemoryHistoryMessageDto dco_decode_memory_history_message_dto(dynamic raw);
+
+  @protected
+  MemoryHistorySyncDto dco_decode_memory_history_sync_dto(dynamic raw);
+
+  @protected
+  MemoryMaintenanceDto dco_decode_memory_maintenance_dto(dynamic raw);
 
   @protected
   ModelCatalogEntry dco_decode_model_catalog_entry(dynamic raw);
@@ -170,6 +204,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ImmersiveModeConfigDto? dco_decode_opt_box_autoadd_immersive_mode_config_dto(
+    dynamic raw,
+  );
+
+  @protected
+  LunaRelease? dco_decode_opt_box_autoadd_luna_release(dynamic raw);
+
+  @protected
+  MemoryCheckpointDto? dco_decode_opt_box_autoadd_memory_checkpoint_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RecallDirectiveDto? dco_decode_opt_box_autoadd_recall_directive_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RecallHistoryDto? dco_decode_opt_box_autoadd_recall_history_dto(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  List<ReplyQuoteInput>? dco_decode_opt_list_reply_quote_input(dynamic raw);
+
+  @protected
+  List<ReplyTargetInput>? dco_decode_opt_list_reply_target_input(dynamic raw);
+
+  @protected
   PersonaConfigDto dco_decode_persona_config_dto(dynamic raw);
 
   @protected
@@ -180,6 +244,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReasoningEffort dco_decode_reasoning_effort(dynamic raw);
+
+  @protected
+  RecallDirectiveDto dco_decode_recall_directive_dto(dynamic raw);
+
+  @protected
+  RecallHistoryDto dco_decode_recall_history_dto(dynamic raw);
+
+  @protected
+  ReplyQuoteInput dco_decode_reply_quote_input(dynamic raw);
+
+  @protected
+  ReplyQuoteSource dco_decode_reply_quote_source(dynamic raw);
+
+  @protected
+  ReplyTargetInput dco_decode_reply_target_input(dynamic raw);
+
+  @protected
+  ReplyTypingRhythm dco_decode_reply_typing_rhythm(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -241,6 +323,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  LunaRelease sse_decode_box_autoadd_luna_release(SseDeserializer deserializer);
+
+  @protected
+  MemoryCheckpointDto sse_decode_box_autoadd_memory_checkpoint_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MemoryHistorySyncDto sse_decode_box_autoadd_memory_history_sync_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RecallDirectiveDto sse_decode_box_autoadd_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RecallHistoryDto sse_decode_box_autoadd_recall_history_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   CharacterCardDto sse_decode_character_card_dto(SseDeserializer deserializer);
 
   @protected
@@ -260,22 +368,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatTurnInput sse_decode_chat_turn_input(SseDeserializer deserializer);
 
   @protected
-  CompactionResultDto sse_decode_compaction_result_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   ConnectionTestResultDto sse_decode_connection_test_result_dto(
     SseDeserializer deserializer,
   );
-
-  @protected
-  ContextMessageDto sse_decode_context_message_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  DraftState sse_decode_draft_state(SseDeserializer deserializer);
 
   @protected
   EndpointValidationDto sse_decode_endpoint_validation_dto(
@@ -338,12 +433,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<ContextMessageDto> sse_decode_list_context_message_dto(
+  List<MemoryEntryDto> sse_decode_list_memory_entry_dto(
     SseDeserializer deserializer,
   );
 
   @protected
-  List<MemoryEntryDto> sse_decode_list_memory_entry_dto(
+  List<MemoryHistoryMessageDto> sse_decode_list_memory_history_message_dto(
     SseDeserializer deserializer,
   );
 
@@ -356,13 +451,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
-  MemoryCategory sse_decode_memory_category(SseDeserializer deserializer);
+  List<ReplyQuoteInput> sse_decode_list_reply_quote_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ReplyTargetInput> sse_decode_list_reply_target_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LunaDownloadStatus sse_decode_luna_download_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LunaRelease sse_decode_luna_release(SseDeserializer deserializer);
+
+  @protected
+  LunaUpdateCheck sse_decode_luna_update_check(SseDeserializer deserializer);
+
+  @protected
+  MemoryCheckpointDto sse_decode_memory_checkpoint_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MemoryEntryDto sse_decode_memory_entry_dto(SseDeserializer deserializer);
 
   @protected
-  MemoryIngestionResultDto sse_decode_memory_ingestion_result_dto(
+  MemoryHistoryMessageDto sse_decode_memory_history_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MemoryHistorySyncDto sse_decode_memory_history_sync_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MemoryMaintenanceDto sse_decode_memory_maintenance_dto(
     SseDeserializer deserializer,
   );
 
@@ -385,6 +513,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ImmersiveModeConfigDto? sse_decode_opt_box_autoadd_immersive_mode_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LunaRelease? sse_decode_opt_box_autoadd_luna_release(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MemoryCheckpointDto? sse_decode_opt_box_autoadd_memory_checkpoint_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RecallDirectiveDto? sse_decode_opt_box_autoadd_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RecallHistoryDto? sse_decode_opt_box_autoadd_recall_history_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  List<ReplyQuoteInput>? sse_decode_opt_list_reply_quote_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ReplyTargetInput>? sse_decode_opt_list_reply_target_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PersonaConfigDto sse_decode_persona_config_dto(SseDeserializer deserializer);
 
   @protected
@@ -399,6 +565,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReasoningEffort sse_decode_reasoning_effort(SseDeserializer deserializer);
+
+  @protected
+  RecallDirectiveDto sse_decode_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RecallHistoryDto sse_decode_recall_history_dto(SseDeserializer deserializer);
+
+  @protected
+  ReplyQuoteInput sse_decode_reply_quote_input(SseDeserializer deserializer);
+
+  @protected
+  ReplyQuoteSource sse_decode_reply_quote_source(SseDeserializer deserializer);
+
+  @protected
+  ReplyTargetInput sse_decode_reply_target_input(SseDeserializer deserializer);
+
+  @protected
+  ReplyTypingRhythm sse_decode_reply_typing_rhythm(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -470,6 +658,39 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_luna_release(
+    LunaRelease self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_memory_checkpoint_dto(
+    MemoryCheckpointDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_memory_history_sync_dto(
+    MemoryHistorySyncDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_recall_directive_dto(
+    RecallDirectiveDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_recall_history_dto(
+    RecallHistoryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_character_card_dto(
     CharacterCardDto self,
     SseSerializer serializer,
@@ -497,25 +718,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_chat_turn_input(ChatTurnInput self, SseSerializer serializer);
 
   @protected
-  void sse_encode_compaction_result_dto(
-    CompactionResultDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_connection_test_result_dto(
     ConnectionTestResultDto self,
     SseSerializer serializer,
   );
-
-  @protected
-  void sse_encode_context_message_dto(
-    ContextMessageDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_draft_state(DraftState self, SseSerializer serializer);
 
   @protected
   void sse_encode_endpoint_validation_dto(
@@ -590,14 +796,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_context_message_dto(
-    List<ContextMessageDto> self,
+  void sse_encode_list_memory_entry_dto(
+    List<MemoryEntryDto> self,
     SseSerializer serializer,
   );
 
   @protected
-  void sse_encode_list_memory_entry_dto(
-    List<MemoryEntryDto> self,
+  void sse_encode_list_memory_history_message_dto(
+    List<MemoryHistoryMessageDto> self,
     SseSerializer serializer,
   );
 
@@ -614,8 +820,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_memory_category(
-    MemoryCategory self,
+  void sse_encode_list_reply_quote_input(
+    List<ReplyQuoteInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_reply_target_input(
+    List<ReplyTargetInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_luna_download_status(
+    LunaDownloadStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_luna_release(LunaRelease self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_luna_update_check(
+    LunaUpdateCheck self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_memory_checkpoint_dto(
+    MemoryCheckpointDto self,
     SseSerializer serializer,
   );
 
@@ -626,8 +859,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_memory_ingestion_result_dto(
-    MemoryIngestionResultDto self,
+  void sse_encode_memory_history_message_dto(
+    MemoryHistoryMessageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_memory_history_sync_dto(
+    MemoryHistorySyncDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_memory_maintenance_dto(
+    MemoryMaintenanceDto self,
     SseSerializer serializer,
   );
 
@@ -653,6 +898,51 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_immersive_mode_config_dto(
+    ImmersiveModeConfigDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_luna_release(
+    LunaRelease? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_memory_checkpoint_dto(
+    MemoryCheckpointDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_recall_directive_dto(
+    RecallDirectiveDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_recall_history_dto(
+    RecallHistoryDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_reply_quote_input(
+    List<ReplyQuoteInput>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_reply_target_input(
+    List<ReplyTargetInput>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_persona_config_dto(
     PersonaConfigDto self,
     SseSerializer serializer,
@@ -673,6 +963,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_reasoning_effort(
     ReasoningEffort self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_recall_directive_dto(
+    RecallDirectiveDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_recall_history_dto(
+    RecallHistoryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_quote_input(
+    ReplyQuoteInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_quote_source(
+    ReplyQuoteSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_target_input(
+    ReplyTargetInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_typing_rhythm(
+    ReplyTypingRhythm self,
     SseSerializer serializer,
   );
 

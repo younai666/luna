@@ -1,24 +1,25 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{Read, Write};
-use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
+
+use crate::{atomic_file, provider_endpoint};
 
 const STATE_FILE_NAME: &str = "luna_state_v1.json";
 const CONFIG_SUBDIR: &str = "luna_config";
 const MAX_URL_BYTES: usize = 512;
 const MAX_MODEL_ID_BYTES: usize = 160;
 const MAX_MODELS_CATALOG: usize = 256;
-const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_ERROR_RESPONSE_BYTES: u64 = 16 * 1024;
-const MAX_API_KEY_BYTES: usize = 2048;
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_ERROR_RESPONSE_BYTES: u64 = 16 * 1024;
+const MAX_API_KEY_BYTES: usize = 4096;
 const DEFAULT_CONTEXT_LENGTH: u32 = 262_144; // 256K
 const MIN_CONTEXT_LENGTH: u32 = 4_096;
 const MAX_CONTEXT_LENGTH: u32 = 4_194_304; // 4M
@@ -35,6 +36,7 @@ fn default_context_threshold() -> u32 {
     default_threshold_for(DEFAULT_CONTEXT_LENGTH)
 }
 
+static STATE_WRITES: Mutex<()> = Mutex::new(());
 static STORAGE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static PERSISTED_STATE: OnceLock<Mutex<PersistedState>> = OnceLock::new();
 static RUNTIME_API_KEY: OnceLock<Mutex<Zeroizing<String>>> = OnceLock::new();
@@ -387,7 +389,7 @@ pub struct PersonaLibraryDto {
 /// Per-character-card Immersive Mode (Operit Waifu Mode) configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImmersiveModeConfigDto {
-    #[serde(default)]
+    #[serde(default = "default_immersive_enabled")]
     pub enabled: bool,
     #[serde(default = "default_character_card_id")]
     pub bound_card_id: String,
@@ -405,18 +407,22 @@ pub struct ImmersiveModeConfigDto {
     pub custom_prompt: String,
 }
 
+fn default_immersive_enabled() -> bool {
+    true
+}
+
 fn default_merge_send_delay_ms() -> u32 {
     5_000
 }
 
 fn default_char_delay_ms() -> u32 {
-    250
+    500
 }
 
 impl Default for ImmersiveModeConfigDto {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: default_immersive_enabled(),
             bound_card_id: default_character_card_id(),
             bound_card_name: default_persona_name(),
             merge_send_enabled: false,
@@ -466,7 +472,7 @@ fn default_user_bubble_color() -> u32 {
 }
 
 fn default_ai_bubble_color() -> u32 {
-    0xFF381D1A
+    0xFF23262E
 }
 
 impl Default for AppearanceConfigDto {
@@ -582,195 +588,160 @@ impl Default for PersistedState {
 }
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
-#[flutter_rust_bridge::frb(sync)]
 pub fn init_storage(data_dir: String) -> Result<ProviderConfigDto, String> {
     let trimmed = data_dir.trim();
     if trimmed.is_empty() {
         return Err("Storage directory path cannot be empty.".to_string());
     }
     let config_dir = PathBuf::from(trimmed).join(CONFIG_SUBDIR);
+    let _writer = STATE_WRITES.lock().unwrap_or_else(|error| error.into_inner());
     fs::create_dir_all(&config_dir)
         .map_err(|e| format!("Failed to prepare config directory: {e}"))?;
-
-    {
-        let mut dir_guard = STORAGE_DIR
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *dir_guard = Some(config_dir.clone());
-    }
-
     let state_path = config_dir.join(STATE_FILE_NAME);
-    if state_path.is_file() {
-        if let Ok(raw) = fs::read_to_string(&state_path) {
-            if let Ok(mut parsed) = serde_json::from_str::<PersistedState>(&raw) {
-                sanitize_persisted_state(&mut parsed);
-                let mut guard = state_mutex()
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                *guard = parsed;
-            }
-        }
-    }
+    let mut state = match fs::read(&state_path) {
+        Ok(raw) => serde_json::from_slice::<PersistedState>(&raw)
+            .map_err(|error| format!("无法读取配置：{error}"))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => PersistedState::default(),
+        Err(error) => return Err(format!("无法读取配置：{error}")),
+    };
+    sanitize_persisted_state(&mut state);
+    *STORAGE_DIR.lock().unwrap_or_else(|error| error.into_inner()) = Some(config_dir);
+    *state_mutex().lock().unwrap_or_else(|error| error.into_inner()) = state;
 
     Ok(load_provider_config())
 }
 
-/// Stores the decrypted API key strictly inside zeroized Rust memory for active requests.
-/// Never written to disk or logs.
+/// Stores the active text credential in zeroizing runtime memory.
 #[flutter_rust_bridge::frb(sync)]
-pub fn set_runtime_api_key(mut api_key: String) -> String {
-    let trimmed = api_key.trim().to_string();
-    api_key.zeroize();
-
-    let bounded = if trimmed.len() > MAX_API_KEY_BYTES {
-        let mut cut = MAX_API_KEY_BYTES;
-        while cut > 0 && !trimmed.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        trimmed[..cut].to_string()
-    } else {
-        trimmed
-    };
-
-    let preview = mask_secret_preview_internal(&bounded);
-    let mut guard = api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.zeroize();
-    *guard = Zeroizing::new(bounded);
-    preview
+pub fn set_runtime_api_key(api_key: String) {
+    set_runtime_key(api_key_mutex(), api_key);
 }
 
-/// Zeroizes and clears the in-memory API key immediately.
 #[flutter_rust_bridge::frb(sync)]
 pub fn clear_runtime_api_key() {
-    let mut guard = api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.zeroize();
-    *guard = Zeroizing::new(String::new());
+    set_runtime_key(api_key_mutex(), String::new());
 }
 
-/// Returns whether a non-empty API key is currently loaded in protected Rust memory.
+/// Stores the active image credential in zeroizing runtime memory.
 #[flutter_rust_bridge::frb(sync)]
-pub fn has_runtime_api_key() -> bool {
-    let guard = api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    !guard.is_empty()
+pub fn set_runtime_image_api_key(api_key: String) {
+    set_runtime_key(image_api_key_mutex(), api_key);
 }
 
-/// Stores the decrypted image-provider API key strictly inside zeroized Rust memory.
-/// Never written to disk or logs.
-#[flutter_rust_bridge::frb(sync)]
-pub fn set_runtime_image_api_key(mut api_key: String) -> String {
-    let trimmed = api_key.trim().to_string();
-    api_key.zeroize();
-
-    let bounded = if trimmed.len() > MAX_API_KEY_BYTES {
-        let mut cut = MAX_API_KEY_BYTES;
-        while cut > 0 && !trimmed.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        trimmed[..cut].to_string()
-    } else {
-        trimmed
-    };
-
-    let preview = mask_secret_preview_internal(&bounded);
-    let mut guard = image_api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.zeroize();
-    *guard = Zeroizing::new(bounded);
-    preview
-}
-
-/// Zeroizes and clears the in-memory image-provider API key immediately.
 #[flutter_rust_bridge::frb(sync)]
 pub fn clear_runtime_image_api_key() {
-    let mut guard = image_api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.zeroize();
-    *guard = Zeroizing::new(String::new());
+    set_runtime_key(image_api_key_mutex(), String::new());
 }
 
-/// Resolves effective image API secret: explicit override -> dedicated image key
-/// -> seamless fallback to text provider key (if user shares one API relay).
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn resolve_effective_image_secret(override_key: Option<String>) -> Zeroizing<String> {
-    if let Some(mut k) = override_key {
-        let trimmed = k.trim().to_string();
-        k.zeroize();
-        if !trimmed.is_empty() {
-            return Zeroizing::new(trimmed);
-        }
-    }
-    {
-        let guard = image_api_key_mutex()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !guard.is_empty() {
-            return Zeroizing::new(guard.as_str().to_string());
-        }
-    }
-    clone_runtime_secret_for_internal_use()
+fn set_runtime_key(slot: &Mutex<Zeroizing<String>>, raw: String) {
+    let key = normalize_secret(Zeroizing::new(raw));
+    *slot.lock().unwrap_or_else(|error| error.into_inner()) = key;
 }
 
-/// Returns whether an image model + valid endpoint + effective key are ready for
-/// silent autonomous image/img2img/GIF generation.
+fn normalize_secret(raw: Zeroizing<String>) -> Zeroizing<String> {
+    let trimmed = raw.trim();
+    let end = trimmed.floor_char_boundary(MAX_API_KEY_BYTES.min(trimmed.len()));
+    if end == raw.len() {
+        raw
+    } else {
+        Zeroizing::new(trimmed[..end].to_owned())
+    }
+}
+
+fn same_origin(left: &str, right: &str) -> bool {
+    match (Url::parse(left), Url::parse(right)) {
+        (Ok(left), Ok(right)) => left.origin() == right.origin(),
+        _ => false,
+    }
+}
+
+fn image_key_for(
+    state: &PersistedState,
+    url: &str,
+) -> Option<(MutexGuard<'static, Zeroizing<String>>, bool)> {
+    let dedicated = image_api_key_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    if !dedicated.is_empty() {
+        return same_origin(url, &state.image_provider.base_url).then_some((dedicated, false));
+    }
+    drop(dedicated);
+    if !same_origin(url, &state.base_url) {
+        return None;
+    }
+    let text = api_key_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    (!text.is_empty()).then_some((text, true))
+}
+
+fn request_secret(
+    explicit: Option<Zeroizing<String>>,
+    saved: impl FnOnce() -> Zeroizing<String>,
+) -> Zeroizing<String> {
+    explicit.map(normalize_secret).filter(|key| !key.is_empty()).unwrap_or_else(saved)
+}
+
+fn image_secret_for(
+    state: &PersistedState,
+    url: &str,
+    explicit: Option<Zeroizing<String>>,
+) -> Zeroizing<String> {
+    request_secret(explicit, || {
+        image_key_for(state, url).map_or_else(Default::default, |(key, _)| key.clone())
+    })
+}
+
+pub(crate) struct ImageRequestConfig {
+    pub protocol: ImageApiProtocol,
+    pub base_url: String,
+    pub primary_model: String,
+    pub quality: ImageQuality,
+}
+
+pub(crate) fn image_request_config(
+    explicit: Option<Zeroizing<String>>,
+) -> (ImageRequestConfig, Zeroizing<String>) {
+    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    let image = &state.image_provider;
+    let secret = image_secret_for(&state, &image.base_url, explicit);
+    (ImageRequestConfig {
+        protocol: image.protocol,
+        base_url: image.base_url.clone(),
+        primary_model: image.primary_model.clone(),
+        quality: image.quality,
+    }, secret)
+}
+
+/// Reports whether autonomous image generation is configured and authenticated.
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn is_image_provider_ready_internal() -> bool {
-    let cfg = load_image_provider_config();
-    if cfg.primary_model.trim().is_empty() {
+    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    let image = &state.image_provider;
+    if image.primary_model.is_empty() {
         return false;
     }
-    let ep = normalize_and_validate_image_endpoint(cfg.protocol, cfg.base_url);
-    if !ep.is_valid {
-        return false;
-    }
-    ep.is_loopback || cfg.has_api_key
+    let endpoint = normalize_and_validate_image_endpoint(image.protocol, image.base_url.clone());
+    endpoint.is_valid && (endpoint.is_loopback || image_key_for(&state, &endpoint.normalized_base_url).is_some())
 }
 
 /// Loads current non-sensitive image-model configuration plus masked key state.
 #[flutter_rust_bridge::frb(sync)]
 pub fn load_image_provider_config() -> ImageProviderConfigDto {
-    let image = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .image_provider
-        .clone();
-    let dedicated_preview = {
-        let key = image_api_key_mutex()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        (!key.is_empty()).then(|| mask_secret_preview_internal(&key))
-    };
-    let has_dedicated = dedicated_preview.is_some();
-    let (preview, inherits_text) = match dedicated_preview {
-        Some(preview) => (preview, false),
-        None => {
-            let key = api_key_mutex()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            (mask_secret_preview_internal(&key), !key.is_empty())
-        }
-    };
+    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    let image = &state.image_provider;
+    let (preview, inherits_text) = image_key_for(&state, &image.base_url)
+        .map(|(key, inherits)| (mask_secret_preview_internal(&key), inherits))
+        .unwrap_or_default();
     ImageProviderConfigDto {
         protocol: image.protocol,
-        base_url: image.base_url,
-        primary_model: image.primary_model,
-        models: image.models,
+        base_url: image.base_url.clone(),
+        primary_model: image.primary_model.clone(),
+        models: image.models.clone(),
         quality: image.quality,
-        has_api_key: has_dedicated || inherits_text,
+        has_api_key: !preview.is_empty(),
         api_key_preview: preview,
         inherits_text_api_key: inherits_text,
     }
 }
 
 /// Validates and atomically persists image-model configuration (never writes API keys).
-#[flutter_rust_bridge::frb(sync)]
 pub fn save_image_provider_config(
     protocol: ImageApiProtocol,
     base_url: String,
@@ -797,10 +768,7 @@ pub fn save_image_provider_config(
         );
     }
 
-    {
-        let mut guard = state_mutex()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update_state(|guard| {
         guard.image_provider = PersistedImageProvider {
             protocol,
             base_url: check.normalized_base_url,
@@ -808,8 +776,8 @@ pub fn save_image_provider_config(
             models: clean_models,
             quality,
         };
-        persist_state_locked(&guard)?;
-    }
+        Ok(())
+    })?;
 
     Ok(load_image_provider_config())
 }
@@ -848,8 +816,9 @@ pub fn fetch_image_models(
     raw_base_url: String,
     api_key_override: Option<String>,
 ) -> FetchModelsResultDto {
+    let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_image_endpoint(protocol, raw_base_url);
-    let secret = resolve_effective_image_secret(api_key_override);
+    let secret = image_probe_secret(&endpoint, explicit);
     let (status_code, latency_ms, result) = request_model_catalog(
         protocol.as_base_api_protocol(),
         &endpoint,
@@ -883,6 +852,7 @@ pub fn test_image_provider_connection(
     model_id: String,
     api_key_override: Option<String>,
 ) -> ConnectionTestResultDto {
+    let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_image_endpoint(protocol, raw_base_url);
     if !endpoint.is_valid {
         return ConnectionTestResultDto {
@@ -895,7 +865,7 @@ pub fn test_image_provider_connection(
         };
     }
 
-    let secret = resolve_effective_image_secret(api_key_override);
+    let secret = image_probe_secret(&endpoint, explicit);
     if secret.is_empty() && !endpoint.is_loopback {
         return ConnectionTestResultDto {
             ok: false,
@@ -903,7 +873,7 @@ pub fn test_image_provider_connection(
             latency_ms: 0,
             probed_endpoint: endpoint.models_endpoint,
             message: "缺少 API 密钥".to_string(),
-            detail: "请填写生图模型密钥，或先在文本模型中保存共享密钥。".to_string(),
+            detail: "请填写生图模型密钥。同源服务可共用已保存的文本密钥。".to_string(),
         };
     }
 
@@ -967,14 +937,47 @@ pub fn test_image_provider_connection(
     }
 }
 
-/// Internal-only helper for sibling Rust modules (such as silent context compaction)
-/// to obtain a zeroized copy of the active runtime secret without exposing it over FFI.
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn clone_runtime_secret_for_internal_use() -> Zeroizing<String> {
-    let guard = api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Zeroizing::new(guard.as_str().to_string())
+fn image_probe_secret(endpoint: &EndpointValidationDto, explicit: Option<Zeroizing<String>>) -> Zeroizing<String> {
+    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    image_secret_for(&state, &endpoint.normalized_base_url, explicit)
+}
+
+pub(crate) fn memory_context_threshold() -> u32 {
+    state_mutex().lock().unwrap_or_else(|error| error.into_inner()).context_threshold
+}
+
+pub(crate) struct TextRequestConfig {
+    pub protocol: ApiProtocol,
+    pub base_url: String,
+    pub primary_model: String,
+    pub reasoning_effort: ReasoningEffort,
+}
+
+pub(crate) fn text_request_config(
+    explicit: Option<Zeroizing<String>>,
+) -> (TextRequestConfig, Zeroizing<String>) {
+    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    let secret = request_secret(explicit, clone_text_key);
+    (TextRequestConfig {
+        protocol: state.protocol,
+        base_url: state.base_url.clone(),
+        primary_model: state.primary_model.clone(),
+        reasoning_effort: state.reasoning_effort,
+    }, secret)
+}
+
+fn clone_text_key() -> Zeroizing<String> {
+    api_key_mutex().lock().unwrap_or_else(|error| error.into_inner()).clone()
+}
+
+fn text_probe_secret(state: &PersistedState, endpoint: &EndpointValidationDto, explicit: Option<Zeroizing<String>>) -> Zeroizing<String> {
+    request_secret(explicit, || {
+        if same_origin(&endpoint.normalized_base_url, &state.base_url) {
+            clone_text_key()
+        } else {
+            Zeroizing::default()
+        }
+    })
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -1006,14 +1009,6 @@ pub(crate) fn character_card_name_by_id(card_id: &str) -> String {
         .find(|c| c.id == card_id)
         .map(|c| c.name.clone())
         .unwrap_or_else(default_persona_name)
-}
-
-/// Computes a safe redacted preview fingerprint of an API key without exposing the secret.
-#[flutter_rust_bridge::frb(sync)]
-pub fn mask_secret_preview(mut raw_key: String) -> String {
-    let preview = mask_secret_preview_internal(raw_key.trim());
-    raw_key.zeroize();
-    preview
 }
 
 fn mask_secret_preview_internal(trimmed: &str) -> String {
@@ -1070,7 +1065,6 @@ pub fn load_provider_config() -> ProviderConfigDto {
 }
 
 /// Validates, normalizes, and atomically persists non-sensitive provider configuration.
-#[flutter_rust_bridge::frb(sync)]
 pub fn save_provider_config(
     protocol: ApiProtocol,
     base_url: String,
@@ -1100,10 +1094,7 @@ pub fn save_provider_config(
         context_threshold.clamp(1_024, clean_ctx_len)
     };
 
-    {
-        let mut guard = state_mutex()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update_state(|guard| {
         guard.protocol = protocol;
         guard.base_url = effective_url;
         guard.primary_model = clean_primary;
@@ -1111,14 +1102,13 @@ pub fn save_provider_config(
         guard.context_length = clean_ctx_len;
         guard.context_threshold = clean_threshold;
         guard.reasoning_effort = reasoning_effort;
-        persist_state_locked(&guard)?;
-    }
+        Ok(())
+    })?;
 
     Ok(load_provider_config())
 }
 
 /// Adds or updates a manual model ID inside the persisted model catalog.
-#[flutter_rust_bridge::frb(sync)]
 pub fn add_manual_model(model_id: String, set_as_primary: bool) -> Result<ProviderConfigDto, String> {
     let clean_id = sanitize_model_id(&model_id);
     if clean_id.is_empty() {
@@ -1128,10 +1118,7 @@ pub fn add_manual_model(model_id: String, set_as_primary: bool) -> Result<Provid
         return Err("模型 ID 不能包含空格或控制字符".to_string());
     }
 
-    {
-        let mut guard = state_mutex()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update_state(|guard| {
         if let Some(existing) = guard.models.iter_mut().find(|m| m.id == clean_id) {
             existing.is_manual = true;
         } else {
@@ -1149,26 +1136,22 @@ pub fn add_manual_model(model_id: String, set_as_primary: bool) -> Result<Provid
         if set_as_primary || guard.primary_model.is_empty() {
             guard.primary_model = clean_id;
         }
-        persist_state_locked(&guard)?;
-    }
+        Ok(())
+    })?;
 
     Ok(load_provider_config())
 }
 
 /// Removes a model from the persisted catalog (clears primary model if it matched).
-#[flutter_rust_bridge::frb(sync)]
 pub fn remove_catalog_model(model_id: String) -> Result<ProviderConfigDto, String> {
     let clean_id = sanitize_model_id(&model_id);
-    {
-        let mut guard = state_mutex()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    update_state(|guard| {
         guard.models.retain(|m| m.id != clean_id);
         if guard.primary_model == clean_id {
             guard.primary_model.clear();
         }
-        persist_state_locked(&guard)?;
-    }
+        Ok(())
+    })?;
     Ok(load_provider_config())
 }
 
@@ -1183,14 +1166,11 @@ pub fn load_app_settings() -> AppSettingsDto {
 }
 
 /// Saves non-sensitive settings atomically to local storage.
-#[flutter_rust_bridge::frb(sync)]
 pub fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsDto, String> {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.settings = settings.clone();
-    persist_state_locked(&guard)?;
-    Ok(settings)
+    update_state(|guard| {
+        guard.settings = settings.clone();
+        Ok(settings)
+    })
 }
 
 /// Loads persisted AI persona summary (synchronized with the active character card).
@@ -1204,37 +1184,6 @@ pub fn load_persona_config() -> PersonaConfigDto {
         name: active.name.clone(),
         system_prompt: compile_character_system_prompt(active, None),
     }
-}
-
-/// Validates and atomically persists AI persona summary (updates the active character card).
-#[flutter_rust_bridge::frb(sync)]
-pub fn save_persona_config(name: String, system_prompt: String) -> Result<PersonaConfigDto, String> {
-    let clean_name = truncate_chars(name.trim(), 48);
-    let clean_prompt = truncate_chars(system_prompt.trim(), 16 * 1024);
-    let effective_name = if clean_name.is_empty() {
-        default_persona_name()
-    } else {
-        clean_name
-    };
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    let active_id = guard.active_character_id.clone();
-    if let Some(card) = guard.character_cards.iter_mut().find(|c| c.id == active_id) {
-        card.name = effective_name.clone();
-        card.character_setting = clean_prompt.clone();
-    }
-    if let Some(imm) = guard.immersive_by_card.get_mut(&active_id) {
-        imm.bound_card_name = effective_name.clone();
-    }
-    let next = PersonaConfigDto {
-        name: effective_name,
-        system_prompt: clean_prompt,
-    };
-    guard.persona = next.clone();
-    persist_state_locked(&guard)?;
-    Ok(next)
 }
 
 /// Loads all roleplay character cards and the active card ID.
@@ -1251,110 +1200,96 @@ pub fn load_persona_library() -> PersonaLibraryDto {
 }
 
 /// Creates or updates a structured roleplay character card (Operit-inspired) and activates it.
-#[flutter_rust_bridge::frb(sync)]
 pub fn save_character_card(
     card: CharacterCardDto,
     set_active: bool,
 ) -> Result<PersonaLibraryDto, String> {
     let mut clean = sanitize_character_card(card);
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
+    update_state(|guard| {
+        ensure_character_cards_locked(guard);
 
-    if clean.id.is_empty() {
-        let mut idx = guard.character_cards.len() + 1;
-        loop {
-            let candidate = format!("card_{idx}");
-            if !guard.character_cards.iter().any(|c| c.id == candidate) {
-                clean.id = candidate;
-                break;
-            }
-            idx += 1;
+        if clean.id.is_empty() {
+            let mut bytes = [0u8; 16];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+                .map_err(|_| "无法生成角色卡 ID".to_string())?;
+            clean.id = format!("card_{:032x}", u128::from_be_bytes(bytes));
         }
-    }
 
-    if let Some(existing) = guard.character_cards.iter_mut().find(|c| c.id == clean.id) {
-        clean.is_default = existing.is_default;
-        *existing = clean.clone();
-    } else {
-        clean.is_default = false;
-        guard.character_cards.push(clean.clone());
-    }
+        if let Some(existing) = guard.character_cards.iter_mut().find(|c| c.id == clean.id) {
+            clean.is_default = existing.is_default;
+            *existing = clean.clone();
+        } else {
+            clean.is_default = false;
+            guard.character_cards.push(clean.clone());
+        }
 
-    if let Some(imm) = guard.immersive_by_card.get_mut(&clean.id) {
-        imm.bound_card_name = clean.name.clone();
-    }
-    crate::api::character_memory::sync_character_memory_card_name(&clean.id, &clean.name);
+        if let Some(imm) = guard.immersive_by_card.get_mut(&clean.id) {
+            imm.bound_card_name = clean.name.clone();
+        }
 
-    if set_active {
-        guard.active_character_id = clean.id.clone();
-    }
-    sync_legacy_persona_locked(&mut guard);
-    persist_state_locked(&guard)?;
+        if set_active {
+            guard.active_character_id = clean.id.clone();
+        }
+        sync_legacy_persona_locked(guard);
 
-    Ok(PersonaLibraryDto {
-        active_card_id: guard.active_character_id.clone(),
-        cards: guard.character_cards.clone(),
+        Ok(PersonaLibraryDto {
+            active_card_id: guard.active_character_id.clone(),
+            cards: guard.character_cards.clone(),
+        })
     })
 }
 
 /// Switches the active roleplay character card (and automatically switches bound Immersive Mode settings).
-#[flutter_rust_bridge::frb(sync)]
 pub fn select_active_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
     let trimmed = card_id.trim();
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    if !guard.character_cards.iter().any(|c| c.id == trimmed) {
-        return Err("未找到对应的角色卡".to_string());
-    }
-    guard.active_character_id = trimmed.to_string();
-    sync_legacy_persona_locked(&mut guard);
-    persist_state_locked(&guard)?;
-    Ok(PersonaLibraryDto {
-        active_card_id: guard.active_character_id.clone(),
-        cards: guard.character_cards.clone(),
+    update_state(|guard| {
+        ensure_character_cards_locked(guard);
+        if !guard.character_cards.iter().any(|c| c.id == trimmed) {
+            return Err("未找到对应的角色卡".to_string());
+        }
+        guard.active_character_id = trimmed.to_string();
+        sync_legacy_persona_locked(guard);
+        Ok(PersonaLibraryDto {
+            active_card_id: guard.active_character_id.clone(),
+            cards: guard.character_cards.clone(),
+        })
     })
 }
 
 /// Deletes a non-default character card and cleans up its bound immersive settings.
-#[flutter_rust_bridge::frb(sync)]
 pub fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
     let trimmed = card_id.trim();
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    if guard.character_cards.len() <= 1 {
-        return Err("至少需要保留一张角色卡".to_string());
-    }
-    let is_default = guard
-        .character_cards
-        .iter()
-        .find(|c| c.id == trimmed)
-        .map(|c| c.is_default)
-        .unwrap_or(false);
-    if is_default {
-        return Err("默认角色卡不支持删除".to_string());
-    }
-    guard.character_cards.retain(|c| c.id != trimmed);
-    guard.immersive_by_card.remove(trimmed);
-    crate::api::character_memory::delete_character_memory_storage(trimmed);
-    if guard.active_character_id == trimmed {
-        guard.active_character_id = guard
+    let library = update_state(|guard| {
+        ensure_character_cards_locked(guard);
+        if guard.character_cards.len() <= 1 {
+            return Err("至少需要保留一张角色卡".to_string());
+        }
+        let is_default = guard
             .character_cards
-            .first()
-            .map(|c| c.id.clone())
-            .unwrap_or_else(default_character_card_id);
-    }
-    sync_legacy_persona_locked(&mut guard);
-    persist_state_locked(&guard)?;
-    Ok(PersonaLibraryDto {
-        active_card_id: guard.active_character_id.clone(),
-        cards: guard.character_cards.clone(),
-    })
+            .iter()
+            .find(|c| c.id == trimmed)
+            .map(|c| c.is_default)
+            .unwrap_or(false);
+        if is_default {
+            return Err("默认角色卡不支持删除".to_string());
+        }
+        guard.character_cards.retain(|c| c.id != trimmed);
+        guard.immersive_by_card.remove(trimmed);
+        if guard.active_character_id == trimmed {
+            guard.active_character_id = guard
+                .character_cards
+                .first()
+                .map(|c| c.id.clone())
+                .unwrap_or_else(default_character_card_id);
+        }
+        sync_legacy_persona_locked(guard);
+        Ok(PersonaLibraryDto {
+            active_card_id: guard.active_character_id.clone(),
+            cards: guard.character_cards.clone(),
+        })
+    })?;
+    crate::api::character_memory::delete_character_memory_storage(trimmed)?;
+    Ok(library)
 }
 
 /// Loads the Immersive Mode (Operit Waifu Mode) configuration bound to the active character card.
@@ -1368,43 +1303,61 @@ pub fn load_immersive_config() -> ImmersiveModeConfigDto {
 }
 
 /// Saves Immersive Mode configuration bound to the currently active character card.
-#[flutter_rust_bridge::frb(sync)]
 pub fn save_immersive_config(
     config: ImmersiveModeConfigDto,
 ) -> Result<ImmersiveModeConfigDto, String> {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    let active = active_card_ref(&guard).clone();
-    let sanitized = ImmersiveModeConfigDto {
-        enabled: config.enabled,
-        bound_card_id: active.id.clone(),
-        bound_card_name: active.name.clone(),
-        merge_send_enabled: config.merge_send_enabled,
-        merge_send_delay_ms: config.merge_send_delay_ms.clamp(500, 10_000),
-        char_delay_ms: config.char_delay_ms.clamp(50, 1_000),
-        remove_punctuation: config.remove_punctuation,
-        custom_prompt: truncate_chars(config.custom_prompt.trim(), 4 * 1024),
-    };
-    guard
-        .immersive_by_card
-        .insert(active.id.clone(), sanitized.clone());
-    persist_state_locked(&guard)?;
-    Ok(sanitized)
+    update_state(|guard| {
+        ensure_character_cards_locked(guard);
+        let active = active_card_ref(guard).clone();
+        let sanitized = ImmersiveModeConfigDto {
+            enabled: config.enabled,
+            bound_card_id: active.id.clone(),
+            bound_card_name: active.name.clone(),
+            merge_send_enabled: config.merge_send_enabled,
+            merge_send_delay_ms: config.merge_send_delay_ms.clamp(500, 10_000),
+            char_delay_ms: config.char_delay_ms.clamp(50, 1_000),
+            remove_punctuation: config.remove_punctuation,
+            custom_prompt: truncate_chars(config.custom_prompt.trim(), 4 * 1024),
+        };
+        guard
+            .immersive_by_card
+            .insert(active.id.clone(), sanitized.clone());
+        Ok(sanitized)
+    })
 }
 
-/// Builds the full compiled system prompt from the active roleplay character card
-/// plus the active Immersive Mode dialogue rules (when enabled).
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn character_reply_context(card_id: Option<&str>) -> Option<(CharacterCardDto, ImmersiveModeConfigDto, String)> {
+    let (card, immersive) = {
+        let mut state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+        ensure_character_cards_locked(&mut state);
+        let card = match card_id {
+            Some(id) => state.character_cards.iter().find(|card| card.id == id)?,
+            None => active_card_ref(&state),
+        };
+        (card.clone(), immersive_for_card(&state, card))
+    };
+    let prompt = compile_character_system_prompt(&card, immersive.enabled.then_some(&immersive));
+    Some((card, immersive, prompt))
+}
+
+fn immersive_for_card(state: &PersistedState, card: &CharacterCardDto) -> ImmersiveModeConfigDto {
+    state.immersive_by_card.get(&card.id).cloned().unwrap_or_else(|| ImmersiveModeConfigDto {
+        bound_card_id: card.id.clone(), bound_card_name: card.name.clone(), ..Default::default()
+    })
+}
+
 #[flutter_rust_bridge::frb(sync)]
-pub fn build_active_system_prompt() -> String {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    let active = active_card_ref(&guard).clone();
-    let immersive = active_immersive_config_locked(&guard);
-    compile_character_system_prompt(&active, if immersive.enabled { Some(&immersive) } else { None })
+pub fn load_immersive_config_for_card(card_id: String) -> Option<ImmersiveModeConfigDto> {
+    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+    let card = state.character_cards.iter().find(|card| card.id == card_id)?;
+    Some(immersive_for_card(&state, card))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn character_card_exists(id: &str) -> bool {
+    state_mutex().lock().unwrap_or_else(|error| error.into_inner())
+        .character_cards.iter().any(|card| card.id == id)
 }
 
 /// Splits an AI reply into natural short chat segments (inspired by Operit `WaifuMessageProcessor`),
@@ -1707,7 +1660,6 @@ pub fn load_appearance_config() -> AppearanceConfigDto {
 }
 
 /// Atomically persists global appearance configuration (colors & background paths).
-#[flutter_rust_bridge::frb(sync)]
 pub fn save_appearance_config(config: AppearanceConfigDto) -> Result<AppearanceConfigDto, String> {
     let sanitized = AppearanceConfigDto {
         preset_id: truncate_chars(config.preset_id.trim(), 40),
@@ -1719,12 +1671,10 @@ pub fn save_appearance_config(config: AppearanceConfigDto) -> Result<AppearanceC
         user_bubble_color: config.user_bubble_color | 0xFF000000,
         ai_bubble_color: config.ai_bubble_color | 0xFF000000,
     };
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.appearance = sanitized.clone();
-    persist_state_locked(&guard)?;
-    Ok(sanitized)
+    update_state(|guard| {
+        guard.appearance = sanitized.clone();
+        Ok(sanitized)
+    })
 }
 
 /// Validates and normalizes an API Base URL according to strict TLS & safety rules.
@@ -1756,10 +1706,12 @@ pub fn normalize_and_validate_endpoint(
         return invalid_endpoint("API 基础地址不应包含查询参数或锚点");
     }
 
-    let Some(host_str) = parsed.host_str() else {
+    let Some(host) = parsed.host() else {
         return invalid_endpoint("API 地址缺少有效主机名");
     };
-    let is_loopback = is_loopback_host(host_str);
+    let Some(is_loopback) = provider_endpoint::loopback_or_public(host) else {
+        return invalid_endpoint("API 地址不能指向私网或云平台内部服务");
+    };
 
     match parsed.scheme() {
         "https" => {}
@@ -1859,17 +1811,6 @@ fn invalid_endpoint(msg: &str) -> EndpointValidationDto {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if lower == "localhost" {
-        return true;
-    }
-    if let Ok(ip) = lower.parse::<IpAddr>() {
-        return ip.is_loopback();
-    }
-    false
-}
-
 /// Fetches the live model catalog from the upstream API, merges manual entries,
 /// persists the catalog locally, and returns structured status + latency.
 pub fn fetch_remote_models(
@@ -1877,19 +1818,26 @@ pub fn fetch_remote_models(
     base_url: String,
     api_key_override: Option<String>,
 ) -> FetchModelsResultDto {
+    let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_endpoint(protocol, base_url);
-    let secret = resolve_effective_secret(api_key_override);
+    let (secret, should_persist) = {
+        let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+        (text_probe_secret(&state, &endpoint, explicit),
+            state.protocol == protocol && state.base_url == endpoint.normalized_base_url)
+    };
     let (status_code, latency_ms, result) = request_model_catalog(protocol, &endpoint, &secret);
+    let result = result.and_then(|remote_models| {
+        let fetched_count = remote_models.len() as u32;
+        let (models, primary_model) = if should_persist {
+            merge_and_persist_fetched_models(protocol, &endpoint.normalized_base_url, remote_models)?
+        } else {
+            let primary = remote_models[0].id.clone();
+            (remote_models, primary)
+        };
+        Ok(model_catalog_success(status_code, latency_ms, fetched_count, models, primary_model))
+    });
     match result {
-        Ok(remote_models) => {
-            let fetched_count = remote_models.len() as u32;
-            let (models, primary_model) = merge_and_persist_fetched_models(
-                protocol,
-                &endpoint.normalized_base_url,
-                remote_models,
-            );
-            model_catalog_success(status_code, latency_ms, fetched_count, models, primary_model)
-        }
+        Ok(success) => success,
         Err(message) => {
             let current = load_provider_config();
             FetchModelsResultDto {
@@ -1970,6 +1918,7 @@ pub fn test_provider_connection(
     primary_model: String,
     api_key_override: Option<String>,
 ) -> ConnectionTestResultDto {
+    let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_endpoint(protocol, base_url);
     if !endpoint.is_valid {
         return ConnectionTestResultDto {
@@ -1982,7 +1931,10 @@ pub fn test_provider_connection(
         };
     }
 
-    let secret = resolve_effective_secret(api_key_override);
+    let secret = {
+        let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+        text_probe_secret(&state, &endpoint, explicit)
+    };
     if secret.is_empty() && !endpoint.is_loopback {
         return ConnectionTestResultDto {
             ok: false,
@@ -2121,6 +2073,8 @@ pub(crate) fn build_secure_http_agent() -> ureq::Agent {
     AGENT
         .get_or_init(|| {
             ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
+                .resolver(provider_endpoint::resolve_provider_socket)
                 .timeout_connect(Duration::from_secs(10))
                 .timeout_read(Duration::from_secs(60))
                 .timeout_write(Duration::from_secs(30))
@@ -2138,6 +2092,8 @@ pub(crate) fn build_background_http_agent() -> ureq::Agent {
     AGENT
         .get_or_init(|| {
             ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
+                .resolver(provider_endpoint::resolve_provider_socket)
                 .timeout_connect(Duration::from_secs(6))
                 .timeout_read(Duration::from_secs(16))
                 .timeout_write(Duration::from_secs(10))
@@ -2159,28 +2115,16 @@ pub(crate) fn apply_auth_headers(
         return req;
     }
     match protocol {
-        ApiProtocol::OpenAiCompatible => req.set("Authorization", &format!("Bearer {secret}")),
+        ApiProtocol::OpenAiCompatible => {
+            let header = Zeroizing::new(format!("Bearer {secret}"));
+            req.set("Authorization", &header)
+        }
         ApiProtocol::Anthropic => req
             .set("x-api-key", secret)
             .set("anthropic-version", "2023-06-01"),
         // Send Gemini API key via header rather than URL query to avoid proxy/log leaks.
         ApiProtocol::Gemini => req.set("x-goog-api-key", secret),
     }
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn resolve_effective_secret(override_key: Option<String>) -> Zeroizing<String> {
-    if let Some(mut raw) = override_key {
-        let trimmed = raw.trim().to_string();
-        raw.zeroize();
-        if !trimmed.is_empty() {
-            return Zeroizing::new(trimmed);
-        }
-    }
-    let guard = api_key_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Zeroizing::new(guard.as_str().to_string())
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -2282,10 +2226,11 @@ fn merge_and_persist_fetched_models(
     protocol: ApiProtocol,
     normalized_base_url: &str,
     remote_models: Vec<ModelCatalogEntry>,
-) -> (Vec<ModelCatalogEntry>, String) {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+) -> Result<(Vec<ModelCatalogEntry>, String), String> {
+    update_state(|guard| {
+    if guard.protocol != protocol || guard.base_url != normalized_base_url {
+        return Err("API 配置已更改，请重新获取模型列表".to_string());
+    }
 
     // Preserve user's manually added models alongside freshly fetched ones.
     let manual_models: Vec<ModelCatalogEntry> = guard
@@ -2304,17 +2249,15 @@ fn merge_and_persist_fetched_models(
     combined.extend(remote_models);
     combined.truncate(MAX_MODELS_CATALOG);
 
-    guard.protocol = protocol;
-    guard.base_url = normalized_base_url.to_string();
     guard.models = combined;
     if guard.primary_model.is_empty() {
         if let Some(first) = guard.models.first() {
             guard.primary_model = first.id.clone();
         }
     }
-    let _ = persist_state_locked(&guard);
 
-    (guard.models.clone(), guard.primary_model.clone())
+    Ok((guard.models.clone(), guard.primary_model.clone()))
+    })
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -2322,15 +2265,36 @@ pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, Strin
     match err {
         ureq::Error::Status(code, resp) => {
             let mut body = Vec::new();
-            let body_snippet = resp
+            let body_read = resp
                 .into_reader()
                 .take(MAX_ERROR_RESPONSE_BYTES + 1)
                 .read_to_end(&mut body)
                 .ok()
-                .filter(|&size| size as u64 <= MAX_ERROR_RESPONSE_BYTES)
-                .and_then(|_| extract_upstream_error_message(&String::from_utf8_lossy(&body)))
-                .unwrap_or_default();
-            let safe_snippet = redact_secret(&body_snippet, secret);
+                .is_some_and(|size| size as u64 <= MAX_ERROR_RESPONSE_BYTES);
+            let raw = if body_read { String::from_utf8_lossy(&body) } else { "".into() };
+            let (summary, detail) = upstream_status_message(code, &raw, secret);
+            (code, summary, detail)
+        }
+        ureq::Error::Transport(transport) => {
+            let raw_msg = redact_secret(&transport.to_string(), secret);
+            let lower = raw_msg.to_ascii_lowercase();
+            let summary = if lower.contains("timed out") || lower.contains("timeout") {
+                "连接超时，请检查网络或代理".to_string()
+            } else if lower.contains("dns") || lower.contains("resolve") {
+                "域名解析失败，请核对 API 地址".to_string()
+            } else if lower.contains("tls") || lower.contains("certificate") {
+                "TLS 证书校验失败，请确认服务端证书有效".to_string()
+            } else {
+                "网络连接失败".to_string()
+            };
+            (0, summary, raw_msg)
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn upstream_status_message(code: u16, body_snippet: &str, secret: &str) -> (String, String) {
+    let safe_snippet = truncate_chars(&redact_secret(&extract_upstream_error_message(body_snippet), secret), 180);
             let summary = match code {
                 301 | 302 | 307 | 308 => format!("拒绝重定向 (HTTP {code})"),
                 400 => format!("请求参数或协议不匹配 (HTTP {code})"),
@@ -2353,30 +2317,11 @@ pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, Strin
             } else {
                 safe_snippet
             };
-            (code, summary, detail)
-        }
-        ureq::Error::Transport(transport) => {
-            let raw_msg = redact_secret(&transport.to_string(), secret);
-            let lower = raw_msg.to_ascii_lowercase();
-            let summary = if lower.contains("timed out") || lower.contains("timeout") {
-                "连接超时，请检查网络或代理".to_string()
-            } else if lower.contains("dns") || lower.contains("resolve") {
-                "域名解析失败，请核对 API 地址".to_string()
-            } else if lower.contains("tls") || lower.contains("certificate") {
-                "TLS 证书校验失败，请确认服务端证书有效".to_string()
-            } else {
-                "网络连接失败".to_string()
-            };
-            (0, summary, raw_msg)
-        }
-    }
+    (summary, detail)
 }
 
-fn extract_upstream_error_message(raw: &str) -> Option<String> {
+fn extract_upstream_error_message(raw: &str) -> std::borrow::Cow<'_, str> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
     if let Ok(json) = serde_json::from_str::<Value>(trimmed) {
         if let Some(msg) = json
             .get("error")
@@ -2386,11 +2331,11 @@ fn extract_upstream_error_message(raw: &str) -> Option<String> {
         {
             let clean = msg.trim();
             if !clean.is_empty() {
-                return Some(truncate_chars(clean, 180));
+                return clean.to_owned().into();
             }
         }
     }
-    Some(truncate_chars(trimmed, 180))
+    trimmed.into()
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -2490,33 +2435,18 @@ fn sanitize_persisted_state(state: &mut PersistedState) {
         normalize_catalog_entries(std::mem::take(&mut state.image_provider.models));
 }
 
-fn persist_state_locked(state: &PersistedState) -> Result<(), String> {
-    let dir_opt = STORAGE_DIR
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let Some(dir) = dir_opt else {
-        // Headless test / uninitialized storage mode: keep in-memory state cleanly.
-        return Ok(());
-    };
-
-    write_json_atomic(&dir.join(STATE_FILE_NAME), state)
-}
-
-fn write_json_atomic(target: &Path, state: &PersistedState) -> Result<(), String> {
-    let serialized = serde_json::to_vec_pretty(state)
-        .map_err(|e| format!("Failed to serialize configuration: {e}"))?;
-    let tmp_path = target.with_extension("json.tmp");
-    {
-        let mut file = File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create temporary config file: {e}"))?;
-        file.write_all(&serialized)
-            .map_err(|e| format!("Failed to write configuration: {e}"))?;
-        file.flush()
-            .map_err(|e| format!("Failed to flush configuration: {e}"))?;
+fn update_state<T>(edit: impl FnOnce(&mut PersistedState) -> Result<T, String>) -> Result<T, String> {
+    let _writer = STATE_WRITES.lock().unwrap_or_else(|error| error.into_inner());
+    let mut draft = state_mutex().lock().unwrap_or_else(|error| error.into_inner()).clone();
+    let result = edit(&mut draft)?;
+    if let Some(dir) = storage_dir_clone() {
+        let bytes = serde_json::to_vec_pretty(&draft)
+            .map_err(|error| format!("无法编码配置：{error}"))?;
+        atomic_file::replace(&dir.join(STATE_FILE_NAME), &bytes)
+            .map_err(|error| format!("无法保存配置：{error}"))?;
     }
-    fs::rename(&tmp_path, target).map_err(|e| format!("Failed to commit configuration: {e}"))?;
-    Ok(())
+    *state_mutex().lock().unwrap_or_else(|error| error.into_inner()) = draft;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -2525,6 +2455,67 @@ pub(crate) static STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn immersive_defaults_fill_missing_config_and_preserve_saved_values() {
+        let fresh = active_immersive_config_locked(&PersistedState::default());
+        assert_eq!((fresh.enabled, fresh.char_delay_ms), (true, 500));
+
+        for (json, expected) in [
+            (r#"{}"#, (true, 500)),
+            (r#"{"immersive_by_card":{"luna_default":{}}}"#, (true, 500)),
+            (
+                r#"{"immersive_by_card":{"luna_default":{"enabled":false}}}"#,
+                (false, 500),
+            ),
+            (
+                r#"{"immersive_by_card":{"luna_default":{"char_delay_ms":250}}}"#,
+                (true, 250),
+            ),
+            (
+                r#"{"immersive_by_card":{"luna_default":{"enabled":false,"char_delay_ms":250}}}"#,
+                (false, 250),
+            ),
+        ] {
+            let mut state = serde_json::from_str(json).unwrap();
+            sanitize_persisted_state(&mut state);
+            let config = active_immersive_config_locked(&state);
+            assert_eq!((config.enabled, config.char_delay_ms), expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn provider_endpoint_blocks_internal_targets_and_keeps_loopback_dev_support() {
+        let protocol = ApiProtocol::OpenAiCompatible;
+        for url in ["https://metadata.google.internal", "https://169.254.169.254/v1", "https://192.168.0.4/v1", "https://[::ffff:a00:1]/v1"] {
+            assert!(!normalize_and_validate_endpoint(protocol, url.into()).is_valid, "{url}");
+        }
+        for url in ["http://127.0.0.1:8080/v1", "http://[::1]:8080/v1", "http://localhost:8080/v1"] {
+            assert!(normalize_and_validate_endpoint(protocol, url.into()).is_loopback, "{url}");
+        }
+    }
+
+    #[test]
+    fn failed_config_commit_leaves_the_previous_state_readable() {
+        let _test = STATE_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = std::env::temp_dir().join(format!("luna-failed-config-{}", std::process::id()));
+        let folder = root.join(CONFIG_SUBDIR);
+        fs::create_dir_all(&folder).unwrap();
+        let previous_dir = storage_dir_clone();
+        let before = state_mutex().lock().unwrap().clone();
+        init_storage(root.to_string_lossy().into_owned()).unwrap();
+        let target = folder.join(STATE_FILE_NAME);
+        fs::create_dir(&target).unwrap();
+        let visible = load_app_settings();
+        let edited = AppSettingsDto { haptics_enabled: !visible.haptics_enabled, ..visible.clone() };
+        assert!(save_app_settings(edited).is_err());
+        assert_eq!(load_app_settings(), visible);
+        *STORAGE_DIR.lock().unwrap() = previous_dir;
+        *state_mutex().lock().unwrap() = before;
+        fs::remove_dir(target).unwrap();
+        fs::remove_dir(folder).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn endpoint_validation_enforces_https_and_rejects_embedded_credentials() {
@@ -2590,8 +2581,43 @@ mod tests {
     }
 
     #[test]
+    fn stored_credentials_are_limited_to_their_origin() {
+        let _lock = STATE_TEST_LOCK.lock().unwrap();
+        let mut state = PersistedState::default();
+        state.base_url = "https://text.example/v1".into();
+        state.image_provider.base_url = "https://image.example/v1".into();
+        let previous_text = std::mem::take(&mut *api_key_mutex().lock().unwrap());
+        let previous_image = std::mem::take(&mut *image_api_key_mutex().lock().unwrap());
+        set_runtime_api_key("text-fixture-key".into());
+
+        assert!(image_secret_for(&state, &state.image_provider.base_url, None).is_empty());
+        assert!(image_secret_for(&state, "https://text.example:8443/v1", None).is_empty());
+        assert_eq!(*image_secret_for(&state, "https://text.example:443/images", None), "text-fixture-key");
+        let draft = normalize_and_validate_endpoint(ApiProtocol::OpenAiCompatible, "https://image.example/v1".into());
+        assert!(text_probe_secret(&state, &draft, None).is_empty());
+        assert_eq!(*text_probe_secret(&state, &draft, Some(Zeroizing::new(" draft-fixture-key ".into()))), "draft-fixture-key");
+
+        set_runtime_image_api_key("image-fixture-key".into());
+        assert!(image_secret_for(&state, "https://other.example/v1", None).is_empty());
+        assert_eq!(*image_secret_for(&state, &state.image_provider.base_url, None), "image-fixture-key");
+        *api_key_mutex().lock().unwrap() = previous_text;
+        *image_api_key_mutex().lock().unwrap() = previous_image;
+    }
+
+    #[test]
+    fn an_old_catalog_cannot_restore_an_old_endpoint() {
+        let _lock = STATE_TEST_LOCK.lock().unwrap();
+        let before = load_provider_config();
+        let attempted = merge_and_persist_fetched_models(
+            before.protocol, "https://stale.example/v1", Vec::new(),
+        );
+        assert!(attempted.is_err());
+        assert_eq!(load_provider_config(), before);
+    }
+
+    #[test]
     fn image_model_lookup_keeps_text_provider_settings() {
-        use std::io::BufRead;
+        use std::io::{BufRead, Write};
         use std::net::TcpListener;
 
         let _lock = STATE_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -2651,13 +2677,13 @@ mod tests {
 
     #[test]
     fn secret_masking_and_redaction_never_leak_key() {
-        assert_eq!(mask_secret_preview("short".to_string()), "••••••••");
+        assert_eq!(mask_secret_preview_internal("short"), "••••••••");
         assert_eq!(
-            mask_secret_preview("sk-proj-1234567890abcd".to_string()),
+            mask_secret_preview_internal("sk-proj-1234567890abcd"),
             "sk-p••••••abcd"
         );
         assert_eq!(
-            mask_secret_preview("sk-ant-api03-abcdef9999".to_string()),
+            mask_secret_preview_internal("sk-ant-api03-abcdef9999"),
             "sk-ant-••••••9999"
         );
         let redacted = redact_secret(
@@ -2666,6 +2692,13 @@ mod tests {
         );
         assert!(!redacted.contains("sk-secret-1234567890"));
         assert!(redacted.contains("[REDACTED]"));
+        let key = "synthetic-token-with-long-suffix-12345";
+        let raw = serde_json::json!({"error":{"message":format!("{}{key}", "界".repeat(164))}}).to_string();
+        let (_, safe) = upstream_status_message(401, &raw, key);
+        assert!(safe.ends_with("[REDACTED]"));
+        let response = ureq::Response::new(401, "Unauthorized", &raw).unwrap();
+        let (_, _, native_detail) = classify_ureq_error(ureq::Error::Status(401, response), key);
+        assert_eq!(native_detail, safe);
     }
 
     #[test]
@@ -2709,9 +2742,9 @@ mod tests {
 
         init_storage(temp_dir.to_string_lossy().to_string()).unwrap();
         let secret = "sk-super-secret-value-9876".to_string();
-        let preview = set_runtime_api_key(secret.clone());
-        assert_eq!(preview, "sk-s••••••9876");
-        assert!(has_runtime_api_key());
+        set_runtime_api_key(secret.clone());
+        assert_eq!(load_provider_config().api_key_preview, "sk-s••••••9876");
+        assert!(!clone_text_key().is_empty());
 
         let saved = save_provider_config(
             ApiProtocol::Anthropic,
@@ -2741,17 +2774,19 @@ mod tests {
         assert!(disk_raw.contains("claude-sonnet-4-20250514"));
 
         clear_runtime_api_key();
-        assert!(!has_runtime_api_key());
+        assert!(clone_text_key().is_empty());
 
-        let saved_persona = save_persona_config(
-            "哈基米娘".to_string(),
-            "温柔聪明，自然对话。".to_string(),
-        )
-        .unwrap();
+        save_character_card(CharacterCardDto {
+            name: "哈基米娘".to_owned(),
+            character_setting: "温柔聪明，自然对话。".to_owned(),
+            ..active_character_card_snapshot()
+        }, true).unwrap();
+        let saved_persona = load_persona_config();
         assert_eq!(saved_persona.name, "哈基米娘");
-        assert!(load_persona_config().system_prompt.contains("温柔聪明，自然对话。"));
+        assert!(saved_persona.system_prompt.contains("温柔聪明，自然对话。"));
 
         // Verify Operit-style multi-card character library + per-card Immersive Mode binding.
+        let default_immersive = load_immersive_config();
         let lib = save_character_card(
             CharacterCardDto {
                 id: String::new(),
@@ -2782,14 +2817,14 @@ mod tests {
         .unwrap();
         assert!(imm.enabled);
         assert_eq!(imm.bound_card_name, "小蛋仔");
-        let compiled = build_active_system_prompt();
+        let (_, _, compiled) = character_reply_context(None).unwrap();
         assert!(compiled.contains("小蛋仔"));
         assert!(compiled.contains("只用纯文本自然短句回复"));
         assert!(!compiled.contains("仅测试备注"));
 
         // Switching back to default card restores its independent immersive config.
         select_active_character_card("luna_default".to_string()).unwrap();
-        assert!(!load_immersive_config().enabled);
+        assert_eq!(load_immersive_config(), default_immersive);
         delete_character_card(lib.active_card_id).unwrap();
 
         let saved_appearance = save_appearance_config(AppearanceConfigDto {

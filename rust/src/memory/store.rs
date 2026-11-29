@@ -1,0 +1,482 @@
+mod history;
+mod maintenance;
+mod recall;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
+use serde::Deserialize;
+
+use crate::api::character_memory::{CharacterMemoryVaultDto, MemoryEntryDto};
+use crate::api::provider_config::storage_dir_clone;
+use crate::request_tasks;
+
+use super::evidence::{
+    absolute_dates, date, is_commitment, is_noise, normalize, search_terms, unresolved_time,
+};
+use super::now_ms;
+
+pub(crate) use recall::{dialogue_context, DialogueContext};
+
+pub(super) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Store {
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct LegacyVault {
+    #[serde(default)]
+    entries: Vec<LegacyEntry>,
+}
+
+#[derive(Deserialize)]
+struct LegacyEntry {
+    id: String,
+    content: String,
+    #[serde(default)]
+    importance: Option<u8>,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    created_at_ms: i64,
+    #[serde(default)]
+    updated_at_ms: i64,
+}
+
+impl Store {
+    pub(crate) fn current() -> DbResult<Self> {
+        static INITIALIZED: Mutex<Option<PathBuf>> = Mutex::new(None);
+        let root = storage_dir_clone().ok_or("记忆存储尚未初始化")?;
+        let mut initialized = INITIALIZED
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let store = Self {
+            path: root.join("memory.sqlite3"),
+        };
+        if initialized.as_ref() != Some(&store.path) {
+            store.initialize(&root)?;
+            *initialized = Some(store.path.clone());
+        }
+        Ok(store)
+    }
+
+    #[cfg(test)]
+    pub(super) fn at(root: &Path) -> DbResult<Self> {
+        let store = Self {
+            path: root.join("memory.sqlite3"),
+        };
+        store.initialize(root)?;
+        Ok(store)
+    }
+
+    fn initialize(&self, root: &Path) -> DbResult<()> {
+        const SCHEMA_VERSION: i64 = 1;
+        fs::create_dir_all(root)?;
+        let mut connection = Self::configure(Connection::open(&self.path)?)?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == SCHEMA_VERSION {
+            return Ok(());
+        }
+        if version != 0 {
+            return Err("记忆数据库版本不受支持".into());
+        }
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        migration.execute_batch(include_str!("schema.sql"))?;
+        migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        migration.commit()?;
+        Ok(())
+    }
+
+    fn configure(connection: Connection) -> DbResult<Connection> {
+        connection.busy_timeout(Duration::from_secs(3))?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        Ok(connection)
+    }
+
+    fn connect(&self) -> DbResult<Connection> {
+        Self::configure(Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?)
+    }
+
+    fn write<T: Default>(
+        &self,
+        request: Option<u32>,
+        operation: impl FnOnce(&Transaction<'_>) -> DbResult<T>,
+    ) -> DbResult<T> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if request_tasks::cancelled(request) {
+            return Ok(T::default());
+        }
+        let result = operation(&transaction)?;
+        if request_tasks::cancelled(request) {
+            return Ok(T::default());
+        }
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    fn legacy_path(&self, card_id: &str) -> DbResult<PathBuf> {
+        let clean: String = card_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .collect();
+        if clean != card_id || clean.is_empty() {
+            return Err("角色 ID 无效".into());
+        }
+        Ok(self
+            .path
+            .with_file_name("memories")
+            .join(format!("{card_id}.json")))
+    }
+
+    pub(crate) fn ensure_role(&self, card_id: &str) -> DbResult<()> {
+        let connection = self.connect()?;
+        let flags: Option<(bool, bool)> = connection
+            .query_row(
+                "SELECT migrated, deleted FROM role_memory WHERE card_id = ?1",
+                [card_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if flags == Some((true, false)) {
+            return Ok(());
+        }
+        if flags.is_some_and(|(_, deleted)| deleted) {
+            return Err("该角色已删除".into());
+        }
+        let legacy_path = self.legacy_path(card_id)?;
+        let mut legacy = match fs::read(&legacy_path) {
+            Ok(bytes) => match serde_json::from_slice::<LegacyVault>(&bytes) {
+                Ok(vault) => vault.entries,
+                Err(_) => {
+                    // The legacy source stays intact. Keep a unique backup of malformed bytes.
+                    crate::atomic_file::write_unique(&legacy_path, "corrupt", &bytes)?;
+                    Vec::new()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        legacy.sort_by_key(|entry| (entry.pinned, entry.updated_at_ms));
+        self.write(None, |tx| {
+            let inserted = tx.execute("INSERT OR IGNORE INTO role_memory(card_id, migrated) VALUES (?1, 1)", [card_id])?;
+            if inserted == 0 {
+                let deleted: bool = tx.query_row("SELECT deleted FROM role_memory WHERE card_id = ?1", [card_id], |r| r.get(0))?;
+                return if deleted { Err("该角色已删除".into()) } else { Ok(()) };
+            }
+            let mut seen = std::collections::HashSet::new();
+            for entry in legacy.into_iter().rev() {
+                let text = entry.content.trim();
+                let normalized = normalize(text);
+                if text.chars().count() > 180 || normalized.chars().count() < 3 || is_noise(text)
+                    || unresolved_time(text) || !seen.insert(normalized.clone()) || entry.id.is_empty()
+                { continue; }
+                tx.execute(
+                    "INSERT OR IGNORE INTO observations(card_id, note_id, topic, content, normalized, terms, importance, pinned, created_at_ms, updated_at_ms, source_at_ms, expires_on)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",
+                    params![card_id, entry.id, format!("legacy:{normalized}"), text, normalized, index_terms(text), entry.importance.unwrap_or(3).clamp(1,5), entry.pinned, entry.created_at_ms, entry.updated_at_ms, is_commitment(text).then(|| absolute_dates(text).last().cloned()).flatten()],
+                )?;
+            }
+            if !seen.is_empty() { dirty_role(tx, card_id, now_ms(), seen.len() as u32, false)?; }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn vault(
+        &self,
+        card_id: &str,
+        name: &str,
+        today: &str,
+    ) -> DbResult<CharacterMemoryVaultDto> {
+        self.ensure_role(card_id)?;
+        let mut connection = self.connect()?;
+        let snapshot = connection.transaction()?;
+        let (summary, updated_at_ms) = snapshot.query_row(
+            "SELECT impression, updated_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+            [card_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let entries = {
+            let mut statement = snapshot.prepare(
+                "SELECT note_id, content, importance, pinned, created_at_ms, updated_at_ms,
+                        state='active' AND (expires_on IS NULL OR expires_on>=?2) AS current
+                 FROM observations WHERE card_id=?1 ORDER BY current DESC, pinned DESC, created_at_ms DESC, row_id DESC",
+            )?;
+            let entries = statement
+                .query_map(params![card_id, today], |row| {
+                    Ok(MemoryEntryDto {
+                        id: row.get(0)?,
+                        content: row.get(1)?,
+                        importance: row.get(2)?,
+                        pinned: row.get(3)?,
+                        created_at_ms: row.get(4)?,
+                        updated_at_ms: row.get(5)?,
+                        active: row.get(6)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            entries
+        };
+        let count = snapshot.query_row(
+            "SELECT count(*) FROM chat_messages m JOIN conversations c USING(conversation_id)
+             WHERE c.card_id=?1 AND m.starts_turn=1 AND m.position<c.retained_start",
+            [card_id],
+            |row| row.get(0),
+        )?;
+        Ok(CharacterMemoryVaultDto {
+            card_id: card_id.to_owned(),
+            card_name: name.to_owned(),
+            summary,
+            entries,
+            updated_at_ms,
+            total_turns_ingested: count,
+        })
+    }
+
+    pub(crate) fn save_note(
+        &self,
+        card_id: &str,
+        entry_id: Option<&str>,
+        text: &str,
+        importance: u8,
+        pin: bool,
+        at: i64,
+    ) -> DbResult<()> {
+        let text = text.trim();
+        if text.is_empty() || text.chars().count() > 180 || !(1..=5).contains(&importance) {
+            return Err("记忆内容或重要度无效".into());
+        }
+        self.ensure_role(card_id)?;
+        self.write(None, |tx| {
+            let normalized = normalize(text);
+            if let Some(id) = entry_id {
+                // Preserve the note's topic but veto its old evidence in rolling and FTS recall.
+                let old: (String, i64) = tx.query_row(
+                    "SELECT topic, created_at_ms FROM observations WHERE card_id=?1 AND note_id=?2 AND state='active'",
+                    params![card_id, id], |row| Ok((row.get(0)?, row.get(1)?)),
+                ).optional()?.ok_or("这条记忆已变更")?;
+                let next = next_note_id(tx, card_id)?;
+                retire_note(tx, card_id, id, Some(&next), at)?;
+                tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_at_ms)
+                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+                    params![card_id,next,old.0,text,normalized,index_terms(text),importance,pin,old.1,at])?;
+            } else {
+                let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM observations WHERE card_id=?1 AND normalized=?2 AND state='active')", params![card_id,normalized], |r| r.get(0))?;
+                if duplicate { return Ok(()); }
+                let id = next_note_id(tx, card_id)?;
+                tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_at_ms)
+                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?9)",
+                    params![card_id,id,format!("manual:{id}"),text,normalized,index_terms(text),importance,pin,at])?;
+            }
+            dirty_role(tx, card_id, at, 1, entry_id.is_some())
+        })
+    }
+
+    pub(crate) fn set_impression(&self, card_id: &str, summary: &str, at: i64) -> DbResult<()> {
+        let summary = summary.trim();
+        if summary.chars().count() > 360 {
+            return Err("核心印象最多 360 字".into());
+        }
+        self.ensure_role(card_id)?;
+        self.write(None, |tx| {
+            tx.execute("UPDATE role_memory SET impression=?2, manual_impression=1,
+                   revision=revision+1, updated_at_ms=max(updated_at_ms+1,?3) WHERE card_id=?1 AND deleted=0", params![card_id, summary, at])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn pin(&self, card_id: &str, id: &str, at: i64) -> DbResult<()> {
+        self.write(None, |tx| {
+            if tx.execute("UPDATE observations SET pinned=NOT pinned, updated_at_ms=?3 WHERE card_id=?1 AND note_id=?2 AND state='active'", params![card_id,id,at])? != 1 {
+                return Err("这条记忆已变更".into());
+            }
+            dirty_role(tx, card_id, at, 1, false)
+        })
+    }
+
+    pub(crate) fn remove_note(&self, card_id: &str, id: &str, at: i64) -> DbResult<()> {
+        self.write(None, |tx| {
+            if !retire_note(tx, card_id, id, None, at)? {
+                return Err("这条记忆已变更".into());
+            }
+            dirty_role(tx, card_id, at, 1, true)
+        })
+    }
+
+    pub(crate) fn clear_role(&self, card_id: &str, at: i64) -> DbResult<()> {
+        self.ensure_role(card_id)?;
+        self.write(None, |tx| {
+            tx.execute("DELETE FROM observations WHERE card_id=?1", [card_id])?;
+            tx.execute("UPDATE role_memory SET impression='', manual_impression=0, epoch=epoch+1,
+                cleared_at_ms=?2, dirty=0, revision=revision+1, updated_at_ms=max(updated_at_ms+1, ?2) WHERE card_id=?1 AND deleted=0", params![card_id, at])?;
+            tx.execute("UPDATE conversations SET rolling_summary='[]' WHERE card_id=?1", [card_id])?;
+            Ok(())
+        })?;
+        self.discard_legacy(card_id)
+    }
+
+    pub(crate) fn delete_role(&self, card_id: &str) -> DbResult<()> {
+        self.write(None, |tx| {
+            tx.execute("DELETE FROM conversations WHERE card_id=?1", [card_id])?;
+            tx.execute("DELETE FROM observations WHERE card_id=?1", [card_id])?;
+            tx.execute(
+                "INSERT INTO role_memory(card_id,migrated,deleted) VALUES(?1,1,1)
+                ON CONFLICT(card_id) DO UPDATE SET deleted=1, impression='', epoch=epoch+1",
+                [card_id],
+            )?;
+            Ok(())
+        })?;
+        self.discard_legacy(card_id)
+    }
+
+    fn discard_legacy(&self, card_id: &str) -> DbResult<()> {
+        match fs::remove_file(self.legacy_path(card_id)?) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn dirty_role(
+    tx: &Connection,
+    card_id: &str,
+    at: i64,
+    changes: u32,
+    invalidate_impression: bool,
+) -> DbResult<()> {
+    tx.execute("UPDATE role_memory SET revision=revision+1, dirty=dirty+?3, updated_at_ms=max(updated_at_ms+1,?2),
+        impression=CASE WHEN ?4 AND NOT manual_impression THEN '' ELSE impression END WHERE card_id=?1 AND deleted=0",
+        params![card_id, at, changes, invalidate_impression])?;
+    Ok(())
+}
+
+fn retire_note(
+    tx: &Connection,
+    card_id: &str,
+    id: &str,
+    keep: Option<&str>,
+    at: i64,
+) -> DbResult<bool> {
+    let updated = tx.execute(
+        "UPDATE observations SET state='superseded',superseded_by=?3,updated_at_ms=?4
+        WHERE card_id=?1 AND note_id=?2 AND state='active'",
+        params![card_id, id, keep, at],
+    )?;
+    Ok(updated != 0)
+}
+
+fn index_terms(text: &str) -> String {
+    search_terms(text).into_iter().collect::<Vec<_>>().join(" ")
+}
+
+fn next_note_id(tx: &Connection, card_id: &str) -> DbResult<String> {
+    for _ in 0..4 {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut random = [0u8; 12];
+        SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| "无法生成记忆 ID")?;
+        let id = random
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM observations WHERE card_id=?1 AND note_id=?2)",
+            params![card_id, id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(id);
+        }
+    }
+    Err("无法分配记忆 ID".into())
+}
+
+fn valid_day(value: &str) -> DbResult<&str> {
+    if date(value).is_some() {
+        Ok(value)
+    } else {
+        Err("本地日期无效".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_upgrade_preserves_notes_and_rejects_future_versions() {
+        let root = std::env::temp_dir().join(next_test_root());
+        let store = Store::at(&root).unwrap();
+        store
+            .save_note("fixture", None, "I prefer mint tea.", 3, false, 10)
+            .unwrap();
+        let connection = store.connect().unwrap();
+        connection
+            .execute_batch("DROP INDEX observations_active_normalized; PRAGMA user_version=0")
+            .unwrap();
+        drop(connection);
+
+        let store = Store::at(&root).unwrap();
+        let connection = store.connect().unwrap();
+        let (version, count): (i64, i64) = connection.query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version), count(*) FROM observations WHERE card_id='fixture'", [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!((version, count), (1, 1));
+        let plan: String = connection.query_row(
+            "EXPLAIN QUERY PLAN SELECT row_id FROM observations WHERE card_id='fixture' AND state='active' AND normalized='i prefer mint tea' LIMIT 1",
+            [], |row| row.get(3),
+        ).unwrap();
+        assert!(plan.contains("observations_active_normalized"));
+        connection.pragma_update(None, "user_version", 2).unwrap();
+        assert!(Store::at(&root).is_err());
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancellation_before_commit_rolls_back_the_write() {
+        let root = std::env::temp_dir().join(next_test_root());
+        let store = Store::at(&root).unwrap();
+        let request = request_tasks::start();
+        let committed = store
+            .write(Some(request), |tx| {
+                tx.execute("INSERT INTO role_memory(card_id) VALUES ('cancelled')", [])?;
+                request_tasks::cancel(request);
+                Ok(true)
+            })
+            .unwrap();
+        assert!(!committed);
+        let count: i64 = store
+            .connect()
+            .unwrap()
+            .query_row("SELECT count(*) FROM role_memory", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn next_test_root() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        format!(
+            "luna-store-{}-{}-{}",
+            std::process::id(),
+            now_ms(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+}

@@ -11,7 +11,6 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_chat_storage.dart';
-import 'package:luna/widgets/luna_liquid_sidebar.dart';
 
 Future<Map<String, double>> _measure(Future<void> Function() action) async {
   const int periodUs = 5000;
@@ -75,8 +74,6 @@ void main() {
       final snapshot = LunaChatHistorySnapshot(
         conversations: conversations,
         messagesByConversation: messages,
-        rollingSummaryByConversation: const {},
-        compactedTailStartByConversation: const {},
         activeConversationId: 'chat_40',
         conversationSeq: conversationCount,
         messageSeq: conversationCount * messagesPerConversation,

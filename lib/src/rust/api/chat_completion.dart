@@ -9,37 +9,43 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `build_anthropic_message`, `build_gemini_content`, `build_openai_message`, `call_anthropic_chat`, `call_gemini_chat`, `call_openai_chat`, `clean_fallback_search_query`, `compose_system_with_memory`, `consume_closing_brackets`, `contains_four_digit_year`, `contains_semver_like_token`, `err_reply`, `extract_anthropic_reply`, `extract_gemini_reply`, `extract_image_fields_lenient`, `extract_openai_reply`, `extract_silent_directives`, `find_json_object_end`, `is_bare_followup_search_command`, `is_explicit_search_command`, `is_fake_media_placeholder_token`, `is_valid_reaction_emoji`, `looks_like_high_confidence_realtime_query`, `match_directive_header`, `maybe_proactive_realtime_search_query`, `maybe_rescue_ungrounded_realtime_reply`, `merge_memory_blocks`, `normalize_image_mime`, `parse_image_directive_json`, `parse_image_directive_value`, `repair_malformed_directive_json`, `reply_cites_stale_year_without_current`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `sanitize_status_hint`, `scrub_leaked_directives`, `strip_ascii_phrase_ci`, `trim_edge_punctuation_preserve_semver`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DirectiveKind`, `ParsedSilentDirectives`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `clean_fallback_search_query`, `complete_chat`, `complete_memory_json`, `contains_four_digit_year`, `contains_semver_like_token`, `err_reply`, `is_bare_followup_search_command`, `is_explicit_search_command`, `looks_like_high_confidence_realtime_query`, `maybe_proactive_realtime_search_query`, `maybe_rescue_ungrounded_realtime_reply`, `normalize_image_mime`, `parse_model_reply`, `reply_cites_stale_year_without_current`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `search_async`, `stable_chat_system`, `strip_ascii_phrase_ci`, `trim_edge_punctuation_preserve_semver`, `within_image_budget`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+Future<ReplyTypingRhythm> planReplyTyping({
+  required String recentDialogue,
+  required String cardId,
+  int? requestId,
+}) => RustLib.instance.api.crateApiChatCompletionPlanReplyTyping(
+  recentDialogue: recentDialogue,
+  cardId: cardId,
+  requestId: requestId,
+);
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
 /// and Immersive Mode (Operit Waifu Mode) segmentation rules.
+/// `local_time` is an optional RFC 3339 device snapshot for this dispatch.
 Future<ChatReplyResultDto> sendChatCompletion({
   required List<ChatTurnInput> messages,
-  required String compactedMemory,
+  String? conversationId,
+  required int retainedStart,
   String? systemPromptOverride,
   String? apiKeyOverride,
+  String? cardId,
+  int? requestId,
+  RecallHistoryDto? recallHistory,
+  String? localTime,
 }) => RustLib.instance.api.crateApiChatCompletionSendChatCompletion(
   messages: messages,
-  compactedMemory: compactedMemory,
+  conversationId: conversationId,
+  retainedStart: retainedStart,
   systemPromptOverride: systemPromptOverride,
   apiKeyOverride: apiKeyOverride,
-);
-
-/// Generates a fresh, persona-aware live status phrase (4–9 chars, e.g.
-/// `脸红着想怎么回你`, `翻相册挑照片中`, `正在录可爱动图`) via the configured
-/// Text LLM with thinking disabled so the top Liquid Glass capsule never feels
-/// repetitive or hardcoded. Returns an empty string on any error for graceful fallback.
-Future<String> generateLiveStatusHint({
-  required String userMessage,
-  required bool isPhotoIntent,
-  required bool isGifIntent,
-}) => RustLib.instance.api.crateApiChatCompletionGenerateLiveStatusHint(
-  userMessage: userMessage,
-  isPhotoIntent: isPhotoIntent,
-  isGifIntent: isGifIntent,
+  cardId: cardId,
+  requestId: requestId,
+  recallHistory: recallHistory,
+  localTime: localTime,
 );
 
 /// Single base64-encoded image attachment forwarded into multimodal LLM chat.
@@ -80,11 +86,11 @@ class ChatReplyResultDto {
   /// Optional single Unicode emoji reaction for the user's latest key message.
   final String? reactionEmoji;
 
-  /// Optional AI-authored live status phrase for the top Liquid Glass capsule (e.g. while taking/picking a photo).
-  final String? statusHint;
-
   /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
   final ImageGenDirectiveDto? imageGenRequest;
+  final RecallDirectiveDto? recallDirective;
+  final String? replyToMessageId;
+  final bool memoryUnavailable;
   final String errorMessage;
   final String usedModel;
   final ReasoningEffort reasoningEffort;
@@ -97,8 +103,10 @@ class ChatReplyResultDto {
     required this.segments,
     required this.postImageSegments,
     this.reactionEmoji,
-    this.statusHint,
     this.imageGenRequest,
+    this.recallDirective,
+    this.replyToMessageId,
+    required this.memoryUnavailable,
     required this.errorMessage,
     required this.usedModel,
     required this.reasoningEffort,
@@ -113,8 +121,10 @@ class ChatReplyResultDto {
       segments.hashCode ^
       postImageSegments.hashCode ^
       reactionEmoji.hashCode ^
-      statusHint.hashCode ^
       imageGenRequest.hashCode ^
+      recallDirective.hashCode ^
+      replyToMessageId.hashCode ^
+      memoryUnavailable.hashCode ^
       errorMessage.hashCode ^
       usedModel.hashCode ^
       reasoningEffort.hashCode;
@@ -131,8 +141,10 @@ class ChatReplyResultDto {
           segments == other.segments &&
           postImageSegments == other.postImageSegments &&
           reactionEmoji == other.reactionEmoji &&
-          statusHint == other.statusHint &&
           imageGenRequest == other.imageGenRequest &&
+          recallDirective == other.recallDirective &&
+          replyToMessageId == other.replyToMessageId &&
+          memoryUnavailable == other.memoryUnavailable &&
           errorMessage == other.errorMessage &&
           usedModel == other.usedModel &&
           reasoningEffort == other.reasoningEffort;
@@ -143,15 +155,24 @@ class ChatTurnInput {
   final String role;
   final String content;
   final List<ChatImageInput> images;
+  final List<ReplyQuoteInput>? replyQuotes;
+  final List<ReplyTargetInput>? replyTargets;
 
   const ChatTurnInput({
     required this.role,
     required this.content,
     required this.images,
+    this.replyQuotes,
+    this.replyTargets,
   });
 
   @override
-  int get hashCode => role.hashCode ^ content.hashCode ^ images.hashCode;
+  int get hashCode =>
+      role.hashCode ^
+      content.hashCode ^
+      images.hashCode ^
+      replyQuotes.hashCode ^
+      replyTargets.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -160,7 +181,9 @@ class ChatTurnInput {
           runtimeType == other.runtimeType &&
           role == other.role &&
           content == other.content &&
-          images == other.images;
+          images == other.images &&
+          replyQuotes == other.replyQuotes &&
+          replyTargets == other.replyTargets;
 }
 
 /// Silent autonomous image / img2img / animated GIF directive extracted from
@@ -187,4 +210,125 @@ class ImageGenDirectiveDto {
           prompt == other.prompt &&
           isGif == other.isGif &&
           useImg2Img == other.useImg2Img;
+}
+
+class RecallDirectiveDto {
+  final String draft;
+  final int precedingSegments;
+
+  const RecallDirectiveDto({
+    required this.draft,
+    required this.precedingSegments,
+  });
+
+  @override
+  int get hashCode => draft.hashCode ^ precedingSegments.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RecallDirectiveDto &&
+          runtimeType == other.runtimeType &&
+          draft == other.draft &&
+          precedingSegments == other.precedingSegments;
+}
+
+class RecallHistoryDto {
+  final int userTurnsSinceRecall;
+  final int? secondsSinceRecall;
+  final int recentRecalls;
+
+  const RecallHistoryDto({
+    required this.userTurnsSinceRecall,
+    this.secondsSinceRecall,
+    required this.recentRecalls,
+  });
+
+  @override
+  int get hashCode =>
+      userTurnsSinceRecall.hashCode ^
+      secondsSinceRecall.hashCode ^
+      recentRecalls.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RecallHistoryDto &&
+          runtimeType == other.runtimeType &&
+          userTurnsSinceRecall == other.userTurnsSinceRecall &&
+          secondsSinceRecall == other.secondsSinceRecall &&
+          recentRecalls == other.recentRecalls;
+}
+
+class ReplyQuoteInput {
+  /// UTF-8 byte offset just after the user bubble in the coalesced turn.
+  final int afterBytes;
+  final ReplyQuoteSource source;
+  final String text;
+  final int imageCount;
+
+  const ReplyQuoteInput({
+    required this.afterBytes,
+    required this.source,
+    required this.text,
+    required this.imageCount,
+  });
+
+  @override
+  int get hashCode =>
+      afterBytes.hashCode ^
+      source.hashCode ^
+      text.hashCode ^
+      imageCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReplyQuoteInput &&
+          runtimeType == other.runtimeType &&
+          afterBytes == other.afterBytes &&
+          source == other.source &&
+          text == other.text &&
+          imageCount == other.imageCount;
+}
+
+enum ReplyQuoteSource { user, assistant, recalled, unavailable }
+
+class ReplyTargetInput {
+  final String messageId;
+
+  /// UTF-8 byte offset after the source bubble in the coalesced user turn.
+  final int afterBytes;
+
+  /// One-based position of the first image, for a photo-only bubble.
+  final int? photoIndex;
+
+  const ReplyTargetInput({
+    required this.messageId,
+    required this.afterBytes,
+    this.photoIndex,
+  });
+
+  @override
+  int get hashCode =>
+      messageId.hashCode ^ afterBytes.hashCode ^ photoIndex.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReplyTargetInput &&
+          runtimeType == other.runtimeType &&
+          messageId == other.messageId &&
+          afterBytes == other.afterBytes &&
+          photoIndex == other.photoIndex;
+}
+
+/// Private timing choice for the pending chat reply indicator.
+enum ReplyTypingRhythm {
+  steady,
+  singlePause,
+  doublePause;
+
+  static Future<ReplyTypingRhythm> default_() =>
+      RustLib.instance.api.crateApiChatCompletionReplyTypingRhythmDefault();
 }

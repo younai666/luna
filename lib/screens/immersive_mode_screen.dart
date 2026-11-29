@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
@@ -60,8 +61,10 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
         return ValueListenableBuilder<ImmersiveModeConfigDto>(
           valueListenable: LunaRustBridge.immersiveConfig,
           builder: (BuildContext context, ImmersiveModeConfigDto cfg, _) {
-            final double charsPerSec =
-                cfg.charDelayMs > 0 ? 1000.0 / cfg.charDelayMs : 4.0;
+            final int charDelayMs = cfg.charDelayMs > 0
+                ? cfg.charDelayMs
+                : LunaRustBridge.defaultImmersiveCharDelayMs;
+            final double charsPerSec = 1000.0 / charDelayMs;
             return Scaffold(
               key: ImmersiveModeScreen.screenKey,
               backgroundColor: LunaColors.pureBlack,
@@ -100,10 +103,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                 ),
                                 child: Row(
                                   children: <Widget>[
-                                    LunaPersonaGlyph(
-                                      size: 19.0,
-                                      color: accent,
-                                    ),
+                                    const LunaPersonaGlyph(size: 19.0),
                                     const SizedBox(width: 12.0),
                                     const Text(
                                       '绑定角色卡',
@@ -258,8 +258,8 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                               const Spacer(),
                                               Text(
                                                 '${cfg.mergeSendDelayMs} ms',
-                                                style: TextStyle(
-                                                  color: accent,
+                                                style: const TextStyle(
+                                                  color: LunaColors.primaryText,
                                                   fontSize: 13.0,
                                                   fontWeight: FontWeight.w700,
                                                 ),
@@ -286,8 +286,8 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                                         cfg.boundCardName,
                                                     mergeSendEnabled:
                                                         cfg.mergeSendEnabled,
-                                                    mergeSendDelayMs:
-                                                        val.round(),
+                                                    mergeSendDelayMs: val
+                                                        .round(),
                                                     charDelayMs:
                                                         cfg.charDelayMs,
                                                     removePunctuation:
@@ -338,8 +338,8 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                         const Spacer(),
                                         Text(
                                           '每秒 ${charsPerSec.toStringAsFixed(1)} 字',
-                                          style: TextStyle(
-                                            color: accent,
+                                          style: const TextStyle(
+                                            color: LunaColors.primaryText,
                                             fontSize: 13.0,
                                             fontWeight: FontWeight.w700,
                                           ),
@@ -360,7 +360,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                           child: SliderTheme(
                                             data: _sliderTheme(accent),
                                             child: Slider(
-                                              value: cfg.charDelayMs
+                                              value: charDelayMs
                                                   .toDouble()
                                                   .clamp(50.0, 800.0),
                                               min: 50.0,
@@ -435,6 +435,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                     ),
                                     const SizedBox(height: 11.0),
                                     TextField(
+                                      contextMenuBuilder: buildLunaTextMenu,
                                       key: ImmersiveModeScreen
                                           .customPromptFieldKey,
                                       controller: _promptController,
@@ -636,7 +637,10 @@ class _PlumpGlassSwitchState extends State<_PlumpGlassSwitch>
           animation: _stretchCtrl,
           builder: (BuildContext context, _) {
             final double p = _stretchCtrl.value;
-            final double stretch = (1.0 - (2.0 * p - 1.0).abs()).clamp(0.0, 1.0);
+            final double stretch = (1.0 - (2.0 * p - 1.0).abs()).clamp(
+              0.0,
+              1.0,
+            );
             return Container(
               width: 22.0 + 5.5 * stretch,
               height: 22.0 - 1.2 * stretch,

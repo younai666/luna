@@ -1,0 +1,72 @@
+import 'package:flutter/material.dart';
+import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/luna_cover_file_image.dart';
+import 'package:luna/widgets/luna_icons.dart';
+
+class LunaReplyExcerpt extends StatelessWidget {
+  const LunaReplyExcerpt({
+    super.key,
+    required this.source,
+    this.inComposer = false,
+  });
+
+  final LunaChatMessage? source;
+  final bool inComposer;
+
+  static final _whitespace = RegExp(r'\s+');
+
+  @override
+  Widget build(BuildContext context) {
+    final message = source;
+    final bool recalled = message?.isRecalled ?? false;
+    final photo = recalled ? null : message?.photos.firstOrNull;
+    final summary = switch (message) {
+      null => '原消息不可用',
+      _ when recalled => '原消息已撤回',
+      _ when message.hasText =>
+        message.text.replaceAll(_whitespace, ' ').trim(),
+      _ => '图片',
+    };
+    final double photoSize = inComposer ? 26 : 22;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (photo != null) ...[
+          Semantics(
+            image: true,
+            label: '引用图片',
+            child: SizedBox.square(
+              dimension: photoSize,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: LunaCoverFileImage(
+                  path: photo.path,
+                  errorBuilder: (_, _, _) => const ColoredBox(
+                    color: Color(0x1CF5F5F7),
+                    child: Center(child: LunaPhotoGlyph(size: 14)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+        ],
+        Flexible(
+          child: Text(
+            summary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: LunaColors.primaryText.withValues(
+                alpha: inComposer ? 0.80 : 0.73,
+              ),
+              fontSize: inComposer ? 14 : 13,
+              height: 1.28,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

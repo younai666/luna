@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
@@ -14,8 +16,15 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/widgets/luna_action_capsule.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
+import 'package:luna/widgets/luna_photo_actions.dart';
+import 'package:luna/widgets/luna_photo_viewer.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_reply_excerpt.dart';
+
+part 'luna_swipe_to_reply.dart';
 
 /// Minimalist OLED-black conversation feed sitting behind Luna's floating
 /// Liquid Glass top controls and bottom typing bar.
@@ -27,7 +36,7 @@ import 'package:luna/widgets/luna_icons.dart';
 ///   `#000000` with zero blurry smudge dots, zero cut lines, and zero leak
 ///   below the typing bar.
 /// - Deep velvet wine-red (`#470125`) user capsules (right) and warm candlelit
-///   cocoa-rosewood (`#381D1A`) Luna AI capsules (left), zero muddy shadow
+///   charcoal (`#23262E`) Luna AI capsules (left), zero muddy shadow
 ///   halos, zero avatars, and zero timestamps.
 /// - Physical spring-driven user send launch rising upward from the typing bar
 ///   with organic droplet scale morph.
@@ -41,6 +50,10 @@ class LunaChatFeed extends StatefulWidget {
     this.inputBarHeightListenable,
     this.suppressNextEntranceAnimation = false,
     this.conversationEntryMessageId,
+    this.pendingRecallMessageId,
+    this.characterDisplayName = '',
+    this.onReply,
+    this.replyPreviewVisible = false,
   });
 
   final String? conversationId;
@@ -50,15 +63,30 @@ class LunaChatFeed extends StatefulWidget {
 
   /// The bubble that initiated a new conversation from the blank feed.
   final String? conversationEntryMessageId;
+  final String? pendingRecallMessageId;
+
+  /// Display name of the character associated with this conversation.
+  final String characterDisplayName;
+  final ValueChanged<String>? onReply;
+  final bool replyPreviewVisible;
+
+  static const Duration recallMotion = Duration(milliseconds: 280);
 
   static const Key feedListKey = Key('luna_chat_feed');
   static const Key copyCapsuleKey = Key('luna_ai_copy_capsule');
+  static const Key replyCapsuleKey = Key('luna_reply_capsule');
   static const Key selectAllCapsuleKey = Key('luna_ai_select_all_capsule');
   static const Key selectionStartHandleKey = Key('luna_ai_sel_start_handle');
   static const Key selectionEndHandleKey = Key('luna_ai_sel_end_handle');
 
   static Key userBubbleKey(String messageId) => Key('luna_msg_user_$messageId');
+  static Key replyLinkKey(String messageId) =>
+      Key('luna_reply_link_$messageId');
+  static Key replyHighlightKey(String messageId) =>
+      Key('luna_reply_highlight_$messageId');
   static Key aiBubbleKey(String messageId) => Key('luna_msg_ai_$messageId');
+  static Key recalledBubbleKey(String messageId) =>
+      Key('luna_msg_recalled_$messageId');
   static Key reactionBadgeKey(String messageId) =>
       Key('luna_msg_reaction_$messageId');
 
@@ -73,8 +101,23 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   static const double _topControlsClearance = 104.0;
   static const int _rampSamples = 8;
   static const double _composerEdgeLeadDp = 36.0;
+  static const int _groupWindowMs = Duration.millisecondsPerMinute;
+  static const double _groupSpacing = 4.0;
+  static const double _separateSpacing = 14.0;
+  static const double _reactionClearance = 16.0;
+  static const Duration _groupMotion = Duration(milliseconds: 160);
 
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _sliverKey = GlobalKey();
+  Map<String, int>? _messageIndices;
+  double _feedTopPadding = 0;
+  double _feedBottomPadding = 0;
+  String _checkedWallpaperPath = '';
+  bool _hasCustomChatWallpaper = false;
+  int _quoteJumpGeneration = 0;
+  bool _jumpingToQuote = false;
+  String? _highlightedQuoteSource;
+  Timer? _quoteHighlightTimer;
   final Set<String> _freshMessageIds = <String>{};
   final Set<String> _freshReactionIds = <String>{};
   late final AnimationController _switchController;
@@ -133,6 +176,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   @override
   void didUpdateWidget(covariant LunaChatFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.messages, widget.messages)) _messageIndices = null;
     final bool conversationChanged =
         oldWidget.conversationId != widget.conversationId;
     final String? entryMessageId = widget.conversationEntryMessageId;
@@ -161,6 +205,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     }
 
     if (switchedConversation || silentHydration) {
+      _quoteJumpGeneration++;
+      _jumpingToQuote = false;
+      _highlightedQuoteSource = null;
+      _quoteHighlightTimer?.cancel();
       _selectingMessageId = null;
       _pendingScrollReset = true;
       _pendingScrollToBottom = false;
@@ -169,7 +217,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       if (switchedConversation) {
         _switchController.forward(from: 0.0);
       }
-    } else if (_freshMessageIds.isNotEmpty) {
+    } else if (!_jumpingToQuote &&
+        _freshMessageIds.isNotEmpty &&
+        (widget.messages.last.isUser || _canFollowNewReply)) {
       _pendingScrollToBottom = true;
       _pendingInstantKeyboardFollow = false;
       _followExpandingFeed = true;
@@ -178,6 +228,14 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     if (_pendingScrollReset || _pendingScrollToBottom) {
       _scheduleScrollAdjustment();
     }
+  }
+
+  bool get _canFollowNewReply {
+    if (!_scrollController.hasClients) return true;
+    final position = _scrollController.position;
+    if (!position.hasContentDimensions) return true;
+    return (!position.isScrollingNotifier.value || _isProgrammaticScroll) &&
+        position.maxScrollExtent - position.pixels <= 120.0;
   }
 
   void _findFreshMessages(List<LunaChatMessage> previous) {
@@ -217,9 +275,128 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         }
       }
       if (before == null) _freshMessageIds.add(message.id);
+      if (message.isRecalled && message.id == _selectingMessageId) {
+        _selectingMessageId = null;
+      }
       if (message.hasReaction &&
           before?.reactionEmoji != message.reactionEmoji) {
         _freshReactionIds.add(message.id);
+      }
+    }
+  }
+
+  int? _indexOfMessage(String id) {
+    final messages = widget.messages;
+    _messageIndices ??= {
+      for (final (index, message) in messages.indexed) message.id: index,
+    };
+    return _messageIndices![id];
+  }
+
+  RenderBox? _laidOutMessage(RenderSliverList sliver, int index) {
+    for (
+      RenderBox? child = sliver.firstChild;
+      child != null;
+      child = sliver.childAfter(child)
+    ) {
+      if (sliver.indexOf(child) == index) return child;
+    }
+    return null;
+  }
+
+  Future<void> _jumpToReplySource(String id) async {
+    final sliver = _sliverKey.currentContext?.findRenderObject();
+    if (sliver is! RenderSliverList || !_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    final int? index = _indexOfMessage(id);
+    if (index == null) return;
+
+    final generation = ++_quoteJumpGeneration;
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _jumpingToQuote = true;
+    _followExpandingFeed = false;
+    _pendingScrollToBottom = false;
+    _pendingInstantKeyboardFollow = false;
+    _dismissAiBubbleSelection();
+    bool stillJumping() => mounted && generation == _quoteJumpGeneration;
+    double inRange(double offset) =>
+        offset.clamp(position.minScrollExtent, position.maxScrollExtent);
+
+    try {
+      RenderBox? row = _laidOutMessage(sliver, index);
+      if (row == null && !reduceMotion) {
+        await _switchController
+            .animateTo(
+              0.08,
+              duration: const Duration(milliseconds: 95),
+              curve: Curves.easeOut,
+            )
+            .orCancel;
+        if (!stillJumping()) return;
+      }
+      // Distant history is lazy. Get close using the measured rows, then use
+      // the target's actual geometry for the visible part of the transition.
+      for (int attempt = 0; row == null && attempt < 8; attempt++) {
+        final first = sliver.firstChild;
+        final last = sliver.lastChild;
+        if (first == null || last == null) return;
+        final firstIndex = sliver.indexOf(first);
+        final lastIndex = sliver.indexOf(last);
+        final firstOffset = sliver.childScrollOffset(first)!;
+        final lastOffset = sliver.childScrollOffset(last)! + last.size.height;
+        final averageHeight =
+            (lastOffset - firstOffset) / (lastIndex - firstIndex + 1);
+        final estimate =
+            firstOffset + (index - firstIndex + 0.5) * averageHeight;
+        final viewportCenter =
+            (position.viewportDimension +
+                _feedTopPadding -
+                _feedBottomPadding) *
+            0.5;
+        final target = inRange(estimate + _feedTopPadding - viewportCenter);
+        if ((target - position.pixels).abs() < 0.5) break;
+        position.jumpTo(target);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!stillJumping()) return;
+        row = _laidOutMessage(sliver, index);
+      }
+      if (row == null) return;
+      final revealedTop = RenderAbstractViewport.of(row)
+          .getOffsetToReveal(row, 0)
+          .offset;
+      final available = math.max(
+        1.0,
+        position.viewportDimension - _feedTopPadding - _feedBottomPadding,
+      );
+      final target = inRange(
+        revealedTop -
+            _feedTopPadding -
+            math.max(0.0, available - row.size.height) * 0.5,
+      );
+      if (!reduceMotion) _switchController.forward();
+      if ((target - position.pixels).abs() >= 0.5) {
+        if (reduceMotion) {
+          position.jumpTo(target);
+        } else {
+          await position.animateTo(
+            target,
+            duration: const Duration(milliseconds: 265),
+            curve: Curves.easeInOutCubic,
+          );
+        }
+      }
+      if (!stillJumping()) return;
+      _quoteHighlightTimer?.cancel();
+      setState(() => _highlightedQuoteSource = id);
+      _quoteHighlightTimer = Timer(const Duration(milliseconds: 840), () {
+        if (mounted) setState(() => _highlightedQuoteSource = null);
+      });
+    } on TickerCanceled {
+      // The conversation changed while the distant reposition was in progress.
+    } finally {
+      if (stillJumping()) {
+        _jumpingToQuote = false;
+        if (_switchController.value != 1) _switchController.forward();
       }
     }
   }
@@ -235,6 +412,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _pendingInstantKeyboardFollow = false;
         return;
       }
+      if (_jumpingToQuote) return;
       final ScrollPosition position = _scrollController.position;
       final double maxExtent = position.maxScrollExtent;
 
@@ -294,6 +472,11 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   bool _handleScrollNotification(Notification notification) {
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null) {
+      if (_jumpingToQuote) {
+        _quoteJumpGeneration++;
+        _jumpingToQuote = false;
+        _switchController.forward();
+      }
       _followExpandingFeed = false;
       if (_selectingMessageId != null) {
         setState(() => _selectingMessageId = null);
@@ -329,6 +512,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
 
   @override
   void dispose() {
+    _quoteHighlightTimer?.cancel();
     _switchOpacity.dispose();
     _switchController.dispose();
     _softEdgeHShader?.dispose();
@@ -361,7 +545,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     final EdgeInsets safePadding = MediaQuery.paddingOf(context);
     final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
 
-    if (keyboardInset > _lastKeyboardInset + 1.0) {
+    if (!_jumpingToQuote && keyboardInset > _lastKeyboardInset + 1.0) {
       final bool wasNearBottom =
           !_scrollController.hasClients ||
           (_scrollController.position.maxScrollExtent -
@@ -398,8 +582,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     return ValueListenableBuilder<double>(
       valueListenable: heightListenable,
       builder: (BuildContext context, double visibleBarHeight, Widget? _) {
-        if (visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
-            widget.messages.isNotEmpty) {
+        if (!_jumpingToQuote &&
+            visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
+            widget.messages.isNotEmpty &&
+            (!widget.replyPreviewVisible || _canFollowNewReply)) {
           _pendingScrollToBottom = true;
           _followExpandingFeed = true;
           _scheduleScrollAdjustment();
@@ -415,6 +601,42 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     );
   }
 
+  static bool _canGroup(LunaChatMessage? first, LunaChatMessage? second) {
+    if (first == null ||
+        second == null ||
+        first.sender != second.sender ||
+        first.isRecalled ||
+        second.isRecalled ||
+        first.hasPhotos ||
+        second.hasPhotos ||
+        !first.hasText ||
+        !second.hasText) {
+      return false;
+    }
+    final int? firstTime = first.sentAtMs;
+    final int? secondTime = second.sentAtMs;
+    if (firstTime == null || secondTime == null) return false;
+    final int elapsed = secondTime - firstTime;
+    return elapsed >= 0 && elapsed <= _groupWindowMs;
+  }
+
+  static BorderRadius _bubbleRadius({
+    required bool isUser,
+    required bool joinsPrevious,
+    required bool joinsNext,
+  }) {
+    const Radius full = Radius.circular(22.0);
+    const Radius attached = Radius.circular(8.0);
+    final Radius top = joinsPrevious ? attached : full;
+    final Radius bottom = joinsNext ? attached : full;
+    return BorderRadius.only(
+      topLeft: isUser ? full : top,
+      topRight: isUser ? top : full,
+      bottomLeft: isUser ? full : bottom,
+      bottomRight: isUser ? bottom : full,
+    );
+  }
+
   Widget _buildStage({
     required double safeTop,
     required double topPadding,
@@ -425,6 +647,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     final int count = messages.length;
     final double bottomPadding =
         barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
+    _feedTopPadding = topPadding;
+    _feedBottomPadding = bottomPadding;
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
@@ -435,82 +659,124 @@ class _LunaChatFeedState extends State<LunaChatFeed>
               viewportHeight,
             );
 
-        final Widget listView = Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: (_) {
-            // Tapping outside an active selection is handled by FocusNode /
-            // backdrop tap; keeping Listener passive avoids fighting handles.
-          },
-          child: NotificationListener<Notification>(
-            onNotification: _handleScrollNotification,
-            child: ListView.builder(
-              key: LunaChatFeed.feedListKey,
-              controller: _scrollController,
-              reverse: false,
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              physics: count == 0
-                  ? const NeverScrollableScrollPhysics()
-                  : const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics(),
-                    ),
-              padding: EdgeInsets.fromLTRB(
-                16.0,
-                topPadding,
-                16.0,
-                bottomPadding,
-              ),
-              itemCount: count,
-              itemBuilder: (BuildContext context, int index) {
-                final LunaChatMessage message = messages[index];
-                final LunaChatMessage? previous = index > 0
-                    ? messages[index - 1]
-                    : null;
-                final double topSpacing = previous == null
-                    ? 0.0
-                    : (previous.sender == message.sender ? 8.0 : 14.0);
-                final double bottomSpacing = message.hasReaction ? 12.0 : 0.0;
-                final bool animateEntrance = _freshMessageIds.contains(
-                  message.id,
-                );
-                final bool animateReaction =
-                    message.hasReaction &&
-                    _freshReactionIds.contains(message.id);
-                final bool isSelecting =
-                    !message.isUser && _selectingMessageId == message.id;
-
-                return _AnimatedMessageBubble(
-                  key: ValueKey<String>(message.id),
-                  index: index,
-                  isUser: message.isUser,
-                  animateEntrance: animateEntrance,
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      top: topSpacing,
-                      bottom: bottomSpacing,
-                    ),
-                    child: _LunaMessageBubble(
-                      message: message,
-                      animateReaction: animateReaction,
-                      isSelecting: isSelecting,
-                      selectionSessionId: _selectionSessionId,
-                      initialSelection: isSelecting
-                          ? _initialSelection
-                          : const TextSelection.collapsed(offset: 0),
-                      lockedTextWidth: isSelecting ? _selectingTextWidth : null,
-                      onLongPressSelect: !message.isUser && message.hasText
-                          ? (TextSelection sel, double measuredWidth) =>
-                                _beginAiBubbleSelection(
-                                  messageId: message.id,
-                                  selection: sel,
-                                  textWidth: measuredWidth,
-                                )
-                          : null,
-                      onDismissSelection: _dismissAiBubbleSelection,
-                    ),
+        final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+        final Duration groupMotion = reduceMotion
+            ? Duration.zero
+            : _groupMotion;
+        final Widget listView = NotificationListener<Notification>(
+          onNotification: _handleScrollNotification,
+          child: CustomScrollView(
+            key: LunaChatFeed.feedListKey,
+            controller: _scrollController,
+            reverse: false,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            physics: count == 0
+                ? const NeverScrollableScrollPhysics()
+                : const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
                   ),
-                );
-              },
-            ),
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, topPadding, 16, bottomPadding),
+                sliver: SliverList.builder(
+                  key: _sliverKey,
+                  itemCount: count,
+                  itemBuilder: (BuildContext context, int index) {
+                    final LunaChatMessage message = messages[index];
+                    final replyId = message.replyToMessageId;
+                    final sourceIndex = replyId == null
+                        ? null
+                        : _indexOfMessage(replyId);
+                    final LunaChatMessage? replySource =
+                        sourceIndex != null && sourceIndex < index
+                        ? messages[sourceIndex]
+                        : null;
+                    final LunaChatMessage? previous = index > 0
+                        ? messages[index - 1]
+                        : null;
+                    final LunaChatMessage? next = index + 1 < count
+                        ? messages[index + 1]
+                        : null;
+                    final bool joinsPrevious = _canGroup(previous, message);
+                    final bool joinsNext = _canGroup(message, next);
+                    final double topSpacing = previous == null
+                        ? 0.0
+                        : (joinsPrevious ? _groupSpacing : _separateSpacing);
+                    final double bottomSpacing =
+                        !message.isRecalled && message.hasReaction
+                        ? _reactionClearance
+                        : 0.0;
+                    // Consume lazy entrances once, even if a row scrolls away.
+                    final bool freshMessage = _freshMessageIds.remove(
+                      message.id,
+                    );
+                    final bool freshReaction = _freshReactionIds.remove(
+                      message.id,
+                    );
+                    final bool animate = !reduceMotion && !message.isRecalled;
+                    final bool allowsSelection =
+                        !message.isRecalled &&
+                        message.id != widget.pendingRecallMessageId;
+                    final bool isSelecting =
+                        allowsSelection && _selectingMessageId == message.id;
+
+                    return _AnimatedMessageBubble(
+                      key: ValueKey<String>(message.id),
+                      index: index,
+                      isUser: message.isUser,
+                      animateEntrance: animate && freshMessage,
+                      child: AnimatedPadding(
+                        duration: groupMotion,
+                        curve: Curves.easeOutCubic,
+                        padding: EdgeInsets.only(
+                          top: topSpacing,
+                          bottom: bottomSpacing,
+                        ),
+                        child: _LunaMessageBubble(
+                          message: message,
+                          characterDisplayName: widget.characterDisplayName,
+                          borderRadius: _bubbleRadius(
+                            isUser: message.isUser,
+                            joinsPrevious: joinsPrevious,
+                            joinsNext: joinsNext,
+                          ),
+                          groupMotion: groupMotion,
+                          animateReaction: animate && freshReaction,
+                          isSelecting: isSelecting,
+                          selectionSessionId: _selectionSessionId,
+                          initialSelection: isSelecting
+                              ? _initialSelection
+                              : const TextSelection.collapsed(offset: 0),
+                          lockedTextWidth: isSelecting
+                              ? _selectingTextWidth
+                              : null,
+                          onLongPressSelect: allowsSelection && message.hasText
+                              ? (TextSelection sel, double measuredWidth) =>
+                                    _beginAiBubbleSelection(
+                                      messageId: message.id,
+                                      selection: sel,
+                                      textWidth: measuredWidth,
+                                    )
+                              : null,
+                          onDismissSelection: _dismissAiBubbleSelection,
+                          replySource: replySource,
+                          onReply: allowsSelection && widget.onReply != null
+                              ? () => widget.onReply?.call(message.id)
+                              : null,
+                          onJumpToReplySource: replySource == null
+                              ? null
+                              : () => _jumpToReplySource(replySource.id),
+                          highlightGeneration:
+                              message.id == _highlightedQuoteSource
+                              ? _quoteJumpGeneration
+                              : null,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         );
 
@@ -528,18 +794,21 @@ class _LunaChatFeedState extends State<LunaChatFeed>
 
         final AppearanceConfigDto appearance =
             LunaRustBridge.appearanceConfig.value;
-        final bool hasCustomChatWallpaper =
-            appearance.chatBgImagePath.isNotEmpty &&
-            File(appearance.chatBgImagePath).existsSync();
+        final wallpaperPath = appearance.chatBgImagePath;
+        if (_checkedWallpaperPath != wallpaperPath) {
+          _checkedWallpaperPath = wallpaperPath;
+          _hasCustomChatWallpaper =
+              wallpaperPath.isNotEmpty && File(wallpaperPath).existsSync();
+        }
         final Color feedCanvasColor = Color(appearance.chatBgColor);
 
         final ui.FragmentShader? hShader = _softEdgeHShader;
         final ui.FragmentShader? vShader = _softEdgeVShader;
-        if (!hasCustomChatWallpaper &&
+        if (!_hasCustomChatWallpaper &&
             hShader != null &&
             vShader != null &&
             ui.ImageFilter.isShaderFilterSupported &&
-            viewportHeight > 1.0) {
+            viewportHeight * 0.45 >= safeTop + 12.0) {
           final double barBottom = (barTop + visibleBarHeight).clamp(
             barTop + 1.0,
             viewportHeight,
@@ -621,7 +890,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     required double barTop,
   }) {
     final double h = bounds.height;
-    if (h <= 1.0) {
+    if (h < 25.0) {
       return const LinearGradient(
         colors: <Color>[Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
         tileMode: ui.TileMode.clamp,
@@ -809,6 +1078,9 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
 class _LunaMessageBubble extends StatefulWidget {
   const _LunaMessageBubble({
     required this.message,
+    required this.characterDisplayName,
+    required this.borderRadius,
+    required this.groupMotion,
     this.animateReaction = false,
     this.isSelecting = false,
     this.selectionSessionId = 0,
@@ -816,9 +1088,16 @@ class _LunaMessageBubble extends StatefulWidget {
     this.lockedTextWidth,
     this.onLongPressSelect,
     this.onDismissSelection,
+    this.replySource,
+    this.onReply,
+    this.onJumpToReplySource,
+    this.highlightGeneration,
   });
 
   final LunaChatMessage message;
+  final String characterDisplayName;
+  final BorderRadius borderRadius;
+  final Duration groupMotion;
   final bool animateReaction;
   final bool isSelecting;
   final int selectionSessionId;
@@ -827,13 +1106,217 @@ class _LunaMessageBubble extends StatefulWidget {
   final void Function(TextSelection selection, double measuredWidth)?
   onLongPressSelect;
   final VoidCallback? onDismissSelection;
+  final LunaChatMessage? replySource;
+  final VoidCallback? onReply;
+  final VoidCallback? onJumpToReplySource;
+  final int? highlightGeneration;
 
   @override
   State<_LunaMessageBubble> createState() => _LunaMessageBubbleState();
 }
 
-class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
+class _LunaMessageBubbleState extends State<_LunaMessageBubble>
+    with SingleTickerProviderStateMixin {
   late final GlobalKey _textKey = GlobalKey();
+  AnimationController? _recallMotion;
+  ({String text, BorderRadius radius, double height})? _outgoingRecall;
+
+  @override
+  void didUpdateWidget(covariant _LunaMessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.isRecalled || !widget.message.isRecalled) return;
+    final previousBox = context.findRenderObject();
+    if (widget.groupMotion != Duration.zero &&
+        previousBox is RenderBox &&
+        previousBox.hasSize) {
+      _outgoingRecall = (
+        text: oldWidget.message.text,
+        radius: oldWidget.borderRadius,
+        height: previousBox.size.height,
+      );
+      _recallMotion ??=
+          AnimationController(vsync: this, duration: LunaChatFeed.recallMotion)
+            ..addStatusListener((status) {
+              if (status == AnimationStatus.completed) {
+                setState(() => _outgoingRecall = null);
+              }
+            });
+      _recallMotion!.forward(from: 0.0);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !widget.message.isRecalled ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return;
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport case final RenderBox viewportBox when viewportBox.hasSize) {
+        final bounds = MatrixUtils.transformRect(
+          box.getTransformTo(viewportBox),
+          Offset.zero & box.size,
+        );
+        if (bounds.overlaps(Offset.zero & viewportBox.size)) {
+          HapticFeedback.selectionClick();
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _recallMotion?.dispose();
+    super.dispose();
+  }
+
+  Widget _buildRecalledBubble(
+    double maxWidth,
+    Color bubbleColor,
+    Color borderColor,
+  ) {
+    final name = widget.characterDisplayName.trim();
+    const action = '撤回了一条消息';
+    final style = _bubbleTextStyle.copyWith(
+      fontSize: 14.0,
+      height: 1.25,
+      letterSpacing: 0.0,
+      color: LunaColors.primaryText.withValues(alpha: 0.63),
+    );
+    final notice = Align(
+      alignment: Alignment.topCenter,
+      child: _withReplyHighlight(
+        BorderRadius.circular(99),
+        DecoratedBox(
+          key: LunaChatFeed.recalledBubbleKey(widget.message.id),
+          decoration: BoxDecoration(
+            color: const Color(0x14F5F5F7),
+            border: Border.all(color: const Color(0x24F5F5F7), width: 0.6),
+            borderRadius: BorderRadius.circular(99.0),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10.0,
+              vertical: 4.0,
+            ),
+            child: Semantics(
+              label: '$name$action',
+              excludeSemantics: true,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (name.isNotEmpty)
+                    Flexible(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style,
+                      ),
+                    ),
+                  Text(action, style: style),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final outgoing = _outgoingRecall;
+    final motion = _recallMotion;
+    if (outgoing == null ||
+        motion == null ||
+        widget.groupMotion == Duration.zero) {
+      return notice;
+    }
+    final oldBubble = ExcludeSemantics(
+      child: IgnorePointer(
+        child: _textBubbleFrame(
+          maxWidth: maxWidth,
+          color: bubbleColor,
+          border: Border.all(color: borderColor, width: 0.6),
+          radius: outgoing.radius,
+          child: Text(
+            outgoing.text,
+            textWidthBasis: TextWidthBasis.longestLine,
+            style: _bubbleTextStyle,
+          ),
+        ),
+      ),
+    );
+    return AnimatedBuilder(
+      animation: motion,
+      child: notice,
+      builder: (context, child) {
+        final value = motion.value;
+        final fadeOut = const Interval(
+          0.0,
+          0.58,
+          curve: Curves.easeOutCubic,
+        ).transform(value);
+        final fadeIn = const Interval(
+          0.32,
+          1.0,
+          curve: Curves.easeOutCubic,
+        ).transform(value);
+        final height =
+            outgoing.height * (1 - Curves.easeInOutCubic.transform(value));
+        return ClipRect(
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              SizedBox(height: height),
+              Opacity(
+                opacity: fadeIn,
+                child: Transform.scale(
+                  scale: 0.97 + 0.03 * fadeIn,
+                  child: child,
+                ),
+              ),
+              if (fadeOut < 1.0)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: Opacity(
+                      opacity: 1.0 - fadeOut,
+                      child: Transform.scale(
+                        alignment: Alignment.topLeft,
+                        scale: 1.0 - 0.10 * fadeOut,
+                        child: oldBubble,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _textBubbleFrame({
+    Key? key,
+    required double maxWidth,
+    required Color color,
+    required Border border,
+    required BorderRadius? radius,
+    required Widget? child,
+  }) => Container(
+    key: key,
+    constraints: BoxConstraints(maxWidth: maxWidth),
+    padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 11.0),
+    decoration: BoxDecoration(
+      color: color,
+      border: border,
+      borderRadius: radius,
+    ),
+    child: child,
+  );
 
   static const TextStyle _bubbleTextStyle = TextStyle(
     color: LunaColors.primaryText,
@@ -869,6 +1352,70 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
     return TextSelection(baseOffset: 0, extentOffset: text.length);
   }
 
+  Widget _withReplyHighlight(BorderRadius radius, Widget child) {
+    final generation = widget.highlightGeneration;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        child,
+        if (generation != null)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: TweenAnimationBuilder<double>(
+                key: ValueKey(generation),
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 840),
+                curve: Curves.easeInCubic,
+                tween: Tween(begin: 1, end: reduceMotion ? 1 : 0),
+                builder: (context, strength, _) => DecoratedBox(
+                  key: LunaChatFeed.replyHighlightKey(widget.message.id),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEEE4EF)
+                        .withValues(alpha: 0.12 * strength),
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: const Color(0xFFEEE4EF)
+                          .withValues(alpha: 0.51 * strength),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildReplyExcerpt() {
+    final onTap = widget.onJumpToReplySource;
+    final excerpt = DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0x24000000),
+        border: Border.all(color: const Color(0x14F5F5F7), width: 0.55),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        child: LunaReplyExcerpt(source: widget.replySource),
+      ),
+    );
+    if (onTap == null) return excerpt;
+    return TextFieldTapRegion(
+      child: Semantics(
+        button: true,
+        label: '跳转到引用消息',
+        child: GestureDetector(
+          key: LunaChatFeed.replyLinkKey(widget.message.id),
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: excerpt,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final LunaChatMessage message = widget.message;
@@ -888,9 +1435,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
         ? LunaColors.userBubbleBorder
         : LunaColors.aiBubbleBorder;
     final double borderWidth = message.isUser ? 0.5 : 0.6;
+    if (message.isRecalled) {
+      return _buildRecalledBubble(maxWidth, bubbleColor, borderColor);
+    }
 
     Widget buildBubbleCapsule({Key? key}) {
-      final Widget textChild;
+      final Widget? textChild;
       if (isSelecting) {
         textChild = _AiInlineSelectableText(
           key: ValueKey<String>(
@@ -902,26 +1452,47 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
           lockedWidth: widget.lockedTextWidth,
           maxWidth: math.max(40.0, maxWidth - 32.0),
           onDismiss: widget.onDismissSelection,
+          onReply: widget.onReply,
         );
-      } else {
+      } else if (message.hasText) {
         textChild = Text(
           message.text,
           key: canSelect ? _textKey : null,
           textWidthBasis: TextWidthBasis.longestLine,
           style: _bubbleTextStyle,
         );
+      } else {
+        textChild = null;
       }
+      final quote = message.replyToMessageId == null
+          ? null
+          : _buildReplyExcerpt();
 
-      final Widget capsule = Container(
-        key: key,
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 11.0),
-        decoration: BoxDecoration(
+      final Widget capsule = TweenAnimationBuilder<BorderRadius?>(
+        tween: BorderRadiusTween(end: widget.borderRadius),
+        duration: widget.groupMotion,
+        curve: Curves.easeOutCubic,
+        child: quote == null
+            ? textChild
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  quote,
+                  if (textChild != null) ...[
+                    const SizedBox(height: 7),
+                    textChild,
+                  ],
+                ],
+              ),
+        builder: (context, radius, child) => _textBubbleFrame(
+          key: key,
+          maxWidth: maxWidth,
           color: bubbleColor,
-          borderRadius: BorderRadius.circular(22.0),
           border: Border.all(color: borderColor, width: borderWidth),
+          radius: radius,
+          child: child,
         ),
-        child: textChild,
       );
 
       if (canSelect) {
@@ -959,10 +1530,16 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
             ? CrossAxisAlignment.end
             : CrossAxisAlignment.start,
         children: <Widget>[
+          if (!message.hasText && message.replyToMessageId != null) ...[
+            buildBubbleCapsule(),
+            const SizedBox(height: 6),
+          ],
           _PhotoBubbleGroup(
             photos: message.photos,
+            messageId: message.id,
             maxWidth: maxWidth,
             alignRight: message.isUser,
+            onReply: widget.onReply,
           ),
           if (message.hasText) ...<Widget>[
             const SizedBox(height: 8.0),
@@ -974,6 +1551,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
       content = buildBubbleCapsule(key: bubbleKey);
     }
 
+    content = _withReplyHighlight(widget.borderRadius, content);
     if (message.hasReaction) {
       content = Stack(
         clipBehavior: Clip.none,
@@ -993,9 +1571,16 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble> {
       );
     }
 
+    final onReply = widget.onReply;
     return Align(
       alignment: message.isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: content,
+      child: onReply == null
+          ? content
+          : _SwipeToReply(
+              fromRight: message.isUser,
+              onReply: isSelecting ? null : onReply,
+              child: content,
+            ),
     );
   }
 }
@@ -1053,7 +1638,7 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
   @override
   void didUpdateWidget(covariant _AnimatedReactionBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.emoji != widget.emoji) {
+    if (widget.animate && oldWidget.emoji != widget.emoji) {
       _playEntrance(from: 0.35);
     }
   }
@@ -1248,6 +1833,7 @@ class _AiInlineSelectableText extends StatefulWidget {
     required this.maxWidth,
     this.lockedWidth,
     this.onDismiss,
+    this.onReply,
   });
 
   final String text;
@@ -1256,6 +1842,7 @@ class _AiInlineSelectableText extends StatefulWidget {
   final double maxWidth;
   final double? lockedWidth;
   final VoidCallback? onDismiss;
+  final VoidCallback? onReply;
 
   @override
   State<_AiInlineSelectableText> createState() =>
@@ -1410,11 +1997,30 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
                     _handleDrag(isStart: false, globalPos: globalPos),
               ),
             if (anchor != null)
-              _LiquidCopySelectionCapsule(
+              LunaActionCapsule(
                 anchor: anchor,
                 animateBloom: shouldBloom,
-                onCopy: _copySelected,
-                onSelectAll: _selectAll,
+                actions: [
+                  (
+                    label: '复制',
+                    key: LunaChatFeed.copyCapsuleKey,
+                    onTap: _copySelected,
+                  ),
+                  (
+                    label: '全选',
+                    key: LunaChatFeed.selectAllCapsuleKey,
+                    onTap: _selectAll,
+                  ),
+                  if (widget.onReply case final reply?)
+                    (
+                      label: '引用',
+                      key: LunaChatFeed.replyCapsuleKey,
+                      onTap: () {
+                        _dismiss();
+                        reply();
+                      },
+                    ),
+                ],
               ),
           ],
         );
@@ -1663,176 +2269,30 @@ class _TeardropHandlePainter extends CustomPainter {
       oldDelegate.color != color || oldDelegate.isStart != isStart;
 }
 
-/// Fluid spring-morphing OLED Liquid Glass floating capsule (`复制 | 全选`)
-/// anchored directly above the selected AI message range.
-class _LiquidCopySelectionCapsule extends StatefulWidget {
-  const _LiquidCopySelectionCapsule({
-    required this.anchor,
-    required this.onCopy,
-    required this.onSelectAll,
-    this.animateBloom = true,
-  });
-
-  final Offset anchor;
-  final VoidCallback onCopy;
-  final VoidCallback onSelectAll;
-  final bool animateBloom;
-
-  @override
-  State<_LiquidCopySelectionCapsule> createState() =>
-      _LiquidCopySelectionCapsuleState();
-}
-
-class _LiquidCopySelectionCapsuleState
-    extends State<_LiquidCopySelectionCapsule>
-    with SingleTickerProviderStateMixin {
-  static const SpringDescription _bloomSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 340.0,
-    damping: 20.5,
-  );
-
-  late final AnimationController _anim = AnimationController.unbounded(
-    vsync: this,
-    value: widget.animateBloom ? 0.0 : 1.0,
-  );
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.animateBloom) {
-      _anim.animateWith(SpringSimulation(_bloomSpring, 0.0, 1.0, 2.6));
-    }
-  }
-
-  @override
-  void dispose() {
-    _anim.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final Size screen = MediaQuery.sizeOf(context);
-    final EdgeInsets safe = MediaQuery.paddingOf(context);
-    const double pillWidth = 118.0;
-    const double pillHeight = 40.0;
-
-    final double left = (widget.anchor.dx - pillWidth * 0.5).clamp(
-      12.0,
-      math.max(12.0, screen.width - pillWidth - 12.0),
-    );
-    // Snugly float 10dp directly above the exact selected text top edge.
-    final double preferredTop = widget.anchor.dy - pillHeight - 10.0;
-    final double top = preferredTop < safe.top + 12.0
-        ? (widget.anchor.dy + 34.0).clamp(
-            safe.top + 12.0,
-            screen.height - safe.bottom - pillHeight - 16.0,
-          )
-        : preferredTop;
-
-    const TextStyle actionStyle = TextStyle(
-      color: LunaColors.pureWhite,
-      fontSize: 14.0,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 0.3,
-      decoration: TextDecoration.none,
-    );
-
-    return Positioned(
-      left: left,
-      top: top,
-      child: AnimatedBuilder(
-        animation: _anim,
-        builder: (BuildContext context, Widget? child) {
-          final double raw = _anim.value;
-          final double t = raw.clamp(0.0, 1.12);
-          final double clamped = raw.clamp(0.0, 1.0);
-          final double sx = ui.lerpDouble(0.68, 1.0, t)!;
-          final double sy = ui.lerpDouble(0.42, 1.0, t)!;
-          final double dy = 12.0 * (1.0 - clamped);
-          final double opacity = ((clamped - 0.04) / 0.32).clamp(0.0, 1.0);
-          return Opacity(
-            opacity: opacity,
-            child: Transform.translate(
-              offset: Offset(0.0, dy),
-              child: Transform(
-                alignment: Alignment.bottomCenter,
-                transform: Matrix4.diagonal3Values(
-                  sx.clamp(0.5, 1.08),
-                  sy.clamp(0.3, 1.08),
-                  1.0,
-                ),
-                child: child,
-              ),
-            ),
-          );
-        },
-        child: Material(
-          type: MaterialType.transparency,
-          child: LiquidGlassCard(
-            borderRadius: 20.0,
-            rimIntensity: 0.72,
-            frostStrength: 0.38,
-            rimAngleRad: -0.22,
-            child: SizedBox(
-              width: pillWidth,
-              height: pillHeight,
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: GestureDetector(
-                      key: LunaChatFeed.copyCapsuleKey,
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onCopy,
-                      child: const Center(
-                        child: Text('复制', style: actionStyle),
-                      ),
-                    ),
-                  ),
-                  Container(
-                    width: 0.75,
-                    height: 15.0,
-                    color: const Color(0x22FFFFFF),
-                  ),
-                  Expanded(
-                    child: GestureDetector(
-                      key: LunaChatFeed.selectAllCapsuleKey,
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onSelectAll,
-                      child: const Center(
-                        child: Text('全选', style: actionStyle),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _PhotoBubbleGroup extends StatelessWidget {
   const _PhotoBubbleGroup({
     required this.photos,
+    required this.messageId,
     required this.maxWidth,
     required this.alignRight,
+    this.onReply,
   });
 
   final List<LunaPickedPhoto> photos;
+  final String messageId;
   final double maxWidth;
   final bool alignRight;
+  final VoidCallback? onReply;
 
   @override
   Widget build(BuildContext context) {
     if (photos.length == 1) {
       return _PhotoPreviewBubble(
         photo: photos.first,
+        heroTag: alignRight ? null : (messageId, 0),
         width: math.min(220.0, maxWidth),
         height: 176.0,
+        onReply: onReply,
       );
     }
 
@@ -1844,11 +2304,13 @@ class _PhotoBubbleGroup extends StatelessWidget {
         runSpacing: 8.0,
         alignment: alignRight ? WrapAlignment.end : WrapAlignment.start,
         children: <Widget>[
-          for (final LunaPickedPhoto photo in photos)
+          for (final (index, photo) in photos.indexed)
             _PhotoPreviewBubble(
               photo: photo,
+              heroTag: alignRight ? null : (messageId, index),
               width: tileSize,
               height: tileSize,
+              onReply: onReply,
             ),
         ],
       ),
@@ -1859,13 +2321,17 @@ class _PhotoBubbleGroup extends StatelessWidget {
 class _PhotoPreviewBubble extends StatelessWidget {
   const _PhotoPreviewBubble({
     required this.photo,
+    required this.heroTag,
     required this.width,
     required this.height,
+    this.onReply,
   });
 
   final LunaPickedPhoto photo;
+  final Object? heroTag;
   final double width;
   final double height;
+  final VoidCallback? onReply;
 
   static Widget _fallback() => const ColoredBox(
     color: Color(0xFF141416),
@@ -1877,7 +2343,7 @@ class _PhotoPreviewBubble extends StatelessWidget {
     final bool isGif =
         photo.path.toLowerCase().endsWith('.gif') ||
         photo.name.toLowerCase().endsWith('.gif');
-    return Container(
+    final preview = Container(
       width: width,
       height: height,
       decoration: BoxDecoration(
@@ -1900,6 +2366,34 @@ class _PhotoPreviewBubble extends StatelessWidget {
                 path: photo.path,
                 errorBuilder: (_, _, _) => _fallback(),
               ),
+      ),
+    );
+    final tag = heroTag;
+    if (tag == null || photo.path.isEmpty) {
+      return onReply == null
+          ? preview
+          : LunaPhotoActions(
+              path: photo.path,
+              onReply: onReply,
+              child: preview,
+            );
+    }
+    void open() {
+      LunaDiagnostics.record(LunaEvent.mediaOpened);
+      showLunaPhotoViewer(context, photo.path, tag);
+    }
+
+    return Semantics(
+      button: true,
+      label: '放大 AI 图片',
+      child: LunaPhotoActions(
+        path: photo.path,
+        onTap: open,
+        onReply: onReply,
+        child: HeroMode(
+          enabled: !MediaQuery.disableAnimationsOf(context),
+          child: Hero(tag: tag, child: preview),
+        ),
       ),
     );
   }

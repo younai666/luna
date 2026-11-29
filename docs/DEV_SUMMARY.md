@@ -1,24 +1,57 @@
 # Developer guide
 
-Luna targets Android. Flutter renders the interface and manages conversation state. Rust handles model and search requests, provider configuration, context compaction, and per-character memory. Kotlin provides the Android photo picker, image handling, and Android Keystore integration.
+Luna targets Android. Flutter/Dart renders the interface and manages conversation state. Rust handles model requests, provider configuration, search, updates, context compaction, and character memory. Kotlin bridges Android Keystore, media, and package installation. GLSL implements the Liquid Glass and soft-edge material effects.
 
 | Area | Implementation |
 | --- | --- |
 | Chat and session state | `lib/main.dart`, `lib/models/luna_chat_models.dart` |
 | Conversation history and media | `lib/services/luna_chat_storage.dart` |
-| Provider settings and secure storage | `lib/screens/customize_screen.dart`, `lib/screens/image_model_screen.dart`, `lib/services/luna_secure_vault.dart` |
+| Provider settings and secure storage | `lib/screens/customize_screen.dart`, `lib/screens/image_model_screen.dart`, `lib/services/luna_model_keys.dart`, `lib/services/luna_secure_vault.dart` |
 | Provider requests, image generation, and search | `rust/src/api/provider_config.rs`, `rust/src/api/chat_completion.rs`, `rust/src/api/image_generation.rs`, `rust/src/api/web_search.rs` |
-| Context and character memory | `rust/src/api/context_compaction.rs`, `rust/src/api/character_memory.rs` |
+| Context and character memory | `rust/src/memory/`, `rust/src/api/character_memory.rs`, `lib/luna_conversation_maintenance.dart`, `lib/screens/character_memory_screen.dart` |
+| Online updates and release verification | `rust/src/api/app_update.rs`, `lib/widgets/luna_update_island.dart`, `tool/prepare_github_release.py`, `.github/workflows/release.yml` |
+| Local diagnostics | `lib/services/luna_diagnostics.dart`, `lib/screens/luna_diagnostics_screen.dart` |
 | Native Android integration | `android/app/src/main/kotlin/com/luna/luna/MainActivity.kt` |
 | Generated Rust bindings | `lib/src/rust/`, `rust/src/frb_generated.rs` |
 | Appearance and Liquid Glass | `lib/theme/`, `lib/widgets/`, `shaders/` |
-| Launcher artwork | `assets/icon/` holds the source artwork; Android packages the density-specific resources in `android/app/src/main/res/` |
+| Launcher artwork | Source artwork is in `assets/icon/`. Android packages the density-specific resources in `android/app/src/main/res/`. |
 
-## Completed optimization pass
+## Current chat and settings
 
-- Chat storage uses a background isolate for JSON I/O, serializes and coalesces writes, and does not retain a pre-deletion recovery snapshot. The schema remains unchanged; the stored snapshot is still whole-history.
-- Feed updates avoid rescanning unchanged message lists, use existing text-layout geometry for selection, and decode static images to their display crop. Original animated GIF playback is preserved. HTTP clients reuse connection pools, and large media is processed in chunks; Base64 still crosses the bridge.
-- Release builds have locked dependencies, an optional compact APK layout, explicit signing, an isolated test ID, and portable Rust source paths in binaries. The default keeps mmap-friendly native libraries. The arm64 compact APK measures 9.65 MB unsigned versus 20.36 MB for the baseline; this is not installed size.
+- Immersive chat defaults to segmented replies at typing speed 2. The status pill uses a cancelable typing rhythm with brief pauses. Adjacent text bubbles from the same sender group visually, while images and recall notices create a break.
+- Swipe or long-press to quote. The reply preview appears above the composer, and a tap on the sent quote jumps to the source. Rust supplies quoted text or image clues to the provider and resolves valid model-selected quote slots back to user message IDs. Invalid model-selected slots fall back to plain text. Quoting a recalled message shows a short notice. Recall animates the original segment into a compact notice before the repair reply and persists across restart.
+- Shared Liquid Glass text actions replace platform menus in chat and editable fields. Images open in a zoomable viewer, and both the chat image and the viewer support saving the original to the gallery. Bubble colors are restored with appearance settings.
+- The updater caches GitHub Releases metadata with conditional requests and rate-limit backoff. Downloads select a compatible ABI, support pause and resume, and verify SHA-256. Android checks package name, version code, and signing certificate before opening the system installer through `FileProvider`.
+- Global logs record predefined events, retain up to 240 events for seven days, and support export. Provider payloads, keys, and chat content stay out of these events.
+
+## Conversation memory and prompt assembly
+
+`rust/src/memory/schema.sql` defines the role impression and revision in `role_memory`, conversation bindings and checkpoints in `conversations`, text lookup in `chat_messages` and `chat_fts`, and atomic notes and lookup in `observations` and `observation_fts`. Notes carry source, timestamp, score, pin, and `active` or `superseded` state. `repeated_evidence` tracks corroborating sources. Chat JSON and media remain the source for the rendered history.
+
+The Observer processes debounced blocks of earlier turns in one background call for summary and notes. Source evidence gates admission and legacy migration filters obvious questions, instructions, and duplicates. New notes resolve references and anchor relative dates to the message's local calendar day when the source supports it. The Reflector consolidates evidence, soft-retires stale or superseded notes, and synthesizes a role impression. Conversation versions and role revisions reject stale background writes.
+
+The reply path retrieves up to five relevant notes or earlier snippets from local SQLite FTS5. Memory, current-turn device time, and quote metadata go near the current turn. Persona and static rules stay in the reusable prefix. Observer and Reflector calls run outside the foreground request.
+
+## Repository audit and fixes
+
+- Provider probes only reuse saved credentials for the same origin. Image requests inherit the text key only on the same origin. Stale model-list responses cannot overwrite changed provider state. Rust holds its runtime keys in `Zeroizing` and redacts secrets before shortening upstream errors. Flutter retains masked key labels and the selected index. Android vault format v3 binds ciphertext to its slot and reads v1/v2 files. Vault writes use unique temporary files and atomic replacement on a background executor.
+- Chat snapshots recover from valid backups after preserving malformed files. Unknown schema versions block writeback. The JSON queue coalesces writes and retains a failed snapshot for retry. Deleted conversations are excluded from recovery copies. SQLite schema updates are transactional, with cancellation checks after the write lock is acquired and before commit. Recall lookup errors produce a fixed diagnostic event.
+- Rust chat requests can be canceled, apply a combined 16 MiB Base64 budget, and parse DuckDuckGo Lite snippets at UTF-8 boundaries. Protocol and directive code moved into focused Rust modules. Generated bridge cleanup removed seven retired entry points and the unused Dart draft mirror. Cargo dropped `zeroize_derive` while retaining `zeroize`.
+- Chat decoding stays in an isolate, and the read path reuses parsed snapshot data. Feed updates avoid rescanning unchanged lists and size static image decodes for their display crop. GIFs retain animation. APKs support compact packaging and an isolated signed test variant. Rust Release binaries remap source paths.
+
+## Audit performance comparison
+
+The November 30, 2026 audit compared the prior and revised code with the same synthetic inputs and x86_64 emulator.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Read 20,000 chat messages, median | 1.081 s | 0.372 s |
+| Write 20,000 chat messages | 36 ms | 42 ms |
+| SQLite deduplication query, 6,000 synthetic notes | 0.575 ms | 0.002 ms |
+| x86_64 Release APK | 24,645,000 B | 24,639,880 B |
+| Emulator cold start, median | about 1.37 s | about 1.37 s |
+
+The matched chat screenshots were pixel-identical. The attachment menu differed by at most one RGB channel level. Android GPU frame times, scrolling FPS, and ARM64 device performance remain unmeasured. See [earlier performance verification](PERFORMANCE.md) for the compact versus uncompressed packaging comparison.
 
 ## Composer-only soft edge refinement
 
@@ -38,7 +71,7 @@ Targeted verification: Dart analysis of the feed and signed ARM64/x86_64 Release
 ## Resilient silent directive parsing, history purification & post-photo cadence
 
 - **Format-tolerant directive parsing & zero-leak scrubbing (`rust/src/api/chat_completion.rs`, `lib/services/luna_directive_sanitizer.dart`)**: `extract_silent_directives` now handles single-bracket, double-bracket, asymmetric, full-width (`【...】` / `：`), case/whitespace-drifted, and backtick-wrapped silent tags (`REACT`, `STATUS`, `WEB_SEARCH`, `GEN_IMAGE`, `GEN_GIF`) as well as nested brackets inside prompts, without disturbing normal bracketed prose such as `[微笑]`. `parse_image_directive_json` repairs common LLM JSON mistakes (missing commas between string values and keys, trailing commas, truncated objects) and never forwards raw JSON syntax as an image prompt. Any unclosed/partial directives or echoed fake media placeholders (`[用户发送了一张图片]`, `[图片]`, etc.) are scrubbed on both the Rust and Dart sides before rendering.
-- **History purification & elimination of fake media placeholders (`lib/main.dart`, `rust/src/api/chat_completion.rs`, `rust/src/api/context_compaction.rs`)**: Removed the hardcoded `[用户发送了一张图片]` history fallback that caused models to mimic placeholder text instead of invoking `[[GEN_IMAGE:...]]`. Assistant photo-only bubbles following text bubbles emit no synthetic placeholder; standalone assistant photo bubbles use natural phrasing; older user photos beyond the 4-image vision budget use unbracketed annotations. Persisted assistant history is purified before live completions, silent context compaction, and character memory ingestion.
+- **History purification & elimination of fake media placeholders (`lib/main.dart`, `rust/src/api/chat_completion.rs`, `rust/src/memory/`)**: Removed the hardcoded `[用户发送了一张图片]` history fallback that caused models to mimic placeholder text instead of invoking `[[GEN_IMAGE:...]]`. Assistant photo-only bubbles following text bubbles emit no synthetic placeholder; standalone assistant photo bubbles use natural phrasing; older user photos beyond the 4-image vision budget use unbracketed annotations. Persisted assistant history is purified before live completions, silent context compaction, and character memory ingestion.
 - **Image generation pipeline polish (`rust/src/api/image_generation.rs`, `lib/main.dart`)**: Image generation runs in parallel with segmented text delivery while waiting for pre-image text segments to finish before inserting the photo bubble; merge-send intent detection inspects the coalesced user turn; `img2img` prefers recent user photos and falls back to recent assistant photos; `/images/edits` no longer misclassifies static non-GIF outputs as 2×2 GIF sprite sheets; OpenAI image fallbacks handle HTTP `422` alongside `400`; Gemini image calls retry once on transient `502`/`503`/`504`; reference images strip data-URI prefixes/whitespace; Markdown image links `![alt](https://...)` take precedence over earlier plain links.
 - **Natural post-photo follow-up cadence (`ChatReplyResultDto.post_image_segments`)**: Silent `GEN_IMAGE`/`GEN_GIF` directives split visible reply text into pre-image and post-image segments (regenerated via `flutter_rust_bridge_codegen`). After a generated photo/GIF is saved and rendered, any `post_image_segments` transition the top status pill to typing and deliver naturally after a short typing delay (`650–1800 ms`, cancellable on new input/switch); if generation fails, post-image follow-ups are suppressed.
 
@@ -46,7 +79,9 @@ Targeted verification: Dart analysis of the feed and signed ARM64/x86_64 Release
 
 The [build guide](HANDOFF.md) lists the dependency, lint, test, and build commands used by contributors and CI. Flutter widget tests cover conversation round-trip persistence and deletion, selection controls, visual interactions, and client-side directive/history sanitization. Rust tests cover model configuration, parsing, silent directive tolerance and scrubbing, post-image splitting, search routing, query cleaning, proactive/fallback grounding, image reference/URL handling, and memory isolation. The opt-in Rust live test contacts a configured provider and requires your own credentials and synthetic data.
 
-Latest targeted verification ran `flutter analyze --no-pub` (0 issues), `flutter test --no-pub` (26 passed), locked Rust unit tests (`cargo test --locked`, 33 passed, 1 opt-in live test ignored), and multi-turn live photo generation on an Android 15 x86_64 isolated Release APK (`com.luna.luna.validation`) exercising consecutive retake and resend prompts with zero leaked tags or `[用户发送了一张图片]` placeholders. Free search snippets remain subject to upstream indexing lag on very recent releases.
+- `flutter analyze --no-pub` reported zero issues. `flutter test --no-pub` passed 75 tests. `cargo test --locked --manifest-path rust/Cargo.toml` passed 66 tests with one opt-in live memory evaluation ignored. The 50-turn mock regression covers noisy evidence, anchored dates, supersession, repeated compaction, and static prefix hashes. Separate tests cover cancellation and restart.
+- ARM64 and x86_64 Release APKs passed builds and signature verification. An isolated x86_64 emulator upgrade (`com.luna.luna.validation`) restored chat, quotes, and images. Synthetic provider checks exercised cross-origin text and image probes, active key switching and restart, and a send after network recovery.
+- Earlier live photo checks on Android 15 exercised consecutive retake and resend prompts with no leaked directives or fake media placeholders.
 
 For a device smoke test, verify launch and chat, the Android photo picker, image and GIF playback, restart recovery, and conversation cleanup on a compatible emulator or device. Testing live providers can incur charges.
 

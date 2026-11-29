@@ -25,7 +25,7 @@ Luna is an Android-only, **bring-your-own-key (BYOK)** personal AI companion and
 ## Features
 
 - **Immersive Messenger-Style Tavern** — Create and switch between custom character cards (`PersonaScreen`) with distinct remarks, prompts, and styles. Enable **Immersive Mode** for multi-sentence segmented replies with natural typing cadence, merge-send batching, optional punctuation stripping, emoji reactions on user messages, and a dynamic top status pill that reflects live actions (such as typing or looking through photos).
-- **Per-Character Long-Term Memory & Silent Context Compaction** — Each character card keeps an isolated, editable long-term memory vault (`CharacterMemoryScreen`) distilled automatically from dialogue, paired with silent rolling context compaction (`context_compaction.rs`) once a conversation crosses your configured token threshold—keeping long chats coherent without cluttering the chat feed.
+- **Per-Character Long-Term Memory & Silent Context Compaction** — Each character card has its own core impression and editable memory feed. Rust processes earlier dialogue in fixed blocks and recalls a few relevant observations from local SQLite and FTS5. The chat request keeps persona and rules in a stable prefix.
 - **Multi-Protocol LLM & Vision Support** — Connect directly to **OpenAI-compatible**, **Anthropic**, or **Gemini** text endpoints with configurable reasoning effort and `<think>` block stripping. Attach photos via Android's zero-permission system Photo Picker for multimodal vision requests.
 - **4K Image & Looping GIF Studio** — Configure a dedicated **OpenAI** or **Gemini** image provider (with its own key slot or inheriting your text key) and quality presets (`auto` / `low` / `medium` / `high`). Supports text-to-image, silent image-to-image referencing recent chat photos, native GIF generation, and an Android native 2×2 sprite-sheet-to-GIF89a fallback.
 - **Zero-Key Automatic Web Search & Multi-Source Cross-Checking** — Built-in Rust search engine (`web_search.rs`) with an Open-Meteo weather fast path, proactive first-turn grounding for live facts and verification prompts, multi-source parallel search with automatic `202`/anti-bot circuit-breaker failover, weighted RRF fusion, host-aware cross-checking, and short-TTL caching—no separate search API key required.
@@ -82,7 +82,7 @@ The source code is publicly visible, but no project-wide license has been declar
 **Luna** 是一款面向 Android 的 **AI 个人沉浸式类微信酒馆**（自带 API Key / BYOK），基于 **Flutter + Impeller GLSL + Rust + Kotlin** 打造，注重私密、顺滑、像真人即时聊天一样的陪伴体验：
 
 - **类微信沉浸式对话与角色酒馆**：支持多角色卡切换、沉浸式分段气泡回复、消息合并发送、自然打字间隔、表情互动（Reaction），以及随状态动态变形的顶部 Liquid Glass 状态胶囊。
-- **独立长期记忆与静默上下文压缩**：每张角色卡拥有彼此隔离、可随时编辑的长期记忆库；长对话超过阈值后由 Rust 静默压缩历史上下文，既保留连贯记忆又不打断聊天流。
+- **独立长期记忆与静默上下文压缩**：每张角色卡拥有独立的核心印象和可编辑的记忆流。Rust 在后台按块压缩早期对话，并从本地 SQLite 和 FTS5 召回相关笔记。
 - **多协议文本、视觉与生图 / 动图**：支持接入 OpenAI 兼容、Anthropic、Gemini 文本模型与图片理解；支持独立配置生图服务（最高 4K、隐式图生图、原生 GIF 及 Android 原生 2×2 精灵图合成循环 GIF89a）。
 - **免 Key 自动联网搜索与多源交叉核实**：内置 Rust 多源并行检索与 Open-Meteo 天气快通路，对实时版本、天气、热点与核实指令支持首轮前置静默查阅、反爬自动熔断切源与来源域名交叉比对，无需额外配置搜索 API Key。
 - **统一 Liquid Glass 光学材质与本地隐私保护**：纯黑 OLED 画布配合 GLSL 实时液态玻璃折射与渐进软边模糊，胶囊岛、多行输入框与设置/人设大卡片保持一致的清透玻璃质感；聊天记录与媒体保存在本机私有目录，API Key 使用 Android Keystore（AES-256-GCM）加密存储并在 Rust 内存中以 `Zeroizing` 管理。

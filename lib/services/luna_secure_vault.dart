@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -13,7 +15,7 @@ class LunaCacheClearResult {
   final int freedBytes;
 }
 
-/// Hardware-backed Android Keystore (AES-256-GCM) secret vault channel for API keys
+/// Android Keystore (AES-256-GCM) secret vault channel for API keys
 /// and app-private storage helpers. Never stores API keys in plain SharedPreferences
 /// or JSON files.
 class LunaSecureVault {
@@ -21,178 +23,110 @@ class LunaSecureVault {
 
   static const MethodChannel _channel = MethodChannel('com.luna.luna/vault');
 
-  static Future<String?> getStorageDir() async {
-    try {
-      final String? path = await _channel.invokeMethod<String>('getStorageDir');
-      return (path != null && path.trim().isNotEmpty) ? path : null;
-    } on MissingPluginException {
-      return null;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] getStorageDir skipped: $error');
-      }
-      return null;
+  static Future<String?> getStorageDir() => _invoke<String?>(
+    'getStorageDir',
+    missingPluginValue: null,
+    isValid: (path) => path?.trim().isNotEmpty == true,
+  );
+
+  static Future<({int version, String value})?> loadApiKeySet({
+    required bool image,
+  }) async {
+    const method = 'loadApiKeySet';
+    final reply = await _invoke<Map<Object?, Object?>>(
+      method,
+      arguments: <String, String>{'slot': image ? 'image' : 'text'},
+      missingPluginValue: const {},
+    );
+    if (reply.isEmpty) return null;
+    final version = reply['version'];
+    final value = reply['value'];
+    if (version is! int || value is! String || value.isEmpty) {
+      throw _invalidReply(method);
     }
+    return (version: version, value: value);
   }
 
-  static Future<bool> saveApiKey(String secret) async {
-    try {
-      final bool? ok = await _channel.invokeMethod<bool>(
-        'saveApiKey',
-        <String, String>{'secret': secret},
-      );
-      return ok ?? false;
-    } on MissingPluginException {
-      // Headless widget tests without native Android host.
-      return true;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] saveApiKey failed: $error');
-      }
-      rethrow;
-    }
-  }
-
-  static Future<String> loadApiKey() async {
-    try {
-      final String? value = await _channel.invokeMethod<String>('loadApiKey');
-      return value ?? '';
-    } on MissingPluginException {
-      return '';
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] loadApiKey failed: $error');
-      }
-      return '';
-    }
-  }
-
-  static Future<bool> deleteApiKey() async {
-    try {
-      final bool? ok = await _channel.invokeMethod<bool>('deleteApiKey');
-      return ok ?? false;
-    } on MissingPluginException {
-      return true;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] deleteApiKey failed: $error');
-      }
-      rethrow;
-    }
-  }
-
-  static Future<bool> saveImageApiKey(String secret) async {
-    try {
-      final bool? ok = await _channel.invokeMethod<bool>(
-        'saveApiKey',
-        <String, String>{'secret': secret, 'slot': 'image'},
-      );
-      return ok ?? false;
-    } on MissingPluginException {
-      return true;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] saveImageApiKey failed: $error');
-      }
-      rethrow;
-    }
-  }
-
-  static Future<String> loadImageApiKey() async {
-    try {
-      final String? value = await _channel.invokeMethod<String>(
-        'loadApiKey',
-        <String, String>{'slot': 'image'},
-      );
-      return value ?? '';
-    } on MissingPluginException {
-      return '';
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] loadImageApiKey failed: $error');
-      }
-      return '';
-    }
-  }
-
-  static Future<bool> deleteImageApiKey() async {
-    try {
-      final bool? ok = await _channel.invokeMethod<bool>(
-        'deleteApiKey',
-        <String, String>{'slot': 'image'},
-      );
-      return ok ?? false;
-    } on MissingPluginException {
-      return true;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] deleteImageApiKey failed: $error');
-      }
-      rethrow;
-    }
-  }
-
-  static Future<bool> hasApiKey() async {
-    try {
-      final bool? exists = await _channel.invokeMethod<bool>('hasApiKey');
-      return exists ?? false;
-    } on MissingPluginException {
-      return false;
-    } catch (_) {
-      return false;
-    }
+  static Future<void> saveApiKeySet({
+    required bool image,
+    required String payload,
+  }) async {
+    await _invokeMutation('saveApiKeySet', <String, String>{
+      'slot': image ? 'image' : 'text',
+      'secret': payload,
+    });
   }
 
   static Future<LunaCacheClearResult> clearPhotoCache() async {
-    try {
-      final Map<Object?, Object?>? raw = await _channel
-          .invokeMethod<Map<Object?, Object?>>('clearPhotoCache');
-      if (raw == null) {
-        return const LunaCacheClearResult(deletedCount: 0, freedBytes: 0);
-      }
-      final int deleted = (raw['deletedCount'] as num?)?.toInt() ?? 0;
-      final int bytes = (raw['freedBytes'] as num?)?.toInt() ?? 0;
-      return LunaCacheClearResult(deletedCount: deleted, freedBytes: bytes);
-    } on MissingPluginException {
-      return const LunaCacheClearResult(deletedCount: 0, freedBytes: 0);
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] clearPhotoCache failed: $error');
-      }
+    const method = 'clearPhotoCache';
+    final raw = await _invoke<Map<Object?, Object?>?>(
+      method,
+      missingPluginValue: null,
+    );
+    if (raw == null) {
       return const LunaCacheClearResult(deletedCount: 0, freedBytes: 0);
     }
+    final deleted = raw['deletedCount'];
+    final bytes = raw['freedBytes'];
+    if (deleted is! int || bytes is! int) throw _invalidReply(method);
+    return LunaCacheClearResult(deletedCount: deleted, freedBytes: bytes);
   }
 
-  /// Copies a picked image into app-private permanent storage (`chat` or `settings`)
-  /// so silent cache pruning never deletes user-selected custom wallpapers.
+  /// Copies a picked image into app-private permanent storage so silent cache
+  /// pruning never deletes user-selected custom wallpapers.
   static Future<String> persistBackgroundImage({
     required String sourcePath,
     required String slot,
+  }) => _invoke<String>(
+    'persistBackgroundImage',
+    arguments: <String, String>{'sourcePath': sourcePath, 'slot': slot},
+    missingPluginValue: sourcePath,
+    isValid: (path) => path.trim().isNotEmpty,
+  );
+
+  static Future<void> clearBackgroundImage(
+    String slot, {
+    String? onlyPath,
+  }) async {
+    await _invokeMutation('clearBackgroundImage', <String, String>{
+      'slot': slot,
+      'onlyPath': ?onlyPath,
+    });
+  }
+
+  static Future<bool> _invokeMutation(
+    String method, [
+    Map<String, String>? arguments,
+  ]) => _invoke<bool>(
+    method,
+    arguments: arguments,
+    missingPluginValue: true,
+    isValid: (ok) => ok,
+  );
+
+  static Future<T> _invoke<T>(
+    String method, {
+    Object? arguments,
+    required T missingPluginValue,
+    bool Function(T)? isValid,
   }) async {
     try {
-      final String? saved = await _channel.invokeMethod<String>(
-        'persistBackgroundImage',
-        <String, String>{'sourcePath': sourcePath, 'slot': slot},
-      );
-      return saved ?? sourcePath;
-    } on MissingPluginException {
-      return sourcePath;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaSecureVault] persistBackgroundImage failed: $error');
+      final reply = await _channel.invokeMethod<Object?>(method, arguments);
+      if (reply is! T ||
+          reply == null ||
+          (isValid != null && !isValid(reply))) {
+        throw _invalidReply(method);
       }
-      return sourcePath;
+      return reply;
+    } on MissingPluginException {
+      if (Platform.isAndroid) rethrow;
+      // Headless widget tests run without the native Android host.
+      return missingPluginValue;
     }
   }
 
-  static Future<void> clearBackgroundImage(String slot) async {
-    try {
-      await _channel.invokeMethod<bool>(
-        'clearBackgroundImage',
-        <String, String>{'slot': slot},
-      );
-    } on MissingPluginException {
-      return;
-    } catch (_) {}
-  }
+  static PlatformException _invalidReply(String method) => PlatformException(
+    code: 'INVALID_VAULT_RESPONSE',
+    message: 'Unexpected reply from $method.',
+  );
 }

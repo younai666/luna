@@ -2,15 +2,21 @@
 
 Run the commands from the repository root. Use a checkout of the exact release commit to rebuild it.
 
-## Rendering, search, and verification handoff
+## Project handoff
 
-- The chat feed uses `shaders/soft_scroll_edge.frag` through two nested `ImageFiltered` passes; the composer is implemented in `lib/widgets/liquid_glass_input_bar.dart`. The composer refinement only changes the bottom transition. Keep the top soft edge and status pill as the visual reference; leave the deep glass on the original kernel unless a matched visual comparison shows no streaking regression. See the [developer summary](DEV_SUMMARY.md#composer-only-soft-edge-refinement) for the ramp and sampling choices.
-- `shaders/liquid_glass.frag` now renders unified crystal-clear Liquid Glass across pills, multi-line composers, and tall settings/persona cards (no `cardBodyFactor` opacity jump). `lib/screens/immersive_mode_screen.dart` and `lib/screens/persona_screen.dart` standardize card parameters to `rimIntensity: 0.60` and `frostStrength: 0.38`.
-- Silent zero-key web search (`rust/src/api/web_search.rs`, `rust/src/api/chat_completion.rs`) uses proactive pre-grounding for high-confidence real-time queries and explicit search/cross-check prompts, strips command/interrogative filler while anchoring undated freshness queries to the current year, trips `HardWall` failover on DuckDuckGo Lite HTTP `202`, enforces multi-engine quorum (`>= 4` hits across `>= 2` SERP engines), and annotates source hostnames for cross-checking without exposing URLs to the user.
-- Silent directive extraction and image delivery (`rust/src/api/chat_completion.rs`, `rust/src/api/image_generation.rs`, `lib/services/luna_directive_sanitizer.dart`, `lib/main.dart`) tolerate single/asymmetric/full-width brackets and minor JSON drift (missing/trailing commas, truncated objects), scrub any unclosed directives or echoed `[用户发送了一张图片]` placeholders on both Rust and Dart sides, purify assistant history across live turns/compaction/memory, and split text after `GEN_IMAGE`/`GEN_GIF` into `ChatReplyResultDto.post_image_segments` delivered naturally after the photo lands (suppressed if image generation fails).
-- The latest local verification baseline is clean: `flutter analyze --no-pub` (0 issues), 26 Flutter tests passed, 33 locked Rust unit tests passed, and 1 opt-in live test skipped. Android 15 x86_64 was verified on an isolated Release APK (`com.luna.luna.validation`) across multi-turn live retake/resend photo runs with zero directive or placeholder leaks. For later localized work, follow the [targeted validation policy](../CONTRIBUTING.md); do not rerun unrelated suites. Phone MCP and any helper Python used for local verification live outside this repository and are not bundled in Luna. See [performance verification](PERFORMANCE.md) for the baseline and emulator variance.
-- For shader refinements, verify a compiled Release shader and the affected surfaces with matched screenshots. Keep findings for closed composer, expanded keyboard, and animation separate; do not infer GPU frame time from the number of shader lookups.
-- Deliver installable APK files directly, one per ABI, not a ZIP. For emulator checks alongside an existing installation, use the isolated ID described below. For public release, use the project's own signing key; never use a debug-signed APK to replace an unrelated installation.
+- Flutter/Dart owns the interface and conversation state. Rust owns model requests, provider configuration, search, release metadata and downloads, and conversation memory. Kotlin bridges Android services, and GLSL provides the Liquid Glass and soft-edge effects.
+- Chat entry points are `lib/main.dart`, `lib/widgets/luna_chat_feed.dart`, and `lib/widgets/liquid_glass_input_bar.dart`. Rust keeps directive parsing, response streaming, quotes, recall, and typing rhythm under `rust/src/api/chat_completion/`.
+- Settings include multiple saved provider keys, Check for updates, Global logs with export, and About Luna with the repository and author. The in-app updater checks after the first frame and selects newer compatible GitHub APKs. See the [GitHub release channel](#github-release-channel) for package and signing requirements.
+- Keep interface copy to action labels, useful state, and actionable errors. For changes to Liquid Glass or the soft chat edge, compare matched screenshots from a compiled Release shader. See the [composer refinement](DEV_SUMMARY.md#composer-only-soft-edge-refinement) for the existing sampling trade-offs.
+- The November 30, 2026 verification passed Flutter analysis, 75 Flutter tests, and 66 locked Rust tests. The opt-in live memory evaluation was skipped. ARM64 and x86_64 Release APKs built and passed signature verification. The isolated x86_64 emulator passed an in-place upgrade and targeted chat and provider checks. See the [developer summary](DEV_SUMMARY.md#verification) for coverage and the [performance comparison](DEV_SUMMARY.md#audit-performance-comparison) for measured results.
+
+## Conversation memory
+
+Rust owns `luna_core/memory.sqlite3`. The chat snapshot is the source for visible history, quotes, and attachments. SQLite indexes conversation text and checkpoints against both the conversation and its role. First load migrates valid legacy observations, preserves pins, and filters obvious noise and duplicates. Legacy files are kept until the role's memory is cleared or the role is deleted. Relative dates use the device-local date captured with the source message when available.
+
+The Observer normally keeps eight recent user turns and commits six-turn blocks. A low configured token threshold can trigger an earlier six-turn block. One background response supplies the rolling summary and observations for a transactional checkpoint. The Reflector consolidates observations and synthesizes a core impression. The memory page lets the user switch roles, pin and edit notes, refresh the impression, and clear a role's memory.
+
+The default 50-turn regression uses a mock model and a temporary database. To enable the live evaluation, set `LUNA_MEMORY_EVAL_BASE_URL`, `LUNA_MEMORY_EVAL_MODEL`, and `LUNA_MEMORY_EVAL_API_KEY`, then run `cargo test --locked --manifest-path rust/Cargo.toml live_memory_api_evaluation -- --ignored --nocapture`.
 
 ## Toolchain
 
@@ -73,8 +79,31 @@ Supply the complete set of signing settings through the environment or the ignor
 
 Use an absolute keystore path to avoid path resolution differences. Keep the keystore and credentials in private storage. Keep the same signing identity for upgrades. Verify the signed APK using `apksigner verify --verbose --print-certs` from Android Build Tools and compare the certificate fingerprint with your release key. Publish the signed per-ABI APKs and SHA-256 checksums for direct installation. For Play distribution, use `flutter build appbundle --release --no-pub` with the upload key and use the store's ABI delivery. Existing `build/` output can contain artifacts from an earlier build or a different ABI. Package and hash only the current verified files.
 
-### Public Beta channel
+### GitHub release channel
 
-For GitHub pre-releases, set `LUNA_PUBLIC_BETA=true` and provide the complete release signing configuration above. This builds the public Beta (`com.luna.luna.beta`) with the launcher label **Luna** under a distinct app ID, so existing non-Beta installations and their data are unaffected while Beta 1 users can upgrade in place. Do not enable local test signing. Use the same Beta signing key (`luna-beta.p12`) for subsequent Beta updates and back it up privately; do not commit it. Increment the build number for each update. Use `LUNA_COMPACT_APK=true` if distributing the compact per-ABI APKs. Keep the Git tag aligned with the APK version name, publish each APK directly, and include SHA-256 checksums.
+Keep `com.luna.luna.beta` and the original Beta keystore (`luna-beta.p12`) for every GitHub APK. The expected certificate SHA-256 is pinned in `android/github-release.properties` and checked during signing and artifact verification. Beta 1 and Beta 2 used Flutter's ABI offsets, with a highest published code of `4002`. The checkout still declares `1.0.0-beta.2+2`. For Beta 3, set `pubspec.yaml` to `1.0.0-beta.3+4003`. Use one code across all APK ABIs and increase it with each release. Create the matching version tag on `main` before packaging.
+
+For a local release build, check out the release tag, set `LUNA_PUBLIC_BETA=true`, and supply the four signing values above. Set `LUNA_COMPACT_APK=true` to match the GitHub build. With Python 3.11+ and `ANDROID_HOME` configured, run:
+
+```sh
+python tool/prepare_github_release.py v1.0.0-beta.3 --check-version
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+flutter pub get --enforce-lockfile
+flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
+python tool/prepare_github_release.py v1.0.0-beta.3
+```
+
+The verifier checks that the version and code advance from previous tags and that all three APKs match the release package, version, signature, and target ABI. Publish the staged APKs and `SHA256SUMS.txt` together from `build/github-release/`.
+
+For GitHub Actions, configure these repository Secrets and run **Publish GitHub APKs** from `main` with the existing release tag.
+
+| Secret | Value |
+| --- | --- |
+| `LUNA_KEYSTORE_BASE64` | Base64 of the original Beta keystore file |
+| `LUNA_KEYSTORE_PASSWORD` | Keystore password |
+| `LUNA_KEY_ALIAS` | Alias of the Beta signing key |
+| `LUNA_KEY_PASSWORD` | Password of the signing key |
+
+The workflow decodes the keystore on the runner and uses the built-in GitHub token to publish the verified files. Beta 1 and Beta 2 predate the in-app updater. Users of those builds can install a signed GitHub APK over the existing app using Android's installer. Later builds can initiate the same installation from the update dialog. Android supplies the install confirmation and the per-app permission prompt when required.
 
 The specified tool versions and lockfiles support rebuilding from a clean checkout. Android Release Rust builds remap checkout and Cargo registry source paths to portable prefixes. A bit-for-bit reproduction also depends on the host environment and signing inputs. The checksum identifies each published artifact.

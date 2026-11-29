@@ -1,22 +1,23 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
+import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_secure_vault.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
-import 'package:luna/src/rust/api/context_compaction.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/luna_core.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_theme.dart';
 
 /// Bridges Flutter UI interactions with Luna's Rust core (`rust_lib_luna`)
-/// over `flutter_rust_bridge` and coordinates hardware-backed Android Keystore
+/// over `flutter_rust_bridge` and coordinates Android Keystore
 /// secret loading without ever persisting API keys in plaintext.
 class LunaRustBridge {
   const LunaRustBridge._();
-
-  // Matches Rust core's 256 KiB cap so huge pastes don't saturate FFI codecs.
-  static const int _maxDraftCodeUnits = 256 * 1024;
 
   static const CharacterCardDto _defaultCharacterCard = CharacterCardDto(
     id: 'luna_default',
@@ -31,24 +32,27 @@ class LunaRustBridge {
     isDefault: true,
   );
 
+  static const int defaultImmersiveCharDelayMs = 500;
+
   static const ImmersiveModeConfigDto _defaultImmersive =
       ImmersiveModeConfigDto(
-        enabled: false,
+        enabled: true,
         boundCardId: 'luna_default',
         boundCardName: 'Luna',
         mergeSendEnabled: false,
         mergeSendDelayMs: 5000,
-        charDelayMs: 250,
+        charDelayMs: defaultImmersiveCharDelayMs,
         removePunctuation: false,
         customPrompt: '你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。',
       );
 
   static bool _initialized = false;
+  static bool _memoryStorageReady = false;
+
+  static bool get hasMemoryStorage => _initialized && _memoryStorageReady;
   static Future<void>? _initInFlight;
+  static final Completer<void> _appearanceReady = Completer<void>();
   static String _status = 'uninitialized';
-  static String? _pendingDraft;
-  static String? _lastSyncedText;
-  static DraftState? _lastDraftState;
 
   // Reactive state shared across Home, Customize, Settings, Persona & Immersive screens.
   static final ValueNotifier<ProviderConfigDto> providerConfig =
@@ -101,7 +105,7 @@ class LunaRustBridge {
           settingsBgColor: 0xFF000000,
           settingsBgImagePath: '',
           userBubbleColor: 0xFF470125,
-          aiBubbleColor: 0xFF381D1A,
+          aiBubbleColor: LunaColors.defaultAiBubbleArgb,
         ),
       );
 
@@ -140,6 +144,126 @@ class LunaRustBridge {
   static final Map<String, CharacterMemoryVaultDto> _fallbackMemoryVaults =
       <String, CharacterMemoryVaultDto>{};
 
+  static final _textModelKeys = LunaModelKeyStore(
+    LunaModelKeyScope.text,
+    onActiveKeyChanged: (key) => _applyModelKey(LunaModelKeyScope.text, key),
+  );
+  static final _imageModelKeys = LunaModelKeyStore(
+    LunaModelKeyScope.image,
+    onActiveKeyChanged: (key) => _applyModelKey(LunaModelKeyScope.image, key),
+  );
+
+  static LunaModelKeyStore _modelKeys(LunaModelKeyScope scope) =>
+      scope == LunaModelKeyScope.image ? _imageModelKeys : _textModelKeys;
+
+  static ValueListenable<LunaModelKeySelection?> modelKeySelection(
+    LunaModelKeyScope scope,
+  ) => _modelKeys(scope).selection;
+
+  static Future<void> loadModelKeys(LunaModelKeyScope scope) async {
+    await ensureInitialized();
+    final store = _modelKeys(scope);
+    if (store.selection.value != null) return;
+    try {
+      final key = await store.loadActiveKey();
+      if (!_initialized) _applyModelKey(scope, key);
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.vaultFailed);
+      rethrow;
+    }
+  }
+
+  static Future<void> saveModelKey(LunaModelKeyScope scope, String key) async {
+    await loadModelKeys(scope);
+    await _modelKeys(scope).add(key);
+  }
+
+  static Future<void> selectModelKey(
+    LunaModelKeyScope scope,
+    int? index,
+  ) async {
+    await loadModelKeys(scope);
+    await _modelKeys(scope).select(index);
+  }
+
+  static Future<void> removeModelKey(LunaModelKeyScope scope, int index) async {
+    await loadModelKeys(scope);
+    await _modelKeys(scope).remove(index);
+  }
+
+  static void _applyModelKey(LunaModelKeyScope scope, String? key) {
+    final isText = scope == LunaModelKeyScope.text;
+    final image = imageProviderConfig.value;
+    final imageUsesText = !image.hasApiKey || image.inheritsTextApiKey;
+    if (isText) lastConnectionTest.value = null;
+    if (!isText || imageUsesText) lastImageConnectionTest.value = null;
+
+    if (_initialized) {
+      if (isText) {
+        if (key == null) {
+          clearRuntimeApiKey();
+        } else {
+          setRuntimeApiKey(apiKey: key);
+        }
+        providerConfig.value = loadProviderConfig();
+      } else if (key == null) {
+        clearRuntimeImageApiKey();
+      } else {
+        setRuntimeImageApiKey(apiKey: key);
+      }
+      if (!isText || imageUsesText) {
+        imageProviderConfig.value = loadImageProviderConfig();
+      }
+      return;
+    }
+
+    final current = providerConfig.value;
+    final preview = key == null ? '' : LunaModelKeyStore.mask(key);
+    if (isText) {
+      providerConfig.value = ProviderConfigDto(
+        protocol: current.protocol,
+        baseUrl: current.baseUrl,
+        primaryModel: current.primaryModel,
+        models: current.models,
+        hasApiKey: key != null,
+        apiKeyPreview: preview,
+        contextLength: current.contextLength,
+        contextThreshold: current.contextThreshold,
+        reasoningEffort: current.reasoningEffort,
+      );
+    }
+    if (!isText || imageUsesText) {
+      final hasDedicated = !isText && key != null;
+      final text = providerConfig.value;
+      final inherits =
+          !hasDedicated &&
+          text.hasApiKey &&
+          _sameProviderOrigin(text.baseUrl, image.baseUrl);
+      imageProviderConfig.value = ImageProviderConfigDto(
+        protocol: image.protocol,
+        baseUrl: image.baseUrl,
+        primaryModel: image.primaryModel,
+        models: image.models,
+        quality: image.quality,
+        hasApiKey: hasDedicated || inherits,
+        apiKeyPreview: hasDedicated
+            ? preview
+            : (inherits ? text.apiKeyPreview : ''),
+        inheritsTextApiKey: inherits,
+      );
+    }
+  }
+
+  static bool _sameProviderOrigin(String left, String right) {
+    final a = Uri.tryParse(left);
+    final b = Uri.tryParse(right);
+    return a != null &&
+        b != null &&
+        a.scheme == b.scheme &&
+        a.host == b.host &&
+        a.port == b.port;
+  }
+
   static bool get isInitialized => _initialized;
   static String get status => _status;
 
@@ -153,8 +277,11 @@ class LunaRustBridge {
 
   /// Display name shown in the chat top Liquid Glass pill (`remarkName` when set,
   /// otherwise the character's `name`).
-  static String get activeDisplayName {
-    final CharacterCardDto card = activeCharacterCard;
+  static String get activeDisplayName => displayNameFor(null);
+
+  static String displayNameFor(String? cardId) {
+    final card = cardId == null ? activeCharacterCard : characterCard(cardId);
+    if (card == null) return 'Luna';
     final String remark = card.remarkName.trim();
     if (remark.isNotEmpty) return remark;
     final String name = card.name.trim();
@@ -180,7 +307,7 @@ class LunaRustBridge {
       rawBaseUrl: cfg.baseUrl,
     );
     if (!check.isValid) return false;
-    return cfg.hasApiKey || providerConfig.value.hasApiKey || check.isLoopback;
+    return cfg.hasApiKey || check.isLoopback;
   }
 
   static Future<void> ensureInitialized() {
@@ -188,72 +315,86 @@ class LunaRustBridge {
     return _initInFlight ??= _performInit();
   }
 
+  static Future<void> ensureAppearanceReady() {
+    unawaited(ensureInitialized());
+    return _appearanceReady.future;
+  }
+
   static Future<void> _performInit() async {
     try {
       await RustLib.init();
-      final (storageDir, secret, imageSecret) = await (
-        LunaSecureVault.getStorageDir(),
-        LunaSecureVault.loadApiKey(),
-        LunaSecureVault.loadImageApiKey(),
+      final secrets = (
+        _readVaultSecret(_textModelKeys.loadActiveKey),
+        _readVaultSecret(_imageModelKeys.loadActiveKey),
       ).wait;
-      if (storageDir != null) initStorage(dataDir: storageDir);
-      if (secret.isNotEmpty) setRuntimeApiKey(apiKey: secret);
-      if (imageSecret.isNotEmpty) setRuntimeImageApiKey(apiKey: imageSecret);
-
-      providerConfig.value = loadProviderConfig();
+      final storageDir = await LunaSecureVault.getStorageDir();
+      if (storageDir != null) {
+        await initStorage(dataDir: storageDir);
+        _memoryStorageReady = true;
+      }
+      appearanceConfig.value = loadAppearanceConfig();
       appSettings.value = loadAppSettings();
       personaLibrary.value = loadPersonaLibrary();
       personaConfig.value = loadPersonaConfig();
       immersiveConfig.value = loadImmersiveConfig();
-      appearanceConfig.value = loadAppearanceConfig();
-      activeCharacterMemory.value = loadActiveCharacterMemory();
+      _appearanceReady.complete();
+
+      final (secret, imageSecret) = await secrets;
+      if (secret != null) setRuntimeApiKey(apiKey: secret);
+      if (imageSecret != null) setRuntimeImageApiKey(apiKey: imageSecret);
+      providerConfig.value = loadProviderConfig();
       imageProviderConfig.value = loadImageProviderConfig();
       _status = engineStatus();
       _initialized = true;
+      unawaited(_refreshActiveMemory());
+      LunaDiagnostics.record(LunaEvent.engineReady);
 
-      final String? pending = _pendingDraft;
-      _pendingDraft = null;
-      if (pending != null) {
-        syncDraft(pending);
-      }
     } catch (_) {
       _status = 'unavailable';
+      LunaDiagnostics.record(LunaEvent.engineFailed);
     } finally {
+      if (!_appearanceReady.isCompleted) _appearanceReady.complete();
       _initInFlight = null;
     }
   }
 
-  /// Synchronizes the typing bar draft into Rust core and returns live metrics.
-  static DraftState? syncDraft(String text) {
-    final String bounded = _clampCodeUnitsSafely(text);
-    if (!_initialized) {
-      _pendingDraft = bounded;
-      return null;
-    }
-    if (bounded == _lastSyncedText && _lastDraftState != null) {
-      return _lastDraftState;
-    }
+  static Future<String?> _readVaultSecret(
+    Future<String?> Function() read,
+  ) async {
     try {
-      final DraftState state = updateDraft(text: bounded);
-      _lastSyncedText = bounded;
-      _lastDraftState = state;
-      return state;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaRustBridge] syncDraft failed: $error');
-      }
+      return await read();
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.vaultFailed);
       return null;
     }
   }
 
-  /// Reads back the latest persisted draft stored in Rust memory.
-  static String readDraft() {
-    if (!_initialized) return _pendingDraft ?? '';
+  static Future<void> _refreshActiveMemory() async {
     try {
-      return currentDraft();
+      await loadMemoryVault();
     } catch (_) {
-      return '';
+      LunaDiagnostics.record(LunaEvent.memoryFailed);
     }
+  }
+
+  static int? beginRequest() => _initialized ? startLunaRequest() : null;
+
+  static void cancelRequest(int? id) {
+    if (id != null) cancelLunaRequest(id: id);
+  }
+
+  static CharacterCardDto? characterCard(String id) {
+    for (final card in personaLibrary.value.cards) {
+      if (card.id == id) return card;
+    }
+    return null;
+  }
+
+  static ImmersiveModeConfigDto immersiveFor(String cardId) {
+    final current = immersiveConfig.value;
+    if (current.boundCardId == cardId) return current;
+    return (_initialized ? loadImmersiveConfigForCard(cardId: cardId) : null) ??
+        _defaultImmersive;
   }
 
   static String protocolDefaultBaseUrl(ApiProtocol protocol) {
@@ -339,16 +480,8 @@ class LunaRustBridge {
     final ReasoningEffort effectiveEffort =
         reasoningEffort ?? prev.reasoningEffort;
 
-    final String trimmedNewKey = newApiKey?.trim() ?? '';
-    if (trimmedNewKey.isNotEmpty) {
-      await LunaSecureVault.saveApiKey(trimmedNewKey);
-      if (_initialized) {
-        setRuntimeApiKey(apiKey: trimmedNewKey);
-      }
-    }
-
     if (_initialized) {
-      final ProviderConfigDto updated = saveProviderConfig(
+      providerConfig.value = await saveProviderConfig(
         protocol: protocol,
         baseUrl: baseUrl,
         primaryModel: primaryModel,
@@ -357,60 +490,34 @@ class LunaRustBridge {
         contextThreshold: effectiveThreshold,
         reasoningEffort: effectiveEffort,
       );
-      providerConfig.value = updated;
-      return updated;
+    } else {
+      final check = _fallbackValidateEndpoint(
+        protocol,
+        baseUrl.trim().isEmpty ? protocolDefaultBaseUrl(protocol) : baseUrl,
+      );
+      if (!check.isValid) throw StateError(check.errorMessage);
+      providerConfig.value = ProviderConfigDto(
+        protocol: protocol,
+        baseUrl: check.normalizedBaseUrl,
+        primaryModel: primaryModel.trim(),
+        models: List<ModelCatalogEntry>.unmodifiable(models),
+        hasApiKey: prev.hasApiKey,
+        apiKeyPreview: prev.apiKeyPreview,
+        contextLength: effectiveCtxLen,
+        contextThreshold: effectiveThreshold,
+        reasoningEffort: effectiveEffort,
+      );
     }
-
-    // Headless widget-test fallback when native Rust .so is absent.
-    final EndpointValidationDto check = _fallbackValidateEndpoint(
-      protocol,
-      baseUrl.trim().isEmpty ? protocolDefaultBaseUrl(protocol) : baseUrl,
-    );
-    if (!check.isValid) {
-      throw Exception(check.errorMessage);
-    }
-    final bool hasKey = trimmedNewKey.isNotEmpty || prev.hasApiKey;
-    final String preview = trimmedNewKey.isNotEmpty
-        ? _fallbackMaskSecret(trimmedNewKey)
-        : prev.apiKeyPreview;
-    final ProviderConfigDto next = ProviderConfigDto(
-      protocol: protocol,
-      baseUrl: check.normalizedBaseUrl,
-      primaryModel: primaryModel.trim(),
-      models: List<ModelCatalogEntry>.unmodifiable(models),
-      hasApiKey: hasKey,
-      apiKeyPreview: preview,
-      contextLength: effectiveCtxLen,
-      contextThreshold: effectiveThreshold,
-      reasoningEffort: effectiveEffort,
-    );
-    providerConfig.value = next;
-    return next;
-  }
-
-  /// Securely wipes the API key from both Android Keystore and Rust memory.
-  static Future<ProviderConfigDto> clearSavedApiKey() async {
-    await LunaSecureVault.deleteApiKey();
     if (_initialized) {
-      clearRuntimeApiKey();
-      final ProviderConfigDto next = loadProviderConfig();
-      providerConfig.value = next;
-      return next;
+      imageProviderConfig.value = loadImageProviderConfig();
+    } else if (_imageModelKeys.selection.value?.activeIndex == null) {
+      _applyModelKey(LunaModelKeyScope.image, null);
     }
-    final ProviderConfigDto prev = providerConfig.value;
-    final ProviderConfigDto next = ProviderConfigDto(
-      protocol: prev.protocol,
-      baseUrl: prev.baseUrl,
-      primaryModel: prev.primaryModel,
-      models: prev.models,
-      hasApiKey: false,
-      apiKeyPreview: '',
-      contextLength: prev.contextLength,
-      contextThreshold: prev.contextThreshold,
-      reasoningEffort: prev.reasoningEffort,
-    );
-    providerConfig.value = next;
-    return next;
+    final key = newApiKey?.trim();
+    if (key != null && key.isNotEmpty) {
+      await saveModelKey(LunaModelKeyScope.text, key);
+    }
+    return providerConfig.value;
   }
 
   /// Adds a manual model entry into the persisted catalog.
@@ -424,7 +531,7 @@ class LunaRustBridge {
       throw Exception('模型 ID 不能为空');
     }
     if (_initialized) {
-      final ProviderConfigDto next = addManualModel(
+      final ProviderConfigDto next = await addManualModel(
         modelId: clean,
         setAsPrimary: setAsPrimary,
       );
@@ -463,7 +570,7 @@ class LunaRustBridge {
   static Future<ProviderConfigDto> deleteCatalogModel(String modelId) async {
     await ensureInitialized();
     if (_initialized) {
-      final ProviderConfigDto next = removeCatalogModel(modelId: modelId);
+      final ProviderConfigDto next = await removeCatalogModel(modelId: modelId);
       providerConfig.value = next;
       return next;
     }
@@ -559,7 +666,9 @@ class LunaRustBridge {
     appSettings.value = nextSettings;
     if (_initialized) {
       try {
-        final AppSettingsDto saved = saveAppSettings(settings: nextSettings);
+        final AppSettingsDto saved = await saveAppSettings(
+          settings: nextSettings,
+        );
         appSettings.value = saved;
         return saved;
       } catch (error) {
@@ -571,41 +680,6 @@ class LunaRustBridge {
     return nextSettings;
   }
 
-  /// Persists legacy AI persona summary (also syncs active character card).
-  static Future<PersonaConfigDto> updatePersona({
-    required String name,
-    required String systemPrompt,
-  }) async {
-    await ensureInitialized();
-    final String cleanName = name.trim().isEmpty ? 'Luna' : name.trim();
-    final String cleanPrompt = systemPrompt.trim();
-    if (_initialized) {
-      final PersonaConfigDto saved = savePersonaConfig(
-        name: cleanName,
-        systemPrompt: cleanPrompt,
-      );
-      personaLibrary.value = loadPersonaLibrary();
-      personaConfig.value = loadPersonaConfig();
-      immersiveConfig.value = loadImmersiveConfig();
-      return saved;
-    }
-    final CharacterCardDto cur = activeCharacterCard;
-    final CharacterCardDto nextCard = CharacterCardDto(
-      id: cur.id,
-      name: cleanName,
-      remarkName: cur.remarkName,
-      description: cur.description,
-      characterSetting: cleanPrompt,
-      openingStatement: cur.openingStatement,
-      chatStyle: cur.chatStyle,
-      advancedPrompt: cur.advancedPrompt,
-      marks: cur.marks,
-      isDefault: cur.isDefault,
-    );
-    await saveCharacterCardEntry(nextCard, setActive: true);
-    return personaConfig.value;
-  }
-
   /// Creates or updates a structured Operit-inspired roleplay character card.
   static Future<PersonaLibraryDto> saveCharacterCardEntry(
     CharacterCardDto card, {
@@ -613,14 +687,14 @@ class LunaRustBridge {
   }) async {
     await ensureInitialized();
     if (_initialized) {
-      final PersonaLibraryDto lib = saveCharacterCard(
+      final PersonaLibraryDto lib = await saveCharacterCard(
         card: card,
         setActive: setActive,
       );
       personaLibrary.value = lib;
       personaConfig.value = loadPersonaConfig();
       immersiveConfig.value = loadImmersiveConfig();
-      activeCharacterMemory.value = loadActiveCharacterMemory();
+      await _refreshActiveMemory();
       return lib;
     }
     // Headless test fallback
@@ -684,11 +758,13 @@ class LunaRustBridge {
   static Future<PersonaLibraryDto> selectCharacterCard(String cardId) async {
     await ensureInitialized();
     if (_initialized) {
-      final PersonaLibraryDto lib = selectActiveCharacterCard(cardId: cardId);
+      final PersonaLibraryDto lib = await selectActiveCharacterCard(
+        cardId: cardId,
+      );
       personaLibrary.value = lib;
       personaConfig.value = loadPersonaConfig();
       immersiveConfig.value = loadImmersiveConfig();
-      activeCharacterMemory.value = loadActiveCharacterMemory();
+      await _refreshActiveMemory();
       return lib;
     }
     final PersonaLibraryDto prev = personaLibrary.value;
@@ -726,11 +802,11 @@ class LunaRustBridge {
   ) async {
     await ensureInitialized();
     if (_initialized) {
-      final PersonaLibraryDto lib = deleteCharacterCard(cardId: cardId);
+      final PersonaLibraryDto lib = await deleteCharacterCard(cardId: cardId);
       personaLibrary.value = lib;
       personaConfig.value = loadPersonaConfig();
       immersiveConfig.value = loadImmersiveConfig();
-      activeCharacterMemory.value = loadActiveCharacterMemory();
+      await _refreshActiveMemory();
       return lib;
     }
     final PersonaLibraryDto prev = personaLibrary.value;
@@ -762,7 +838,7 @@ class LunaRustBridge {
     await ensureInitialized();
     immersiveConfig.value = nextConfig;
     if (_initialized) {
-      final ImmersiveModeConfigDto saved = saveImmersiveConfig(
+      final ImmersiveModeConfigDto saved = await saveImmersiveConfig(
         config: nextConfig,
       );
       immersiveConfig.value = saved;
@@ -840,76 +916,40 @@ class LunaRustBridge {
       throw StateError(check.errorMessage);
     }
 
-    final String trimmedKey = (newApiKey ?? '').trim();
-    if (trimmedKey.isNotEmpty) {
-      await LunaSecureVault.saveImageApiKey(trimmedKey);
-      if (_initialized) {
-        setRuntimeImageApiKey(apiKey: trimmedKey);
-      }
-    }
-
     if (_initialized) {
-      final ImageProviderConfigDto saved = saveImageProviderConfig(
+      imageProviderConfig.value = await saveImageProviderConfig(
         protocol: protocol,
         baseUrl: check.normalizedBaseUrl,
         primaryModel: primaryModel,
         models: models,
         quality: quality,
       );
-      imageProviderConfig.value = saved;
-      return saved;
-    }
-
-    final bool hasDedicated =
-        trimmedKey.isNotEmpty ||
-        (imageProviderConfig.value.hasApiKey &&
-            !imageProviderConfig.value.inheritsTextApiKey);
-    final bool inherits = !hasDedicated && providerConfig.value.hasApiKey;
-    final String preview = trimmedKey.isNotEmpty
-        ? _maskKeyLocal(trimmedKey)
-        : (hasDedicated
-              ? imageProviderConfig.value.apiKeyPreview
-              : (inherits ? providerConfig.value.apiKeyPreview : ''));
-    final ImageProviderConfigDto local = ImageProviderConfigDto(
-      protocol: protocol,
-      baseUrl: check.normalizedBaseUrl,
-      primaryModel: primaryModel.trim(),
-      models: List<ModelCatalogEntry>.from(models),
-      quality: quality,
-      hasApiKey: hasDedicated || inherits,
-      apiKeyPreview: preview,
-      inheritsTextApiKey: inherits,
-    );
-    imageProviderConfig.value = local;
-    return local;
-  }
-
-  static Future<void> deleteSavedImageApiKey() async {
-    await LunaSecureVault.deleteImageApiKey();
-    if (_initialized) {
-      clearRuntimeImageApiKey();
-      imageProviderConfig.value = loadImageProviderConfig();
     } else {
-      final bool inherits = providerConfig.value.hasApiKey;
-      final ImageProviderConfigDto cur = imageProviderConfig.value;
+      final current = imageProviderConfig.value;
+      final text = providerConfig.value;
+      final hasDedicated = current.hasApiKey && !current.inheritsTextApiKey;
+      final inherits =
+          !hasDedicated &&
+          text.hasApiKey &&
+          _sameProviderOrigin(text.baseUrl, check.normalizedBaseUrl);
       imageProviderConfig.value = ImageProviderConfigDto(
-        protocol: cur.protocol,
-        baseUrl: cur.baseUrl,
-        primaryModel: cur.primaryModel,
-        models: cur.models,
-        quality: cur.quality,
-        hasApiKey: inherits,
-        apiKeyPreview: inherits ? providerConfig.value.apiKeyPreview : '',
+        protocol: protocol,
+        baseUrl: check.normalizedBaseUrl,
+        primaryModel: primaryModel.trim(),
+        models: List<ModelCatalogEntry>.unmodifiable(models),
+        quality: quality,
+        hasApiKey: hasDedicated || inherits,
+        apiKeyPreview: hasDedicated
+            ? current.apiKeyPreview
+            : (inherits ? text.apiKeyPreview : ''),
         inheritsTextApiKey: inherits,
       );
     }
-  }
-
-  static String _maskKeyLocal(String raw) {
-    final String t = raw.trim();
-    if (t.isEmpty) return '';
-    if (t.length <= 8) return '${t.substring(0, 2)}••••';
-    return '${t.substring(0, 4)}••••••${t.substring(t.length - 4)}';
+    final key = newApiKey?.trim();
+    if (key != null && key.isNotEmpty) {
+      await saveModelKey(LunaModelKeyScope.image, key);
+    }
+    return imageProviderConfig.value;
   }
 
   static Future<FetchModelsResultDto> fetchImageModelsList({
@@ -978,54 +1018,82 @@ class LunaRustBridge {
     if (!_initialized || !isImageProviderReady) {
       return null;
     }
-    return await generateLunaImage(
+    final result = await generateLunaImage(
       prompt: prompt,
       isGif: isGif,
       referenceImage: referenceImage,
       apiKeyOverride: null,
     );
+    LunaDiagnostics.record(
+      result.ok ? LunaEvent.imageReady : LunaEvent.imageFailed,
+    );
+    return result;
   }
 
   /// Sends a live chat completion through Rust with active CharacterCard,
   /// ReasoningEffort, optional silent compacted memory, and Immersive segmentation.
   static Future<ChatReplyResultDto?> sendLiveChatMessage({
     required List<ChatTurnInput> messages,
-    required String compactedMemory,
+    required String conversationId,
+    required int retainedStart,
+    required String cardId,
+    required int? requestId,
+    RecallHistoryDto? recallHistory,
   }) async {
     await ensureInitialized();
     if (!_initialized || !isLiveProviderReady) {
       return null;
     }
-    return await sendChatCompletion(
+    final result = await sendChatCompletion(
       messages: messages,
-      compactedMemory: compactedMemory,
+      conversationId: conversationId,
+      retainedStart: retainedStart,
+      recallHistory: recallHistory,
+      cardId: cardId,
+      requestId: requestId,
       systemPromptOverride: null,
       apiKeyOverride: null,
+      localTime: formatDeviceLocalTime(DateTime.now()),
     );
+    if (result.memoryUnavailable) {
+      LunaDiagnostics.record(LunaEvent.memoryFailed);
+    }
+    if (result.ok || result.errorMessage != '请求已取消') {
+      LunaDiagnostics.record(
+        result.ok ? LunaEvent.chatReady : LunaEvent.chatFailed,
+      );
+    }
+    return result;
   }
 
-  /// Generates a fresh, persona-aware short live status text for the top
-  /// Liquid Glass pill via the configured Text LLM (thinking disabled).
-  static Future<String?> fetchLiveStatusHint({
-    required String userMessage,
-    required bool isPhotoIntent,
-    required bool isGifIntent,
+  @visibleForTesting
+  static String formatDeviceLocalTime(DateTime localTime) {
+    final offset = localTime.timeZoneOffset;
+    final sign = offset.isNegative ? '-' : '+';
+    final offsetMinutes = offset.inMinutes.abs();
+    final hours = (offsetMinutes ~/ Duration.minutesPerHour).toString().padLeft(
+      2,
+      '0',
+    );
+    final minutes = (offsetMinutes % Duration.minutesPerHour)
+        .toString()
+        .padLeft(2, '0');
+    final wallTime = localTime.toIso8601String().split('.').first;
+    return '$wallTime$sign$hours:$minutes';
+  }
+
+  static Future<ReplyTypingRhythm> planTypingRhythm({
+    required String recentDialogue,
+    required String cardId,
+    required int? requestId,
   }) async {
     await ensureInitialized();
-    if (!_initialized || !isLiveProviderReady) {
-      return null;
-    }
-    try {
-      final String raw = await generateLiveStatusHint(
-        userMessage: userMessage,
-        isPhotoIntent: isPhotoIntent,
-        isGifIntent: isGifIntent,
-      );
-      final String clean = raw.trim();
-      return clean.isEmpty ? null : clean;
-    } catch (_) {
-      return null;
-    }
+    if (!_initialized || !isLiveProviderReady) return ReplyTypingRhythm.steady;
+    return planReplyTyping(
+      recentDialogue: recentDialogue,
+      cardId: cardId,
+      requestId: requestId,
+    );
   }
 
   /// Splits text into natural Immersive Mode short chat segments.
@@ -1050,406 +1118,297 @@ class LunaRustBridge {
   }
 
   /// Persists global appearance configuration atomically in Rust and updates UI live.
+  static Future<void> _appearanceWrites = Future<void>.value();
+  static int _appearanceRevision = 0;
+
   static Future<AppearanceConfigDto> updateAppearance(
     AppearanceConfigDto nextConfig,
-  ) async {
-    await ensureInitialized();
-    appearanceConfig.value = nextConfig;
-    if (_initialized) {
-      try {
-        final AppearanceConfigDto saved = saveAppearanceConfig(
-          config: nextConfig,
-        );
-        appearanceConfig.value = saved;
-        return saved;
-      } catch (error) {
-        if (kDebugMode) {
-          debugPrint('[LunaRustBridge] saveAppearanceConfig failed: $error');
-        }
-      }
-    }
-    return nextConfig;
-  }
-
-  /// Evaluates active context tokens against `contextThreshold` and runs
-  /// silent background anchored-iterative compaction when threshold is reached.
-  static Future<CompactionResultDto?> runSilentContextCompaction({
-    required String existingSummary,
-    required List<ContextMessageDto> messages,
-    bool useRemoteLlm = true,
-  }) async {
-    if (!_initialized) return null;
-    try {
-      final String activeSystem = buildActiveSystemPrompt();
-      final CompactionResultDto res = await compactContextSilently(
-        systemPrompt: activeSystem,
-        existingSummary: existingSummary,
-        messages: messages,
-        useRemoteLlm: useRemoteLlm,
-      );
-      if (res.didCompact) {
-        activeCharacterMemory.value = loadActiveCharacterMemory();
-      }
-      return res;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaRustBridge] silent compaction skipped: $error');
-      }
-      return null;
-    }
-  }
-
-  static String memoryCategoryLabel(MemoryCategory category) {
-    switch (category) {
-      case MemoryCategory.profile:
-        return '画像';
-      case MemoryCategory.fact:
-        return '事实';
-      case MemoryCategory.relationship:
-        return '关系';
-      case MemoryCategory.promise:
-        return '约定';
-      case MemoryCategory.episode:
-        return '经历';
-    }
-  }
-
-  static CharacterMemoryVaultDto _fallbackMemoryFor(
-    String cardId,
-    String cardName,
   ) {
-    return _fallbackMemoryVaults.putIfAbsent(
-      cardId,
-      () => CharacterMemoryVaultDto(
-        cardId: cardId,
-        cardName: cardName,
-        summary: '',
-        entries: const <MemoryEntryDto>[],
-        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-        totalTurnsIngested: 0,
-      ),
+    final revision = ++_appearanceRevision;
+    appearanceConfig.value = nextConfig;
+    final saved = _appearanceWrites.then((_) async {
+      await ensureInitialized();
+      if (!_initialized) return nextConfig;
+      return saveAppearanceConfig(config: nextConfig);
+    });
+    _appearanceWrites = saved.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return saved.then(
+      (config) {
+        if (revision == _appearanceRevision) appearanceConfig.value = config;
+        return config;
+      },
+      onError: (Object error, StackTrace trace) {
+        if (revision == _appearanceRevision && _initialized) {
+          appearanceConfig.value = loadAppearanceConfig();
+        }
+        throw error;
+      },
     );
   }
 
-  static String _fallbackBuildSummary(List<MemoryEntryDto> entries) {
-    if (entries.isEmpty) return '';
-    return entries
-        .take(6)
-        .map((MemoryEntryDto e) => '· ${e.content}')
-        .join('\n');
-  }
+  static String get _today =>
+      formatDeviceLocalTime(DateTime.now()).substring(0, 10);
 
-  /// Loads the isolated memory vault for a given character card (or active card).
-  static Future<CharacterMemoryVaultDto> loadMemoryVault({
-    String? cardId,
+  static Future<MemoryCheckpointDto?> conversationMemoryCheckpoint({
+    required String conversationId,
+    required String cardId,
   }) async {
-    await ensureInitialized();
-    final CharacterCardDto active = activeCharacterCard;
-    final String targetId = (cardId == null || cardId.trim().isEmpty)
-        ? active.id
-        : cardId.trim();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = loadCharacterMemory(
-        cardId: targetId,
-      );
-      if (targetId == active.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
-    }
-    final CharacterMemoryVaultDto vault = _fallbackMemoryFor(
-      targetId,
-      active.name,
+    if (!hasMemoryStorage) return null;
+    return readMemoryCheckpoint(conversationId: conversationId, cardId: cardId);
+  }
+
+  static Future<MemoryCheckpointDto?> syncMemoryHistory(
+    MemoryHistorySyncDto history,
+  ) => syncConversationMemoryHistory(history: history);
+
+  static Future<void> reconcileStoredMemory(List<String> conversationIds) =>
+      reconcileMemoryHistory(conversationIds: conversationIds);
+
+  static Future<void> deleteMemoryHistory(
+    String conversationId,
+    String cardId,
+  ) async {
+    if (!hasMemoryStorage) return;
+    await deleteConversationMemoryHistory(
+      conversationId: conversationId,
+      cardId: cardId,
     );
-    if (targetId == active.id) {
+  }
+
+  static Future<MemoryMaintenanceDto> observeMemory({
+    required String conversationId,
+    required String cardId,
+    required int requestId,
+  }) async {
+    final result = await observeConversationMemory(
+      conversationId: conversationId,
+      cardId: cardId,
+      today: _today,
+      requestId: requestId,
+    );
+    if (result.committed && activeCharacterCard.id == cardId) {
+      await _refreshActiveMemory();
+    }
+    return result;
+  }
+
+  static Future<void> reflectMemory(
+    String cardId, {
+    required bool idle,
+    required int requestId,
+  }) async {
+    final changed = await reflectCharacterMemory(
+      cardId: cardId,
+      today: _today,
+      idle: idle,
+      allowRemote: isLiveProviderReady,
+      requestId: requestId,
+    );
+    if (changed && activeCharacterCard.id == cardId) {
+      await _refreshActiveMemory();
+    }
+  }
+
+  static CharacterMemoryVaultDto _fallbackMemoryFor(String id, String name) =>
+      _fallbackMemoryVaults.putIfAbsent(
+        id,
+        () => CharacterMemoryVaultDto(
+          cardId: id,
+          cardName: name,
+          summary: '',
+          entries: const [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+        ),
+      );
+
+  static CharacterMemoryVaultDto _publishMemory(CharacterMemoryVaultDto vault) {
+    final current = activeCharacterMemory.value;
+    if (activeCharacterCard.id == vault.cardId &&
+        (current.cardId != vault.cardId ||
+            current.updatedAtMs <= vault.updatedAtMs)) {
       activeCharacterMemory.value = vault;
     }
     return vault;
   }
 
-  /// Adds or updates a single memory entry inside the specified character card's vault.
-  static Future<CharacterMemoryVaultDto> saveMemoryEntry({
-    required String cardId,
-    String entryId = '',
-    required MemoryCategory category,
-    required String content,
-    int importance = 3,
-    bool pinned = false,
+  static Future<CharacterMemoryVaultDto> loadMemoryVault({
+    String? cardId,
   }) async {
     await ensureInitialized();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = addOrUpdateMemoryEntry(
-        cardId: cardId,
-        entryId: entryId,
-        category: category,
-        content: content,
-        importance: importance,
-        pinned: pinned,
-      );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
-    }
-    final String clean = content.trim();
-    if (clean.isEmpty) {
-      throw Exception('记忆内容不能为空');
-    }
-    final CharacterMemoryVaultDto prev = _fallbackMemoryFor(
-      cardId,
-      activeCharacterCard.name,
+    final card = cardId == null ? activeCharacterCard : characterCard(cardId);
+    if (card == null) throw StateError('该角色卡已删除');
+    final vault = hasMemoryStorage
+        ? await loadCharacterMemory(cardId: card.id, today: _today)
+        : _fallbackMemoryFor(card.id, card.name);
+    return _publishMemory(vault);
+  }
+
+  static CharacterMemoryVaultDto _saveFallbackMemory(
+    String cardId, {
+    String? summary,
+    List<MemoryEntryDto>? entries,
+  }) {
+    final card = characterCard(cardId);
+    if (card == null) throw StateError('该角色卡已删除');
+    final before = _fallbackMemoryFor(card.id, card.name);
+    final updated = CharacterMemoryVaultDto(
+      cardId: cardId,
+      cardName: card.name,
+      summary: summary ?? before.summary,
+      entries: List.unmodifiable(entries ?? before.entries),
+      updatedAtMs: before.updatedAtMs + 1,
+      totalTurnsIngested: before.totalTurnsIngested,
     );
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    final List<MemoryEntryDto> nextEntries = List<MemoryEntryDto>.of(
-      prev.entries,
-    );
-    if (entryId.trim().isNotEmpty) {
-      final int idx = nextEntries.indexWhere((e) => e.id == entryId.trim());
-      if (idx >= 0) {
-        final MemoryEntryDto old = nextEntries[idx];
-        nextEntries[idx] = MemoryEntryDto(
-          id: old.id,
-          category: category,
-          content: clean,
-          keywords: old.keywords,
-          importance: importance.clamp(1, 5),
+    _fallbackMemoryVaults[cardId] = updated;
+    return _publishMemory(updated);
+  }
+
+  static Future<CharacterMemoryVaultDto> saveMemoryEntry({
+    required String cardId,
+    String? entryId,
+    required String content,
+    required int importance,
+    required bool pinned,
+  }) async {
+    await ensureInitialized();
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await addOrUpdateMemoryEntry(
+          cardId: cardId,
+          entryId: entryId,
+          content: content,
+          importance: importance,
           pinned: pinned,
-          createdAtMs: old.createdAtMs,
-          updatedAtMs: now,
-          hitCount: old.hitCount,
-        );
-      }
-    } else {
-      nextEntries.insert(
-        0,
-        MemoryEntryDto(
-          id: 'mem_${now}_${nextEntries.length + 1}',
-          category: category,
-          content: clean,
-          keywords: const <String>[],
-          importance: importance.clamp(1, 5),
-          pinned: pinned,
-          createdAtMs: now,
-          updatedAtMs: now,
-          hitCount: 0,
+          today: _today,
         ),
       );
     }
-    final CharacterMemoryVaultDto next = CharacterMemoryVaultDto(
-      cardId: prev.cardId,
-      cardName: prev.cardName,
-      summary: _fallbackBuildSummary(nextEntries),
-      entries: List<MemoryEntryDto>.unmodifiable(nextEntries),
-      updatedAtMs: now,
-      totalTurnsIngested: prev.totalTurnsIngested,
+    final previous = await loadMemoryVault(cardId: cardId);
+    final text = content.trim();
+    if (text.isEmpty || text.runes.length > 180) throw StateError('记忆内容无效');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = previous.entries
+        .where((entry) => entry.id == entryId)
+        .firstOrNull;
+    if (entryId != null && existing == null) throw StateError('这条记忆已变更');
+    return _saveFallbackMemory(
+      cardId,
+      entries: [
+        ...previous.entries.where((entry) => entry.id != entryId),
+        MemoryEntryDto(
+          id: entryId ?? 'memory_$now-${previous.updatedAtMs}',
+          content: text,
+          importance: importance,
+          pinned: pinned,
+          active: true,
+          createdAtMs: existing?.createdAtMs ?? now,
+          updatedAtMs: now,
+        ),
+      ],
     );
-    _fallbackMemoryVaults[cardId] = next;
-    if (cardId == activeCharacterCard.id) {
-      activeCharacterMemory.value = next;
-    }
-    return next;
   }
 
-  /// Toggles whether a memory entry is pinned as permanent core memory.
   static Future<CharacterMemoryVaultDto> toggleMemoryPin({
     required String cardId,
     required String entryId,
   }) async {
     await ensureInitialized();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = toggleMemoryEntryPin(
-        cardId: cardId,
-        entryId: entryId,
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await toggleMemoryEntryPin(
+          cardId: cardId,
+          entryId: entryId,
+          today: _today,
+        ),
       );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
     }
-    final CharacterMemoryVaultDto prev = _fallbackMemoryFor(
+    final previous = await loadMemoryVault(cardId: cardId);
+    return _saveFallbackMemory(
       cardId,
-      activeCharacterCard.name,
+      entries: [
+        for (final entry in previous.entries)
+          if (entry.id != entryId)
+            entry
+          else
+            MemoryEntryDto(
+              id: entry.id,
+              content: entry.content,
+              importance: entry.importance,
+              pinned: !entry.pinned,
+              active: entry.active,
+              createdAtMs: entry.createdAtMs,
+              updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+      ],
     );
-    final List<MemoryEntryDto> nextEntries = prev.entries
-        .map(
-          (MemoryEntryDto e) => e.id == entryId
-              ? MemoryEntryDto(
-                  id: e.id,
-                  category: e.category,
-                  content: e.content,
-                  keywords: e.keywords,
-                  importance: e.importance,
-                  pinned: !e.pinned,
-                  createdAtMs: e.createdAtMs,
-                  updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-                  hitCount: e.hitCount,
-                )
-              : e,
-        )
-        .toList(growable: false);
-    final CharacterMemoryVaultDto next = CharacterMemoryVaultDto(
-      cardId: prev.cardId,
-      cardName: prev.cardName,
-      summary: prev.summary,
-      entries: nextEntries,
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      totalTurnsIngested: prev.totalTurnsIngested,
-    );
-    _fallbackMemoryVaults[cardId] = next;
-    if (cardId == activeCharacterCard.id) {
-      activeCharacterMemory.value = next;
-    }
-    return next;
   }
 
-  /// Removes a single memory entry from the character card's vault.
   static Future<CharacterMemoryVaultDto> removeMemoryEntry({
     required String cardId,
     required String entryId,
   }) async {
     await ensureInitialized();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = deleteMemoryEntry(
-        cardId: cardId,
-        entryId: entryId,
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await deleteMemoryEntry(
+          cardId: cardId,
+          entryId: entryId,
+          today: _today,
+        ),
       );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
     }
-    final CharacterMemoryVaultDto prev = _fallbackMemoryFor(
+    final previous = await loadMemoryVault(cardId: cardId);
+    return _saveFallbackMemory(
       cardId,
-      activeCharacterCard.name,
+      entries: previous.entries.where((entry) => entry.id != entryId).toList(),
     );
-    final List<MemoryEntryDto> nextEntries = prev.entries
-        .where((MemoryEntryDto e) => e.id != entryId)
-        .toList(growable: false);
-    final CharacterMemoryVaultDto next = CharacterMemoryVaultDto(
-      cardId: prev.cardId,
-      cardName: prev.cardName,
-      summary: _fallbackBuildSummary(nextEntries),
-      entries: nextEntries,
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      totalTurnsIngested: prev.totalTurnsIngested,
-    );
-    _fallbackMemoryVaults[cardId] = next;
-    if (cardId == activeCharacterCard.id) {
-      activeCharacterMemory.value = next;
-    }
-    return next;
   }
 
-  /// Directly updates the editable living summary text for a character card.
   static Future<CharacterMemoryVaultDto> saveMemorySummary({
     required String cardId,
     required String summary,
   }) async {
     await ensureInitialized();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = updateCharacterMemorySummary(
-        cardId: cardId,
-        summary: summary,
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await updateCharacterMemorySummary(
+          cardId: cardId,
+          summary: summary,
+          today: _today,
+        ),
       );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
     }
-    final CharacterMemoryVaultDto prev = _fallbackMemoryFor(
-      cardId,
-      activeCharacterCard.name,
-    );
-    final CharacterMemoryVaultDto next = CharacterMemoryVaultDto(
-      cardId: prev.cardId,
-      cardName: prev.cardName,
-      summary: summary.trim(),
-      entries: prev.entries,
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      totalTurnsIngested: prev.totalTurnsIngested,
-    );
-    _fallbackMemoryVaults[cardId] = next;
-    if (cardId == activeCharacterCard.id) {
-      activeCharacterMemory.value = next;
-    }
-    return next;
+    return _saveFallbackMemory(cardId, summary: summary.trim());
   }
 
-  /// Clears all stored memories and living summary for a single character card.
   static Future<CharacterMemoryVaultDto> wipeCharacterMemory({
     required String cardId,
   }) async {
     await ensureInitialized();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = clearCharacterMemory(
-        cardId: cardId,
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await clearCharacterMemory(cardId: cardId, today: _today),
       );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
     }
-    final CharacterMemoryVaultDto empty = CharacterMemoryVaultDto(
-      cardId: cardId,
-      cardName: activeCharacterCard.name,
-      summary: '',
-      entries: const <MemoryEntryDto>[],
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      totalTurnsIngested: 0,
-    );
-    _fallbackMemoryVaults[cardId] = empty;
-    if (cardId == activeCharacterCard.id) {
-      activeCharacterMemory.value = empty;
-    }
-    return empty;
+    return _saveFallbackMemory(cardId, summary: '', entries: const []);
   }
 
-  /// Silently extracts & merges new long-term memories from recent dialogue turns
-  /// into the specified character card's isolated memory vault.
-  static Future<MemoryIngestionResultDto?> ingestDialogueMemory({
-    required String cardId,
-    required List<ContextMessageDto> turns,
-    bool useRemoteLlm = true,
-  }) async {
-    if (turns.isEmpty) return null;
-    await ensureInitialized();
-    if (!_initialized) return null;
-    try {
-      final MemoryIngestionResultDto result =
-          await ingestDialogueToCharacterMemory(
-            cardId: cardId,
-            turns: turns,
-            useRemoteLlm: useRemoteLlm,
-          );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = result.vault;
-      }
-      return result;
-    } catch (error) {
-      if (kDebugMode) {
-        debugPrint('[LunaRustBridge] memory ingestion skipped: $error');
-      }
-      return null;
-    }
-  }
-
-  /// Regenerates a crisp, well-structured living summary ("记忆摘要") for a character card.
   static Future<CharacterMemoryVaultDto> regenerateMemorySummary({
     required String cardId,
-    bool useRemoteLlm = true,
   }) async {
     await ensureInitialized();
-    if (_initialized) {
-      final CharacterMemoryVaultDto vault = await refreshCharacterMemorySummary(
-        cardId: cardId,
-        useRemoteLlm: useRemoteLlm,
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await refreshCharacterMemorySummary(cardId: cardId, today: _today),
       );
-      if (cardId == activeCharacterCard.id) {
-        activeCharacterMemory.value = vault;
-      }
-      return vault;
     }
-    return loadMemoryVault(cardId: cardId);
+    final previous = await loadMemoryVault(cardId: cardId);
+    if (previous.entries.isNotEmpty) throw StateError('请先配置文本模型');
+    return previous;
   }
 
   static EndpointValidationDto _fallbackValidateEndpoint(
@@ -1508,19 +1467,4 @@ class LunaRustBridge {
     );
   }
 
-  static String _fallbackMaskSecret(String raw) {
-    if (raw.length <= 8) return '••••••••';
-    return '${raw.substring(0, 4)}••••••${raw.substring(raw.length - 4)}';
-  }
-
-  static String _clampCodeUnitsSafely(String text) {
-    if (text.length <= _maxDraftCodeUnits) return text;
-    int end = _maxDraftCodeUnits;
-    // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
-    final int lastUnit = text.codeUnitAt(end - 1);
-    if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
-      end -= 1;
-    }
-    return text.substring(0, end);
-  }
 }

@@ -1,3 +1,5 @@
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -6,6 +8,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val localTestSigning = providers.environmentVariable("LUNA_LOCAL_TEST_SIGNING").orNull == "true"
+val publicBeta = providers.environmentVariable("LUNA_PUBLIC_BETA").orNull == "true"
 val signingEnvironment = mapOf(
     "storeFile" to providers.environmentVariable("LUNA_KEYSTORE_FILE").orNull,
     "storePassword" to providers.environmentVariable("LUNA_KEYSTORE_PASSWORD").orNull,
@@ -14,6 +18,7 @@ val signingEnvironment = mapOf(
 )
 val signingProperties = rootProject.file("key.properties")
 val signingValues = when {
+    localTestSigning -> null
     signingEnvironment.values.any { it != null } -> signingEnvironment
     signingProperties.isFile -> Properties().apply {
         signingProperties.inputStream().use { load(it) }
@@ -23,10 +28,16 @@ val signingValues = when {
 require(signingValues == null || signingValues.values.none { it.isNullOrBlank() }) {
     "Set all four Luna release signing values in the environment or android/key.properties."
 }
-val localTestSigning = providers.environmentVariable("LUNA_LOCAL_TEST_SIGNING").orNull == "true"
-val publicBeta = providers.environmentVariable("LUNA_PUBLIC_BETA").orNull == "true"
-require(!publicBeta || (signingValues != null && !localTestSigning)) {
-    "A public Luna Beta must use an explicit release key, not local test signing."
+require(!publicBeta || signingValues != null) {
+    "Set the Luna release signing values and disable local test signing for GitHub builds."
+}
+val releasePolicy = Properties().apply {
+    rootProject.file("github-release.properties").inputStream().use { load(it) }
+}
+if (publicBeta) {
+    // Direct-download APKs use the same versionCode across ABIs. The floor
+    // exceeds the highest code ever published with Flutter's legacy offsets.
+    extensions.extraProperties["force-version-code-ignoring-abi"] = true
 }
 val compactApk = providers.environmentVariable("LUNA_COMPACT_APK")
     .orElse(providers.gradleProperty("lunaCompactApk"))
@@ -50,19 +61,37 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
-        versionCode = flutter.versionCode
+        val buildCode = flutter.versionCode
+        val minimumGithubCode = releasePolicy.getProperty("minimumVersionCode").toInt()
+        require(!publicBeta || buildCode >= minimumGithubCode) {
+            "GitHub APKs require versionCode $minimumGithubCode or higher. Update pubspec.yaml before release."
+        }
+        versionCode = buildCode
         versionName = flutter.versionName
     }
 
     val releaseSigning = signingValues?.let { values ->
+        val keystoreFile = rootProject.file(values.getValue("storeFile")!!)
+        val alias = values.getValue("keyAlias")!!
+        if (publicBeta) {
+            val password = values.getValue("storePassword")!!.toCharArray()
+            val certificate = try {
+                val keystore = KeyStore.getInstance(keystoreFile, password)
+                require(keystore.isKeyEntry(alias)) { "The Luna signing alias must contain a private key." }
+                requireNotNull(keystore.getCertificate(alias)) { "The Luna signing certificate is missing." }
+            } finally {
+                password.fill('\u0000')
+            }
+            val fingerprint = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            require(fingerprint == releasePolicy.getProperty("certificateSha256")) {
+                "The release certificate must match the signing certificate of the published Luna Beta."
+            }
+        }
         signingConfigs.create("lunaRelease") {
-            storeFile = rootProject.file(values.getValue("storeFile")!!)
+            storeFile = keystoreFile
             storePassword = values.getValue("storePassword")
-            keyAlias = values.getValue("keyAlias")
+            keyAlias = alias
             keyPassword = values.getValue("keyPassword")
         }
     }
@@ -75,7 +104,7 @@ android {
                 null
             }
             if (publicBeta) {
-                applicationIdSuffix = ".beta"
+                applicationIdSuffix = releasePolicy.getProperty("applicationId").removePrefix("com.luna.luna")
                 manifestPlaceholders["lunaAppLabel"] = "Luna"
             } else if (localTestSigning && providers.environmentVariable("LUNA_ISOLATED_TEST").orNull == "true") {
                 applicationIdSuffix = ".validation"

@@ -7,12 +7,17 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
+chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 flutter_rust_bridge = "=2.13.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+ring = "0.17"
+rusqlite = { version = "0.37.0", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["net", "sync", "macros", "time"] }
 ureq = { version = "2", default-features = false, features = ["tls", "json", "gzip"] }
 url = "2"
-zeroize = { version = "1", features = ["derive"] }
+zeroize = "1"
 
 [profile.release]
 # Size-optimized release binary; keep default panic="unwind" so

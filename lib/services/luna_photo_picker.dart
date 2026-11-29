@@ -70,6 +70,9 @@ class LunaPhotoPicker {
     }
   }
 
+  static Future<void> saveOriginalToGallery(String path) =>
+      _channel.invokeMethod<void>('saveOriginalToGallery', {'path': path});
+
   /// Encodes a local photo as a vision-ready base64 payload (resized/transcoded
   /// on a background thread via Android native `BitmapFactory`, with a pure-Dart
   /// file fallback for tests/non-Android runtimes).

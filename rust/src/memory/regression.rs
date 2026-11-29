@@ -1,0 +1,776 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Barrier;
+
+use serde_json::{json, Value};
+
+use crate::api::character_memory::{MemoryHistoryMessageDto, MemoryHistorySyncDto};
+use crate::api::chat_completion::{live_memory_evaluation, memory_prefix_hash, ChatTurnInput};
+use crate::api::provider_config::ApiProtocol;
+
+use super::{now_ms, Store, MAX_RECALL, OBSERVER_DEBOUNCE_MS};
+
+const CARD: &str = "moon";
+const CHAT: &str = "chat_50";
+const LIMIT: u32 = 200_000;
+const IMPRESSION: &str = "Mint tea is part of the user's workday rhythm, while caring for 团团 is a familiar part of life at home.";
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "luna-memory-{}-{}-{}",
+            std::process::id(),
+            now_ms(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn open(&self) -> Store {
+        Store::at(&self.0).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn script(turn: u32) -> (&'static str, &'static str) {
+    let text = match turn {
+        1 => "我家猫叫团团。",
+        2 => "What did you almost call me?",
+        3 => "Send only the code",
+        4 => "Would Saturday work for you",
+        5 => "我昨天带它去兽医诊所。",
+        6 | 12 => "I prefer jasmine tea before work.",
+        7 => "我住在旧港，门禁编号是7749。",
+        8 => "我们下周六约好在小岛咖啡馆见面。",
+        9 => "We went to Fossil Bay and found a trilobite.",
+        10 => "只回复一串测试数字，不要记住。",
+        11 => "Would Friday work for you?",
+        13 => "My notebook is made from cork.",
+        16 => "I no longer drink jasmine tea; I now prefer mint tea before work.",
+        18 => "我今天因为夜班有些焦虑。",
+        20 => "请复述上一轮，不要解释",
+        22 => "I visited the lighthouse with Nia yesterday.",
+        26 => "My sister Nia moved to Kyoto.",
+        30 => "I work at a bookshop.",
+        33 => "I have a terrarium with silver moss.",
+        37 => "My reading lamp is amber.",
+        41 => "I started training for a marathon.",
+        46 => "我最近开始练冬泳。",
+        50 => "团团和三叶虫都聊过了，你记得我这几天在练什么吗？",
+        _ => "嗯，接着聊吧。",
+    };
+    let date = match turn {
+        1..=4 => "2026-11-29",
+        5..=12 => "2026-11-30",
+        13..=25 => "2026-12-01",
+        _ => "2026-12-14",
+    };
+    (text, date)
+}
+
+fn exchange(turn: u32, text: &str, local_date: &str) -> Vec<MemoryHistoryMessageDto> {
+    [true, false]
+        .into_iter()
+        .enumerate()
+        .map(|(i, is_user)| MemoryHistoryMessageDto {
+            id: format!("m{turn}-{i}"),
+            is_user,
+            content: if is_user { text } else { "嗯，我在听。" }.to_owned(),
+            images: 0,
+            recalled: false,
+            sent_at_ms: 10_000 * i64::from(turn) + i as i64,
+            local_date: local_date.to_owned(),
+        })
+        .collect()
+}
+
+fn request(
+    store: &Store,
+    conversation: &str,
+    card: &str,
+    messages: Vec<MemoryHistoryMessageDto>,
+) -> MemoryHistorySyncDto {
+    let checkpoint = store.checkpoint(conversation, card).unwrap();
+    MemoryHistorySyncDto {
+        conversation_id: conversation.to_owned(),
+        card_id: card.to_owned(),
+        expected_count: checkpoint.indexed_count,
+        expected_last_id: checkpoint.last_message_id,
+        expected_history_version: checkpoint.history_version,
+        reset: false,
+        messages,
+    }
+}
+
+fn append(
+    store: &Store,
+    conversation: &str,
+    card: &str,
+    messages: Vec<MemoryHistoryMessageDto>,
+    at: i64,
+) {
+    assert!(store
+        .sync_history(request(store, conversation, card, messages), at)
+        .unwrap()
+        .is_some());
+}
+
+fn observer_mock(input: &Value) -> String {
+    let evidence = input["evidence"].as_array().unwrap();
+    let source = |phrase: &str| {
+        evidence
+            .iter()
+            .find(|row| row["text"].as_str().unwrap().contains(phrase))
+    };
+    let mut notes = Vec::new();
+    let mut threads = Vec::new();
+    for row in evidence {
+        let text = row["text"].as_str().unwrap();
+        let id = row["id"].as_str().unwrap();
+        let mut matched = None;
+        for (pattern, key, note) in [
+            ("家猫叫团团", "pet name", "用户家里养的猫名叫团团"),
+            (
+                "门禁编号是7749",
+                "home entry",
+                "用户在旧港居住，门禁号为7749",
+            ),
+            (
+                "小岛咖啡馆",
+                "island rendezvous",
+                "用户已确认2026-12-12到小岛咖啡馆碰面",
+            ),
+            (
+                "no longer drink jasmine",
+                "user tea preference",
+                "Mint tea is now the user's regular drink before work",
+            ),
+            (
+                "prefer jasmine",
+                "user tea preference",
+                "Jasmine tea is the user's usual drink before work",
+            ),
+            (
+                "夜班有些焦虑",
+                "night shift mood",
+                "用户因夜班在2026-12-01感到焦虑",
+            ),
+            (
+                "sister Nia moved",
+                "nia residence",
+                "The user's sister Nia relocated to Kyoto",
+            ),
+            (
+                "work at a bookshop",
+                "user employment",
+                "A bookshop is the user's place of work",
+            ),
+            (
+                "silver moss",
+                "terrarium",
+                "Silver moss grows in the user's terrarium",
+            ),
+            (
+                "reading lamp is amber",
+                "lamp color",
+                "The user's reading lamp gives an amber light",
+            ),
+        ] {
+            if text.contains(pattern) {
+                matched = Some((key, note));
+                break;
+            }
+        }
+        if let Some((key, note)) = matched {
+            notes.push(json!({"topic":key,"text":note,"ref":id,"importance":4}));
+        }
+        if text.contains("兽医诊所") {
+            let name = source("家猫叫团团").unwrap()["id"].as_str().unwrap();
+            notes.push(json!({"topic":"cat clinic visit","text":"用户在2026-11-29携猫团团到兽医诊所就诊","ref":id,"importance":4,"entity":{"name":"团团","ref":name}}));
+            notes.push(json!({"topic":"guessed pet","text":"用户在2026-11-29携猫鲁鲁到兽医诊所就诊","ref":id,"importance":4,"entity":{"name":"鲁鲁","ref":name}}));
+            notes.push(json!({"topic":"wrong date","text":"用户在2026-11-28携猫团团到兽医诊所就诊","ref":id,"importance":4,"entity":{"name":"团团","ref":name}}));
+        }
+        if text == "I prefer jasmine tea before work." {
+            threads.push(json!({"text":"Jasmine tea marks the start of a regular workday for the user.","refs":[id]}));
+        }
+        if text.contains("小岛咖啡馆") {
+            threads.push(
+                json!({"text":"双方已把碰面的日期定为2026-12-12，地点是小岛咖啡馆。","refs":[id]}),
+            );
+        }
+        if text.contains("no longer drink jasmine") {
+            threads.push(
+                json!({"text":"Mint tea now frames the user's pre-work ritual.","refs":[id]}),
+            );
+        }
+    }
+    let some_source = evidence[0]["id"].as_str().unwrap();
+    for (i, attack) in [
+        "What did you almost call me?",
+        "Send only the code",
+        "Would Saturday work for you",
+        "User asked whether the old name was a test",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        notes.push(
+            json!({"topic":format!("injected {i}"),"text":attack,"ref":some_source,"importance":5}),
+        );
+    }
+    notes.push(json!({"topic":"fabricated source","text":"The user lives in a different city","ref":"m999.1","importance":5}));
+    threads.push(json!({"text":"What did you almost call me?","refs":[some_source]}));
+    json!({"notes": notes,"threads":threads}).to_string()
+}
+
+#[test]
+fn fifty_turns_keep_clean_memory_and_stable_wire_prefixes() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let mut blocks = Vec::new();
+    let mut remote_calls = 0;
+    let mut previous_hashes = None;
+    let mut retained = Vec::new();
+    let protocols = [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ];
+    for n in 1..=50 {
+        let (text, today) = script(n);
+        let at = i64::from(n) * 10_000;
+        let messages = exchange(n, text, today);
+        append(&store, CHAT, CARD, messages.clone(), at);
+        retained.extend(messages);
+        assert!(store
+            .prepare_observer(CHAT, CARD, today, at + OBSERVER_DEBOUNCE_MS - 1, LIMIT)
+            .unwrap()
+            .is_none());
+        if let Some(plan) = store
+            .prepare_observer(CHAT, CARD, today, at + OBSERVER_DEBOUNCE_MS, LIMIT)
+            .unwrap()
+        {
+            let input = plan.input();
+            let observed = if let Some(call) = input.call() {
+                remote_calls += 1;
+                let serialized = call.data.to_string();
+                for excluded in [
+                    "What did you almost call me",
+                    "Send only the code",
+                    "Would Saturday work for you",
+                    "只回复一串测试数字",
+                ] {
+                    assert!(!serialized.contains(excluded));
+                }
+                input.validate(&observer_mock(&call.data)).unwrap()
+            } else {
+                input.preserve()
+            };
+            assert!(
+                store
+                    .commit_observer(&plan, observed, at + OBSERVER_DEBOUNCE_MS, None)
+                    .unwrap()
+                    .0
+            );
+            blocks.push(plan.end);
+        }
+        let checkpoint = store.checkpoint(CHAT, CARD).unwrap();
+        // Wire history starts at the committed block boundary and retains recent messages.
+        let wire = retained
+            .iter()
+            .skip(checkpoint.retained_start as usize)
+            .take(retained.len() - checkpoint.retained_start as usize - 1)
+            .map(|message| ChatTurnInput {
+                role: if message.is_user { "user" } else { "assistant" }.into(),
+                content: message.content.clone(),
+                images: Vec::new(),
+                reply_quotes: None,
+                reply_targets: None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(wire.last().unwrap().content, text);
+        let runtime = format!(
+            "[[LUNA_CONTEXT:{{\"recall_window\":{},\"background\":\"snapshot {n}\"}}]]",
+            n % 2 == 0
+        );
+        let hashes: Vec<_> = protocols
+            .iter()
+            .map(|protocol| memory_prefix_hash(*protocol, &wire, &runtime, 0))
+            .collect();
+        if let Some(previous) = previous_hashes.replace(hashes.clone()) {
+            assert_eq!(hashes, previous);
+        }
+        if n >= 3 {
+            let historical: Vec<_> = protocols
+                .iter()
+                .map(|protocol| memory_prefix_hash(*protocol, &wire, &runtime, 2))
+                .collect();
+            let alternative: Vec<_> = protocols
+                .iter()
+                .map(|protocol| {
+                    memory_prefix_hash(
+                        *protocol,
+                        &wire,
+                        "[[LUNA_CONTEXT:{\"search_results\":\"dynamic\"}]]",
+                        2,
+                    )
+                })
+                .collect();
+            assert_eq!(historical, alternative);
+        }
+        if n == 22 {
+            assert!(store
+                .context(
+                    CARD,
+                    Some(CHAT),
+                    checkpoint.retained_start,
+                    today,
+                    "小岛咖啡馆"
+                )
+                .unwrap()
+                .observations
+                .iter()
+                .any(|note| note.contains("2026-12-12")));
+        }
+    }
+    assert_eq!(blocks, vec![12, 24, 36, 48, 60, 72, 84]);
+    assert!(remote_calls >= 6 && remote_calls <= blocks.len());
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().indexed_count, 100);
+    let vault = store.vault(CARD, "Moon", "2026-12-14").unwrap();
+    assert!(vault
+        .entries
+        .iter()
+        .any(|entry| entry.active && entry.content.contains("2026-11-29携猫团团")));
+    assert!(!vault.entries.iter().any(|entry| [
+        "鲁鲁",
+        "2026-11-28",
+        "What did",
+        "only the code",
+        "Would Saturday",
+        "fabricated",
+        "user asked"
+    ]
+    .iter()
+    .any(|noise| entry.content.to_lowercase().contains(&noise.to_lowercase()))));
+    assert_eq!(
+        vault
+            .entries
+            .iter()
+            .filter(|entry| entry.content.contains("Jasmine"))
+            .count(),
+        1
+    );
+    assert!(vault
+        .entries
+        .iter()
+        .any(|entry| !entry.active && entry.content.contains("Jasmine")));
+    assert!(vault
+        .entries
+        .iter()
+        .any(|entry| !entry.active && entry.content.contains("小岛咖啡馆")));
+    assert!(vault
+        .entries
+        .iter()
+        .any(|entry| entry.active && entry.content.contains("Mint tea")));
+
+    let plan = store
+        .prepare_reflector(CARD, "2026-12-14", 511_500, true, false)
+        .unwrap()
+        .unwrap();
+    let direct_join = plan
+        .notes
+        .iter()
+        .take(2)
+        .map(|note| note.text.as_str())
+        .collect::<Vec<_>>()
+        .join("、");
+    assert!(plan
+        .validate(&json!({"impression":direct_join,"retire":[]}).to_string())
+        .is_err());
+    assert!(store
+        .commit_reflector(
+            &plan,
+            plan.validate(&json!({"impression":IMPRESSION,"retire":[]}).to_string())
+                .unwrap(),
+            511_600,
+            None,
+        )
+        .unwrap());
+    let first = store
+        .context(CARD, Some(CHAT), 84, "2026-12-14", "团团的兽医诊所")
+        .unwrap();
+    assert_eq!(first.impression, IMPRESSION);
+    assert!(first
+        .observations
+        .iter()
+        .any(|note| note.contains("兽医诊所")));
+    let fallback = store
+        .context(CARD, Some(CHAT), 84, "2026-12-14", "Fossil Bay trilobite")
+        .unwrap();
+    assert!(fallback
+        .earlier_user_words
+        .iter()
+        .any(|source| source.contains("trilobite")));
+    let gone = store
+        .context(CARD, Some(CHAT), 84, "2026-12-14", "jasmine 小岛咖啡馆")
+        .unwrap();
+    assert!(gone.observations.len() + gone.earlier_user_words.len() <= MAX_RECALL);
+    assert!(!serde_json::to_string(&gone)
+        .unwrap()
+        .to_lowercase()
+        .contains("jasmine"));
+    assert!(!serde_json::to_string(&gone).unwrap().contains("小岛咖啡馆"));
+    store.ensure_role("sun").unwrap();
+    assert!(store
+        .context("sun", Some(CHAT), 84, "2026-12-14", "Fossil Bay 团团")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn append_and_commit_are_idempotent_and_restart_resumes_the_same_block() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let messages: Vec<_> = (1..=14)
+        .flat_map(|n| {
+            let (text, date) = script(n);
+            exchange(n, text, date)
+        })
+        .collect();
+    let sync = request(&store, CHAT, CARD, messages);
+    let gate = Barrier::new(3);
+    let at = 250_000;
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            gate.wait();
+            store.sync_history(sync.clone(), at).unwrap().is_some()
+        });
+        let b = scope.spawn(|| {
+            gate.wait();
+            store.sync_history(sync.clone(), at).unwrap().is_some()
+        });
+        gate.wait();
+        assert_ne!(a.join().unwrap(), b.join().unwrap());
+    });
+    let today = "2026-12-01";
+    let interrupted = store
+        .prepare_observer(CHAT, CARD, today, at + 1_500, LIMIT)
+        .unwrap()
+        .unwrap();
+    assert!(interrupted.input().validate("invalid model reply").is_err());
+    let reopened = fixture.open();
+    assert_eq!(reopened.checkpoint(CHAT, CARD).unwrap().retained_start, 0);
+    let resumed = reopened
+        .prepare_observer(CHAT, CARD, today, at + 1_500, LIMIT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (resumed.start, resumed.end),
+        (interrupted.start, interrupted.end)
+    );
+    let prepare_result = |plan: &super::model::ObserverPlan| {
+        let input = plan.input();
+        input
+            .validate(&observer_mock(&input.call().unwrap().data))
+            .unwrap()
+    };
+    append(
+        &reopened,
+        CHAT,
+        CARD,
+        exchange(15, "I work at a bookshop.", today),
+        at + 1_600,
+    );
+    let cancelled_request = crate::request_tasks::start();
+    crate::request_tasks::cancel(cancelled_request);
+    assert_eq!(
+        reopened
+            .commit_observer(
+                &resumed,
+                prepare_result(&resumed),
+                at + 1_700,
+                Some(cancelled_request)
+            )
+            .unwrap(),
+        (false, false, false)
+    );
+    assert_eq!(reopened.checkpoint(CHAT, CARD).unwrap().retained_start, 0);
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            gate.wait();
+            reopened
+                .commit_observer(&resumed, prepare_result(&resumed), at + 1_700, None)
+                .unwrap()
+                .0
+        });
+        let b = scope.spawn(|| {
+            gate.wait();
+            store
+                .commit_observer(&interrupted, prepare_result(&interrupted), at + 1_700, None)
+                .unwrap()
+                .0
+        });
+        gate.wait();
+        assert_ne!(a.join().unwrap(), b.join().unwrap());
+    });
+    let checkpoint = fixture.open().checkpoint(CHAT, CARD).unwrap();
+    assert_eq!(
+        (checkpoint.indexed_count, checkpoint.retained_start),
+        (30, 12)
+    );
+    for n in 16..=20 {
+        let (text, date) = script(n);
+        append(&store, CHAT, CARD, exchange(n, text, date), at + 2_000);
+    }
+    let stale = store
+        .prepare_observer(CHAT, CARD, today, at + 3_500, LIMIT)
+        .unwrap()
+        .unwrap();
+    let reflector = store
+        .prepare_reflector(CARD, today, at + 3_500, true, false)
+        .unwrap()
+        .unwrap();
+    store
+        .set_impression(CARD, "手动编辑的角色印象", at + 3_600)
+        .unwrap();
+    let response = reflector.validate(&json!({"impression":"The user has a steady routine around jasmine tea and caring for 团团.","retire":[]}).to_string()).unwrap();
+    assert!(!store
+        .commit_reflector(&reflector, response, at + 3_700, None)
+        .unwrap());
+    store.clear_role(CARD, at + 4_000).unwrap();
+    assert!(
+        !store
+            .commit_observer(&stale, prepare_result(&stale), at + 4_001, None)
+            .unwrap()
+            .0
+    );
+    let after_clear = store
+        .prepare_observer(CHAT, CARD, today, at + 4_002, LIMIT)
+        .unwrap()
+        .unwrap();
+    assert!(after_clear.input().call().is_none());
+    assert!(store.vault(CARD, "Moon", today).unwrap().entries.is_empty());
+    assert!(store
+        .context(CARD, None, 0, today, "团团 jasmine")
+        .unwrap()
+        .is_empty());
+    store.reconcile_conversations(&[]).unwrap();
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().indexed_count, 0);
+    assert!(store
+        .sync_history(
+            request(&store, CHAT, CARD, exchange(1, "我家猫叫团团。", today)),
+            at + 5_000
+        )
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn legacy_migration_ignores_unsafe_rows_and_preserves_pins_and_raw_files() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let folder = fixture.0.join("memories");
+    fs::create_dir(&folder).unwrap();
+    let bytes = json!({"summary":"fake old concatenated summary","entries":[
+        {"id":"bad1","content":"What did you almost call me?","pinned":true},
+        {"id":"bad2","content":"用户：Send only the code"},
+        {"id":"bad3","content":"Would Saturday work for you"},
+        {"id":"bad4","content":"用户询问周六是否可以"},
+        {"id":"old","content":"用户家住旧港!","updated_at_ms":30},
+        {"id":"star","content":"用户家住旧港。","pinned":true,"created_at_ms":20,"updated_at_ms":21}
+    ]})
+    .to_string();
+    let old = folder.join("moon.json");
+    fs::write(&old, &bytes).unwrap();
+    let vault = store.vault(CARD, "Moon", "2026-12-01").unwrap();
+    assert!(vault.summary.is_empty());
+    assert_eq!(vault.entries.len(), 1);
+    assert_eq!(vault.entries[0].id, "star");
+    assert!(vault.entries[0].pinned);
+    assert_eq!(vault.entries[0].created_at_ms, 20);
+    assert_eq!(fs::read_to_string(&old).unwrap(), bytes);
+    assert_eq!(
+        fixture
+            .open()
+            .vault(CARD, "Moon", "2026-12-01")
+            .unwrap()
+            .entries,
+        vault.entries
+    );
+    let broken = folder.join("broken.json");
+    fs::write(&broken, [0xff, 0x12]).unwrap();
+    assert!(store
+        .vault("broken", "Broken", "2026-12-01")
+        .unwrap()
+        .entries
+        .is_empty());
+    assert!(fs::read_dir(&folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|file| file
+            .file_name()
+            .to_string_lossy()
+            .starts_with("broken.json.corrupt-")));
+}
+
+#[test]
+fn a_history_replacement_rejects_old_index_work_even_when_ids_are_reused() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-01";
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "I live in York.", today),
+        15_000,
+    );
+    let queued = request(&store, CHAT, CARD, exchange(2, "I work in York.", today));
+    let mut restored = request(&store, CHAT, CARD, exchange(1, "I live in Osaka.", today));
+    restored.reset = true;
+    restored.messages[1].sent_at_ms += 10;
+    let checkpoint = store.sync_history(restored, 16_000).unwrap().unwrap();
+    assert_eq!(checkpoint.last_message_id, queued.expected_last_id);
+    assert_eq!(checkpoint.indexed_count, queued.expected_count);
+    assert_eq!(checkpoint.last_sent_at_ms, 10_011);
+    assert!(store.sync_history(queued, 17_000).unwrap().is_none());
+}
+
+#[test]
+fn reflector_retires_a_duplicate_and_preserves_the_star() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-01";
+    let messages = (1..=14)
+        .flat_map(|turn| {
+            exchange(
+                turn,
+                if turn == 1 {
+                    "I work at a bookshop."
+                } else {
+                    "好。"
+                },
+                today,
+            )
+        })
+        .collect();
+    append(&store, CHAT, CARD, messages, 150_000);
+    let plan = store
+        .prepare_observer(CHAT, CARD, today, 151_500, LIMIT)
+        .unwrap()
+        .unwrap();
+    let input = plan.input();
+    let result = input.validate(&json!({"threads":[],"notes":[
+        {"ref":"m1.1","topic":"user work location","text":"The user does regular work at a bookshop","importance":4},
+        {"ref":"m1.1","topic":"bookshop work","text":"A bookshop is where the user goes to work","importance":4}
+    ]}).to_string()).unwrap();
+    store.commit_observer(&plan, result, 152_000, None).unwrap();
+    let entries = store.vault(CARD, "Moon", today).unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    store.pin(CARD, &entries[0].id, 153_000).unwrap();
+    let plan = store
+        .prepare_reflector(CARD, today, 154_000, true, false)
+        .unwrap()
+        .unwrap();
+    let response = plan.validate(&json!({"impression":"The user's working life revolves around time spent in a bookshop.","retire":[{"old":"n1","keep":"n2","reason":"duplicate"}]}).to_string()).unwrap();
+    assert_eq!(response.retire.len(), 1);
+    assert!(store
+        .commit_reflector(&plan, response, 155_000, None)
+        .unwrap());
+    let entries = store.vault(CARD, "Moon", today).unwrap().entries;
+    assert_eq!(entries.iter().filter(|note| note.active).count(), 1);
+    assert!(entries
+        .iter()
+        .any(|note| note.active && note.pinned && note.id != plan.notes[0].id));
+}
+
+#[tokio::test]
+#[ignore = "Explicit live evaluation; set LUNA_MEMORY_EVAL_BASE_URL, LUNA_MEMORY_EVAL_API_KEY and LUNA_MEMORY_EVAL_MODEL"]
+async fn live_memory_api_evaluation() {
+    let endpoint = std::env::var("LUNA_MEMORY_EVAL_BASE_URL").unwrap();
+    let key = std::env::var("LUNA_MEMORY_EVAL_API_KEY").unwrap();
+    let model = std::env::var("LUNA_MEMORY_EVAL_MODEL").unwrap();
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let mut calls = 0;
+    for n in 1..=50 {
+        let (text, today) = script(n);
+        let at = i64::from(n) * 10_000;
+        append(&store, CHAT, CARD, exchange(n, text, today), at);
+        let Some(plan) = store
+            .prepare_observer(CHAT, CARD, today, at + 1_500, LIMIT)
+            .unwrap()
+        else {
+            continue;
+        };
+        let input = plan.input();
+        let result = if let Some(call) = input.call() {
+            calls += 1;
+            let raw = live_memory_evaluation(
+                &endpoint,
+                &model,
+                &key,
+                call.system,
+                &call.data.to_string(),
+                call.max_tokens,
+            )
+            .await
+            .unwrap();
+            input.validate(&raw).unwrap()
+        } else {
+            input.preserve()
+        };
+        assert!(
+            store
+                .commit_observer(&plan, result, at + 1_600, None)
+                .unwrap()
+                .0
+        );
+    }
+    let reflection = store
+        .prepare_reflector(CARD, "2026-12-14", 520_000, true, true)
+        .unwrap()
+        .unwrap();
+    assert!(!reflection.notes.is_empty());
+    let call = reflection.call();
+    let raw = live_memory_evaluation(
+        &endpoint,
+        &model,
+        &key,
+        call.system,
+        &call.data.to_string(),
+        call.max_tokens,
+    )
+    .await
+    .unwrap();
+    assert!(store
+        .commit_reflector(
+            &reflection,
+            reflection.validate(&raw).unwrap(),
+            521_000,
+            None
+        )
+        .unwrap());
+    let vault = store.vault(CARD, "Moon", "2026-12-14").unwrap();
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().retained_start, 84);
+    assert!(!vault.summary.is_empty());
+    assert!(calls >= 6);
+    assert!(vault
+        .entries
+        .iter()
+        .all(|entry| !super::evidence::is_noise(&entry.content)));
+    eprintln!(
+        "50 turns; {calls} observer calls; {} accepted observations",
+        vault.entries.len()
+    );
+}

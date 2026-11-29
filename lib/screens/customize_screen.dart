@@ -5,20 +5,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/screens/image_model_screen.dart';
+import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 
-enum _ModelDropletMode {
-  closed,
-  pickPrimary,
-  catalog,
-}
+enum _ModelDropletMode { closed, pickPrimary, catalog }
 
 /// Minimalist fullscreen OLED Liquid Glass `自定义` Hub hosting two independent
 /// Liquid Glass capsule islands:
@@ -45,8 +44,9 @@ class CustomizeScreen extends StatefulWidget {
   static const Key dropletCapsuleKey = Key('luna_customize_droplet_capsule');
   static const Key dropletEmptyFetchKey = Key('luna_customize_droplet_fetch');
   static const Key contextLengthFieldKey = Key('luna_customize_context_length');
-  static const Key contextThresholdFieldKey =
-      Key('luna_customize_context_threshold');
+  static const Key contextThresholdFieldKey = Key(
+    'luna_customize_context_threshold',
+  );
 
   static const List<({String label, int tokens})> contextPresets =
       <({String label, int tokens})>[
@@ -80,7 +80,8 @@ class _CustomizeHubState extends State<CustomizeScreen> {
 
   void _push(Widget page) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push<void>(LunaGlassPageRoute<void>(builder: (_) => page));
+    Navigator.of(context)
+        .push<void>(LunaGlassPageRoute<void>(builder: (_) => page));
   }
 
   @override
@@ -297,10 +298,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   late ReasoningEffort _reasoningEffort;
   bool _thresholdFollows80Percent = true;
   bool _syncingContextControllers = false;
-  bool _hasSavedApiKey = false;
-  String _savedKeyPreview = '';
-
-  bool _obscureApiKey = true;
   bool _isSaving = false;
   bool _isFetchingModels = false;
   bool _isTestingConnection = false;
@@ -311,7 +308,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   int _dropletAnimGen = 0;
 
   late EndpointValidationDto _endpointCheck;
-  ConnectionTestResultDto? _connectionTest;
 
   bool get _isDropletOpen => _dropletMode != _ModelDropletMode.closed;
 
@@ -327,20 +323,17 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     _reasoningEffort = initial.reasoningEffort;
     final int expected80 = (_contextLength * 80) ~/ 100;
     _thresholdFollows80Percent = (_contextThreshold - expected80).abs() <= 4;
-    _hasSavedApiKey = initial.hasApiKey;
-    _savedKeyPreview = initial.apiKeyPreview;
-    _connectionTest = LunaRustBridge.lastConnectionTest.value;
+    LunaRustBridge.lastConnectionTest.addListener(_connectionTestChanged);
 
     _baseUrlController = TextEditingController(text: initial.baseUrl)
       ..addListener(_handleBaseUrlChanged);
-    _apiKeyController = TextEditingController()
-      ..addListener(_handleApiKeyChanged);
-    _contextLengthController =
-        TextEditingController(text: _contextLength.toString())
-          ..addListener(_handleContextLengthTyped);
-    _contextThresholdController =
-        TextEditingController(text: _contextThreshold.toString())
-          ..addListener(_handleContextThresholdTyped);
+    _apiKeyController = TextEditingController();
+    _contextLengthController = TextEditingController(
+      text: _contextLength.toString(),
+    )..addListener(_handleContextLengthTyped);
+    _contextThresholdController = TextEditingController(
+      text: _contextThreshold.toString(),
+    )..addListener(_handleContextThresholdTyped);
 
     _endpointCheck = LunaRustBridge.validateEndpoint(
       protocol: _protocol,
@@ -351,10 +344,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    _dropletController = AnimationController.unbounded(
-      vsync: this,
-      value: 0.0,
-    );
+    _dropletController = AnimationController.unbounded(vsync: this, value: 0.0);
     _pageTransformRepaint = Listenable.merge(<Listenable>[
       _scrollController,
       _dropletController,
@@ -368,9 +358,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     _baseUrlController
       ..removeListener(_handleBaseUrlChanged)
       ..dispose();
-    _apiKeyController
-      ..removeListener(_handleApiKeyChanged)
-      ..dispose();
+    _apiKeyController.dispose();
+    LunaRustBridge.lastConnectionTest.removeListener(_connectionTestChanged);
     _contextLengthController
       ..removeListener(_handleContextLengthTyped)
       ..dispose();
@@ -384,6 +373,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   void _haptic() => HapticFeedback.selectionClick();
 
+  void _connectionTestChanged() => setState(() {});
+
   void _handleBaseUrlChanged() {
     final EndpointValidationDto next = LunaRustBridge.validateEndpoint(
       protocol: _protocol,
@@ -392,14 +383,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     setState(() {
       _endpointCheck = next;
       _dirty = true;
-    });
-  }
-
-  void _handleApiKeyChanged() {
-    setState(() {
-      if (_apiKeyController.text.trim().isNotEmpty) {
-        _dirty = true;
-      }
     });
   }
 
@@ -463,8 +446,9 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     });
   }
 
-  int get _thresholdPercent =>
-      _contextLength > 0 ? ((_contextThreshold * 100) / _contextLength).round() : 80;
+  int get _thresholdPercent => _contextLength > 0
+      ? ((_contextThreshold * 100) / _contextLength).round()
+      : 80;
 
   void _toggleDroplet(_ModelDropletMode target) {
     _haptic();
@@ -548,6 +532,13 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     });
   }
 
+  bool get _matchesSavedEndpoint {
+    final saved = LunaRustBridge.providerConfig.value;
+    return _endpointCheck.isValid &&
+        saved.protocol == _protocol &&
+        saved.baseUrl == _endpointCheck.normalizedBaseUrl;
+  }
+
   Future<bool> _persistCurrentConfig({bool showToast = true}) async {
     if (_isSaving) return false;
     final EndpointValidationDto check = LunaRustBridge.validateEndpoint(
@@ -589,8 +580,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
         _contextLength = saved.contextLength;
         _contextThreshold = saved.contextThreshold;
         _reasoningEffort = saved.reasoningEffort;
-        _hasSavedApiKey = saved.hasApiKey;
-        _savedKeyPreview = saved.apiKeyPreview;
         _dirty = false;
         _endpointCheck = LunaRustBridge.validateEndpoint(
           protocol: _protocol,
@@ -613,25 +602,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     }
   }
 
-  Future<void> _handleClearApiKey() async {
-    _haptic();
-    if (_apiKeyController.text.isNotEmpty) {
-      _apiKeyController.clear();
-      setState(() {});
-      return;
-    }
-    if (!_hasSavedApiKey) return;
-    final ProviderConfigDto next = await LunaRustBridge.clearSavedApiKey();
-    if (!mounted) return;
-    setState(() {
-      _hasSavedApiKey = next.hasApiKey;
-      _savedKeyPreview = next.apiKeyPreview;
-    });
-    showLunaToast(context, '已清除密钥');
-  }
-
   Future<void> _handleFetchModels() async {
-    if (_isFetchingModels) return;
+    if (_isFetchingModels || _isSaving) return;
     _haptic();
     FocusManager.instance.primaryFocus?.unfocus();
 
@@ -645,28 +617,42 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       return;
     }
 
-    final String overrideKey = _apiKeyController.text.trim();
-    if (overrideKey.isNotEmpty || _dirty) {
-      await _persistCurrentConfig(showToast: false);
-      if (!mounted) return;
+    final protocol = _protocol;
+    final baseUrl = check.normalizedBaseUrl;
+    final bool savedEndpoint = _matchesSavedEndpoint;
+    final String? overrideKey = savedEndpoint
+        ? null
+        : _apiKeyController.text.trim();
+    if (savedEndpoint && (_apiKeyController.text.trim().isNotEmpty || _dirty)) {
+      if (!await _persistCurrentConfig(showToast: false) || !mounted) return;
     }
 
     setState(() => _isFetchingModels = true);
     _spinController.repeat();
     try {
       final FetchModelsResultDto result = await LunaRustBridge.fetchModels(
-        protocol: _protocol,
-        baseUrl: _baseUrlController.text.trim(),
-        apiKeyOverride: overrideKey.isNotEmpty ? overrideKey : null,
+        protocol: protocol,
+        baseUrl: baseUrl,
+        apiKeyOverride: overrideKey,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          _protocol != protocol ||
+          _endpointCheck.normalizedBaseUrl != baseUrl) {
+        return;
+      }
       if (result.ok) {
+        final remoteIds = result.models.map((model) => model.id).toSet();
         setState(() {
-          _models = List<ModelCatalogEntry>.from(result.models);
+          _models = [
+            ..._models.where(
+              (model) => model.isManual && !remoteIds.contains(model.id),
+            ),
+            ...result.models,
+          ];
           if (_primaryModel.isEmpty && result.primaryModel.isNotEmpty) {
             _primaryModel = result.primaryModel;
           }
-          _dirty = false;
+          _dirty |= !savedEndpoint;
         });
         showLunaToast(context, result.message);
         // Smoothly glide open the fluid model capsule right after fetch succeeds
@@ -678,17 +664,17 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
         showLunaToast(context, result.message, isError: true);
       }
     } finally {
-      _spinController
-        ..stop()
-        ..value = 0.0;
       if (mounted) {
+        _spinController
+          ..stop()
+          ..value = 0.0;
         setState(() => _isFetchingModels = false);
       }
     }
   }
 
   Future<void> _handleTestConnection() async {
-    if (_isTestingConnection) return;
+    if (_isTestingConnection || _isSaving) return;
     _haptic();
     FocusManager.instance.primaryFocus?.unfocus();
 
@@ -702,24 +688,24 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       return;
     }
 
-    final String overrideKey = _apiKeyController.text.trim();
-    if (overrideKey.isNotEmpty || _dirty) {
-      await _persistCurrentConfig(showToast: false);
-      if (!mounted) return;
+    final protocol = _protocol;
+    final baseUrl = check.normalizedBaseUrl;
+    final bool savedEndpoint = _matchesSavedEndpoint;
+    final String? overrideKey = savedEndpoint
+        ? null
+        : _apiKeyController.text.trim();
+    if (savedEndpoint && (_apiKeyController.text.trim().isNotEmpty || _dirty)) {
+      if (!await _persistCurrentConfig(showToast: false) || !mounted) return;
     }
 
     setState(() => _isTestingConnection = true);
     try {
-      final ConnectionTestResultDto result =
-          await LunaRustBridge.testConnection(
-            protocol: _protocol,
-            baseUrl: _baseUrlController.text.trim(),
-            primaryModel: _primaryModel,
-            apiKeyOverride: overrideKey.isNotEmpty ? overrideKey : null,
-          );
-      if (!mounted) return;
-      // Display connection result smoothly in the inline status capsule (no duplicate toast).
-      setState(() => _connectionTest = result);
+      await LunaRustBridge.testConnection(
+        protocol: protocol,
+        baseUrl: baseUrl,
+        primaryModel: _primaryModel,
+        apiKeyOverride: overrideKey,
+      );
     } finally {
       if (mounted) {
         setState(() => _isTestingConnection = false);
@@ -734,7 +720,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       _reasoningEffort = next;
       _dirty = true;
     });
-    if (_endpointCheck.isValid) {
+    if (_matchesSavedEndpoint) {
       await _persistCurrentConfig(showToast: false);
     }
   }
@@ -743,10 +729,10 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     _haptic();
     setState(() {
       _primaryModel = modelId;
-      _dirty = false;
+      _dirty = true;
     });
     _closeDroplet();
-    await _persistCurrentConfig(showToast: false);
+    if (_matchesSavedEndpoint) await _persistCurrentConfig(showToast: false);
     if (mounted) {
       showLunaToast(context, '主模型：$modelId');
     }
@@ -779,8 +765,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   Widget build(BuildContext context) {
     final EdgeInsets safe = MediaQuery.paddingOf(context);
     final double headerClearance = safe.top + 82.0;
-    final bool hasTypedKey = _apiKeyController.text.trim().isNotEmpty;
-    final ConnectionTestResultDto? test = _connectionTest;
+    final test = LunaRustBridge.lastConnectionTest.value;
 
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
@@ -799,329 +784,386 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
             body: LunaPageBackdrop(
               isChat: false,
               child: Stack(
-            children: <Widget>[
-              Positioned.fill(
-                child: LiquidGlassTransformScope(
-                  repaint: _pageTransformRepaint,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onTap: () {
-                      FocusManager.instance.primaryFocus?.unfocus();
-                      if (_isDropletOpen) {
-                        _closeDroplet();
-                      }
-                    },
-                    child: ListView(
-                      controller: _scrollController,
-                      physics: const BouncingScrollPhysics(
-                        parent: AlwaysScrollableScrollPhysics(),
-                      ),
-                      padding: EdgeInsets.fromLTRB(
-                        16.0,
-                        headerClearance,
-                        16.0,
-                        safe.bottom + 36.0,
-                      ),
-                      children: <Widget>[
-                        // Card 1: API 协议 / API 地址 / API 密钥
-                        LiquidGlassCard(
-                          borderRadius: 26.0,
-                          rimIntensity: 0.62,
-                          frostStrength: 0.38,
-                          rimAngleRad: -0.36,
-                          rimSpread: -0.05,
-                          child: Column(
-                            children: <Widget>[
-                              // 1) API 协议
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  15.0,
-                                  16.0,
-                                  15.0,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    const Row(
+                children: <Widget>[
+                  Positioned.fill(
+                    child: LiquidGlassTransformScope(
+                      repaint: _pageTransformRepaint,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () {
+                          FocusManager.instance.primaryFocus?.unfocus();
+                          if (_isDropletOpen) {
+                            _closeDroplet();
+                          }
+                        },
+                        child: ListView(
+                          controller: _scrollController,
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
+                          padding: EdgeInsets.fromLTRB(
+                            16.0,
+                            headerClearance,
+                            16.0,
+                            safe.bottom + 36.0,
+                          ),
+                          children: <Widget>[
+                            LunaModelKeyIsland(
+                              scope: LunaModelKeyScope.text,
+                              controller: _apiKeyController,
+                              fieldKey: CustomizeScreen.apiKeyFieldKey,
+                              enabled:
+                                  !_isSaving &&
+                                  !_isFetchingModels &&
+                                  !_isTestingConnection,
+                            ),
+                            const SizedBox(height: 14),
+
+                            // Card 1: API 协议 / API 地址
+                            LiquidGlassCard(
+                              borderRadius: 26.0,
+                              rimIntensity: 0.62,
+                              frostStrength: 0.38,
+                              rimAngleRad: -0.36,
+                              rimSpread: -0.05,
+                              child: Column(
+                                children: <Widget>[
+                                  // 1) API 协议
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18.0,
+                                      15.0,
+                                      16.0,
+                                      15.0,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: <Widget>[
-                                        LunaProtocolGlyph(size: 19.0),
-                                        SizedBox(width: 12.0),
-                                        Text(
-                                          'API 协议',
-                                          style: TextStyle(
-                                            color: LunaColors.pureWhite,
-                                            fontSize: 15.0,
-                                            fontWeight: FontWeight.w600,
-                                          ),
+                                        const Row(
+                                          children: <Widget>[
+                                            LunaProtocolGlyph(size: 19.0),
+                                            SizedBox(width: 12.0),
+                                            Text(
+                                              'API 协议',
+                                              style: TextStyle(
+                                                color: LunaColors.pureWhite,
+                                                fontSize: 15.0,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 12.0),
+                                        LunaSlidingLiquidSegment(
+                                          labels: ApiProtocol.values
+                                              .map(_shortProtocolName)
+                                              .toList(growable: false),
+                                          selectedIndex: ApiProtocol.values
+                                              .indexOf(_protocol),
+                                          accent: accent,
+                                          height: 38.0,
+                                          fontSize: 13.0,
+                                          onSelected: (int idx) =>
+                                              _selectProtocol(
+                                                ApiProtocol.values[idx],
+                                              ),
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 12.0),
-                                    LunaSlidingLiquidSegment(
-                                      labels: ApiProtocol.values
-                                          .map(_shortProtocolName)
-                                          .toList(growable: false),
-                                      selectedIndex:
-                                          ApiProtocol.values.indexOf(_protocol),
-                                      accent: accent,
-                                      height: 38.0,
-                                      fontSize: 13.0,
-                                      onSelected: (int idx) =>
-                                          _selectProtocol(
-                                            ApiProtocol.values[idx],
-                                          ),
+                                  ),
+
+                                  const LunaGlassCardDivider(indent: 50.0),
+
+                                  // 2) API 地址
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18.0,
+                                      13.0,
+                                      16.0,
+                                      13.0,
                                     ),
-                                  ],
-                                ),
-                              ),
-
-                              const LunaGlassCardDivider(indent: 50.0),
-
-                              // 2) API 地址
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  13.0,
-                                  16.0,
-                                  13.0,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Row(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: <Widget>[
-                                        const LunaGlobeLinkGlyph(size: 19.0),
-                                        const SizedBox(width: 12.0),
-                                        const Text(
-                                          'API 地址',
-                                          style: TextStyle(
-                                            color: LunaColors.pureWhite,
-                                            fontSize: 15.0,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 14.0),
-                                        Expanded(
-                                          child: TextField(
-                                            key: CustomizeScreen.baseUrlFieldKey,
-                                            controller: _baseUrlController,
-                                            textAlign: TextAlign.end,
-                                            autocorrect: false,
-                                            enableSuggestions: false,
-                                            keyboardType: TextInputType.url,
-                                            style: const TextStyle(
-                                              color: LunaColors.primaryText,
-                                              fontSize: 14.0,
+                                        Row(
+                                          children: <Widget>[
+                                            const LunaGlobeLinkGlyph(
+                                              size: 19.0,
                                             ),
-                                            decoration: InputDecoration(
-                                              isDense: true,
-                                              border: InputBorder.none,
-                                              contentPadding:
-                                                  const EdgeInsets.symmetric(
-                                                    vertical: 4.0,
-                                                  ),
-                                              hintText: LunaRustBridge
-                                                  .protocolDefaultBaseUrl(
-                                                    _protocol,
-                                                  ),
-                                              hintStyle: const TextStyle(
-                                                color: Color(0x4AFFFFFF),
-                                                fontSize: 13.5,
+                                            const SizedBox(width: 12.0),
+                                            const Text(
+                                              'API 地址',
+                                              style: TextStyle(
+                                                color: LunaColors.pureWhite,
+                                                fontSize: 15.0,
+                                                fontWeight: FontWeight.w600,
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    AnimatedSize(
-                                      duration: const Duration(milliseconds: 240),
-                                      curve: const Cubic(0.20, 0.96, 0.30, 1.0),
-                                      alignment: Alignment.topLeft,
-                                      child: _endpointCheck.isValid
-                                          ? const SizedBox.shrink()
-                                          : Padding(
-                                              padding: const EdgeInsets.only(
-                                                left: 31.0,
-                                                top: 6.0,
-                                              ),
-                                              child: Text(
-                                                _endpointCheck.errorMessage,
+                                            const SizedBox(width: 14.0),
+                                            Expanded(
+                                              child: TextField(
+                                                contextMenuBuilder:
+                                                    buildLunaTextMenu,
+                                                key: CustomizeScreen
+                                                    .baseUrlFieldKey,
+                                                controller: _baseUrlController,
+                                                textAlign: TextAlign.end,
+                                                autocorrect: false,
+                                                enableSuggestions: false,
+                                                keyboardType: TextInputType.url,
                                                 style: const TextStyle(
-                                                  color: Color(0xFFC96873),
-                                                  fontSize: 12.0,
+                                                  color: LunaColors.primaryText,
+                                                  fontSize: 14.0,
+                                                ),
+                                                decoration: InputDecoration(
+                                                  isDense: true,
+                                                  border: InputBorder.none,
+                                                  contentPadding:
+                                                      const EdgeInsets.symmetric(
+                                                        vertical: 4.0,
+                                                      ),
+                                                  hintText:
+                                                      LunaRustBridge.protocolDefaultBaseUrl(
+                                                        _protocol,
+                                                      ),
+                                                  hintStyle: const TextStyle(
+                                                    color: Color(0x4AFFFFFF),
+                                                    fontSize: 13.5,
+                                                  ),
                                                 ),
                                               ),
                                             ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              const LunaGlassCardDivider(indent: 50.0),
-
-                              // 3) API 密钥
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  13.0,
-                                  12.0,
-                                  13.0,
-                                ),
-                                child: Row(
-                                  children: <Widget>[
-                                    const LunaKeyGlyph(size: 19.0),
-                                    const SizedBox(width: 12.0),
-                                    const Text(
-                                      'API 密钥',
-                                      style: TextStyle(
-                                        color: LunaColors.pureWhite,
-                                        fontSize: 15.0,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12.0),
-                                    Expanded(
-                                      child: TextField(
-                                        key: CustomizeScreen.apiKeyFieldKey,
-                                        controller: _apiKeyController,
-                                        textAlign: TextAlign.end,
-                                        obscureText: _obscureApiKey,
-                                        autocorrect: false,
-                                        enableSuggestions: false,
-                                        style: const TextStyle(
-                                          color: LunaColors.primaryText,
-                                          fontSize: 14.0,
+                                          ],
                                         ),
-                                        decoration: InputDecoration(
-                                          isDense: true,
-                                          border: InputBorder.none,
-                                          contentPadding:
-                                              const EdgeInsets.symmetric(
-                                                vertical: 4.0,
-                                              ),
-                                          hintText: _hasSavedApiKey
-                                              ? _savedKeyPreview
-                                              : 'sk-…',
-                                          hintStyle: TextStyle(
-                                            color: _hasSavedApiKey
-                                                ? const Color(0xA886EFAC)
-                                                : const Color(0x4AFFFFFF),
-                                            fontSize: 13.5,
+                                        AnimatedSize(
+                                          duration: const Duration(
+                                            milliseconds: 240,
                                           ),
-                                        ),
-                                      ),
-                                    ),
-                                    GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        _haptic();
-                                        setState(
-                                          () =>
-                                              _obscureApiKey = !_obscureApiKey,
-                                        );
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(6.0),
-                                        child: LunaEyeGlyph(
-                                          size: 17.5,
-                                          color: const Color(0x99FFFFFF),
-                                          obscured: _obscureApiKey,
-                                        ),
-                                      ),
-                                    ),
-                                    if (hasTypedKey || _hasSavedApiKey)
-                                      GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: _handleClearApiKey,
-                                        child: const Padding(
-                                          padding: EdgeInsets.all(6.0),
-                                          child: LunaTrashGlyph(
-                                            size: 15.5,
-                                            color: Color(0x88FFFFFF),
+                                          curve: const Cubic(
+                                            0.20,
+                                            0.96,
+                                            0.30,
+                                            1.0,
                                           ),
+                                          alignment: Alignment.topLeft,
+                                          child: _endpointCheck.isValid
+                                              ? const SizedBox.shrink()
+                                              : Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                        left: 31.0,
+                                                        top: 6.0,
+                                                      ),
+                                                  child: Text(
+                                                    _endpointCheck.errorMessage,
+                                                    style: const TextStyle(
+                                                      color: Color(0xFFC96873),
+                                                      fontSize: 12.0,
+                                                    ),
+                                                  ),
+                                                ),
                                         ),
-                                      ),
-                                  ],
-                                ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                        ),
+                            ),
 
-                        const SizedBox(height: 18.0),
+                            const SizedBox(height: 18.0),
 
-                        // Card 2 + Unified sminCubic fluid droplet capsule for
-                        // `选择主模型`, `模型目录`, and global `思考强度`.
-                        _LiquidModelDropletCard(
-                          dropletAnimation: _dropletController,
-                          activeMode: _dropletMode,
-                          renderedMode: _renderedDropletMode,
-                          primaryModel: _primaryModel,
-                          models: _models,
-                          reasoningEffort: _reasoningEffort,
-                          accent: accent,
-                          isFetching: _isFetchingModels,
-                          onPrimaryRowTap: () =>
-                              _toggleDroplet(_ModelDropletMode.pickPrimary),
-                          onCatalogRowTap: () =>
-                              _toggleDroplet(_ModelDropletMode.catalog),
-                          onSelectModel: _selectPrimaryModel,
-                          onDeleteModel: _deleteCatalogModel,
-                          onSelectReasoningEffort: _selectReasoningEffort,
-                          onRequestFetchModels: () {
-                            _closeDroplet();
-                            _handleFetchModels();
-                          },
-                        ),
+                            // Card 2 + Unified sminCubic fluid droplet capsule for
+                            // `选择主模型`, `模型目录`, and global `思考强度`.
+                            _LiquidModelDropletCard(
+                              dropletAnimation: _dropletController,
+                              activeMode: _dropletMode,
+                              renderedMode: _renderedDropletMode,
+                              primaryModel: _primaryModel,
+                              models: _models,
+                              reasoningEffort: _reasoningEffort,
+                              accent: accent,
+                              isFetching: _isFetchingModels,
+                              onPrimaryRowTap: () =>
+                                  _toggleDroplet(_ModelDropletMode.pickPrimary),
+                              onCatalogRowTap: () =>
+                                  _toggleDroplet(_ModelDropletMode.catalog),
+                              onSelectModel: _selectPrimaryModel,
+                              onDeleteModel: _deleteCatalogModel,
+                              onSelectReasoningEffort: _selectReasoningEffort,
+                              onRequestFetchModels: () {
+                                _closeDroplet();
+                                _handleFetchModels();
+                              },
+                            ),
 
-                        const SizedBox(height: 18.0),
+                            const SizedBox(height: 18.0),
 
-                        // Card 3: 上下文长度 (presets 128K/256K/512K/1M/2M + custom) & 上下文阈值 (auto 80%)
-                        LiquidGlassCard(
-                          borderRadius: 26.0,
-                          rimIntensity: 0.60,
-                          frostStrength: 0.40,
-                          rimAngleRad: -0.68,
-                          child: Column(
-                            children: <Widget>[
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  14.0,
-                                  16.0,
-                                  14.0,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Row(
+                            // Card 3: 上下文长度 (presets 128K/256K/512K/1M/2M + custom) & 上下文阈值 (auto 80%)
+                            LiquidGlassCard(
+                              borderRadius: 26.0,
+                              rimIntensity: 0.60,
+                              frostStrength: 0.40,
+                              rimAngleRad: -0.68,
+                              child: Column(
+                                children: <Widget>[
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18.0,
+                                      14.0,
+                                      16.0,
+                                      14.0,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: <Widget>[
-                                        const LunaContextGlyph(size: 19.0),
+                                        Row(
+                                          children: <Widget>[
+                                            const LunaContextGlyph(size: 19.0),
+                                            const SizedBox(width: 12.0),
+                                            const Text(
+                                              '上下文长度',
+                                              style: TextStyle(
+                                                color: LunaColors.pureWhite,
+                                                fontSize: 15.0,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12.0),
+                                            Expanded(
+                                              child: TextField(
+                                                contextMenuBuilder:
+                                                    buildLunaTextMenu,
+                                                key: CustomizeScreen
+                                                    .contextLengthFieldKey,
+                                                controller:
+                                                    _contextLengthController,
+                                                textAlign: TextAlign.end,
+                                                keyboardType:
+                                                    TextInputType.number,
+                                                inputFormatters:
+                                                    <TextInputFormatter>[
+                                                      FilteringTextInputFormatter
+                                                          .digitsOnly,
+                                                    ],
+                                                style: const TextStyle(
+                                                  color: LunaColors.primaryText,
+                                                  fontSize: 14.0,
+                                                ),
+                                                decoration:
+                                                    const InputDecoration(
+                                                      isDense: true,
+                                                      border: InputBorder.none,
+                                                      contentPadding:
+                                                          EdgeInsets.symmetric(
+                                                            vertical: 4.0,
+                                                          ),
+                                                      hintText: '262144',
+                                                      hintStyle: TextStyle(
+                                                        color: Color(
+                                                          0x4AFFFFFF,
+                                                        ),
+                                                        fontSize: 13.5,
+                                                      ),
+                                                    ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 11.0),
+                                        LunaSlidingLiquidSegment(
+                                          labels: CustomizeScreen.contextPresets
+                                              .map((e) => e.label)
+                                              .toList(growable: false),
+                                          selectedIndex: CustomizeScreen
+                                              .contextPresets
+                                              .indexWhere(
+                                                (e) =>
+                                                    e.tokens == _contextLength,
+                                              ),
+                                          accent: accent,
+                                          height: 34.0,
+                                          fontSize: 12.2,
+                                          onSelected: (int idx) =>
+                                              _selectContextPreset(
+                                                CustomizeScreen
+                                                    .contextPresets[idx]
+                                                    .tokens,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+
+                                  const LunaGlassCardDivider(indent: 50.0),
+
+                                  // 上下文阈值 (auto-tracks 80% of 上下文长度; editable)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      18.0,
+                                      13.0,
+                                      16.0,
+                                      13.0,
+                                    ),
+                                    child: Row(
+                                      children: <Widget>[
+                                        const LunaCustomizeGlyph(size: 18.5),
                                         const SizedBox(width: 12.0),
                                         const Text(
-                                          '上下文长度',
+                                          '上下文阈值',
                                           style: TextStyle(
                                             color: LunaColors.pureWhite,
                                             fontSize: 15.0,
                                             fontWeight: FontWeight.w600,
                                           ),
                                         ),
-                                        const SizedBox(width: 12.0),
+                                        const SizedBox(width: 8.0),
+                                        GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: _resetThresholdTo80Percent,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7.5,
+                                              vertical: 2.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: _thresholdFollows80Percent
+                                                  ? accent.withAlpha(0x30)
+                                                  : const Color(0x14FFFFFF),
+                                              borderRadius:
+                                                  BorderRadius.circular(10.0),
+                                            ),
+                                            child: Text(
+                                              '$_thresholdPercent%',
+                                              style: TextStyle(
+                                                color:
+                                                    _thresholdFollows80Percent
+                                                    ? LunaColors.pureWhite
+                                                    : const Color(0x99FFFFFF),
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10.0),
                                         Expanded(
                                           child: TextField(
+                                            contextMenuBuilder:
+                                                buildLunaTextMenu,
                                             key: CustomizeScreen
-                                                .contextLengthFieldKey,
+                                                .contextThresholdFieldKey,
                                             controller:
-                                                _contextLengthController,
+                                                _contextThresholdController,
                                             textAlign: TextAlign.end,
                                             keyboardType: TextInputType.number,
-                                            inputFormatters: <
-                                              TextInputFormatter
-                                            >[
-                                              FilteringTextInputFormatter
-                                                  .digitsOnly,
-                                            ],
+                                            inputFormatters:
+                                                <TextInputFormatter>[
+                                                  FilteringTextInputFormatter
+                                                      .digitsOnly,
+                                                ],
                                             style: const TextStyle(
                                               color: LunaColors.primaryText,
                                               fontSize: 14.0,
@@ -1133,346 +1175,255 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                                   EdgeInsets.symmetric(
                                                     vertical: 4.0,
                                                   ),
-                                              hintText: '262144',
-                                              hintStyle: TextStyle(
-                                                color: Color(0x4AFFFFFF),
-                                                fontSize: 13.5,
-                                              ),
                                             ),
                                           ),
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 11.0),
-                                    LunaSlidingLiquidSegment(
-                                      labels: CustomizeScreen.contextPresets
-                                          .map((e) => e.label)
-                                          .toList(growable: false),
-                                      selectedIndex: CustomizeScreen
-                                          .contextPresets
-                                          .indexWhere(
-                                            (e) => e.tokens == _contextLength,
-                                          ),
-                                      accent: accent,
-                                      height: 34.0,
-                                      fontSize: 12.2,
-                                      onSelected: (int idx) =>
-                                          _selectContextPreset(
-                                            CustomizeScreen
-                                                .contextPresets[idx]
-                                                .tokens,
-                                          ),
-                                    ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
+                            ),
 
-                              const LunaGlassCardDivider(indent: 50.0),
+                            const SizedBox(height: 18.0),
 
-                              // 上下文阈值 (auto-tracks 80% of 上下文长度; editable)
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  13.0,
-                                  16.0,
-                                  13.0,
-                                ),
-                                child: Row(
-                                  children: <Widget>[
-                                    const LunaCustomizeGlyph(size: 18.5),
-                                    const SizedBox(width: 12.0),
-                                    const Text(
-                                      '上下文阈值',
-                                      style: TextStyle(
-                                        color: LunaColors.pureWhite,
-                                        fontSize: 15.0,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                            // Row 4: Independent Liquid Glass action capsules (获取模型 / 测试连接)
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: LiquidGlassCard(
+                                    key: CustomizeScreen.fetchModelsButtonKey,
+                                    borderRadius: 24.0,
+                                    rimIntensity: 0.64,
+                                    frostStrength: 0.36,
+                                    rimAngleRad: -0.92,
+                                    rimSpread: -0.10,
+                                    interactive: true,
+                                    onTap: _isFetchingModels
+                                        ? null
+                                        : _handleFetchModels,
+                                    semanticsLabel: '获取模型',
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14.0,
+                                      vertical: 15.0,
                                     ),
-                                    const SizedBox(width: 8.0),
-                                    GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: _resetThresholdTo80Percent,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7.5,
-                                          vertical: 2.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: _thresholdFollows80Percent
-                                              ? accent.withAlpha(0x30)
-                                              : const Color(0x14FFFFFF),
-                                          borderRadius: BorderRadius.circular(
-                                            10.0,
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        RotationTransition(
+                                          turns: _spinController,
+                                          child: const LunaRefreshGlyph(
+                                            size: 18.0,
                                           ),
                                         ),
-                                        child: Text(
-                                          '$_thresholdPercent%',
-                                          style: TextStyle(
-                                            color: _thresholdFollows80Percent
-                                                ? LunaColors.pureWhite
-                                                : const Color(0x99FFFFFF),
-                                            fontSize: 11.5,
+                                        const SizedBox(width: 8.0),
+                                        Text(
+                                          _isFetchingModels ? '获取中' : '获取模型',
+                                          style: const TextStyle(
+                                            color: LunaColors.pureWhite,
+                                            fontSize: 14.5,
                                             fontWeight: FontWeight.w600,
                                           ),
                                         ),
-                                      ),
+                                      ],
                                     ),
-                                    const SizedBox(width: 10.0),
-                                    Expanded(
-                                      child: TextField(
-                                        key: CustomizeScreen
-                                            .contextThresholdFieldKey,
-                                        controller: _contextThresholdController,
-                                        textAlign: TextAlign.end,
-                                        keyboardType: TextInputType.number,
-                                        inputFormatters: <TextInputFormatter>[
-                                          FilteringTextInputFormatter
-                                              .digitsOnly,
-                                        ],
-                                        style: const TextStyle(
-                                          color: LunaColors.primaryText,
-                                          fontSize: 14.0,
+                                  ),
+                                ),
+                                const SizedBox(width: 12.0),
+                                Expanded(
+                                  child: LiquidGlassCard(
+                                    key:
+                                        CustomizeScreen.testConnectionButtonKey,
+                                    borderRadius: 24.0,
+                                    rimIntensity: 0.68,
+                                    frostStrength: 0.34,
+                                    rimAngleRad: 0.38,
+                                    rimSpread: -0.12,
+                                    interactive: true,
+                                    onTap: _isTestingConnection
+                                        ? null
+                                        : _handleTestConnection,
+                                    semanticsLabel: '测试连接',
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14.0,
+                                      vertical: 15.0,
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        LunaPulseBoltGlyph(
+                                          size: 18.0,
+                                          color: _isTestingConnection
+                                              ? const Color(0xBBFFFFFF)
+                                              : LunaColors.pureWhite,
                                         ),
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          border: InputBorder.none,
-                                          contentPadding: EdgeInsets.symmetric(
-                                            vertical: 4.0,
+                                        const SizedBox(width: 8.0),
+                                        Text(
+                                          _isTestingConnection ? '测试中' : '测试连接',
+                                          style: const TextStyle(
+                                            color: LunaColors.pureWhite,
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            // Smooth animated connection test status capsule (no duplicate snackbar).
+                            AnimatedSize(
+                              duration: const Duration(milliseconds: 340),
+                              curve: const Cubic(0.20, 0.96, 0.30, 1.0),
+                              alignment: Alignment.topCenter,
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 260),
+                                switchInCurve: const Cubic(
+                                  0.20,
+                                  0.96,
+                                  0.30,
+                                  1.0,
+                                ),
+                                switchOutCurve: Curves.easeInCubic,
+                                transitionBuilder:
+                                    (Widget child, Animation<double> anim) {
+                                      return FadeTransition(
+                                        opacity: anim,
+                                        child: SlideTransition(
+                                          position: Tween<Offset>(
+                                            begin: const Offset(0.0, -0.16),
+                                            end: Offset.zero,
+                                          ).animate(anim),
+                                          child: child,
+                                        ),
+                                      );
+                                    },
+                                child: test == null
+                                    ? const SizedBox.shrink()
+                                    : Padding(
+                                        key: ValueKey<String>(
+                                          '${test.ok}_${test.statusCode}_${test.message}',
+                                        ),
+                                        padding: const EdgeInsets.only(
+                                          top: 14.0,
+                                        ),
+                                        child: LiquidGlassCard(
+                                          borderRadius: 22.0,
+                                          rimIntensity: 0.54,
+                                          frostStrength: 0.40,
+                                          rimAngleRad: 1.15,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 18.0,
+                                            vertical: 14.0,
+                                          ),
+                                          child: Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.center,
+                                            children: <Widget>[
+                                              Transform.translate(
+                                                offset: const Offset(0.0, 0.5),
+                                                child: Container(
+                                                  width: 8.0,
+                                                  height: 8.0,
+                                                  decoration: BoxDecoration(
+                                                    shape: BoxShape.circle,
+                                                    color: test.ok
+                                                        ? const Color(
+                                                            0xFF4ADE80,
+                                                          )
+                                                        : const Color(
+                                                            0xFFFF6B98,
+                                                          ),
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 11.0),
+                                              Expanded(
+                                                child: Text(
+                                                  test.message,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  textHeightBehavior:
+                                                      const TextHeightBehavior(
+                                                        applyHeightToFirstAscent:
+                                                            false,
+                                                        applyHeightToLastDescent:
+                                                            false,
+                                                      ),
+                                                  style: const TextStyle(
+                                                    color:
+                                                        LunaColors.primaryText,
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w500,
+                                                    height: 1.2,
+                                                  ),
+                                                ),
+                                              ),
+                                              if (test.statusCode > 0)
+                                                Text(
+                                                  '${test.statusCode}',
+                                                  textHeightBehavior:
+                                                      const TextHeightBehavior(
+                                                        applyHeightToFirstAscent:
+                                                            false,
+                                                        applyHeightToLastDescent:
+                                                            false,
+                                                      ),
+                                                  style: const TextStyle(
+                                                    color: Color(0x78FFFFFF),
+                                                    fontSize: 12.0,
+                                                    fontWeight: FontWeight.w600,
+                                                    height: 1.2,
+                                                  ),
+                                                ),
+                                            ],
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        const SizedBox(height: 18.0),
-
-                        // Row 4: Independent Liquid Glass action capsules (获取模型 / 测试连接)
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: LiquidGlassCard(
-                                key: CustomizeScreen.fetchModelsButtonKey,
-                                borderRadius: 24.0,
-                                rimIntensity: 0.64,
-                                frostStrength: 0.36,
-                                rimAngleRad: -0.92,
-                                rimSpread: -0.10,
-                                interactive: true,
-                                onTap: _isFetchingModels
-                                    ? null
-                                    : _handleFetchModels,
-                                semanticsLabel: '获取模型',
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14.0,
-                                  vertical: 15.0,
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: <Widget>[
-                                    RotationTransition(
-                                      turns: _spinController,
-                                      child: const LunaRefreshGlyph(size: 18.0),
-                                    ),
-                                    const SizedBox(width: 8.0),
-                                    Text(
-                                      _isFetchingModels ? '获取中' : '获取模型',
-                                      style: const TextStyle(
-                                        color: LunaColors.pureWhite,
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12.0),
-                            Expanded(
-                              child: LiquidGlassCard(
-                                key: CustomizeScreen.testConnectionButtonKey,
-                                borderRadius: 24.0,
-                                rimIntensity: 0.68,
-                                frostStrength: 0.34,
-                                rimAngleRad: 0.38,
-                                rimSpread: -0.12,
-                                interactive: true,
-                                onTap: _isTestingConnection
-                                    ? null
-                                    : _handleTestConnection,
-                                semanticsLabel: '测试连接',
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14.0,
-                                  vertical: 15.0,
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: <Widget>[
-                                    LunaPulseBoltGlyph(
-                                      size: 18.0,
-                                      color: _isTestingConnection
-                                          ? const Color(0xBBFFFFFF)
-                                          : LunaColors.pureWhite,
-                                    ),
-                                    const SizedBox(width: 8.0),
-                                    Text(
-                                      _isTestingConnection ? '测试中' : '测试连接',
-                                      style: const TextStyle(
-                                        color: LunaColors.pureWhite,
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
                               ),
                             ),
                           ],
                         ),
+                      ),
+                    ),
+                  ),
 
-                        // Smooth animated connection test status capsule (no duplicate snackbar).
-                        AnimatedSize(
-                          duration: const Duration(milliseconds: 340),
-                          curve: const Cubic(0.20, 0.96, 0.30, 1.0),
-                          alignment: Alignment.topCenter,
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 260),
-                            switchInCurve: const Cubic(0.20, 0.96, 0.30, 1.0),
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (
-                              Widget child,
-                              Animation<double> anim,
-                            ) {
-                              return FadeTransition(
-                                opacity: anim,
-                                child: SlideTransition(
-                                  position: Tween<Offset>(
-                                    begin: const Offset(0.0, -0.16),
-                                    end: Offset.zero,
-                                  ).animate(anim),
-                                  child: child,
-                                ),
-                              );
-                            },
-                            child: test == null
-                                ? const SizedBox.shrink()
-                                : Padding(
-                                    key: ValueKey<String>(
-                                      '${test.ok}_${test.statusCode}_${test.message}',
-                                    ),
-                                    padding: const EdgeInsets.only(top: 14.0),
-                                    child: LiquidGlassCard(
-                                      borderRadius: 22.0,
-                                      rimIntensity: 0.54,
-                                      frostStrength: 0.40,
-                                      rimAngleRad: 1.15,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 18.0,
-                                        vertical: 14.0,
-                                      ),
-                                      child: Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.center,
-                                        children: <Widget>[
-                                          Transform.translate(
-                                            offset: const Offset(0.0, 0.5),
-                                            child: Container(
-                                              width: 8.0,
-                                              height: 8.0,
-                                              decoration: BoxDecoration(
-                                                shape: BoxShape.circle,
-                                                color: test.ok
-                                                    ? const Color(0xFF4ADE80)
-                                                    : const Color(0xFFFF6B98),
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 11.0),
-                                          Expanded(
-                                            child: Text(
-                                              test.message,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              textHeightBehavior:
-                                                  const TextHeightBehavior(
-                                                    applyHeightToFirstAscent:
-                                                        false,
-                                                    applyHeightToLastDescent:
-                                                        false,
-                                                  ),
-                                              style: const TextStyle(
-                                                color: LunaColors.primaryText,
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w500,
-                                                height: 1.2,
-                                              ),
-                                            ),
-                                          ),
-                                          if (test.statusCode > 0)
-                                            Text(
-                                              '${test.statusCode}',
-                                              textHeightBehavior:
-                                                  const TextHeightBehavior(
-                                                    applyHeightToFirstAscent:
-                                                        false,
-                                                    applyHeightToLastDescent:
-                                                        false,
-                                                  ),
-                                              style: const TextStyle(
-                                                color: Color(0x78FFFFFF),
-                                                fontSize: 12.0,
-                                                fontWeight: FontWeight.w600,
-                                                height: 1.2,
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                          ),
+                  // Floating minimalist header
+                  Positioned(
+                    left: 0.0,
+                    right: 0.0,
+                    top: 0.0,
+                    child: LunaGlassPageHeader(
+                      title: '文本模型',
+                      backButtonKey: CustomizeScreen.textBackButtonKey,
+                      backRimAngleRad: -0.28,
+                      onBack: () => Navigator.of(context).maybePop(),
+                      trailing: LiquidGlassCircleButton(
+                        key: CustomizeScreen.saveButtonKey,
+                        size: 46.0,
+                        rimIntensity: 0.68,
+                        rimAngleRad: 0.52,
+                        rimSpread: 0.06,
+                        motion: LiquidButtonMotion.composeJelly,
+                        semanticsLabel: '保存配置',
+                        onTap: () => _persistCurrentConfig(),
+                        child: const LunaCheckGlyph(
+                          size: 20.0,
+                          color: LunaColors.pureWhite,
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
-
-              // Floating minimalist header
-              Positioned(
-                left: 0.0,
-                right: 0.0,
-                top: 0.0,
-                child: LunaGlassPageHeader(
-                  title: '文本模型',
-                  backButtonKey: CustomizeScreen.textBackButtonKey,
-                  backRimAngleRad: -0.28,
-                  onBack: () => Navigator.of(context).maybePop(),
-                  trailing: LiquidGlassCircleButton(
-                    key: CustomizeScreen.saveButtonKey,
-                    size: 46.0,
-                    rimIntensity: 0.68,
-                    rimAngleRad: 0.52,
-                    rimSpread: 0.06,
-                    motion: LiquidButtonMotion.composeJelly,
-                    semanticsLabel: '保存配置',
-                    onTap: () => _persistCurrentConfig(),
-                    child: const LunaCheckGlyph(
-                      size: 20.0,
-                      color: LunaColors.pureWhite,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
-    );
+        );
       },
     );
   }
@@ -1604,8 +1555,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
 
     // Slight horizontal personality: `选择主模型` flows softly right-aligned
     // (when compact empty droplet), `模型目录` flows left-aligned like `+ -> 照片`.
-    final bool alignLeft =
-        widget.renderedMode == _ModelDropletMode.catalog;
+    final bool alignLeft = widget.renderedMode == _ModelDropletMode.catalog;
     final double targetLeft = isEmpty
         ? (alignLeft ? 0.5 : (fullW - targetW + 0.5))
         : 0.5;
@@ -1613,7 +1563,11 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
         ? (alignLeft ? 78.0 : fullW - 78.0)
         : (alignLeft ? fullW * 0.34 : fullW * 0.66);
     final double targetCenterX = targetLeft + targetW * 0.5;
-    final double centerX = ui.lerpDouble(startCenterX, targetCenterX, clampedT)!;
+    final double centerX = ui.lerpDouble(
+      startCenterX,
+      targetCenterX,
+      clampedT,
+    )!;
 
     final double startCenterY = _mainCardHeight - startH * 0.42;
     final double targetCenterY = _mainCardHeight + _dropletGap + targetH * 0.5;
@@ -1744,9 +1698,9 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
             height: 55.0,
             child: _DropletTriggerRow(
               rowKey: CustomizeScreen.primaryModelRowKey,
-              icon: LunaSparkleStarGlyph(
+              icon: const LunaSparkleStarGlyph(
                 size: 19.5,
-                color: widget.accent,
+                color: LunaColors.pureWhite,
                 filled: true,
               ),
               title: '选择主模型',
@@ -1793,8 +1747,8 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
                         LunaRustBridge.reasoningEffortLabel(
                           widget.reasoningEffort,
                         ),
-                        style: TextStyle(
-                          color: widget.accent,
+                        style: const TextStyle(
+                          color: LunaColors.primaryText,
                           fontSize: 13.0,
                           fontWeight: FontWeight.w700,
                         ),
@@ -1903,8 +1857,9 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
                               ? LunaColors.pureWhite
                               : LunaColors.primaryText,
                           fontSize: 14.0,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w400,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w400,
                         ),
                       ),
                     ),
@@ -1914,7 +1869,11 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
                         behavior: HitTestBehavior.opaque,
                         onTap: () => widget.onDeleteModel(entry.id),
                         child: const Padding(
-                          padding: EdgeInsets.only(left: 10.0, top: 6.0, bottom: 6.0),
+                          padding: EdgeInsets.only(
+                            left: 10.0,
+                            top: 6.0,
+                            bottom: 6.0,
+                          ),
                           child: LunaTrashGlyph(
                             size: 14.5,
                             color: Color(0x66FFFFFF),
@@ -1983,13 +1942,12 @@ class _DropletTriggerRow extends StatelessWidget {
                   textAlign: TextAlign.end,
                   style: TextStyle(
                     color: highlightValue
-                        ? Color(
-                            LunaRustBridge.appearanceConfig.value.accentColor,
-                          )
+                        ? LunaColors.primaryText
                         : const Color(0x78FFFFFF),
                     fontSize: 14.0,
-                    fontWeight:
-                        highlightValue ? FontWeight.w600 : FontWeight.w400,
+                    fontWeight: highlightValue
+                        ? FontWeight.w600
+                        : FontWeight.w400,
                   ),
                 ),
               ),

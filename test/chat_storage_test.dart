@@ -3,27 +3,40 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_chat_storage.dart';
-import 'package:luna/widgets/luna_liquid_sidebar.dart';
+import 'package:luna/services/luna_directive_sanitizer.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 
 const _empty = LunaChatHistorySnapshot(
   conversations: [],
   messagesByConversation: {},
-  rollingSummaryByConversation: {},
-  compactedTailStartByConversation: {},
   activeConversationId: null,
   conversationSeq: 1,
   messageSeq: 1,
 );
 
-LunaChatHistorySnapshot _snapshot(String text) => LunaChatHistorySnapshot(
-  conversations: const [LunaConversationSummary(id: 'chat_1', title: 'Chat')],
+LunaChatHistorySnapshot _snapshot(
+  String text, {
+  String? characterCardId,
+  List<LunaChatMessage>? messages,
+}) => LunaChatHistorySnapshot(
+  conversations: [
+    LunaConversationSummary(
+      id: 'chat_1',
+      title: 'Chat',
+      characterCardId: characterCardId,
+    ),
+  ],
   messagesByConversation: {
-    'chat_1': [
-      LunaChatMessage(id: 'msg_1', sender: LunaMessageSender.user, text: text),
-    ],
+    'chat_1':
+        messages ??
+        [
+          LunaChatMessage(
+            id: 'msg_1',
+            sender: LunaMessageSender.user,
+            text: text,
+          ),
+        ],
   },
-  rollingSummaryByConversation: const {},
-  compactedTailStartByConversation: const {},
   activeConversationId: 'chat_1',
   conversationSeq: 1,
   messageSeq: 1,
@@ -47,6 +60,119 @@ void main() {
   });
 
   test(
+    'keeps only a same-chat quote ID alongside the original message text',
+    () async {
+      const messages = [
+        LunaChatMessage(id: 'msg_1', sender: LunaMessageSender.ai, text: '去海边'),
+        LunaChatMessage(
+          id: 'msg_2',
+          sender: LunaMessageSender.user,
+          text: '周六？',
+          replyToMessageId: 'msg_1',
+        ),
+        LunaChatMessage(
+          id: 'msg_3',
+          sender: LunaMessageSender.ai,
+          text: '我下午有空。',
+          replyToMessageId: 'msg_2',
+        ),
+      ];
+      expect(
+        await LunaChatStorage.save(_snapshot('', messages: messages)),
+        isTrue,
+      );
+      final raw = await history.readAsString();
+      expect(raw, contains('"replyToMessageId":"msg_1"'));
+      expect(raw, isNot(contains('REPLY_QUOTE')));
+      expect(raw, isNot(contains('LOCAL_TIME')));
+      expect(raw, isNot(contains('QREF')));
+      expect(raw, isNot(contains('[[U:')));
+      final restored =
+          (await LunaChatStorage.load())!.messagesByConversation['chat_1']!;
+      expect(restored.first.replyToMessageId, isNull);
+      expect(restored[1].replyToMessageId, 'msg_1');
+      expect(restored.last.replyToMessageId, 'msg_2');
+      expect(
+        restored.last.copyWith(reactionEmoji: '🌙').replyToMessageId,
+        'msg_2',
+      );
+      expect(restored.last.text, '我下午有空。');
+    },
+  );
+
+  test('recall and correction survive a reload with the original line only in context', () async {
+    const original = LunaChatMessage(
+      id: 'msg_2',
+      sender: LunaMessageSender.ai,
+      text: '差点说漏嘴',
+      sentAtMs: 1000,
+    );
+    final recalled = original.copyWith(
+      text: '',
+      recall: (text: original.text, atMs: 2200),
+    );
+    const correction = LunaChatMessage(
+      id: 'msg_3',
+      sender: LunaMessageSender.ai,
+      text: '我是说，路上小心',
+      sentAtMs: 2500,
+    );
+    const user = LunaChatMessage(
+      id: 'msg_1',
+      sender: LunaMessageSender.user,
+      text: '[[RECALL:shy]]',
+      localDate: '2026-11-30',
+    );
+    expect(
+      await LunaChatStorage.save(
+        _snapshot('', messages: [user, recalled, correction]),
+      ),
+      isTrue,
+    );
+    final restored =
+        (await LunaChatStorage.load())!.messagesByConversation['chat_1']!;
+    expect(restored.map((message) => message.id), ['msg_1', 'msg_2', 'msg_3']);
+    expect(restored.first.sentAtMs, isNull);
+    expect(restored.first.text, user.text);
+    expect(restored.first.localDate, '2026-11-30');
+    expect(restored[1].localDate, isNull);
+    expect(restored[1].isRecalled, isTrue);
+    expect(restored[1].text, isEmpty);
+    expect(restored[1].recall, recalled.recall);
+    expect(restored[1].sentAtMs, 1000);
+    expect(restored.last.sentAtMs, 2500);
+    expect(restored.last.text, correction.text);
+    final context = LunaDirectiveSanitizer.assistantContextText(
+      restored[1].text,
+      recalledText: restored[1].recall?.text,
+    );
+    expect(context, '【角色已撤回｜仅供续聊】差点说漏嘴');
+    expect(
+      LunaDirectiveSanitizer.sanitizeAssistantVisibleText(context),
+      isEmpty,
+    );
+  });
+
+  test(
+    'assistant recall syntax and echoed context stay out of visible text',
+    () {
+      final raw = [
+        '前一句［［RECALL：shy］］',
+        '`RECALL:typo`RECALL:slip',
+        '【角色已撤回｜仅供续聊】草稿',
+        '[[RECA',
+        '[[R',
+        '[[RECALL:unknown]',
+        '后一句',
+      ].join('\n');
+      expect(
+        LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw),
+        '前一句\n后一句',
+      );
+    },
+  );
+
+  test(
     'queued writes persist the most recent snapshot and recover from backup',
     () async {
       expect(await LunaChatStorage.save(_snapshot('previous')), isTrue);
@@ -65,8 +191,139 @@ void main() {
         'previous',
       );
       expect(await history.readAsString(), contains('previous'));
+      final files = await history.parent.list().toList();
+      final quarantined = files.whereType<File>().singleWhere(
+        (file) =>
+            file.uri.pathSegments.last.startsWith('chat_history.json.corrupt-'),
+      );
+      expect(await quarantined.readAsString(), 'incomplete');
       expect(await LunaChatStorage.save(_snapshot('after recovery')), isTrue);
       expect(await backup.readAsString(), contains('previous'));
+    },
+  );
+
+  test(
+    'preserves both unreadable snapshots and rejects subsequent saves',
+    () async {
+      expect(await LunaChatStorage.load(), isNull);
+      await history.parent.create(recursive: true);
+      await history.writeAsBytes([0xfe, 0xff]);
+      await backup.writeAsString('{"version":1}');
+      await expectLater(LunaChatStorage.load(), throwsFormatException);
+      expect(
+        await LunaChatStorage.save(_snapshot('new'), discardBackup: true),
+        isFalse,
+      );
+      expect(await history.readAsBytes(), [0xfe, 0xff]);
+      expect(await backup.readAsString(), '{"version":1}');
+    },
+  );
+
+  test(
+    'never replaces a future history version with an older backup',
+    () async {
+      expect(await LunaChatStorage.save(_snapshot('older')), isTrue);
+      await history.rename(backup.path);
+      await history.writeAsString('{"version":2}');
+      await expectLater(LunaChatStorage.load(), throwsUnsupportedError);
+      expect(await LunaChatStorage.save(_snapshot('new')), isFalse);
+      expect(await history.readAsString(), '{"version":2}');
+      expect(await backup.readAsString(), contains('older'));
+    },
+  );
+
+  test(
+    'round-trips character card IDs and legacy history without one',
+    () async {
+      expect(await LunaChatStorage.save(_snapshot('legacy')), isTrue);
+      expect(await history.readAsString(), isNot(contains('characterCardId')));
+      final legacy = (await LunaChatStorage.load())!;
+      expect(legacy.conversations.single.characterCardId, isNull);
+
+      final linked = _snapshot('linked', characterCardId: 'card_42');
+      expect(await LunaChatStorage.save(linked), isTrue);
+      expect(
+        (await LunaChatStorage.load())?.conversations.single.characterCardId,
+        'card_42',
+      );
+    },
+  );
+
+  test(
+    'retains a failed snapshot and backup policy for an explicit flush',
+    () async {
+      expect(await LunaChatStorage.save(_snapshot('old')), isTrue);
+      expect(await LunaChatStorage.save(_snapshot('previous')), isTrue);
+
+      final messages = <Object>[1];
+      final snapshot = _snapshot(
+        '',
+        messages: messages.cast<LunaChatMessage>(),
+      );
+      expect(
+        await LunaChatStorage.save(snapshot, discardBackup: true),
+        isFalse,
+      );
+      expect(await history.readAsString(), contains('previous'));
+      expect(await backup.readAsString(), contains('old'));
+
+      messages[0] = const LunaChatMessage(
+        id: 'msg_1',
+        sender: LunaMessageSender.user,
+        text: 'retained',
+      );
+      expect(await LunaChatStorage.flushPending(), isTrue);
+      final restored = await LunaChatStorage.load();
+      expect(
+        restored?.messagesByConversation['chat_1']?.single.text,
+        'retained',
+      );
+      expect(await backup.exists(), isFalse);
+    },
+  );
+
+  test('drains a newer snapshot after an in-flight encoding failure', () async {
+    expect(await LunaChatStorage.save(_snapshot('old')), isTrue);
+    expect(await LunaChatStorage.save(_snapshot('previous')), isTrue);
+
+    final invalid = _snapshot(
+      'invalid',
+      messages: <Object>[1].cast<LunaChatMessage>(),
+    );
+    final inFlight = LunaChatStorage.save(invalid, discardBackup: true);
+    // Let the writer take the invalid snapshot before the next save queues.
+    await Future<void>.value();
+    final queued = LunaChatStorage.save(_snapshot('newest'));
+    expect(identical(inFlight, queued), isTrue);
+    expect(await queued, isTrue);
+    expect(await history.readAsString(), contains('newest'));
+    expect(await backup.exists(), isFalse);
+  });
+
+  test(
+    'a failed promotion still lets queued media operations run in order',
+    () async {
+      final source = await File('${storage.path}/picked.png')
+          .writeAsBytes([1, 2]);
+      final failed = expectLater(
+        LunaChatStorage.persistConversationPhotos(
+          conversationId: 'chat_1',
+          photos: <Object>[1].cast<LunaPickedPhoto>(),
+        ),
+        throwsA(isA<TypeError>()),
+      );
+      final promotion = LunaChatStorage.persistConversationPhotos(
+        conversationId: 'chat_1',
+        photos: [LunaPickedPhoto(path: source.path, name: 'picked.png')],
+      );
+      final deletion = LunaChatStorage.deleteConversationMedia('chat_1');
+
+      await failed;
+      final promoted = (await promotion).single;
+      await deletion;
+      expect(promoted.path, isNot(source.path));
+      expect(await File(promoted.path).exists(), isFalse);
+      expect(await source.exists(), isTrue);
     },
   );
 

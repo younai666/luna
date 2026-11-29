@@ -1,8 +1,12 @@
 package com.luna.luna
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,13 +14,20 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructStat
 import android.util.Base64
 import android.util.Base64InputStream
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -25,14 +36,17 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.RandomAccessFile
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.util.Arrays
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipFile
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -43,6 +57,14 @@ class MainActivity : FlutterActivity() {
         private const val MEDIA_CHANNEL = "com.luna.luna/media"
         private const val VAULT_CHANNEL = "com.luna.luna/vault"
         private const val REQ_PICK_PHOTO = 4102
+        private const val REQ_SAVE_PHOTO = 4103
+        private const val REQ_EXPORT_LOG = 4104
+        private const val REQ_UPDATE_PERMISSION = 4105
+        private const val GITHUB_UPDATE_PACKAGE = "com.luna.luna.beta"
+        private const val UPDATE_DIR = "luna-updates"
+        private val updateApkName = Regex(
+            """Luna-(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)-(arm64-v8a|armeabi-v7a|x86_64)\.apk"""
+        )
         private const val PICKED_PHOTOS_DIR = "picked_photos"
         private const val MAX_PHOTO_BYTES = 48L * 1024L * 1024L
         private const val MAX_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
@@ -62,7 +84,10 @@ class MainActivity : FlutterActivity() {
         private const val VAULT_FILE_NAME = "luna_vault_api_key.bin"
         private const val VAULT_IMAGE_FILE_NAME = "luna_vault_image_api_key.bin"
         private const val VAULT_FORMAT_VERSION: Byte = 1
-        private const val MAX_SECRET_BYTES = 4096
+        private const val VAULT_KEY_SET_VERSION: Byte = 2
+        private const val VAULT_BOUND_KEY_SET_VERSION: Byte = 3
+        private const val MAX_KEY_SET_BYTES = 256 * 1024
+        private val vaultLock = Any()
 
         private val ALLOWED_IMAGE_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "avif"
@@ -70,14 +95,141 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingPhotoResult: MethodChannel.Result? = null
+    private var pendingPhotoSave: Pair<String, MethodChannel.Result>? = null
+    private var pendingLogExport: Pair<ByteArray, MethodChannel.Result>? = null
+    private var pendingUpdatePermission: Pair<String, MethodChannel.Result>? = null
     private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val fileSequence = AtomicInteger(0)
 
     @Volatile
     private var isActivityDestroyed = false
 
+    @Suppress("DEPRECATION")
+    private fun configureUpdateChannel(flutterEngine: FlutterEngine) {
+        val repo = "https://github.com/younai666/luna"
+        val updateDir = File(cacheDir, UPDATE_DIR)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "com.luna.luna/update"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "appInfo" -> {
+                    val info = packageManager.getPackageInfo(packageName, 0)
+                    result.success(mapOf(
+                        "version" to info.versionName.orEmpty(),
+                        "abis" to Build.SUPPORTED_ABIS.toList(),
+                        "canUpgradeFromGithub" to (packageName == GITHUB_UPDATE_PACKAGE),
+                        "cacheDir" to updateDir.absolutePath
+                    ))
+                }
+                "openRepo" -> {
+                    val destination = if (call.arguments == true) "$repo/releases" else repo
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(destination)))
+                        result.success(null)
+                    } catch (_: ActivityNotFoundException) {
+                        result.error("NO_BROWSER", "No browser available.", null)
+                    }
+                }
+                "installUpdate" -> {
+                    val name = call.arguments as? String
+                    if (name == null || pendingUpdatePermission != null) {
+                        result.error("INSTALL", "Invalid update request.", null)
+                    } else {
+                        installUpdate(name, result)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installUpdate(
+        name: String,
+        result: MethodChannel.Result,
+        requestPermission: Boolean = true
+    ) {
+        val match = updateApkName.matchEntire(name)
+        if (packageName != GITHUB_UPDATE_PACKAGE || match == null) {
+            result.success("incompatible")
+            return
+        }
+        val (version, abi) = match.destructured
+        val apk = File(File(cacheDir, UPDATE_DIR), name)
+        ioExecutor.execute {
+            try {
+                if (!apk.isFile) {
+                    postSuccess(result, "missing")
+                    return@execute
+                }
+                if (!canReplaceInstalledApk(apk, version, abi)) {
+                    postSuccess(result, "incompatible")
+                    return@execute
+                }
+                runOnUiThread {
+                    if (isActivityDestroyed) return@runOnUiThread
+                    try {
+                        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                            if (!requestPermission) {
+                                result.success("permissionDenied")
+                                return@runOnUiThread
+                            }
+                            pendingUpdatePermission = name to result
+                            startActivityForResult(
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")),
+                                REQ_UPDATE_PERMISSION
+                            )
+                        } else {
+                            val uri = FileProvider.getUriForFile(this, "$packageName.updates", apk)
+                            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            })
+                            result.success("opened")
+                        }
+                    } catch (_: Exception) {
+                        pendingUpdatePermission = null
+                        result.error("INSTALL", "Cannot open Android installer.", null)
+                    }
+                }
+            } catch (_: Exception) {
+                postError(result, "INSTALL", "Cannot inspect update package.")
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun canReplaceInstalledApk(apk: File, version: String, abi: String): Boolean {
+        if (abi !in Build.SUPPORTED_ABIS) return false
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else PackageManager.GET_SIGNATURES
+        val installed = packageManager.getPackageInfo(packageName, flags)
+        val candidate = packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+        if (candidate.packageName != packageName || candidate.versionName != version ||
+            candidate.applicationInfo?.let { it.minSdkVersion <= Build.VERSION.SDK_INT } != true
+        ) return false
+        val newer = if (Build.VERSION.SDK_INT >= 28) {
+            candidate.longVersionCode > installed.longVersionCode
+        } else candidate.versionCode > installed.versionCode
+        val installedSigners = apkSigners(installed)
+        if (!newer || installedSigners.isEmpty() || apkSigners(candidate) != installedSigners) return false
+        return ZipFile(apk).use { zip ->
+            listOf("libapp.so", "libflutter.so", "librust_lib_luna.so").all { library ->
+                zip.getEntry("lib/$abi/$library")?.let { it.size > 0 } == true
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun apkSigners(info: PackageInfo): Set<android.content.pm.Signature> =
+        if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+        } else info.signatures?.toSet().orEmpty()
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        configureUpdateChannel(flutterEngine)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             MEDIA_CHANNEL
@@ -116,6 +268,31 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "saveOriginalToGallery" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("SAVE_PHOTO", "Missing original photo.", null)
+                    } else if (Build.VERSION.SDK_INT < 29 &&
+                        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        if (pendingPhotoSave != null) {
+                            result.error("SAVE_PHOTO", "Another save is awaiting permission.", null)
+                        } else {
+                            pendingPhotoSave = path to result
+                            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_SAVE_PHOTO)
+                        }
+                    } else {
+                        saveOriginalToGallery(path, result)
+                    }
+                }
+                "exportDiagnostics" -> {
+                    val text = call.arguments as? String
+                    if (text.isNullOrBlank() || text.length > 64 * 1024) {
+                        result.error("EXPORT_LOG", "Invalid diagnostic log.", null)
+                    } else {
+                        exportDiagnostics(text.toByteArray(StandardCharsets.UTF_8), result)
+                    }
+                }
                 "saveGeneratedMedia" -> {
                     val b64 = call.argument<String>("base64")
                     val mime = call.argument<String>("mimeType") ?: "image/png"
@@ -152,72 +329,34 @@ class MainActivity : FlutterActivity() {
             VAULT_CHANNEL
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getStorageDir" -> {
-                    result.success(filesDir.absolutePath)
-                }
-                "saveApiKey" -> {
+                "getStorageDir" -> runVaultOperation(
+                    result, "STORAGE_DIR_FAILED", "Failed to resolve storage directory."
+                ) { filesDir.absolutePath }
+
+                "saveApiKeySet" -> {
                     val secret = call.argument<String>("secret")
                     val slot = call.argument<String>("slot") ?: "text"
-                    if (secret == null) {
-                        result.error("INVALID_ARGS", "Missing secret argument.", null)
+                    if (secret.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing key set.", null)
                         return@setMethodCallHandler
                     }
-                    ioExecutor.execute {
-                        try {
-                            saveSecretEncrypted(secret, slot)
-                            postSuccess(result, true)
-                        } catch (e: Exception) {
-                            postError(result, "VAULT_WRITE_FAILED", e.message ?: "Failed to secure API key.")
-                        }
+                    runVaultOperation(result, "VAULT_WRITE_FAILED", "Failed to secure API key.") {
+                        saveSecretEncrypted(secret, slot)
+                        true
                     }
                 }
-                "loadApiKey" -> {
+                "loadApiKeySet" -> {
                     val slot = call.argument<String>("slot") ?: "text"
-                    ioExecutor.execute {
-                        try {
-                            val decrypted = loadSecretDecrypted(slot)
-                            postSuccess(result, decrypted)
-                        } catch (e: Exception) {
-                            postError(result, "VAULT_READ_FAILED", e.message ?: "Failed to unlock API key.")
-                        }
-                    }
-                }
-                "deleteApiKey" -> {
-                    val slot = call.argument<String>("slot") ?: "text"
-                    ioExecutor.execute {
-                        try {
-                            secureDeleteVaultFile(slot)
-                            postSuccess(result, true)
-                        } catch (e: Exception) {
-                            postError(result, "VAULT_DELETE_FAILED", e.message ?: "Failed to clear API key.")
-                        }
-                    }
-                }
-                "hasApiKey" -> {
-                    val slot = call.argument<String>("slot") ?: "text"
-                    ioExecutor.execute {
-                        try {
-                            val exists = vaultFile(slot).let { it.isFile && it.length() > 16 }
-                            postSuccess(result, exists)
-                        } catch (e: Exception) {
-                            postSuccess(result, false)
-                        }
+                    runVaultOperation(result, "VAULT_READ_FAILED", "Failed to unlock API key.") {
+                        val entry = loadSecretDecrypted(slot)
+                        if (entry == null) emptyMap<String, Any>()
+                        else mapOf("version" to entry.first.toInt(), "value" to entry.second)
                     }
                 }
                 "clearPhotoCache" -> {
-                    ioExecutor.execute {
-                        try {
-                            val stats = clearPickedPhotosCache()
-                            postSuccess(
-                                result,
-                                mapOf(
-                                    "deletedCount" to stats.first,
-                                    "freedBytes" to stats.second
-                                )
-                            )
-                        } catch (e: Exception) {
-                            postError(result, "CACHE_CLEAR_FAILED", e.message ?: "Failed to clear cache.")
-                        }
+                    runVaultOperation(result, "CACHE_CLEAR_FAILED", "Failed to clear cache.") {
+                        val (deletedCount, freedBytes) = clearPickedPhotosCache()
+                        mapOf("deletedCount" to deletedCount, "freedBytes" to freedBytes)
                     }
                 }
                 "persistBackgroundImage" -> {
@@ -227,13 +366,8 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGS", "Invalid background image arguments.", null)
                         return@setMethodCallHandler
                     }
-                    ioExecutor.execute {
-                        try {
-                            val persisted = persistBackgroundImageFile(sourcePath, slot)
-                            postSuccess(result, persisted.absolutePath)
-                        } catch (e: Exception) {
-                            postError(result, "BG_SAVE_FAILED", e.message ?: "Failed to save background.")
-                        }
+                    runVaultOperation(result, "BG_SAVE_FAILED", "Failed to save background.") {
+                        persistBackgroundImageFile(sourcePath, slot).absolutePath
                     }
                 }
                 "clearBackgroundImage" -> {
@@ -242,13 +376,10 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGS", "Invalid background slot.", null)
                         return@setMethodCallHandler
                     }
-                    ioExecutor.execute {
-                        try {
-                            deleteBackgroundImageSlot(slot)
-                            postSuccess(result, true)
-                        } catch (e: Exception) {
-                            postError(result, "BG_CLEAR_FAILED", e.message ?: "Failed to clear background.")
-                        }
+                    val onlyPath = call.argument<String>("onlyPath")
+                    runVaultOperation(result, "BG_CLEAR_FAILED", "Failed to clear background.") {
+                        deleteBackgroundImageSlot(slot, onlyPath)
+                        true
                     }
                 }
                 else -> result.notImplemented()
@@ -265,24 +396,60 @@ class MainActivity : FlutterActivity() {
         if (!isActivityDestroyed) result.error(code, message, null)
     }
 
-    private fun vaultFileNameForSlot(slot: String): String =
-        if (slot == "image") VAULT_IMAGE_FILE_NAME else VAULT_FILE_NAME
-
-    private fun vaultFile(slot: String = "text"): File {
-        val baseDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            noBackupFilesDir
-        } else {
-            filesDir
+    private fun runVaultOperation(
+        result: MethodChannel.Result,
+        errorCode: String,
+        failureMessage: String,
+        operation: () -> Any
+    ) {
+        ioExecutor.execute {
+            try {
+                // Activity recreation can overlap workers that share the same files.
+                val value = synchronized(vaultLock) {
+                    if (isActivityDestroyed) return@execute
+                    operation()
+                }
+                postSuccess(result, value)
+            } catch (_: AEADBadTagException) {
+                postError(result, "VAULT_AUTH_FAILED", "API key ciphertext authentication failed.")
+            } catch (_: KeyStoreException) {
+                postError(result, "VAULT_KEYSTORE_FAILED", "Android Keystore is unavailable.")
+            } catch (_: Exception) {
+                postError(result, errorCode, failureMessage)
+            }
         }
-        return File(baseDir, vaultFileNameForSlot(slot))
+    }
+
+    private fun vaultDirectory(): File =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) noBackupFilesDir else filesDir
+
+    private fun vaultFile(slot: String): File = File(
+        vaultDirectory(),
+        when (slot) {
+            "text" -> VAULT_FILE_NAME
+            "image" -> VAULT_IMAGE_FILE_NAME
+            else -> throw IllegalArgumentException("Unknown API key slot.")
+        }
+    )
+
+    private fun vaultFileStat(file: File): StructStat? {
+        val stat = try {
+            Os.lstat(file.path)
+        } catch (e: ErrnoException) {
+            if (e.errno == OsConstants.ENOENT) return null
+            throw e
+        }
+        if (!OsConstants.S_ISREG(stat.st_mode)) throw IOException("Invalid vault file type.")
+        return stat
+    }
+
+    private fun loadMasterKey(): SecretKey? {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        return keyStore.getKey(VAULT_KEY_ALIAS, null) as SecretKey?
     }
 
     private fun getOrCreateMasterKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(VAULT_KEY_ALIAS, null)
-        if (existing is SecretKey) {
-            return existing
-        }
+        loadMasterKey()?.let { return it }
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             ANDROID_KEYSTORE
@@ -300,38 +467,33 @@ class MainActivity : FlutterActivity() {
         return keyGenerator.generateKey()
     }
 
-    private fun saveSecretEncrypted(rawSecret: String, slot: String = "text") {
-        val trimmed = rawSecret.trim()
-        if (trimmed.isEmpty()) {
-            secureDeleteVaultFile(slot)
-            return
-        }
-        val plainBytes = trimmed.toByteArray(StandardCharsets.UTF_8)
-        if (plainBytes.size > MAX_SECRET_BYTES) {
+    private fun saveSecretEncrypted(secret: String, slot: String) {
+        val target = vaultFile(slot)
+        val version = VAULT_BOUND_KEY_SET_VERSION
+        val plainBytes = secret.toByteArray(StandardCharsets.UTF_8)
+        if (plainBytes.size > MAX_KEY_SET_BYTES) {
             Arrays.fill(plainBytes, 0.toByte())
-            throw IllegalArgumentException("API key exceeds maximum allowed size.")
+            throw IllegalArgumentException("API key set exceeds maximum allowed size.")
         }
 
         try {
             val cipher = Cipher.getInstance(VAULT_CIPHER_TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
+            cipher.updateAAD(byteArrayOf(version) + slot.toByteArray(StandardCharsets.US_ASCII))
             val iv = cipher.iv
             val cipherText = cipher.doFinal(plainBytes)
 
-            val target = vaultFile(slot)
-            val tmp = File(target.parentFile, "${vaultFileNameForSlot(slot)}.tmp")
-            FileOutputStream(tmp).use { out ->
-                out.write(byteArrayOf(VAULT_FORMAT_VERSION, iv.size.toByte()))
-                out.write(iv)
-                out.write(cipherText)
-                out.flush()
-                out.fd.sync()
-            }
-            if (target.exists() && !target.delete()) {
-                // Fall back to atomic overwrite if direct delete returns false.
-            }
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
+            val tmp = File.createTempFile("${target.name}.", ".tmp", target.parentFile)
+            try {
+                FileOutputStream(tmp).use { out ->
+                    out.write(byteArrayOf(version, iv.size.toByte()))
+                    out.write(iv)
+                    out.write(cipherText)
+                    out.flush()
+                    out.fd.sync()
+                }
+                Os.rename(tmp.path, target.path)
+            } finally {
                 tmp.delete()
             }
         } finally {
@@ -339,48 +501,40 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun loadSecretDecrypted(slot: String = "text"): String {
+    private fun loadSecretDecrypted(slot: String): Pair<Byte, String>? {
         val file = vaultFile(slot)
-        if (!file.isFile) return ""
+        val stat = vaultFileStat(file) ?: return null
+        if (stat.st_size > MAX_KEY_SET_BYTES + 2L + 255 + VAULT_GCM_TAG_BITS / 8) {
+            throw IOException("Invalid vault file size.")
+        }
         val blob = file.readBytes()
-        if (blob.size < 18 || blob[0] != VAULT_FORMAT_VERSION) {
-            return ""
+        if (blob.size < 2 || blob[0] !in VAULT_FORMAT_VERSION..VAULT_BOUND_KEY_SET_VERSION) {
+            throw IOException("Invalid or unsupported vault format.")
         }
         val ivLen = blob[1].toInt() and 0xFF
-        if (ivLen < 12 || blob.size <= 2 + ivLen + 16) {
-            return ""
+        if (ivLen < 12 || blob.size <= 2 + ivLen + VAULT_GCM_TAG_BITS / 8) {
+            throw IOException("Invalid vault ciphertext length.")
         }
         val iv = blob.copyOfRange(2, 2 + ivLen)
         val cipherText = blob.copyOfRange(2 + ivLen, blob.size)
+        val masterKey = loadMasterKey() ?: throw KeyStoreException("Vault master key is missing.")
         val cipher = Cipher.getInstance(VAULT_CIPHER_TRANSFORMATION)
         cipher.init(
             Cipher.DECRYPT_MODE,
-            getOrCreateMasterKey(),
+            masterKey,
             GCMParameterSpec(VAULT_GCM_TAG_BITS, iv)
         )
+        when (val version = blob[0]) {
+            VAULT_KEY_SET_VERSION -> cipher.updateAAD(byteArrayOf(version))
+            VAULT_BOUND_KEY_SET_VERSION ->
+                cipher.updateAAD(byteArrayOf(version) + slot.toByteArray(StandardCharsets.US_ASCII))
+        }
         val plainBytes = cipher.doFinal(cipherText)
         return try {
-            String(plainBytes, StandardCharsets.UTF_8)
+            Pair(blob[0], String(plainBytes, StandardCharsets.UTF_8))
         } finally {
             Arrays.fill(plainBytes, 0.toByte())
         }
-    }
-
-    private fun secureDeleteVaultFile(slot: String = "text") {
-        val file = vaultFile(slot)
-        if (!file.isFile) return
-        try {
-            val len = file.length().coerceAtMost(64L * 1024L).toInt()
-            if (len > 0) {
-                RandomAccessFile(file, "rws").use { raf ->
-                    raf.seek(0)
-                    raf.write(ByteArray(len))
-                }
-            }
-        } catch (_: Exception) {
-            // Proceed to unlink even if overwrite fails.
-        }
-        file.delete()
     }
 
     private fun clearPickedPhotosCache(): Pair<Int, Long> {
@@ -411,22 +565,27 @@ class MainActivity : FlutterActivity() {
             throw IllegalArgumentException("Source file is not a valid image.")
         }
         val bgDir = File(filesDir, "luna_backgrounds").apply { mkdirs() }
-        // Remove older revisions of this slot so Flutter FileImage cache refreshes cleanly.
-        bgDir.listFiles()?.forEach { f ->
-            if (f.isFile && f.name.startsWith("${slot}_bg_")) {
-                f.delete()
+        val tmp = File.createTempFile("${slot}_bg_", ".tmp", bgDir)
+        val dest = File(bgDir, "${tmp.nameWithoutExtension}.img")
+        try {
+            src.inputStream().use { input ->
+                FileOutputStream(tmp).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
             }
+            Os.rename(tmp.path, dest.path)
+        } finally {
+            tmp.delete()
         }
-        val dest = File(bgDir, "${slot}_bg_${System.currentTimeMillis()}.img")
-        src.copyTo(dest, overwrite = true)
         return dest
     }
 
-    private fun deleteBackgroundImageSlot(slot: String) {
-        val bgDir = File(filesDir, "luna_backgrounds")
-        bgDir.listFiles()?.forEach { f ->
-            if (f.isFile && f.name.startsWith("${slot}_bg_")) {
-                f.delete()
+    private fun deleteBackgroundImageSlot(slot: String, onlyPath: String?) {
+        File(filesDir, "luna_backgrounds").listFiles()?.forEach { file ->
+            if (file.isFile && file.extension == "img" && file.name.startsWith("${slot}_bg_") &&
+                (onlyPath == null || file.absolutePath == onlyPath)) {
+                Os.remove(file.path)
             }
         }
     }
@@ -451,13 +610,17 @@ class MainActivity : FlutterActivity() {
                 if (photoDir.isDirectory) {
                     prunePickedPhotosCache(photoDir, keepFile = null)
                 }
-                // Clean any orphan temporary files left by interrupted atomic writes.
-                val baseDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    noBackupFilesDir
-                } else {
-                    filesDir
+                // Share the vault lock so a recreated Activity cannot delete an active temp.
+                synchronized(vaultLock) {
+                    vaultDirectory().listFiles()?.forEach { file ->
+                        val name = file.name
+                        if (name.endsWith(".tmp") &&
+                            (name.startsWith("$VAULT_FILE_NAME.") || name.startsWith("$VAULT_IMAGE_FILE_NAME."))
+                        ) {
+                            if (file.isFile) file.delete()
+                        }
+                    }
                 }
-                File(baseDir, "$VAULT_FILE_NAME.tmp").takeIf { it.isFile }?.delete()
             }
         } catch (_: Exception) {
             // Best-effort silent maintenance.
@@ -469,6 +632,18 @@ class MainActivity : FlutterActivity() {
         pendingPhotoResult?.let { callback ->
             pendingPhotoResult = null
             callback.success(null)
+        }
+        pendingUpdatePermission?.let { (_, callback) ->
+            pendingUpdatePermission = null
+            callback.error("INSTALL", "Install request was interrupted.", null)
+        }
+        pendingPhotoSave?.let { (_, callback) ->
+            pendingPhotoSave = null
+            callback.error("SAVE_PHOTO", "Save request was interrupted.", null)
+        }
+        pendingLogExport?.let { (_, callback) ->
+            pendingLogExport = null
+            callback.error("EXPORT_LOG", "Export request was interrupted.", null)
         }
         ioExecutor.shutdownNow()
         super.onDestroy()
@@ -516,9 +691,125 @@ class MainActivity : FlutterActivity() {
         callback.error(code, message, null)
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_SAVE_PHOTO) return
+        val (path, callback) = pendingPhotoSave ?: return
+        pendingPhotoSave = null
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            saveOriginalToGallery(path, callback)
+        } else {
+            callback.error("SAVE_PHOTO", "Gallery permission denied.", null)
+        }
+    }
+
+    private fun saveOriginalToGallery(path: String, result: MethodChannel.Result) {
+        ioExecutor.execute {
+            try {
+                val source = File(path).canonicalFile
+                val roots = listOf(File(filesDir, "luna_chat_media"), File(cacheDir, PICKED_PHOTOS_DIR))
+                require(source.isFile && roots.any { source.path.startsWith(it.canonicalPath + File.separator) })
+                val extension = source.extension.lowercase(Locale.ROOT)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                require(extension in ALLOWED_IMAGE_EXTENSIONS && mime?.startsWith("image/") == true)
+                writeSharedFile(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, source.name, mime,
+                    "${Environment.DIRECTORY_PICTURES}/Luna"
+                ) { out -> source.inputStream().buffered().use { it.copyTo(out) } }
+                postSuccess(result, null)
+            } catch (_: Exception) {
+                postError(result, "SAVE_PHOTO", "Could not save original photo.")
+            }
+        }
+    }
+
+    private fun exportDiagnostics(data: ByteArray, result: MethodChannel.Result) {
+        val filename = "Luna-logs-${System.currentTimeMillis()}.txt"
+        if (Build.VERSION.SDK_INT >= 29) {
+            ioExecutor.execute {
+                try {
+                    writeSharedFile(MediaStore.Downloads.EXTERNAL_CONTENT_URI, filename, "text/plain", Environment.DIRECTORY_DOWNLOADS) {
+                        it.write(data)
+                    }
+                    postSuccess(result, "downloads")
+                } catch (_: Exception) {
+                    postError(result, "EXPORT_LOG", "Could not write diagnostics.")
+                }
+            }
+        } else if (pendingLogExport != null) {
+            result.error("EXPORT_LOG", "Another export is open.", null)
+        } else {
+            pendingLogExport = data to result
+            try {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, filename)
+                }, REQ_EXPORT_LOG)
+            } catch (_: ActivityNotFoundException) {
+                pendingLogExport = null
+                result.error("EXPORT_LOG", "No file picker is available.", null)
+            }
+        }
+    }
+
+    private fun writeSharedFile(
+        collection: Uri, filename: String, mime: String, directory: String,
+        write: (OutputStream) -> Unit
+    ) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+        val resolver = contentResolver
+        val uri = resolver.insert(collection, values) ?: error("Could not create media entry.")
+        try {
+            val output = resolver.openOutputStream(uri) ?: error("Could not open media entry.")
+            output.use(write)
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                check(resolver.update(uri, values, null, null) == 1)
+            }
+        } catch (error: Exception) {
+            resolver.delete(uri, null, null)
+            throw error
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_UPDATE_PERMISSION) {
+            val (name, callback) = pendingUpdatePermission ?: return
+            pendingUpdatePermission = null
+            // The settings activity need not return RESULT_OK when the user grants access.
+            installUpdate(name, callback, requestPermission = false)
+            return
+        }
+        if (requestCode == REQ_EXPORT_LOG) {
+            val (bytes, callback) = pendingLogExport ?: return
+            pendingLogExport = null
+            val target = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (target == null) {
+                callback.success(null)
+            } else {
+                ioExecutor.execute {
+                    try {
+                        val out = contentResolver.openOutputStream(target) ?: error("Could not open destination.")
+                        out.use { it.write(bytes) }
+                        postSuccess(callback, "document")
+                    } catch (_: Exception) {
+                        postError(callback, "EXPORT_LOG", "Could not write diagnostics.")
+                    }
+                }
+            }
+            return
+        }
         if (requestCode != REQ_PICK_PHOTO) return
 
         val callback = pendingPhotoResult ?: return

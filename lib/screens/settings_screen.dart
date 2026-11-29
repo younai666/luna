@@ -5,8 +5,10 @@ import 'package:luna/screens/appearance_screen.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/immersive_mode_screen.dart';
+import 'package:luna/screens/luna_diagnostics_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_updates.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
@@ -14,17 +16,17 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_update_island.dart';
 
 /// Ultra-minimal fullscreen OLED Liquid Glass `设置` page:
 /// - Capsule Island 1: `自定义` + `人设` + `沉浸模式` (shared glass island with hairline dividers)
 /// - Capsule Bar 2: `外观`
-/// - Capsule Bar 3: `关于 Luna`
+/// - Capsule Island 3: `检查更新` + `全局日志` + `关于 Luna`
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
   static const Key screenKey = Key('luna_settings_screen');
   static const Key backButtonKey = Key('luna_settings_back');
-  static const Key infoButtonKey = Key('luna_settings_info');
   static const Key customizeEntryKey = Key('luna_settings_customize_entry');
   static const Key personaEntryKey = Key('luna_settings_persona_entry');
   static const Key immersiveEntryKey = Key('luna_settings_immersive_entry');
@@ -39,6 +41,29 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final ScrollController _scrollController = ScrollController();
+  final Future<LunaAppInfo?> _appInfo = LunaUpdates.appInfo();
+  bool _checking = false;
+
+  Future<void> _checkUpdate() async {
+    if (_checking) return;
+    HapticFeedback.selectionClick();
+    setState(() => _checking = true);
+    try {
+      await checkAndShowLunaUpdate(context, manual: true);
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _openRepository(BuildContext sheetContext) async {
+    try {
+      await LunaUpdates.openGithub();
+    } on Exception {
+      if (sheetContext.mounted) {
+        showLunaToast(sheetContext, '无法打开浏览器', isError: true);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -48,9 +73,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _pushScreen(Widget page) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push<void>(
-      LunaGlassPageRoute<void>(builder: (_) => page),
-    );
+    Navigator.of(context)
+        .push<void>(LunaGlassPageRoute<void>(builder: (_) => page));
   }
 
   void _showAboutSheet() {
@@ -72,36 +96,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Row(
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
-                    LunaWordmark(height: 25.0),
-                    SizedBox(width: 10.0),
+                    const LunaWordmark(height: 25.0),
+                    const SizedBox(width: 10.0),
                     Padding(
-                      padding: EdgeInsets.only(bottom: 2.0),
-                      child: Text(
-                        'v1.0.0',
-                        style: TextStyle(
-                          color: Color(0x78FFFFFF),
-                          fontSize: 13.0,
-                          fontWeight: FontWeight.w500,
+                      padding: const EdgeInsets.only(bottom: 2.0),
+                      child: FutureBuilder<LunaAppInfo?>(
+                        future: _appInfo,
+                        builder: (_, snapshot) => Text(
+                          snapshot.data == null
+                              ? ''
+                              : 'v${snapshot.data!.version}',
+                          style: const TextStyle(
+                            color: Color(0x78FFFFFF),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 14.0),
-                const Text(
-                  'AI 沉浸式对话聊天应用',
-                  style: TextStyle(
-                    color: LunaColors.pureWhite,
-                    fontSize: 15.0,
-                    fontWeight: FontWeight.w600,
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    alignment: Alignment.centerLeft,
+                  ),
+                  onPressed: () => _openRepository(sheetContext),
+                  child: const Text(
+                    LunaUpdates.repo,
+                    style: TextStyle(
+                      fontSize: 14,
+                      decoration: TextDecoration.underline,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 6.0),
                 const Text(
-                  '使用 Dart (Flutter)、Rust、Kotlin 与 GLSL 构建',
+                  '作者 · younai666',
                   style: TextStyle(
                     color: Color(0x96FFFFFF),
                     fontSize: 13.0,
@@ -205,9 +240,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         ),
                                         title: '人设',
                                         trailingText: persona.name,
-                                        onTap: () => _pushScreen(
-                                          const PersonaScreen(),
-                                        ),
+                                        onTap: () =>
+                                            _pushScreen(const PersonaScreen()),
                                       ),
                                       const LunaGlassCardDivider(indent: 52.0),
                                       _SettingsRow(
@@ -227,29 +261,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       ValueListenableBuilder<
                                         CharacterMemoryVaultDto
                                       >(
-                                        valueListenable:
-                                            LunaRustBridge
-                                                .activeCharacterMemory,
-                                        builder: (
-                                          BuildContext context,
-                                          CharacterMemoryVaultDto vault,
-                                          _,
-                                        ) {
-                                          final int n = vault.entries.length;
-                                          return _SettingsRow(
-                                            rowKey:
-                                                SettingsScreen.memoryEntryKey,
-                                            icon: const LunaMemoryGlyph(
-                                              size: 19.5,
-                                              color: LunaColors.pureWhite,
-                                            ),
-                                            title: '记忆摘要',
-                                            trailingText: n > 0 ? '$n 条' : '',
-                                            onTap: () => _pushScreen(
-                                              const CharacterMemoryScreen(),
-                                            ),
-                                          );
-                                        },
+                                        valueListenable: LunaRustBridge
+                                            .activeCharacterMemory,
+                                        builder:
+                                            (
+                                              BuildContext context,
+                                              CharacterMemoryVaultDto vault,
+                                              _,
+                                            ) {
+                                              final int n =
+                                                  vault.entries.length;
+                                              return _SettingsRow(
+                                                rowKey: SettingsScreen
+                                                    .memoryEntryKey,
+                                                icon: const LunaMemoryGlyph(
+                                                  size: 19.5,
+                                                  color: LunaColors.pureWhite,
+                                                ),
+                                                title: '记忆摘要',
+                                                trailingText: n > 0
+                                                    ? '$n 条'
+                                                    : '',
+                                                onTap: () => _pushScreen(
+                                                  const CharacterMemoryScreen(),
+                                                ),
+                                              );
+                                            },
                                       ),
                                     ],
                                   ),
@@ -286,22 +323,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                                 const SizedBox(height: 18.0),
 
-                                // Capsule 3: `关于 Luna`
                                 LiquidGlassCard(
                                   borderRadius: 26.0,
                                   rimIntensity: 0.56,
                                   frostStrength: 0.40,
                                   rimAngleRad: -0.98,
                                   rimSpread: 0.08,
-                                  child: _SettingsRow(
-                                    rowKey: SettingsScreen.aboutRowKey,
-                                    icon: const LunaInfoGlyph(
-                                      size: 20.0,
-                                      color: LunaColors.pureWhite,
-                                    ),
-                                    title: '关于 Luna',
-                                    trailingText: 'v1.0.0',
-                                    onTap: _showAboutSheet,
+                                  child: Column(
+                                    children: [
+                                      _SettingsRow(
+                                        rowKey: const Key(
+                                          'luna_settings_update',
+                                        ),
+                                        icon: const Icon(
+                                          Icons.system_update_alt_rounded,
+                                          color: Colors.white,
+                                          size: 20,
+                                        ),
+                                        title: '检查更新',
+                                        trailingText: _checking ? '检查中…' : null,
+                                        onTap: _checkUpdate,
+                                      ),
+                                      const Divider(
+                                        height: 1,
+                                        indent: 52,
+                                        endIndent: 16,
+                                        color: Colors.white12,
+                                      ),
+                                      _SettingsRow(
+                                        rowKey: const Key(
+                                          'luna_settings_diagnostics',
+                                        ),
+                                        icon: const Icon(
+                                          Icons.receipt_long_outlined,
+                                          color: Colors.white,
+                                          size: 20,
+                                        ),
+                                        title: '全局日志',
+                                        onTap: () => _pushScreen(
+                                          const LunaDiagnosticsScreen(),
+                                        ),
+                                      ),
+                                      const Divider(
+                                        height: 1,
+                                        indent: 52,
+                                        endIndent: 16,
+                                        color: Colors.white12,
+                                      ),
+                                      FutureBuilder<LunaAppInfo?>(
+                                        future: _appInfo,
+                                        builder: (_, snapshot) => _SettingsRow(
+                                          rowKey: SettingsScreen.aboutRowKey,
+                                          icon: const LunaInfoGlyph(
+                                            size: 20,
+                                            color: LunaColors.pureWhite,
+                                          ),
+                                          title: '关于 Luna',
+                                          trailingText: snapshot.data == null
+                                              ? null
+                                              : 'v${snapshot.data!.version}',
+                                          onTap: _showAboutSheet,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
@@ -318,17 +402,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             backButtonKey: SettingsScreen.backButtonKey,
                             backRimAngleRad: -0.32,
                             onBack: () => Navigator.of(context).maybePop(),
-                            trailing: LiquidGlassCircleButton(
-                              key: SettingsScreen.infoButtonKey,
-                              size: 46.0,
-                              rimIntensity: 0.66,
-                              rimAngleRad: 0.56,
-                              rimSpread: 0.06,
-                              motion: LiquidButtonMotion.dropletSquish,
-                              semanticsLabel: '关于 Luna',
-                              onTap: _showAboutSheet,
-                              child: const LunaInfoGlyph(size: 20.0),
-                            ),
                           ),
                         ),
                       ],
@@ -363,8 +436,8 @@ class _SettingsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final String? value =
         (trailingText != null && trailingText!.trim().isNotEmpty)
-            ? trailingText!.trim()
-            : null;
+        ? trailingText!.trim()
+        : null;
     return Material(
       color: Colors.transparent,
       child: InkWell(

@@ -1,0 +1,35 @@
+import 'package:flutter/material.dart';
+import 'package:luna/widgets/luna_action_capsule.dart';
+
+Widget buildLunaTextMenu(BuildContext context, EditableTextState editable) {
+  const cause = SelectionChangedCause.toolbar;
+  final hasText = editable.textEditingValue.text.isNotEmpty;
+  final anchors = editable.contextMenuAnchors;
+  final actions = <({String label, Key? key, VoidCallback onTap})>[
+    if (hasText && !editable.widget.obscureText)
+      (
+        label: '复制',
+        key: null,
+        onTap: () {
+          if (editable.textEditingValue.selection.isCollapsed) {
+            editable.selectAll(cause);
+          }
+          editable.copySelection(cause);
+        },
+      ),
+    if (!editable.widget.readOnly)
+      (label: '粘贴', key: null, onTap: () => editable.pasteText(cause)),
+    if (hasText)
+      (label: '全选', key: null, onTap: () => editable.selectAll(cause)),
+  ];
+  if (actions.isEmpty) return const SizedBox.shrink();
+  return TextFieldTapRegion(
+    child: SizedBox.expand(
+      child: Stack(
+        children: [
+          LunaActionCapsule(anchor: anchors.primaryAnchor, actions: actions),
+        ],
+      ),
+    ),
+  );
+}

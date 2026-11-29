@@ -7,34 +7,26 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `active_character_card_snapshot`, `active_immersive_config_locked`, `anthropic_budget_tokens`, `api_key_mutex`, `apply_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `build_background_http_agent`, `build_secure_http_agent`, `character_card_name_by_id`, `classify_ureq_error`, `clone_runtime_secret_for_internal_use`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_base_url`, `default_base_url`, `default_char_delay_ms`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_immersive_prompt`, `default_merge_send_delay_ms`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_pure_black`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `gemini_thinking_budget`, `image_api_key_mutex`, `invalid_endpoint`, `is_image_provider_ready_internal`, `is_loopback_host`, `mask_secret_preview_internal`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `model_catalog_success`, `normalize_catalog_entries`, `openai_wire_value`, `parse_models_response`, `persist_state_locked`, `push_cleaned_segment`, `read_bounded_json`, `redact_secret`, `request_model_catalog`, `resolve_effective_image_secret`, `resolve_effective_secret`, `resolve_protocol_endpoints`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `split_immersive_segments_internal`, `split_plain_prose_into_segments`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `truncate_chars`, `write_json_atomic`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PersistedImageProvider`, `PersistedState`
+// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `active_character_card_snapshot`, `active_immersive_config_locked`, `anthropic_budget_tokens`, `api_key_mutex`, `apply_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `build_background_http_agent`, `build_secure_http_agent`, `character_card_exists`, `character_card_name_by_id`, `character_reply_context`, `classify_ureq_error`, `clone_text_key`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_base_url`, `default_base_url`, `default_char_delay_ms`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_immersive_enabled`, `default_immersive_prompt`, `default_merge_send_delay_ms`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_pure_black`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `gemini_thinking_budget`, `image_api_key_mutex`, `image_key_for`, `image_probe_secret`, `image_request_config`, `image_secret_for`, `immersive_for_card`, `invalid_endpoint`, `is_image_provider_ready_internal`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `model_catalog_success`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `push_cleaned_segment`, `read_bounded_json`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `set_runtime_key`, `split_immersive_segments_internal`, `split_plain_prose_into_segments`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `TextRequestConfig`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
-ProviderConfigDto initStorage({required String dataDir}) =>
+Future<ProviderConfigDto> initStorage({required String dataDir}) =>
     RustLib.instance.api.crateApiProviderConfigInitStorage(dataDir: dataDir);
 
-/// Stores the decrypted API key strictly inside zeroized Rust memory for active requests.
-/// Never written to disk or logs.
-String setRuntimeApiKey({required String apiKey}) =>
+/// Stores the active text credential in zeroizing runtime memory.
+void setRuntimeApiKey({required String apiKey}) =>
     RustLib.instance.api.crateApiProviderConfigSetRuntimeApiKey(apiKey: apiKey);
 
-/// Zeroizes and clears the in-memory API key immediately.
 void clearRuntimeApiKey() =>
     RustLib.instance.api.crateApiProviderConfigClearRuntimeApiKey();
 
-/// Returns whether a non-empty API key is currently loaded in protected Rust memory.
-bool hasRuntimeApiKey() =>
-    RustLib.instance.api.crateApiProviderConfigHasRuntimeApiKey();
-
-/// Stores the decrypted image-provider API key strictly inside zeroized Rust memory.
-/// Never written to disk or logs.
-String setRuntimeImageApiKey({required String apiKey}) => RustLib.instance.api
+/// Stores the active image credential in zeroizing runtime memory.
+void setRuntimeImageApiKey({required String apiKey}) => RustLib.instance.api
     .crateApiProviderConfigSetRuntimeImageApiKey(apiKey: apiKey);
 
-/// Zeroizes and clears the in-memory image-provider API key immediately.
 void clearRuntimeImageApiKey() =>
     RustLib.instance.api.crateApiProviderConfigClearRuntimeImageApiKey();
 
@@ -43,7 +35,7 @@ ImageProviderConfigDto loadImageProviderConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadImageProviderConfig();
 
 /// Validates and atomically persists image-model configuration (never writes API keys).
-ImageProviderConfigDto saveImageProviderConfig({
+Future<ImageProviderConfigDto> saveImageProviderConfig({
   required ImageApiProtocol protocol,
   required String baseUrl,
   required String primaryModel,
@@ -92,10 +84,6 @@ Future<ConnectionTestResultDto> testImageProviderConnection({
   apiKeyOverride: apiKeyOverride,
 );
 
-/// Computes a safe redacted preview fingerprint of an API key without exposing the secret.
-String maskSecretPreview({required String rawKey}) => RustLib.instance.api
-    .crateApiProviderConfigMaskSecretPreview(rawKey: rawKey);
-
 /// Returns the default base URL for the selected API protocol.
 String defaultBaseUrlForProtocol({required ApiProtocol protocol}) => RustLib
     .instance
@@ -107,7 +95,7 @@ ProviderConfigDto loadProviderConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadProviderConfig();
 
 /// Validates, normalizes, and atomically persists non-sensitive provider configuration.
-ProviderConfigDto saveProviderConfig({
+Future<ProviderConfigDto> saveProviderConfig({
   required ApiProtocol protocol,
   required String baseUrl,
   required String primaryModel,
@@ -126,7 +114,7 @@ ProviderConfigDto saveProviderConfig({
 );
 
 /// Adds or updates a manual model ID inside the persisted model catalog.
-ProviderConfigDto addManualModel({
+Future<ProviderConfigDto> addManualModel({
   required String modelId,
   required bool setAsPrimary,
 }) => RustLib.instance.api.crateApiProviderConfigAddManualModel(
@@ -135,40 +123,31 @@ ProviderConfigDto addManualModel({
 );
 
 /// Removes a model from the persisted catalog (clears primary model if it matched).
-ProviderConfigDto removeCatalogModel({required String modelId}) => RustLib
-    .instance
-    .api
-    .crateApiProviderConfigRemoveCatalogModel(modelId: modelId);
+Future<ProviderConfigDto> removeCatalogModel({required String modelId}) =>
+    RustLib.instance.api.crateApiProviderConfigRemoveCatalogModel(
+      modelId: modelId,
+    );
 
 /// Loads persisted non-sensitive settings for the Settings screen.
 AppSettingsDto loadAppSettings() =>
     RustLib.instance.api.crateApiProviderConfigLoadAppSettings();
 
 /// Saves non-sensitive settings atomically to local storage.
-AppSettingsDto saveAppSettings({required AppSettingsDto settings}) => RustLib
-    .instance
-    .api
-    .crateApiProviderConfigSaveAppSettings(settings: settings);
+Future<AppSettingsDto> saveAppSettings({required AppSettingsDto settings}) =>
+    RustLib.instance.api.crateApiProviderConfigSaveAppSettings(
+      settings: settings,
+    );
 
 /// Loads persisted AI persona summary (synchronized with the active character card).
 PersonaConfigDto loadPersonaConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadPersonaConfig();
-
-/// Validates and atomically persists AI persona summary (updates the active character card).
-PersonaConfigDto savePersonaConfig({
-  required String name,
-  required String systemPrompt,
-}) => RustLib.instance.api.crateApiProviderConfigSavePersonaConfig(
-  name: name,
-  systemPrompt: systemPrompt,
-);
 
 /// Loads all roleplay character cards and the active card ID.
 PersonaLibraryDto loadPersonaLibrary() =>
     RustLib.instance.api.crateApiProviderConfigLoadPersonaLibrary();
 
 /// Creates or updates a structured roleplay character card (Operit-inspired) and activates it.
-PersonaLibraryDto saveCharacterCard({
+Future<PersonaLibraryDto> saveCharacterCard({
   required CharacterCardDto card,
   required bool setActive,
 }) => RustLib.instance.api.crateApiProviderConfigSaveCharacterCard(
@@ -177,32 +156,32 @@ PersonaLibraryDto saveCharacterCard({
 );
 
 /// Switches the active roleplay character card (and automatically switches bound Immersive Mode settings).
-PersonaLibraryDto selectActiveCharacterCard({required String cardId}) => RustLib
-    .instance
-    .api
-    .crateApiProviderConfigSelectActiveCharacterCard(cardId: cardId);
+Future<PersonaLibraryDto> selectActiveCharacterCard({required String cardId}) =>
+    RustLib.instance.api.crateApiProviderConfigSelectActiveCharacterCard(
+      cardId: cardId,
+    );
 
 /// Deletes a non-default character card and cleans up its bound immersive settings.
-PersonaLibraryDto deleteCharacterCard({required String cardId}) => RustLib
-    .instance
-    .api
-    .crateApiProviderConfigDeleteCharacterCard(cardId: cardId);
+Future<PersonaLibraryDto> deleteCharacterCard({required String cardId}) =>
+    RustLib.instance.api.crateApiProviderConfigDeleteCharacterCard(
+      cardId: cardId,
+    );
 
 /// Loads the Immersive Mode (Operit Waifu Mode) configuration bound to the active character card.
 ImmersiveModeConfigDto loadImmersiveConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadImmersiveConfig();
 
 /// Saves Immersive Mode configuration bound to the currently active character card.
-ImmersiveModeConfigDto saveImmersiveConfig({
+Future<ImmersiveModeConfigDto> saveImmersiveConfig({
   required ImmersiveModeConfigDto config,
 }) => RustLib.instance.api.crateApiProviderConfigSaveImmersiveConfig(
   config: config,
 );
 
-/// Builds the full compiled system prompt from the active roleplay character card
-/// plus the active Immersive Mode dialogue rules (when enabled).
-String buildActiveSystemPrompt() =>
-    RustLib.instance.api.crateApiProviderConfigBuildActiveSystemPrompt();
+ImmersiveModeConfigDto? loadImmersiveConfigForCard({required String cardId}) =>
+    RustLib.instance.api.crateApiProviderConfigLoadImmersiveConfigForCard(
+      cardId: cardId,
+    );
 
 /// Splits an AI reply into natural short chat segments (inspired by Operit `WaifuMessageProcessor`),
 /// protecting fenced code blocks, URLs, emails, decimals, and ellipses (`...`).
@@ -219,7 +198,7 @@ AppearanceConfigDto loadAppearanceConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadAppearanceConfig();
 
 /// Atomically persists global appearance configuration (colors & background paths).
-AppearanceConfigDto saveAppearanceConfig({
+Future<AppearanceConfigDto> saveAppearanceConfig({
   required AppearanceConfigDto config,
 }) => RustLib.instance.api.crateApiProviderConfigSaveAppearanceConfig(
   config: config,

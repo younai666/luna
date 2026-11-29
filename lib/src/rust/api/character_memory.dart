@@ -4,117 +4,139 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-import 'context_compaction.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_local_long_term_extraction`, `apply_mem0_ops`, `build_recalled_memory_prompt`, `call_lightweight_json_llm`, `classify_durable_clause`, `collapse_whitespace`, `compress_telegraphic_fact`, `consolidate_and_prune_entries`, `default_importance`, `delete_character_memory_storage`, `empty_for`, `extract_keywords`, `extract_search_grams`, `flush_cjk_run`, `flush_latin_buf`, `from_str_loose`, `generate_entry_id`, `get_or_load_vault_locked`, `is_cjk_char`, `is_ephemeral_quiz_or_chitchat`, `jaccard_similarity`, `label_zh`, `memory_cache`, `now_ms`, `parse_mem0_json_response`, `persist_vault_disk`, `run_remote_long_term_consolidation`, `run_remote_long_term_extraction`, `sanitize_card_id`, `score_entry_relevance`, `select_top_relevant_entries`, `split_clauses`, `strip_parenthetical_asides`, `sync_character_memory_card_name`, `sync_compacted_summary_to_memory`, `synthesize_compact_long_term_summary`, `truncate_chars`, `upsert_dedup_entry`, `vault_file_path`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Mem0Op`, `ParsedMem0Response`, `UpsertOutcome`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `storage`, `vault`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
-/// Loads the isolated long-term memory vault for a specific character card.
-CharacterMemoryVaultDto loadCharacterMemory({required String cardId}) => RustLib
-    .instance
-    .api
-    .crateApiCharacterMemoryLoadCharacterMemory(cardId: cardId);
-
-/// Loads the isolated long-term memory vault for the currently active character card.
-CharacterMemoryVaultDto loadActiveCharacterMemory() =>
-    RustLib.instance.api.crateApiCharacterMemoryLoadActiveCharacterMemory();
-
-/// Adds or updates a single atomic long-term memory entry (telegraph-compacted)
-/// and refreshes the compact living summary automatically.
-CharacterMemoryVaultDto addOrUpdateMemoryEntry({
+Future<CharacterMemoryVaultDto> loadCharacterMemory({
   required String cardId,
-  required String entryId,
-  required MemoryCategory category,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryLoadCharacterMemory(
+  cardId: cardId,
+  today: today,
+);
+
+Future<CharacterMemoryVaultDto> addOrUpdateMemoryEntry({
+  required String cardId,
+  String? entryId,
   required String content,
   required int importance,
   required bool pinned,
+  required String today,
 }) => RustLib.instance.api.crateApiCharacterMemoryAddOrUpdateMemoryEntry(
   cardId: cardId,
   entryId: entryId,
-  category: category,
   content: content,
   importance: importance,
   pinned: pinned,
+  today: today,
 );
 
-/// Toggles whether a memory entry is pinned as permanent core anchor memory.
-CharacterMemoryVaultDto toggleMemoryEntryPin({
+Future<CharacterMemoryVaultDto> toggleMemoryEntryPin({
   required String cardId,
   required String entryId,
+  required String today,
 }) => RustLib.instance.api.crateApiCharacterMemoryToggleMemoryEntryPin(
   cardId: cardId,
   entryId: entryId,
+  today: today,
 );
 
-/// Deletes a single atomic memory entry and refreshes the compact long-term summary.
-CharacterMemoryVaultDto deleteMemoryEntry({
+Future<CharacterMemoryVaultDto> deleteMemoryEntry({
   required String cardId,
   required String entryId,
+  required String today,
 }) => RustLib.instance.api.crateApiCharacterMemoryDeleteMemoryEntry(
   cardId: cardId,
   entryId: entryId,
+  today: today,
 );
 
-/// Directly updates the editable long-term summary text for a character card.
-CharacterMemoryVaultDto updateCharacterMemorySummary({
+Future<CharacterMemoryVaultDto> updateCharacterMemorySummary({
   required String cardId,
   required String summary,
+  required String today,
 }) => RustLib.instance.api.crateApiCharacterMemoryUpdateCharacterMemorySummary(
   cardId: cardId,
   summary: summary,
+  today: today,
 );
 
-/// Clears all stored long-term memories and summary for a single character card.
-CharacterMemoryVaultDto clearCharacterMemory({required String cardId}) =>
-    RustLib.instance.api.crateApiCharacterMemoryClearCharacterMemory(
-      cardId: cardId,
-    );
-
-/// Distills ONLY durable long-term facts from recent dialogue (skipping ephemeral
-/// small talk, recall quizzes, and AI filler) via Mem0-style integer-indexed
-/// `ADD / UPDATE / DELETE` deduplication + telegraphic byte compression.
-Future<MemoryIngestionResultDto> ingestDialogueToCharacterMemory({
+Future<CharacterMemoryVaultDto> clearCharacterMemory({
   required String cardId,
-  required List<ContextMessageDto> turns,
-  required bool useRemoteLlm,
-}) =>
-    RustLib.instance.api.crateApiCharacterMemoryIngestDialogueToCharacterMemory(
-      cardId: cardId,
-      turns: turns,
-      useRemoteLlm: useRemoteLlm,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryClearCharacterMemory(
+  cardId: cardId,
+  today: today,
+);
+
+Future<MemoryCheckpointDto> readMemoryCheckpoint({
+  required String conversationId,
+  required String cardId,
+}) => RustLib.instance.api.crateApiCharacterMemoryReadMemoryCheckpoint(
+  conversationId: conversationId,
+  cardId: cardId,
+);
+
+Future<MemoryCheckpointDto?> syncConversationMemoryHistory({
+  required MemoryHistorySyncDto history,
+}) => RustLib.instance.api.crateApiCharacterMemorySyncConversationMemoryHistory(
+  history: history,
+);
+
+Future<void> reconcileMemoryHistory({required List<String> conversationIds}) =>
+    RustLib.instance.api.crateApiCharacterMemoryReconcileMemoryHistory(
+      conversationIds: conversationIds,
     );
 
-/// Runs a full long-term memory consolidation pass: compresses verbose entries into
-/// ultra-lean telegraphic facts, merges duplicates, prunes short-term residue, and
-/// rebuilds the high-density objective long-term summary.
+Future<void> deleteConversationMemoryHistory({
+  required String conversationId,
+  required String cardId,
+}) =>
+    RustLib.instance.api.crateApiCharacterMemoryDeleteConversationMemoryHistory(
+      conversationId: conversationId,
+      cardId: cardId,
+    );
+
+Future<MemoryMaintenanceDto> observeConversationMemory({
+  required String conversationId,
+  required String cardId,
+  required String today,
+  int? requestId,
+}) => RustLib.instance.api.crateApiCharacterMemoryObserveConversationMemory(
+  conversationId: conversationId,
+  cardId: cardId,
+  today: today,
+  requestId: requestId,
+);
+
+Future<bool> reflectCharacterMemory({
+  required String cardId,
+  required String today,
+  required bool idle,
+  required bool allowRemote,
+  int? requestId,
+}) => RustLib.instance.api.crateApiCharacterMemoryReflectCharacterMemory(
+  cardId: cardId,
+  today: today,
+  idle: idle,
+  allowRemote: allowRemote,
+  requestId: requestId,
+);
+
 Future<CharacterMemoryVaultDto> refreshCharacterMemorySummary({
   required String cardId,
-  required bool useRemoteLlm,
+  required String today,
 }) => RustLib.instance.api.crateApiCharacterMemoryRefreshCharacterMemorySummary(
   cardId: cardId,
-  useRemoteLlm: useRemoteLlm,
+  today: today,
 );
 
-/// Per-character isolated **Long-Term** memory vault (`<config_dir>/memories/<card_id>.json`).
-///
-/// Long-Term Memory Engine v2 synthesizes the strongest patterns across Mem0, Letta,
-/// Zep/Graphiti, and Hindsight with extreme byte/token economy:
-/// 1. **Durability Gate**: Rejects ephemeral chatter, test quizzes, and AI filler phrases.
-/// 2. **Telegraphic Atomic Encoding**: Strips conversational padding & parenthetical notes
-///    into dense objective phrases (~6-24 chars), cutting prompt bytes by 65%-80%.
-/// 3. **Zero-Duplication Two-Tier Injection**: Injects ONLY a compact Core Anchor
-///    (`pinned` / `importance >= 4`, <=6 items) + high-relevance On-Demand Archival Recall
-///    (`score >= 0.42`, <=3 non-overlapping items) — never repeating the same fact twice.
-/// 4. **Consolidation & Decay**: Automatically merges near-duplicates (`Jaccard >= 0.58`)
-///    and expires stale low-importance short-term residue (>14 days unused).
 class CharacterMemoryVaultDto {
   final String cardId;
   final String cardName;
-
-  /// Ultra-compact, objective, human-readable long-term summary ("长期记忆摘要").
   final String summary;
   final List<MemoryEntryDto> entries;
   final PlatformInt64 updatedAtMs;
@@ -151,66 +173,76 @@ class CharacterMemoryVaultDto {
           totalTurnsIngested == other.totalTurnsIngested;
 }
 
-/// Durable long-term memory category (strictly excludes ephemeral chat filler).
-enum MemoryCategory {
-  /// Durable user identity, nicknames, tastes, allergies, boundaries.
-  profile,
+class MemoryCheckpointDto {
+  final int indexedCount;
+  final String lastMessageId;
+  final PlatformInt64 lastSentAtMs;
+  final bool lastIsUser;
+  final PlatformInt64 historyVersion;
+  final int retainedStart;
 
-  /// Concrete long-lived facts, codes, places, jobs, pets, goals.
-  fact,
+  const MemoryCheckpointDto({
+    required this.indexedCount,
+    required this.lastMessageId,
+    required this.lastSentAtMs,
+    required this.lastIsUser,
+    required this.historyVersion,
+    required this.retainedStart,
+  });
 
-  /// Lasting relationship milestones, bond dynamics, shared inside jokes.
-  relationship,
+  static Future<MemoryCheckpointDto> default_() =>
+      RustLib.instance.api.crateApiCharacterMemoryMemoryCheckpointDtoDefault();
 
-  /// Active important schedules & commitments (auto-pruned once fulfilled/stale).
-  promise,
+  @override
+  int get hashCode =>
+      indexedCount.hashCode ^
+      lastMessageId.hashCode ^
+      lastSentAtMs.hashCode ^
+      lastIsUser.hashCode ^
+      historyVersion.hashCode ^
+      retainedStart.hashCode;
 
-  /// Memorable life milestones & recurring shared stories.
-  episode;
-
-  static Future<MemoryCategory> default_() =>
-      RustLib.instance.api.crateApiCharacterMemoryMemoryCategoryDefault();
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemoryCheckpointDto &&
+          runtimeType == other.runtimeType &&
+          indexedCount == other.indexedCount &&
+          lastMessageId == other.lastMessageId &&
+          lastSentAtMs == other.lastSentAtMs &&
+          lastIsUser == other.lastIsUser &&
+          historyVersion == other.historyVersion &&
+          retainedStart == other.retainedStart;
 }
 
-/// Ultra-compact telegraphic long-term memory atom scoped strictly to one character card.
 class MemoryEntryDto {
   final String id;
-  final MemoryCategory category;
   final String content;
-  final List<String> keywords;
-
-  /// 1..=5 durability/importance score (4-5 = core anchor; 1-3 = archival recall).
   final int importance;
-
-  /// Pinned memories always remain in the compact core anchor regardless of decay.
   final bool pinned;
+  final bool active;
   final PlatformInt64 createdAtMs;
   final PlatformInt64 updatedAtMs;
-  final int hitCount;
 
   const MemoryEntryDto({
     required this.id,
-    required this.category,
     required this.content,
-    required this.keywords,
     required this.importance,
     required this.pinned,
+    required this.active,
     required this.createdAtMs,
     required this.updatedAtMs,
-    required this.hitCount,
   });
 
   @override
   int get hashCode =>
       id.hashCode ^
-      category.hashCode ^
       content.hashCode ^
-      keywords.hashCode ^
       importance.hashCode ^
       pinned.hashCode ^
+      active.hashCode ^
       createdAtMs.hashCode ^
-      updatedAtMs.hashCode ^
-      hitCount.hashCode;
+      updatedAtMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -218,48 +250,124 @@ class MemoryEntryDto {
       other is MemoryEntryDto &&
           runtimeType == other.runtimeType &&
           id == other.id &&
-          category == other.category &&
           content == other.content &&
-          keywords == other.keywords &&
           importance == other.importance &&
           pinned == other.pinned &&
+          active == other.active &&
           createdAtMs == other.createdAtMs &&
-          updatedAtMs == other.updatedAtMs &&
-          hitCount == other.hitCount;
+          updatedAtMs == other.updatedAtMs;
 }
 
-/// Result of distilling & consolidating durable long-term memories from dialogue.
-class MemoryIngestionResultDto {
-  final int added;
-  final int updated;
-  final int deleted;
-  final bool usedRemoteLlm;
-  final CharacterMemoryVaultDto vault;
+class MemoryHistoryMessageDto {
+  final String id;
+  final bool isUser;
+  final String content;
+  final int images;
+  final bool recalled;
+  final PlatformInt64 sentAtMs;
+  final String localDate;
 
-  const MemoryIngestionResultDto({
-    required this.added,
-    required this.updated,
-    required this.deleted,
-    required this.usedRemoteLlm,
-    required this.vault,
+  const MemoryHistoryMessageDto({
+    required this.id,
+    required this.isUser,
+    required this.content,
+    required this.images,
+    required this.recalled,
+    required this.sentAtMs,
+    required this.localDate,
   });
 
   @override
   int get hashCode =>
-      added.hashCode ^
-      updated.hashCode ^
-      deleted.hashCode ^
-      usedRemoteLlm.hashCode ^
-      vault.hashCode;
+      id.hashCode ^
+      isUser.hashCode ^
+      content.hashCode ^
+      images.hashCode ^
+      recalled.hashCode ^
+      sentAtMs.hashCode ^
+      localDate.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is MemoryIngestionResultDto &&
+      other is MemoryHistoryMessageDto &&
           runtimeType == other.runtimeType &&
-          added == other.added &&
-          updated == other.updated &&
-          deleted == other.deleted &&
-          usedRemoteLlm == other.usedRemoteLlm &&
-          vault == other.vault;
+          id == other.id &&
+          isUser == other.isUser &&
+          content == other.content &&
+          images == other.images &&
+          recalled == other.recalled &&
+          sentAtMs == other.sentAtMs &&
+          localDate == other.localDate;
+}
+
+class MemoryHistorySyncDto {
+  final String conversationId;
+  final String cardId;
+  final int expectedCount;
+  final String expectedLastId;
+  final PlatformInt64 expectedHistoryVersion;
+  final bool reset;
+  final List<MemoryHistoryMessageDto> messages;
+
+  const MemoryHistorySyncDto({
+    required this.conversationId,
+    required this.cardId,
+    required this.expectedCount,
+    required this.expectedLastId,
+    required this.expectedHistoryVersion,
+    required this.reset,
+    required this.messages,
+  });
+
+  @override
+  int get hashCode =>
+      conversationId.hashCode ^
+      cardId.hashCode ^
+      expectedCount.hashCode ^
+      expectedLastId.hashCode ^
+      expectedHistoryVersion.hashCode ^
+      reset.hashCode ^
+      messages.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemoryHistorySyncDto &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          cardId == other.cardId &&
+          expectedCount == other.expectedCount &&
+          expectedLastId == other.expectedLastId &&
+          expectedHistoryVersion == other.expectedHistoryVersion &&
+          reset == other.reset &&
+          messages == other.messages;
+}
+
+class MemoryMaintenanceDto {
+  final bool committed;
+  final bool hasMore;
+  final bool reflectionDue;
+
+  const MemoryMaintenanceDto({
+    required this.committed,
+    required this.hasMore,
+    required this.reflectionDue,
+  });
+
+  static Future<MemoryMaintenanceDto> default_() =>
+      RustLib.instance.api.crateApiCharacterMemoryMemoryMaintenanceDtoDefault();
+
+  @override
+  int get hashCode =>
+      committed.hashCode ^ hasMore.hashCode ^ reflectionDue.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemoryMaintenanceDto &&
+          runtimeType == other.runtimeType &&
+          committed == other.committed &&
+          hasMore == other.hasMore &&
+          reflectionDue == other.reflectionDue;
 }

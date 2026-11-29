@@ -4,21 +4,20 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_secure_vault.dart';
-import 'package:luna/widgets/luna_liquid_sidebar.dart';
 
 /// Immutable snapshot of all persisted Luna conversations, messages, reactions,
-/// media references, and rolling compaction state.
+/// and media references.
 @immutable
 class LunaChatHistorySnapshot {
   const LunaChatHistorySnapshot({
     required this.conversations,
     required this.messagesByConversation,
-    required this.rollingSummaryByConversation,
-    required this.compactedTailStartByConversation,
     required this.activeConversationId,
     required this.conversationSeq,
     required this.messageSeq,
@@ -26,8 +25,6 @@ class LunaChatHistorySnapshot {
 
   final List<LunaConversationSummary> conversations;
   final Map<String, List<LunaChatMessage>> messagesByConversation;
-  final Map<String, String> rollingSummaryByConversation;
-  final Map<String, int> compactedTailStartByConversation;
   final String? activeConversationId;
   final int conversationSeq;
   final int messageSeq;
@@ -52,6 +49,7 @@ class LunaChatStorage {
 
   static String? _cachedStorageDir;
   static Future<LunaChatHistorySnapshot?>? _reader;
+  static bool _historyReadFailed = false;
   static Future<bool>? _writer;
   static LunaChatHistorySnapshot? _pendingSnapshot;
   static bool _discardBackup = false;
@@ -67,6 +65,7 @@ class LunaChatStorage {
     storageDirOverride = null;
     _cachedStorageDir = null;
     _reader = null;
+    _historyReadFailed = false;
     _writer = null;
     _pendingSnapshot = null;
     _discardBackup = false;
@@ -119,20 +118,22 @@ class LunaChatStorage {
   }
 
   static Future<T> _queueMediaOperation<T>(Future<T> Function() run) {
-    final Future<void>? previous = _mediaOperations;
-    final Future<T> result = previous == null
-        ? run()
-        : previous.then((_) => run());
-    late final Future<void> barrier;
-    void clear() {
-      if (identical(_mediaOperations, barrier)) _mediaOperations = null;
+    final previous = _mediaOperations;
+    final result = () async {
+      if (previous != null) await previous;
+      return run();
+    }();
+    late final Future<void> tail;
+    void release() {
+      if (identical(_mediaOperations, tail)) _mediaOperations = null;
     }
 
-    barrier = result.then<void>(
-      (_) => clear(),
-      onError: (Object _, StackTrace _) => clear(),
+    // The caller receives the operation's error, and the queue can continue.
+    tail = result.then<void>(
+      (_) => release(),
+      onError: (Object _, StackTrace _) => release(),
     );
-    _mediaOperations = barrier;
+    _mediaOperations = tail;
     return result;
   }
 
@@ -190,9 +191,19 @@ class LunaChatStorage {
   static Future<LunaChatHistorySnapshot?> _loadWhenIdle() async {
     final Future<bool>? writer = _writer;
     if (writer != null) await writer;
-    final String? storageDir = await _resolveStorageDir();
-    if (storageDir == null) return null;
-    return _readHistoryInBackground(storageDir);
+    try {
+      final String? storageDir = await _resolveStorageDir();
+      final snapshot = storageDir == null
+          ? null
+          : await _readHistoryInBackground(storageDir);
+      _historyReadFailed = false;
+      return snapshot;
+    } catch (_) {
+      _historyReadFailed = true;
+      _pendingSnapshot = null;
+      _discardBackup = false;
+      rethrow;
+    }
   }
 
   static Future<LunaChatHistorySnapshot?> _readHistoryInBackground(
@@ -205,38 +216,66 @@ class LunaChatStorage {
   static LunaChatHistorySnapshot? _readHistorySync(String storageDir) {
     final File primary = _historyFile(storageDir);
     final File backup = File('${primary.path}.bak');
-    for (final File candidate in <File>[primary, backup]) {
-      try {
-        if (!candidate.existsSync()) continue;
-        final Object? decoded = jsonDecode(candidate.readAsStringSync());
-        if (decoded is Map<String, dynamic> &&
-            decoded['version'] == _schemaVersion) {
-          final LunaChatHistorySnapshot snapshot = _decodeSnapshot(decoded);
-          if (candidate == backup) {
-            // Restore the valid primary so a later save does not rotate the
-            // corrupt primary over the only usable recovery copy.
-            try {
-              backup.renameSync(primary.path);
-            } on FileSystemException {
-              // The valid snapshot is still usable for this launch.
-            }
-          }
-          return snapshot;
-        }
-      } catch (_) {
-        // Try the backup after an interrupted or unreadable primary write.
-      }
+    var damaged = false;
+    try {
+      final snapshot = _readSnapshotSync(primary);
+      if (snapshot != null) return snapshot;
+    } on FormatException {
+      damaged = true;
     }
-    return null;
+
+    final restored = _readSnapshotSync(backup);
+    if (restored == null) {
+      if (damaged) throw const FormatException('Unreadable chat history.');
+      return null;
+    }
+    if (damaged) {
+      primary.renameSync(
+        '${primary.path}.corrupt-${DateTime.now().microsecondsSinceEpoch}',
+      );
+    }
+    backup.renameSync(primary.path);
+    return restored;
+  }
+
+  static LunaChatHistorySnapshot? _readSnapshotSync(File file) {
+    final List<int> raw;
+    try {
+      raw = file.readAsBytesSync();
+    } on FileSystemException catch (error) {
+      final code = error.osError?.errorCode;
+      if (code == 2 || (Platform.isWindows && code == 3)) return null;
+      rethrow;
+    }
+    try {
+      final decoded = jsonDecode(utf8.decode(raw));
+      if (decoded is! Map<String, dynamic> || decoded['version'] is! int) {
+        throw const FormatException('Invalid chat history structure.');
+      }
+      if (decoded['version'] != _schemaVersion) {
+        throw UnsupportedError('Unsupported chat history version.');
+      }
+      if (decoded['conversations'] is! List ||
+          decoded['messagesByConversation'] is! Map) {
+        throw const FormatException('Invalid chat history structure.');
+      }
+      return _decodeSnapshot(decoded);
+    } on FormatException {
+      throw const FormatException('Invalid chat history.');
+    } on TypeError {
+      throw const FormatException('Invalid chat history fields.');
+    }
   }
 
   /// Serializes writes and coalesces queued snapshots into the newest one.
-  /// Callers that await this future wait for the queue to drain.
+  /// Returns false if the latest snapshot could not be committed. A later
+  /// save or flush can retry the pending write.
   static Future<bool> save(
     LunaChatHistorySnapshot snapshot, {
     bool discardBackup = false,
   }) {
-    if (!Platform.isAndroid && storageDirOverride == null) {
+    if (_historyReadFailed ||
+        (!Platform.isAndroid && storageDirOverride == null)) {
       return Future<bool>.value(false);
     }
     _pendingSnapshot = snapshot;
@@ -260,13 +299,11 @@ class LunaChatStorage {
         final bool discardBackup = _discardBackup;
         _pendingSnapshot = null;
         _discardBackup = false;
-        final bool saved = await _writeHistoryInBackground(
-          storageDir,
-          snapshot,
-          discardBackup,
-        );
-        if (!saved) {
-          // Keep the latest state available for an explicit or subsequent save.
+        try {
+          await _writeHistoryInBackground(storageDir, snapshot, discardBackup);
+        } catch (error) {
+          _logWriteFailure(error);
+          // Carry the backup policy forward even if a newer snapshot arrived.
           _discardBackup |= discardBackup;
           if (_pendingSnapshot == null) {
             _pendingSnapshot = snapshot;
@@ -275,12 +312,25 @@ class LunaChatStorage {
         }
       }
       return true;
+    } catch (error) {
+      // A reader or storage lookup can fail before the pending write is taken.
+      _logWriteFailure(error);
+      return false;
     } finally {
       _writer = null;
     }
   }
 
-  static Future<bool> _writeHistoryInBackground(
+  static void _logWriteFailure(Object error) {
+    if (kDebugMode) {
+      final reason = error is PlatformException
+          ? error.code
+          : error.runtimeType;
+      debugPrint('[LunaChatStorage] History write failed ($reason)');
+    }
+  }
+
+  static Future<void> _writeHistoryInBackground(
     String storageDir,
     LunaChatHistorySnapshot snapshot,
     bool discardBackup,
@@ -289,7 +339,7 @@ class LunaChatStorage {
     debugName: 'Luna history writer',
   );
 
-  static bool _writeAtomicSync(
+  static void _writeAtomicSync(
     String storageDir,
     LunaChatHistorySnapshot snapshot,
     bool discardBackup,
@@ -309,14 +359,13 @@ class LunaChatStorage {
         target.renameSync(backup.path);
       }
       tmp.renameSync(target.path);
-      return true;
-    } on FileSystemException {
+    } catch (_) {
       try {
         if (tmp.existsSync()) tmp.deleteSync();
       } on FileSystemException {
         // The reader ignores a temporary file left by a failed write.
       }
-      return false;
+      rethrow;
     }
   }
 
@@ -389,6 +438,15 @@ class LunaChatStorage {
               'id': m.id,
               'sender': m.isUser ? 'user' : 'ai',
               'text': m.text,
+              if (m.sentAtMs != null) 'sentAtMs': m.sentAtMs,
+              if (m.localDate != null) 'localDate': m.localDate,
+              if (m.replyToMessageId != null)
+                'replyToMessageId': m.replyToMessageId,
+              if (m.recall case final recall?)
+                'recall': <String, Object>{
+                  'text': recall.text,
+                  'atMs': recall.atMs,
+                },
               if (m.reactionEmoji != null && m.reactionEmoji!.trim().isNotEmpty)
                 'reactionEmoji': m.reactionEmoji,
               if (m.photos.isNotEmpty)
@@ -417,13 +475,12 @@ class LunaChatStorage {
               'title': c.title,
               'isPinned': c.isPinned,
               'isArchived': c.isArchived,
+              if (c.characterCardId != null)
+                'characterCardId': c.characterCardId,
             },
           )
           .toList(growable: false),
       'messagesByConversation': messagesJson,
-      'rollingSummaryByConversation': snapshot.rollingSummaryByConversation,
-      'compactedTailStartByConversation':
-          snapshot.compactedTailStartByConversation,
     };
   }
 
@@ -438,12 +495,14 @@ class LunaChatStorage {
         final String id = (item['id'] as String? ?? '').trim();
         if (id.isEmpty || !validIds.add(id)) continue;
         final String title = (item['title'] as String? ?? '新对话').trim();
+        final Object? characterCardId = item['characterCardId'];
         conversations.add(
           LunaConversationSummary(
             id: id,
             title: title.isEmpty ? '新对话' : title,
             isPinned: item['isPinned'] == true,
             isArchived: item['isArchived'] == true,
+            characterCardId: characterCardId is String ? characterCardId : null,
           ),
         );
       }
@@ -476,7 +535,12 @@ class LunaChatStorage {
           final LunaMessageSender sender = senderStr == 'ai'
               ? LunaMessageSender.ai
               : LunaMessageSender.user;
-          final String text = entry['text'] as String? ?? '';
+          final String rawText = entry['text'] as String? ?? '';
+          final String text = sender == LunaMessageSender.ai
+              ? LunaDirectiveSanitizer.stripRecallDirectives(
+                  LunaDirectiveSanitizer.stripRequestContext(rawText),
+                )
+              : rawText;
           final String? reactionRaw = entry['reactionEmoji'] as String?;
           final String? reaction =
               (reactionRaw != null && reactionRaw.trim().isNotEmpty)
@@ -496,37 +560,40 @@ class LunaChatStorage {
             }
           }
 
+          final sentAtMs = entry['sentAtMs'];
+          final localDate = entry['localDate'];
+          final replyTo = entry['replyToMessageId'];
+          ({String text, int atMs})? recall;
+          if (sender == LunaMessageSender.ai && photos.isEmpty) {
+            if (entry['recall']
+                case {'text': final String text, 'atMs': final int atMs}
+                when text.trim().isNotEmpty && atMs >= 0) {
+              recall = (
+                text: LunaDirectiveSanitizer.stripRecallDirectives(
+                  LunaDirectiveSanitizer.stripRequestContext(text),
+                ),
+                atMs: atMs,
+              );
+            }
+          }
           parsed.add(
             LunaChatMessage(
               id: id,
               sender: sender,
-              text: text,
+              text: recall == null ? text : '',
+              sentAtMs: sentAtMs is int && sentAtMs >= 0 ? sentAtMs : null,
+              localDate: localDate is String ? localDate : null,
+              recall: recall,
+              replyToMessageId:
+                  replyTo is String && replyTo.isNotEmpty && replyTo != id
+                  ? replyTo
+                  : null,
               photos: List<LunaPickedPhoto>.unmodifiable(photos),
               reactionEmoji: reaction,
             ),
           );
         }
         messagesByConv[key] = List<LunaChatMessage>.unmodifiable(parsed);
-      });
-    }
-
-    final Map<String, String> rollingSummaries = <String, String>{};
-    final Object? rawSummaries = map['rollingSummaryByConversation'];
-    if (rawSummaries is Map<Object?, Object?>) {
-      rawSummaries.forEach((Object? k, Object? v) {
-        if (k is String && validIds.contains(k) && v is String) {
-          rollingSummaries[k] = v;
-        }
-      });
-    }
-
-    final Map<String, int> tailStarts = <String, int>{};
-    final Object? rawTails = map['compactedTailStartByConversation'];
-    if (rawTails is Map<Object?, Object?>) {
-      rawTails.forEach((Object? k, Object? v) {
-        if (k is String && validIds.contains(k) && v is num) {
-          tailStarts[k] = v.toInt();
-        }
       });
     }
 
@@ -544,8 +611,6 @@ class LunaChatStorage {
     return LunaChatHistorySnapshot(
       conversations: conversations,
       messagesByConversation: messagesByConv,
-      rollingSummaryByConversation: rollingSummaries,
-      compactedTailStartByConversation: tailStarts,
       activeConversationId: activeId,
       conversationSeq: maxConvSeq,
       messageSeq: maxMsgSeq,

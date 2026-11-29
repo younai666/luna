@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::api::chat_completion::ChatImageInput;
+use crate::provider_endpoint;
 use crate::api::provider_config::{
-    apply_auth_headers, classify_ureq_error, elapsed_ms, load_image_provider_config,
-    normalize_and_validate_image_endpoint, redact_secret, resolve_effective_image_secret,
+    apply_auth_headers, classify_ureq_error, elapsed_ms, image_request_config,
+    normalize_and_validate_image_endpoint, redact_secret,
     sanitize_model_id, ApiProtocol, ImageApiProtocol, ImageQuality,
 };
 
@@ -20,6 +21,8 @@ fn build_image_http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .resolver(provider_endpoint::resolve_provider_socket)
             .timeout_connect(Duration::from_secs(12))
             .timeout_read(Duration::from_secs(120))
             .timeout_write(Duration::from_secs(60))
@@ -66,7 +69,7 @@ pub fn generate_luna_image(
     reference_image: Option<ChatImageInput>,
     api_key_override: Option<String>,
 ) -> GeneratedImageResultDto {
-    let cfg = load_image_provider_config();
+    let (cfg, secret) = image_request_config(api_key_override.map(zeroize::Zeroizing::new));
     let model = sanitize_model_id(&cfg.primary_model);
     if model.is_empty() {
         return err_img(0, 0, "请先在自定义 -> 生图模型中选择模型", model);
@@ -77,7 +80,6 @@ pub fn generate_luna_image(
         return err_img(0, 0, &endpoint.error_message, model);
     }
 
-    let secret = resolve_effective_image_secret(api_key_override);
     if secret.is_empty() && !endpoint.is_loopback {
         return err_img(0, 0, "缺少生图模型 API 密钥", model);
     }
@@ -808,11 +810,11 @@ fn download_image_as_base64(agent: &ureq::Agent, raw_url: &str) -> Result<(Strin
     let url = url::Url::parse(raw_url.trim())
         .map_err(|_| "生图返回的图片链接无效".to_string())?;
     if url.scheme() != "https"
-        || url.host().is_none()
+        || url.host().and_then(provider_endpoint::loopback_or_public) != Some(false)
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("生图返回的图片链接必须使用无嵌入凭据的 HTTPS".to_string());
+        return Err("生图返回的图片链接必须使用无嵌入凭据的公网 HTTPS".to_string());
     }
     let resp = agent
         .get(url.as_str())

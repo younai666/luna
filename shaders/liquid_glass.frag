@@ -115,9 +115,8 @@ void main() {
 
     // Exact 1-physical-pixel analytical SDF anti-aliasing.
     float mask = 1.0 - smoothstep(-0.85, 0.85, d);
-    vec4 origSample = texture(uBackdrop, uv);
     if (mask <= 0.0005) {
-        fragColor = origSample;
+        fragColor = texture(uBackdrop, uv);
         return;
     }
 
@@ -375,5 +374,6 @@ void main() {
     glassColor += vec3(0.0) * uAccentTint;
 
     vec3 finalGlass = clamp(glassColor + dither, 0.0, 1.0);
-    fragColor = mix(origSample, vec4(finalGlass, 1.0), mask);
+    vec4 glass = vec4(finalGlass, 1.0);
+    fragColor = mask >= 1.0 ? glass : mix(texture(uBackdrop, uv), glass, mask);
 }

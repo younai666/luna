@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
@@ -13,34 +15,7 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
-/// Lightweight summary model for a conversation item in the sidebar history.
-@immutable
-class LunaConversationSummary {
-  const LunaConversationSummary({
-    required this.id,
-    required this.title,
-    this.isPinned = false,
-    this.isArchived = false,
-  });
-
-  final String id;
-  final String title;
-  final bool isPinned;
-  final bool isArchived;
-
-  LunaConversationSummary copyWith({
-    String? title,
-    bool? isPinned,
-    bool? isArchived,
-  }) {
-    return LunaConversationSummary(
-      id: id,
-      title: title ?? this.title,
-      isPinned: isPinned ?? this.isPinned,
-      isArchived: isArchived ?? this.isArchived,
-    );
-  }
-}
+export 'package:luna/models/luna_chat_models.dart' show LunaConversationSummary;
 
 /// Spring-driven liquid-wave sidebar overlay with curved Bezier liquid tension
 /// and whole-sidebar blank-area tactile liquid cushion pressure feel.
@@ -473,13 +448,15 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
             Animation<double> secondaryAnim,
             Widget child,
           ) {
-            final Animation<double> curved = CurvedAnimation(
-              parent: anim,
-              curve: const Cubic(0.18, 1.04, 0.28, 1.0),
-              reverseCurve: Curves.easeInCubic,
+            final curved = anim.drive(
+              CurveTween(
+                curve: anim.status == AnimationStatus.reverse
+                    ? Curves.easeInCubic
+                    : const Cubic(0.18, 1.04, 0.28, 1.0),
+              ),
             );
             return FadeTransition(
-              opacity: CurvedAnimation(parent: anim, curve: Curves.easeOut),
+              opacity: anim.drive(CurveTween(curve: Curves.easeOut)),
               child: ScaleTransition(
                 scale: Tween<double>(begin: 0.88, end: 1.0).animate(curved),
                 child: child,
@@ -1243,8 +1220,10 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
   }
 
   Widget _buildConversationHistoryList() {
-    final List<LunaConversationSummary> activeList = <LunaConversationSummary>[];
-    final List<LunaConversationSummary> archivedList = <LunaConversationSummary>[];
+    final List<LunaConversationSummary> activeList =
+        <LunaConversationSummary>[];
+    final List<LunaConversationSummary> archivedList =
+        <LunaConversationSummary>[];
     final Map<String, int> activeIndexById = <String, int>{};
     for (final LunaConversationSummary conversation in widget.conversations) {
       if (conversation.isArchived) {
@@ -2120,6 +2099,7 @@ class _RenameConversationDialogState extends State<_RenameConversationDialog> {
                   borderRadius: BorderRadius.circular(16.0),
                 ),
                 child: TextField(
+                  contextMenuBuilder: buildLunaTextMenu,
                   controller: _ctrl,
                   autofocus: true,
                   maxLength: 36,

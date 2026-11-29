@@ -1126,7 +1126,7 @@ pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
         let slice_end = html[marker..]
             .find("</li>")
             .map(|e| marker + e)
-            .unwrap_or_else(|| (marker + 4096).min(html.len()));
+            .unwrap_or_else(|| html.floor_char_boundary(marker + 4096));
         let block = &html[marker..slice_end];
         cursor = slice_end;
 
@@ -1174,7 +1174,7 @@ pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> 
         let next_card = html[start + marker.len()..]
             .find(marker)
             .map(|n| start + marker.len() + n)
-            .unwrap_or_else(|| (start + 8192).min(html.len()));
+            .unwrap_or_else(|| html.floor_char_boundary(start + 8192));
         let block = &html[start..next_card];
         cursor = next_card;
 
@@ -1196,8 +1196,8 @@ pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> 
             .find("sw-Card__titleInner")
             .and_then(|idx| {
                 // Anchor `href` may sit right before or inside the `sw-Card__titleInner` tag.
-                let window_start = idx.saturating_sub(260);
-                let window_end = (idx + 500).min(block.len());
+                let window_start = block.floor_char_boundary(idx.saturating_sub(260));
+                let window_end = block.floor_char_boundary(idx + 500);
                 extract_attr(&block[window_start..window_end], "href")
             })
             .or_else(|| extract_attr(block, "href"))
@@ -1230,7 +1230,7 @@ pub(crate) fn parse_ddg_lite_html(html: &str, limit: usize) -> Vec<WebSearchHit>
         let next_marker = html[marker + 11..]
             .find("result-link")
             .map(|n| marker + 11 + n)
-            .unwrap_or_else(|| (marker + 3072).min(html.len()));
+            .unwrap_or_else(|| html.floor_char_boundary(marker + 3072));
         let block = &html[marker..next_marker];
         cursor = next_marker;
 
@@ -1493,6 +1493,21 @@ fn decode_xml_entities(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_html_windows_respect_utf8_boundaries() {
+        let prefix = "result-link>中文搜索</a> result-snippet>结果</td>";
+        let html = format!("{}{}{}", prefix, " ".repeat(3071 - prefix.len()), "中文".repeat(100));
+        assert!(!html.is_char_boundary(3072));
+        let hits = parse_ddg_lite_html(&html, 5);
+        assert_eq!(hits[0].title, "中文搜索");
+        assert_eq!(hits[0].snippet, "结果");
+
+        let prefix = "res-list><h3>中文标题</h3>";
+        let html = format!("{}{}中文", prefix, " ".repeat(4095 - prefix.len()));
+        assert!(!html.is_char_boundary(4096));
+        assert_eq!(parse_so360_html(&html, 5)[0].title, "中文标题");
+    }
 
     #[test]
     fn parses_rss_bing_html_and_so360_html_cleanly() {

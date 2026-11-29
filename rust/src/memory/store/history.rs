@@ -1,0 +1,296 @@
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::api::character_memory::{MemoryCheckpointDto, MemoryHistoryMessageDto};
+
+use super::{dirty_role, index_terms, valid_day, DbResult, Store};
+use crate::memory::evidence::{ambiguous_referent, proofs};
+use crate::memory::model::{Message, Thread};
+
+pub(super) struct History {
+    pub card_id: String,
+    pub revision: i64,
+    pub deleted: bool,
+    pub indexed: u32,
+    pub last_id: String,
+    pub last_at: i64,
+    pub last_is_user: bool,
+    pub ready: u32,
+    pub retained: u32,
+    pub rolling: String,
+    pub changed: i64,
+}
+
+impl History {
+    fn checkpoint(self) -> MemoryCheckpointDto {
+        MemoryCheckpointDto {
+            indexed_count: self.indexed,
+            last_message_id: self.last_id,
+            last_sent_at_ms: self.last_at,
+            last_is_user: self.last_is_user,
+            history_version: self.revision,
+            retained_start: self.retained,
+        }
+    }
+}
+
+pub(super) fn history(connection: &Connection, conversation: &str) -> DbResult<Option<History>> {
+    Ok(connection.query_row(
+        "SELECT c.card_id,c.history_version,c.deleted,c.indexed_count,c.last_message_id,c.ready_count,c.retained_start,c.rolling_summary,c.changed_at_ms,
+                coalesce(m.sent_at_ms,0),coalesce(m.is_user,0)
+         FROM conversations c LEFT JOIN chat_messages m ON m.conversation_id=c.conversation_id AND m.position=c.indexed_count-1
+         WHERE c.conversation_id=?1", [conversation], |row| Ok(History {
+            card_id: row.get(0)?, revision: row.get(1)?, deleted: row.get(2)?, indexed: row.get(3)?,
+            last_id: row.get(4)?, ready: row.get(5)?, retained: row.get(6)?, rolling: row.get(7)?, changed: row.get(8)?, last_at: row.get(9)?, last_is_user: row.get(10)?,
+        }),
+    ).optional()?)
+}
+
+impl Store {
+    pub(crate) fn checkpoint(
+        &self,
+        conversation: &str,
+        card: &str,
+    ) -> DbResult<MemoryCheckpointDto> {
+        let value = history(&self.connect()?, conversation)?;
+        Ok(value
+            .filter(|value| value.card_id == card && !value.deleted)
+            .map(History::checkpoint)
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn sync_history(
+        &self,
+        request: crate::api::character_memory::MemoryHistorySyncDto,
+        at: i64,
+    ) -> DbResult<Option<MemoryCheckpointDto>> {
+        let crate::api::character_memory::MemoryHistorySyncDto {
+            conversation_id,
+            card_id,
+            expected_count,
+            expected_last_id,
+            expected_history_version,
+            reset,
+            messages,
+        } = request;
+        let conversation = &conversation_id;
+        let card = &card_id;
+        if conversation.is_empty() || conversation.len() > 128 || messages.len() > 128 {
+            return Err("聊天索引批次无效".into());
+        }
+        let rows = messages
+            .into_iter()
+            .map(IndexedMessage::new)
+            .collect::<DbResult<Vec<_>>>()?;
+        self.ensure_role(card)?;
+        self.write(None, |tx| {
+            let Some(mut old) = establish_history(tx, conversation, card)? else { return Ok(None) };
+            if old.deleted || old.card_id != *card || old.indexed != expected_count || old.last_id != expected_last_id || old.revision != expected_history_version {
+                return Ok(None);
+            }
+            if reset {
+                tx.execute("DELETE FROM chat_messages WHERE conversation_id=?1", [conversation])?;
+                let invalidated = tx.execute("UPDATE observations SET state='superseded',updated_at_ms=?3
+                    WHERE card_id=?1 AND source_conversation=?2 AND state='active'", params![card,conversation,at])?;
+                if invalidated != 0 { dirty_role(tx, card, at, invalidated as u32, true)?; }
+                old.indexed = 0;
+                old.last_id.clear();
+                old.last_at = 0;
+                old.last_is_user = false;
+                old.ready = 0;
+                old.retained = 0;
+                old.rolling = "[]".to_owned();
+                old.revision += 1;
+            }
+            let mut preceding_user = old.indexed > 0 && tx.query_row(
+                "SELECT is_user FROM chat_messages WHERE conversation_id=?1 AND position=?2",
+                params![conversation,old.indexed.saturating_sub(1)], |row| row.get::<_, bool>(0),
+            )?;
+            {
+                let mut insert = tx.prepare_cached(
+                    "INSERT INTO chat_messages(conversation_id,position,message_id,is_user,starts_turn,content,
+                        image_count,recalled,sent_at_ms,local_date,searchable,terms,expires_on)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                )?;
+                for row in rows {
+                    let message = &row.message;
+                    insert.execute(params![conversation,old.indexed,message.id,message.is_user,
+                        message.is_user && !preceding_user,message.content,message.images,message.recalled,message.sent_at_ms,
+                        message.local_date,row.searchable,row.terms,row.expiration])?;
+                    old.indexed += 1;
+                    if !message.is_user && !message.recalled { old.ready = old.indexed; }
+                    old.last_id.clone_from(&message.id);
+                    old.last_at = message.sent_at_ms;
+                    old.last_is_user = message.is_user;
+                    preceding_user = message.is_user;
+                }
+            }
+            if reset || old.indexed != expected_count {
+                tx.execute("UPDATE conversations SET indexed_count=?2,last_message_id=?3,ready_count=?4,
+                    retained_start=?5,rolling_summary=?6,history_version=?7,changed_at_ms=?8 WHERE conversation_id=?1",
+                    params![conversation,old.indexed,old.last_id,old.ready,old.retained,old.rolling,old.revision,at])?;
+            }
+            Ok(Some(old.checkpoint()))
+        })
+    }
+
+    pub(crate) fn reconcile_conversations(&self, present: &[String]) -> DbResult<()> {
+        let present = serde_json::to_string(present)?;
+        self.write(None, |tx| {
+            let missing = "SELECT conversation_id FROM conversations WHERE deleted=0
+                           AND conversation_id NOT IN (SELECT value FROM json_each(?1))";
+            tx.execute(&format!("DELETE FROM chat_messages WHERE conversation_id IN ({missing})"), [&present])?;
+            tx.execute(&format!("UPDATE conversations SET deleted=1,rolling_summary='[]',history_version=history_version+1,
+                indexed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id IN ({missing})"), [&present])?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn delete_conversation(&self, conversation: &str, card: &str) -> DbResult<()> {
+        self.ensure_role(card)?;
+        self.write(None, |tx| {
+            if let Some(old) = establish_history(tx, conversation, card)? {
+                if old.card_id == card && !old.deleted {
+                    tx.execute("DELETE FROM chat_messages WHERE conversation_id=?1", [conversation])?;
+                    tx.execute("UPDATE conversations SET deleted=1,rolling_summary='[]', history_version=history_version+1,
+                        indexed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id=?1", [conversation])?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+fn establish_history(tx: &Connection, conversation: &str, card: &str) -> DbResult<Option<History>> {
+    tx.execute(
+        "INSERT OR IGNORE INTO conversations(conversation_id,card_id)
+        SELECT ?1,?2 WHERE EXISTS (SELECT 1 FROM role_memory WHERE card_id=?2 AND deleted=0)",
+        params![conversation, card],
+    )?;
+    history(tx, conversation)
+}
+
+struct IndexedMessage {
+    message: MemoryHistoryMessageDto,
+    searchable: String,
+    terms: String,
+    expiration: Option<String>,
+}
+
+impl IndexedMessage {
+    fn new(message: MemoryHistoryMessageDto) -> DbResult<Self> {
+        if message.id.is_empty() || message.id.len() > 128 || message.sent_at_ms < 0 {
+            return Err("聊天索引消息无效".into());
+        }
+        if !message.local_date.is_empty() {
+            valid_day(&message.local_date)?;
+        }
+        let usable = if message.is_user && !message.recalled {
+            proofs(&message.content, &message.local_date)
+                .into_iter()
+                .filter(|proof| !ambiguous_referent(&proof.text))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let searchable = usable
+            .iter()
+            .map(|proof| proof.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let terms = index_terms(&searchable);
+        // An expired fragment invalidates a mixed fallback excerpt as a whole.
+        let expiration = usable
+            .into_iter()
+            .filter_map(|proof| proof.expires_on)
+            .min();
+        Ok(Self {
+            message,
+            searchable,
+            terms,
+            expiration,
+        })
+    }
+}
+
+pub(super) fn block_messages(
+    conn: &Connection,
+    conversation: &str,
+    start: u32,
+    end: u32,
+) -> DbResult<Vec<Message>> {
+    let mut query = conn.prepare(
+        "SELECT message_id,is_user,substr(content,1,5000),image_count,recalled,sent_at_ms,local_date FROM chat_messages
+         WHERE conversation_id=?1 AND position>=?2 AND position<?3 ORDER BY position",
+    )?;
+    let messages = query
+        .query_map(params![conversation, start, end], |row| {
+            Ok(Message {
+                id: row.get(0)?,
+                is_user: row.get(1)?,
+                content: row.get(2)?,
+                images: row.get(3)?,
+                recalled: row.get(4)?,
+                sent_at_ms: row.get(5)?,
+                local_date: row.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(messages)
+}
+
+pub(super) fn usable_threads(
+    conn: &Connection,
+    conversation: &str,
+    card: &str,
+    serialized: &str,
+    today: &str,
+    hidden_before: u32,
+) -> DbResult<Vec<Thread>> {
+    let mut threads: Vec<Thread> = serde_json::from_str(serialized)?;
+    let mut statements = conn.prepare_cached(
+        "SELECT m.position, EXISTS(SELECT 1 FROM observations o WHERE o.card_id=?2
+             AND o.source_conversation=?1 AND o.source_message=m.message_id AND o.state='superseded')
+         OR EXISTS(SELECT 1 FROM repeated_evidence e JOIN observations o USING(card_id,note_id)
+             WHERE e.card_id=?2 AND e.conversation_id=?1 AND e.message_id=m.message_id AND o.state='superseded')
+         FROM chat_messages m WHERE m.conversation_id=?1 AND m.message_id=?3 AND m.recalled=0",
+    )?;
+    let mut known = BTreeMap::new();
+    let mut usable = Vec::new();
+    for thread in threads.drain(..) {
+        if thread
+            .expires_on
+            .as_ref()
+            .is_some_and(|expiry| expiry.as_str() < today)
+        {
+            continue;
+        }
+        let mut keep = !thread.message_ids.is_empty();
+        for id in &thread.message_ids {
+            let still_valid = match known.get(id) {
+                Some(value) => *value,
+                None => {
+                    let valid = statements
+                        .query_row(params![conversation, card, id], |row| {
+                            Ok((row.get::<_, u32>(0)?, row.get::<_, bool>(1)?))
+                        })
+                        .optional()?
+                        .is_some_and(|(position, superseded)| {
+                            position < hidden_before && !superseded
+                        });
+                    known.insert(id.clone(), valid);
+                    valid
+                }
+            };
+            if !still_valid {
+                keep = false;
+                break;
+            }
+        }
+        if keep {
+            usable.push(thread);
+        }
+    }
+    Ok(usable)
+}

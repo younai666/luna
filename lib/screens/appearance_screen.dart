@@ -42,7 +42,7 @@ const List<_PalettePreset> _kPresets = <_PalettePreset>[
     chatBg: 0xFF000000,
     settingsBg: 0xFF000000,
     userBubble: 0xFF470125,
-    aiBubble: 0xFF381D1A,
+    aiBubble: LunaColors.defaultAiBubbleArgb,
   ),
   _PalettePreset(
     id: 'graphite_silver',
@@ -114,8 +114,8 @@ const List<int> _kUserBubbleSwatches = <int>[
 
 // Clean, refined AI reply bubble tones (zero muddy grey-green/sludge).
 const List<int> _kAiBubbleSwatches = <int>[
-  0xFF381D1A, // Cocoa Rosewood (default)
-  0xFF23262E, // Clean Charcoal
+  0xFF381D1A, // Cocoa Rosewood
+  LunaColors.defaultAiBubbleArgb, // Clean Charcoal (default)
   0xFF1A2B42, // Clear Ocean Mist
   0xFF28203B, // Soft Lavender Slate
   0xFF1A2F2C, // Crisp Mint Dark
@@ -132,8 +132,9 @@ class AppearanceScreen extends StatefulWidget {
   static const Key backButtonKey = Key('luna_appearance_back');
   static const Key resetButtonKey = Key('luna_appearance_reset');
   static const Key chatBgImageButtonKey = Key('luna_appearance_chat_bg_img');
-  static const Key settingsBgImageButtonKey =
-      Key('luna_appearance_settings_bg_img');
+  static const Key settingsBgImageButtonKey = Key(
+    'luna_appearance_settings_bg_img',
+  );
 
   @override
   State<AppearanceScreen> createState() => _AppearanceScreenState();
@@ -149,9 +150,15 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
     super.dispose();
   }
 
-  Future<void> _save(AppearanceConfigDto next) async {
+  Future<bool> _save(AppearanceConfigDto next) async {
     HapticFeedback.selectionClick();
-    await LunaRustBridge.updateAppearance(next);
+    try {
+      await LunaRustBridge.updateAppearance(next);
+      return true;
+    } catch (_) {
+      if (mounted) showLunaToast(context, '无法保存外观', isError: true);
+      return false;
+    }
   }
 
   Future<void> _applyPreset(_PalettePreset preset) async {
@@ -175,65 +182,97 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
     final LunaPickedPhoto? picked = await LunaPhotoPicker.pickPhoto();
     if (picked == null || !mounted) return;
     final String slot = isChat ? 'chat' : 'settings';
-    final String persistedPath = await LunaSecureVault.persistBackgroundImage(
-      sourcePath: picked.path,
-      slot: slot,
-    );
-    final AppearanceConfigDto cur = LunaRustBridge.appearanceConfig.value;
-    await _save(
-      AppearanceConfigDto(
-        presetId: 'custom',
-        accentColor: cur.accentColor,
-        chatBgColor: cur.chatBgColor,
-        chatBgImagePath: isChat ? persistedPath : cur.chatBgImagePath,
-        settingsBgColor: cur.settingsBgColor,
-        settingsBgImagePath: isChat ? cur.settingsBgImagePath : persistedPath,
-        userBubbleColor: cur.userBubbleColor,
-        aiBubbleColor: cur.aiBubbleColor,
-      ),
-    );
-    if (mounted) {
-      showLunaToast(context, isChat ? '已更新聊天背景' : '已更新设置背景');
+    try {
+      final String persistedPath = await LunaSecureVault.persistBackgroundImage(
+        sourcePath: picked.path,
+        slot: slot,
+      );
+      final AppearanceConfigDto cur = LunaRustBridge.appearanceConfig.value;
+      final saved = await _save(
+        AppearanceConfigDto(
+          presetId: 'custom',
+          accentColor: cur.accentColor,
+          chatBgColor: cur.chatBgColor,
+          chatBgImagePath: isChat ? persistedPath : cur.chatBgImagePath,
+          settingsBgColor: cur.settingsBgColor,
+          settingsBgImagePath: isChat ? cur.settingsBgImagePath : persistedPath,
+          userBubbleColor: cur.userBubbleColor,
+          aiBubbleColor: cur.aiBubbleColor,
+        ),
+      );
+      final replaced = isChat ? cur.chatBgImagePath : cur.settingsBgImagePath;
+      final unused = saved ? replaced : persistedPath;
+      if (unused.isNotEmpty && (!saved || unused != persistedPath)) {
+        await LunaSecureVault.clearBackgroundImage(slot, onlyPath: unused);
+      }
+      if (saved && mounted) {
+        showLunaToast(context, isChat ? '已更新聊天背景' : '已更新设置背景');
+      }
+    } on PlatformException {
+      if (mounted) showLunaToast(context, '无法修改背景', isError: true);
     }
   }
 
   Future<void> _clearBackgroundImage({required bool isChat}) async {
     HapticFeedback.selectionClick();
-    await LunaSecureVault.clearBackgroundImage(isChat ? 'chat' : 'settings');
-    final AppearanceConfigDto cur = LunaRustBridge.appearanceConfig.value;
-    await _save(
-      AppearanceConfigDto(
-        presetId: 'custom',
-        accentColor: cur.accentColor,
-        chatBgColor: cur.chatBgColor,
-        chatBgImagePath: isChat ? '' : cur.chatBgImagePath,
-        settingsBgColor: cur.settingsBgColor,
-        settingsBgImagePath: isChat ? cur.settingsBgImagePath : '',
-        userBubbleColor: cur.userBubbleColor,
-        aiBubbleColor: cur.aiBubbleColor,
-      ),
-    );
+    try {
+      final AppearanceConfigDto cur = LunaRustBridge.appearanceConfig.value;
+      final removed = isChat ? cur.chatBgImagePath : cur.settingsBgImagePath;
+      final saved = await _save(
+        AppearanceConfigDto(
+          presetId: 'custom',
+          accentColor: cur.accentColor,
+          chatBgColor: cur.chatBgColor,
+          chatBgImagePath: isChat ? '' : cur.chatBgImagePath,
+          settingsBgColor: cur.settingsBgColor,
+          settingsBgImagePath: isChat ? cur.settingsBgImagePath : '',
+          userBubbleColor: cur.userBubbleColor,
+          aiBubbleColor: cur.aiBubbleColor,
+        ),
+      );
+      if (saved && removed.isNotEmpty) {
+        await LunaSecureVault.clearBackgroundImage(
+          isChat ? 'chat' : 'settings',
+          onlyPath: removed,
+        );
+      }
+    } on PlatformException {
+      if (mounted) showLunaToast(context, '无法修改背景', isError: true);
+    }
   }
 
   Future<void> _resetDefaults() async {
     HapticFeedback.selectionClick();
-    await LunaSecureVault.clearBackgroundImage('chat');
-    await LunaSecureVault.clearBackgroundImage('settings');
-    final _PalettePreset def = _kPresets.first;
-    await _save(
-      AppearanceConfigDto(
-        presetId: def.id,
-        accentColor: def.accent,
-        chatBgColor: def.chatBg,
-        chatBgImagePath: '',
-        settingsBgColor: def.settingsBg,
-        settingsBgImagePath: '',
-        userBubbleColor: def.userBubble,
-        aiBubbleColor: def.aiBubble,
-      ),
-    );
-    if (mounted) {
-      showLunaToast(context, '已恢复默认外观');
+    try {
+      final cur = LunaRustBridge.appearanceConfig.value;
+      final _PalettePreset def = _kPresets.first;
+      final saved = await _save(
+        AppearanceConfigDto(
+          presetId: def.id,
+          accentColor: def.accent,
+          chatBgColor: def.chatBg,
+          chatBgImagePath: '',
+          settingsBgColor: def.settingsBg,
+          settingsBgImagePath: '',
+          userBubbleColor: def.userBubble,
+          aiBubbleColor: def.aiBubble,
+        ),
+      );
+      if (!saved) return;
+      final chat = cur.chatBgImagePath;
+      final settings = cur.settingsBgImagePath;
+      if (chat.isNotEmpty) {
+        await LunaSecureVault.clearBackgroundImage('chat', onlyPath: chat);
+      }
+      if (settings.isNotEmpty) {
+        await LunaSecureVault.clearBackgroundImage(
+          'settings',
+          onlyPath: settings,
+        );
+      }
+      if (mounted) showLunaToast(context, '已恢复默认外观');
+    } on PlatformException {
+      if (mounted) showLunaToast(context, '无法修改背景', isError: true);
     }
   }
 
@@ -319,78 +358,90 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                                       scrollDirection: Axis.horizontal,
                                       physics: const BouncingScrollPhysics(),
                                       child: Row(
-                                        children: _kPresets.map((
-                                          _PalettePreset preset,
-                                        ) {
-                                          final bool active =
-                                              cfg.presetId == preset.id;
-                                          return Padding(
-                                            padding: const EdgeInsets.only(
-                                              right: 8.0,
-                                            ),
-                                            child: GestureDetector(
-                                              behavior: HitTestBehavior.opaque,
-                                              onTap: () => _applyPreset(preset),
-                                              child: AnimatedContainer(
-                                                duration: const Duration(
-                                                  milliseconds: 220,
+                                        children: _kPresets
+                                            .map((_PalettePreset preset) {
+                                              final bool active =
+                                                  cfg.presetId == preset.id;
+                                              return Padding(
+                                                padding: const EdgeInsets.only(
+                                                  right: 8.0,
                                                 ),
-                                                curve: const Cubic(
-                                                  0.22,
-                                                  1.0,
-                                                  0.36,
-                                                  1.0,
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 13.0,
-                                                      vertical: 9.0,
+                                                child: GestureDetector(
+                                                  behavior:
+                                                      HitTestBehavior.opaque,
+                                                  onTap: () =>
+                                                      _applyPreset(preset),
+                                                  child: AnimatedContainer(
+                                                    duration: const Duration(
+                                                      milliseconds: 220,
                                                     ),
-                                                decoration: BoxDecoration(
-                                                  color: active
-                                                      ? accent.withAlpha(0x36)
-                                                      : const Color(0x12FFFFFF),
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                        18.0,
-                                                      ),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: <Widget>[
-                                                    Container(
-                                                      width: 10.0,
-                                                      height: 10.0,
-                                                      decoration: BoxDecoration(
-                                                        shape: BoxShape.circle,
-                                                        color: Color(
-                                                          preset.accent,
+                                                    curve: const Cubic(
+                                                      0.22,
+                                                      1.0,
+                                                      0.36,
+                                                      1.0,
+                                                    ),
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 13.0,
+                                                          vertical: 9.0,
                                                         ),
-                                                      ),
+                                                    decoration: BoxDecoration(
+                                                      color: active
+                                                          ? accent.withAlpha(
+                                                              0x36,
+                                                            )
+                                                          : const Color(
+                                                              0x12FFFFFF,
+                                                            ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            18.0,
+                                                          ),
                                                     ),
-                                                    const SizedBox(width: 7.0),
-                                                    Text(
-                                                      preset.name,
-                                                      style: TextStyle(
-                                                        color: active
-                                                            ? LunaColors
-                                                                  .pureWhite
-                                                            : const Color(
-                                                                0x99FFFFFF,
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: <Widget>[
+                                                        Container(
+                                                          width: 10.0,
+                                                          height: 10.0,
+                                                          decoration:
+                                                              BoxDecoration(
+                                                                shape: BoxShape
+                                                                    .circle,
+                                                                color: Color(
+                                                                  preset.accent,
+                                                                ),
                                                               ),
-                                                        fontSize: 13.0,
-                                                        fontWeight: active
-                                                            ? FontWeight.w700
-                                                            : FontWeight.w500,
-                                                      ),
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 7.0,
+                                                        ),
+                                                        Text(
+                                                          preset.name,
+                                                          style: TextStyle(
+                                                            color: active
+                                                                ? LunaColors
+                                                                      .pureWhite
+                                                                : const Color(
+                                                                    0x99FFFFFF,
+                                                                  ),
+                                                            fontSize: 13.0,
+                                                            fontWeight: active
+                                                                ? FontWeight
+                                                                      .w700
+                                                                : FontWeight
+                                                                      .w500,
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
-                                                  ],
+                                                  ),
                                                 ),
-                                              ),
-                                            ),
-                                          );
-                                        }).toList(growable: false),
+                                              );
+                                            })
+                                            .toList(growable: false),
                                       ),
                                     ),
                                   ],
@@ -431,30 +482,31 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                                     Row(
                                       mainAxisAlignment:
                                           MainAxisAlignment.spaceBetween,
-                                      children: _kAccentSwatches.map((
-                                        int hex,
-                                      ) {
-                                        return _ColorSwatchDot(
-                                          color: Color(hex),
-                                          selected: cfg.accentColor == hex,
-                                          onTap: () => _save(
-                                            AppearanceConfigDto(
-                                              presetId: 'custom',
-                                              accentColor: hex,
-                                              chatBgColor: cfg.chatBgColor,
-                                              chatBgImagePath:
-                                                  cfg.chatBgImagePath,
-                                              settingsBgColor:
-                                                  cfg.settingsBgColor,
-                                              settingsBgImagePath:
-                                                  cfg.settingsBgImagePath,
-                                              userBubbleColor:
-                                                  cfg.userBubbleColor,
-                                              aiBubbleColor: cfg.aiBubbleColor,
-                                            ),
-                                          ),
-                                        );
-                                      }).toList(growable: false),
+                                      children: _kAccentSwatches
+                                          .map((int hex) {
+                                            return _ColorSwatchDot(
+                                              color: Color(hex),
+                                              selected: cfg.accentColor == hex,
+                                              onTap: () => _save(
+                                                AppearanceConfigDto(
+                                                  presetId: 'custom',
+                                                  accentColor: hex,
+                                                  chatBgColor: cfg.chatBgColor,
+                                                  chatBgImagePath:
+                                                      cfg.chatBgImagePath,
+                                                  settingsBgColor:
+                                                      cfg.settingsBgColor,
+                                                  settingsBgImagePath:
+                                                      cfg.settingsBgImagePath,
+                                                  userBubbleColor:
+                                                      cfg.userBubbleColor,
+                                                  aiBubbleColor:
+                                                      cfg.aiBubbleColor,
+                                                ),
+                                              ),
+                                            );
+                                          })
+                                          .toList(growable: false),
                                     ),
                                   ],
                                 ),
@@ -774,10 +826,7 @@ class _BackgroundConfigBlock extends StatelessWidget {
                       horizontal: 8.0,
                       vertical: 4.0,
                     ),
-                    child: LunaTrashGlyph(
-                      size: 15.5,
-                      color: Color(0x99FFFFFF),
-                    ),
+                    child: LunaTrashGlyph(size: 15.5, color: Color(0x99FFFFFF)),
                   ),
                 ),
               GestureDetector(
@@ -810,14 +859,16 @@ class _BackgroundConfigBlock extends StatelessWidget {
           const SizedBox(height: 13.0),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: _kBackgroundSwatches.map((int hex) {
-              return _ColorSwatchDot(
-                color: Color(hex),
-                selected: !hasImage && selectedColor == hex,
-                showDarkRing: true,
-                onTap: () => onSelectColor(hex),
-              );
-            }).toList(growable: false),
+            children: _kBackgroundSwatches
+                .map((int hex) {
+                  return _ColorSwatchDot(
+                    color: Color(hex),
+                    selected: !hasImage && selectedColor == hex,
+                    showDarkRing: true,
+                    onTap: () => onSelectColor(hex),
+                  );
+                })
+                .toList(growable: false),
           ),
         ],
       ),
@@ -862,14 +913,16 @@ class _BubbleSwatchBlock extends StatelessWidget {
           const SizedBox(height: 13.0),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: swatches.map((int hex) {
-              return _ColorSwatchDot(
-                color: Color(hex),
-                selected: selectedHex == hex,
-                showDarkRing: true,
-                onTap: () => onSelect(hex),
-              );
-            }).toList(growable: false),
+            children: swatches
+                .map((int hex) {
+                  return _ColorSwatchDot(
+                    color: Color(hex),
+                    selected: selectedHex == hex,
+                    showDarkRing: true,
+                    onTap: () => onSelect(hex),
+                  );
+                })
+                .toList(growable: false),
           ),
         ],
       ),
@@ -917,10 +970,7 @@ class _ColorSwatchDot extends StatelessWidget {
             ),
           ),
           child: DecoratedBox(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color,
-            ),
+            decoration: BoxDecoration(shape: BoxShape.circle, color: color),
           ),
         ),
       ),
