@@ -15,7 +15,7 @@ use crate::api::provider_config::{
     upstream_status_message, ApiProtocol, ReasoningEffort, MAX_ERROR_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
 };
-use crate::provider_endpoint::ProviderDns;
+use crate::provider_endpoint::{dns_error_message, ProviderDns};
 
 type Reply = Result<(u16, ModelReply), (u16, String)>;
 
@@ -127,8 +127,10 @@ impl ChatModel<'_> {
             request = request.header(name, value);
         }
         let mut response = request.send().await.map_err(|error| {
-            let message = if error.is_timeout() {
-                "连接超时，请检查网络"
+            let message = if let Some(message) = dns_error_message(&error) {
+                message
+            } else if error.is_timeout() {
+                "连接超时，请检查网络或代理"
             } else {
                 "网络连接失败，请检查 API 地址和网络"
             };

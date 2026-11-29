@@ -1,7 +1,17 @@
+use std::error::Error;
+use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::sync::OnceLock;
+use std::time::Duration;
 
+use serde::Deserialize;
 use url::Host;
+
+const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
+const DOH_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_DOH_BYTES: u64 = 16 * 1024;
 
 pub(crate) fn loopback_or_public(host: Host<impl AsRef<str>>) -> Option<bool> {
     match host {
@@ -56,31 +66,203 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         && ip != Ipv4Addr::new(168, 63, 129, 16)
 }
 
-fn denied() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "provider resolved to a disallowed address",
-    )
+#[derive(Debug, PartialEq, Eq)]
+enum ProviderDnsError {
+    Restricted,
+    Unresolved,
+    FakeIpUnresolved,
 }
 
-fn checked_addresses(addrs: Vec<SocketAddr>, loopback: bool) -> io::Result<Vec<SocketAddr>> {
+impl fmt::Display for ProviderDnsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Restricted => "provider resolved to a disallowed address",
+            Self::Unresolved => "provider DNS lookup failed",
+            Self::FakeIpUnresolved => "provider returned a proxy fake IP and HTTPS DNS failed",
+        })
+    }
+}
+
+impl Error for ProviderDnsError {}
+
+impl From<ProviderDnsError> for io::Error {
+    fn from(error: ProviderDnsError) -> Self {
+        let kind = match error {
+            ProviderDnsError::Restricted => io::ErrorKind::PermissionDenied,
+            _ => io::ErrorKind::NotFound,
+        };
+        Self::new(kind, error)
+    }
+}
+
+pub(crate) fn dns_error_message(error: &(dyn Error + 'static)) -> Option<&'static str> {
+    std::iter::successors(Some(error), |&cause| cause.source()).find_map(|cause| {
+        let cause = match cause
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+        {
+            Some(inner) => inner,
+            None => cause,
+        };
+        Some(match cause.downcast_ref::<ProviderDnsError>()? {
+            ProviderDnsError::Restricted => "API 域名解析到受限地址，请检查代理 DNS 设置",
+            ProviderDnsError::Unresolved => "无法解析 API 域名，请检查网络和代理 DNS",
+            ProviderDnsError::FakeIpUnresolved => "代理返回了虚拟地址，备用解析失败",
+        })
+    })
+}
+
+fn checked_addresses(
+    addrs: Vec<SocketAddr>,
+    loopback: bool,
+) -> Result<Vec<SocketAddr>, ProviderDnsError> {
     if addrs
         .iter()
         .any(|addr| allowed_ip(addr.ip()) != Some(loopback))
     {
-        Err(denied())
+        Err(ProviderDnsError::Restricted)
     } else {
         Ok(addrs)
     }
 }
 
+fn is_proxy_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        // Common Fake-IP pools use the IPv4 benchmarking range.
+        IpAddr::V4(ip) => matches!(ip.octets(), [198, 18 | 19, ..]),
+        IpAddr::V6(ip) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return is_proxy_fake_ip(mapped.into());
+            }
+            // Mihomo's example pool and the sing-box example pool.
+            matches!(ip.segments(), [0xfdfe, 0xdcba, 0x9876, 0, ..])
+                || matches!(ip.segments(), [0xfc00, 0..=0x3fff, ..])
+        }
+    }
+}
+
+fn select_addresses(
+    system_addrs: Vec<SocketAddr>,
+    loopback: bool,
+    fallback: impl FnOnce() -> Vec<SocketAddr>,
+) -> Result<Vec<SocketAddr>, ProviderDnsError> {
+    let failure = if system_addrs.is_empty() {
+        ProviderDnsError::Unresolved
+    } else if !loopback && system_addrs.iter().all(|addr| is_proxy_fake_ip(addr.ip())) {
+        ProviderDnsError::FakeIpUnresolved
+    } else {
+        return checked_addresses(system_addrs, loopback);
+    };
+
+    if loopback {
+        return Err(failure);
+    }
+    let fallback_addrs = fallback();
+    if fallback_addrs.is_empty() {
+        return Err(failure);
+    }
+    checked_addresses(fallback_addrs, false)
+}
+
+#[derive(Deserialize)]
+struct DnsResponse {
+    #[serde(rename = "Status")]
+    status: u16,
+    #[serde(default, rename = "TC")]
+    truncated: bool,
+    #[serde(default, rename = "Answer")]
+    answers: Vec<DnsAnswer>,
+}
+
+#[derive(Deserialize)]
+struct DnsAnswer {
+    #[serde(rename = "type")]
+    kind: u16,
+    data: String,
+}
+
+fn https_dns_lookup(host: &str, port: u16) -> Vec<SocketAddr> {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    let agent = AGENT.get_or_init(|| {
+        // Bootstrap without system DNS. TLS still verifies cloudflare-dns.com.
+        ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .resolver(|_: &str| {
+                Ok(vec![
+                    (Ipv4Addr::new(1, 1, 1, 1), 443).into(),
+                    (
+                        Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+                        443,
+                    )
+                        .into(),
+                ])
+            })
+            .timeout(DOH_QUERY_TIMEOUT)
+            .redirects(0)
+            .build()
+    });
+    let mut addresses = Vec::new();
+    for rr_type in ["A", "AAAA"] {
+        if let Ok(response) = agent
+            .get(DOH_ENDPOINT)
+            .set("Accept", "application/dns-json")
+            .query("name", host)
+            .query("type", rr_type)
+            .call()
+        {
+            addresses.extend(parse_dns_answers(response.into_reader(), port));
+        }
+    }
+    addresses
+}
+
+fn parse_dns_answers(reader: impl Read, port: u16) -> Vec<SocketAddr> {
+    let Ok(response) = serde_json::from_reader::<_, DnsResponse>(reader.take(MAX_DOH_BYTES)) else {
+        return Vec::new();
+    };
+    if response.status != 0 || response.truncated {
+        return Vec::new();
+    }
+    response
+        .answers
+        .into_iter()
+        .filter_map(|record| {
+            let ip: IpAddr = match record.kind {
+                1 => record.data.parse::<Ipv4Addr>().ok()?.into(),
+                28 => record.data.parse::<Ipv6Addr>().ok()?.into(),
+                _ => return None,
+            };
+            Some(SocketAddr::new(ip, port))
+        })
+        .collect()
+}
+
+fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProviderDnsError> {
+    let ip: IpAddr = match Host::parse(host).map_err(|_| ProviderDnsError::Restricted)? {
+        Host::Domain(host) => {
+            let loopback = loopback_or_public(Host::Domain(host.as_str()))
+                .ok_or(ProviderDnsError::Restricted)?;
+            let system_addrs = (host.as_str(), port)
+                .to_socket_addrs()
+                .map(|addrs| addrs.collect())
+                .unwrap_or_default();
+            return select_addresses(system_addrs, loopback, || https_dns_lookup(&host, port));
+        }
+        Host::Ipv4(ip) => ip.into(),
+        Host::Ipv6(ip) => ip.into(),
+    };
+    allowed_ip(ip).ok_or(ProviderDnsError::Restricted)?;
+    Ok(vec![SocketAddr::new(ip, port)])
+}
+
 /// Resolve at the actual connect boundary so rebinding or mixed answers cannot
-/// bypass URL validation. Every connect uses the addresses vetted here.
+/// bypass URL validation. HTTPS DNS never connects to the system's Fake-IP.
 pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr>> {
-    let (host, _) = netloc.rsplit_once(':').ok_or_else(denied)?;
-    let parsed = Host::parse(host).map_err(|_| denied())?;
-    let loopback = loopback_or_public(parsed).ok_or_else(denied)?;
-    checked_addresses(netloc.to_socket_addrs()?.collect(), loopback)
+    let (host, port) = netloc
+        .rsplit_once(':')
+        .ok_or(ProviderDnsError::Restricted)?;
+    let port = port.parse().map_err(|_| ProviderDnsError::Restricted)?;
+    resolve_host(host, port).map_err(Into::into)
 }
 
 pub(crate) struct ProviderDns;
@@ -88,13 +270,9 @@ pub(crate) struct ProviderDns;
 impl reqwest::dns::Resolve for ProviderDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
-            let host = name.as_str();
-            let parsed = Host::parse(host).map_err(|_| denied())?;
-            let loopback = loopback_or_public(parsed).ok_or_else(denied)?;
-            let addrs = tokio::net::lookup_host((host, 0)).await?.collect();
-            let allowed: reqwest::dns::Addrs =
-                Box::new(checked_addresses(addrs, loopback)?.into_iter());
-            Ok(allowed)
+            let addrs =
+                tokio::task::spawn_blocking(move || resolve_host(name.as_str(), 0)).await??;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
@@ -128,5 +306,123 @@ mod tests {
         assert!(checked_addresses(vec![public, loopback], false).is_err());
         assert!(checked_addresses(vec![loopback], true).is_ok());
         assert!(checked_addresses(vec![public], false).is_ok());
+    }
+
+    #[test]
+    fn ordinary_dns_and_loopback_do_not_use_backup_dns() {
+        let public = "1.1.1.1:8443".parse().unwrap();
+        let loopback = "[::1]:8443".parse().unwrap();
+        let unexpected_fallback = || panic!("unexpected external DNS lookup");
+        assert_eq!(
+            select_addresses(vec![public], false, unexpected_fallback),
+            Ok(vec![public])
+        );
+        assert_eq!(
+            resolve_provider_socket("[::1]:8443").unwrap(),
+            vec![loopback]
+        );
+        assert_eq!(
+            select_addresses(Vec::new(), true, unexpected_fallback),
+            Err(ProviderDnsError::Unresolved)
+        );
+    }
+
+    #[test]
+    fn failed_dns_and_recognized_proxy_pools_use_backup_dns() {
+        let public = "1.1.1.1:8443".parse().unwrap();
+        assert_eq!(
+            select_addresses(Vec::new(), false, || vec![public]),
+            Ok(vec![public])
+        );
+        for fake_ip in [
+            "198.18.0.10:8443",
+            "198.19.255.254:8443",
+            "[::ffff:198.18.0.10]:8443",
+            "[fdfe:dcba:9876::10]:8443",
+            "[fc00:3fff::10]:8443",
+        ] {
+            let fake = fake_ip.parse().unwrap();
+            assert_eq!(
+                select_addresses(vec![fake], false, || vec![public]),
+                Ok(vec![public])
+            );
+            assert_eq!(
+                select_addresses(vec![fake], false, Vec::new),
+                Err(ProviderDnsError::FakeIpUnresolved)
+            );
+            assert!(resolve_provider_socket(fake_ip).is_err());
+        }
+    }
+
+    #[test]
+    fn restricted_and_mixed_dns_answers_cannot_connect() {
+        let private = "169.254.169.254:443".parse().unwrap();
+        let ula = "[fd00::1]:443".parse().unwrap();
+        let public = "1.1.1.1:443".parse().unwrap();
+        let fake = "198.18.1.1:443".parse().unwrap();
+        for system in [
+            vec![private],
+            vec![ula],
+            vec![fake, private],
+            vec![fake, public],
+        ] {
+            assert_eq!(
+                select_addresses(system, false, || panic!("unexpected external DNS lookup")),
+                Err(ProviderDnsError::Restricted)
+            );
+        }
+        assert_eq!(
+            select_addresses(vec![fake], false, || vec![public, private]),
+            Err(ProviderDnsError::Restricted)
+        );
+        assert_eq!(
+            select_addresses(Vec::new(), false, || vec![fake]),
+            Err(ProviderDnsError::Restricted)
+        );
+    }
+
+    #[test]
+    fn dns_answer_parser_preserves_addresses_and_port() {
+        let reply = r#"{"Status":0,"Answer":[
+            {"type":5,"data":"alias.example.com."},
+            {"type":1,"data":"1.1.1.1"},
+            {"type":28,"data":"2606:4700:4700::1111"}
+        ]}"#;
+        assert_eq!(
+            parse_dns_answers(reply.as_bytes(), 8443),
+            ["1.1.1.1:8443", "[2606:4700:4700::1111]:8443"].map(|address| address.parse().unwrap())
+        );
+        for reply in [r#"{"Status":3}"#, r#"{"Status":0,"TC":true}"#, "invalid"] {
+            assert!(parse_dns_answers(reply.as_bytes(), 443).is_empty());
+        }
+        assert_eq!(
+            select_addresses(Vec::new(), false, Vec::new),
+            Err(ProviderDnsError::Unresolved)
+        );
+    }
+
+    #[tokio::test]
+    async fn both_http_clients_preserve_the_restricted_dns_diagnostic() {
+        let endpoint = "https://metadata.google.internal/";
+        let expected = Some("API 域名解析到受限地址，请检查代理 DNS 设置");
+        let error = ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .resolver(resolve_provider_socket)
+            .build()
+            .get(endpoint)
+            .call()
+            .unwrap_err();
+        assert_eq!(dns_error_message(&error), expected);
+
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(ProviderDns))
+            .build()
+            .unwrap()
+            .get(endpoint)
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(dns_error_message(&error), expected);
     }
 }

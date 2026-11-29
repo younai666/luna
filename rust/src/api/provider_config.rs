@@ -2278,16 +2278,18 @@ pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, Strin
         ureq::Error::Transport(transport) => {
             let raw_msg = redact_secret(&transport.to_string(), secret);
             let lower = raw_msg.to_ascii_lowercase();
-            let summary = if lower.contains("timed out") || lower.contains("timeout") {
-                "连接超时，请检查网络或代理".to_string()
-            } else if lower.contains("dns") || lower.contains("resolve") {
-                "域名解析失败，请核对 API 地址".to_string()
+            let summary = if let Some(message) = provider_endpoint::dns_error_message(&transport) {
+                message
+            } else if transport.kind() == ureq::ErrorKind::Dns {
+                "无法解析 API 域名，请检查网络和代理 DNS"
+            } else if lower.contains("timed out") || lower.contains("timeout") {
+                "连接超时，请检查网络或代理"
             } else if lower.contains("tls") || lower.contains("certificate") {
-                "TLS 证书校验失败，请确认服务端证书有效".to_string()
+                "TLS 证书校验失败，请确认服务端证书有效"
             } else {
-                "网络连接失败".to_string()
+                "网络连接失败"
             };
-            (0, summary, raw_msg)
+            (0, summary.to_string(), raw_msg)
         }
     }
 }
