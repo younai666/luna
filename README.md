@@ -17,7 +17,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/preview_chat.png" alt="Luna's dark chat screen with Liquid Glass controls" width="320">
+  <a href="docs/images/preview_chat.png"><img src="docs/images/preview_chat.png" alt="Luna's dark chat screen with Liquid Glass controls" width="220"></a>
+  <a href="docs/images/preview_quoted_replies.png"><img src="docs/images/preview_quoted_replies.png" alt="Luna answers two questions using their quoted messages" width="220"></a>
+  <a href="docs/images/preview_image_reply.png"><img src="docs/images/preview_image_reply.png" alt="Luna replies in grouped bubbles and shares a lantern photo" width="220"></a>
 </p>
 
 ## Features
