@@ -9,8 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `build_anthropic_message`, `build_gemini_content`, `build_openai_message`, `call_anthropic_chat`, `call_gemini_chat`, `call_openai_chat`, `compose_system_with_memory`, `err_reply`, `extract_anthropic_reply`, `extract_gemini_reply`, `extract_openai_reply`, `extract_silent_directives`, `is_valid_reaction_emoji`, `merge_memory_blocks`, `normalize_image_mime`, `parse_image_directive_json`, `sanitize_chat_turn`, `sanitize_status_hint`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `build_anthropic_message`, `build_gemini_content`, `build_openai_message`, `call_anthropic_chat`, `call_gemini_chat`, `call_openai_chat`, `clean_fallback_search_query`, `compose_system_with_memory`, `consume_closing_brackets`, `contains_four_digit_year`, `contains_semver_like_token`, `err_reply`, `extract_anthropic_reply`, `extract_gemini_reply`, `extract_image_fields_lenient`, `extract_openai_reply`, `extract_silent_directives`, `find_json_object_end`, `is_bare_followup_search_command`, `is_explicit_search_command`, `is_fake_media_placeholder_token`, `is_valid_reaction_emoji`, `looks_like_high_confidence_realtime_query`, `match_directive_header`, `maybe_proactive_realtime_search_query`, `maybe_rescue_ungrounded_realtime_reply`, `merge_memory_blocks`, `normalize_image_mime`, `parse_image_directive_json`, `parse_image_directive_value`, `repair_malformed_directive_json`, `reply_cites_stale_year_without_current`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `sanitize_status_hint`, `scrub_leaked_directives`, `strip_ascii_phrase_ci`, `trim_edge_punctuation_preserve_semver`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DirectiveKind`, `ParsedSilentDirectives`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
@@ -73,6 +74,9 @@ class ChatReplyResultDto {
   /// Pre-split segments when Immersive Mode is enabled, or single `[reply_text]` otherwise.
   final List<String> segments;
 
+  /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
+  final List<String> postImageSegments;
+
   /// Optional single Unicode emoji reaction for the user's latest key message.
   final String? reactionEmoji;
 
@@ -91,6 +95,7 @@ class ChatReplyResultDto {
     required this.latencyMs,
     required this.replyText,
     required this.segments,
+    required this.postImageSegments,
     this.reactionEmoji,
     this.statusHint,
     this.imageGenRequest,
@@ -106,6 +111,7 @@ class ChatReplyResultDto {
       latencyMs.hashCode ^
       replyText.hashCode ^
       segments.hashCode ^
+      postImageSegments.hashCode ^
       reactionEmoji.hashCode ^
       statusHint.hashCode ^
       imageGenRequest.hashCode ^
@@ -123,6 +129,7 @@ class ChatReplyResultDto {
           latencyMs == other.latencyMs &&
           replyText == other.replyText &&
           segments == other.segments &&
+          postImageSegments == other.postImageSegments &&
           reactionEmoji == other.reactionEmoji &&
           statusHint == other.statusHint &&
           imageGenRequest == other.imageGenRequest &&

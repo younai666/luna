@@ -2377,22 +2377,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
     return ChatReplyResultDto(
       ok: dco_decode_bool(arr[0]),
       statusCode: dco_decode_u_16(arr[1]),
       latencyMs: dco_decode_u_32(arr[2]),
       replyText: dco_decode_String(arr[3]),
       segments: dco_decode_list_String(arr[4]),
-      reactionEmoji: dco_decode_opt_String(arr[5]),
-      statusHint: dco_decode_opt_String(arr[6]),
+      postImageSegments: dco_decode_list_String(arr[5]),
+      reactionEmoji: dco_decode_opt_String(arr[6]),
+      statusHint: dco_decode_opt_String(arr[7]),
       imageGenRequest: dco_decode_opt_box_autoadd_image_gen_directive_dto(
-        arr[7],
+        arr[8],
       ),
-      errorMessage: dco_decode_String(arr[8]),
-      usedModel: dco_decode_String(arr[9]),
-      reasoningEffort: dco_decode_reasoning_effort(arr[10]),
+      errorMessage: dco_decode_String(arr[9]),
+      usedModel: dco_decode_String(arr[10]),
+      reasoningEffort: dco_decode_reasoning_effort(arr[11]),
     );
   }
 
@@ -2964,6 +2965,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_latencyMs = sse_decode_u_32(deserializer);
     var var_replyText = sse_decode_String(deserializer);
     var var_segments = sse_decode_list_String(deserializer);
+    var var_postImageSegments = sse_decode_list_String(deserializer);
     var var_reactionEmoji = sse_decode_opt_String(deserializer);
     var var_statusHint = sse_decode_opt_String(deserializer);
     var var_imageGenRequest =
@@ -2977,6 +2979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       latencyMs: var_latencyMs,
       replyText: var_replyText,
       segments: var_segments,
+      postImageSegments: var_postImageSegments,
       reactionEmoji: var_reactionEmoji,
       statusHint: var_statusHint,
       imageGenRequest: var_imageGenRequest,
@@ -3674,6 +3677,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.latencyMs, serializer);
     sse_encode_String(self.replyText, serializer);
     sse_encode_list_String(self.segments, serializer);
+    sse_encode_list_String(self.postImageSegments, serializer);
     sse_encode_opt_String(self.reactionEmoji, serializer);
     sse_encode_opt_String(self.statusHint, serializer);
     sse_encode_opt_box_autoadd_image_gen_directive_dto(

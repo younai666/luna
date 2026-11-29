@@ -87,6 +87,8 @@ pub fn generate_luna_image(
         return err_img(0, 0, "生图提示词不能为空", model);
     }
 
+    let clean_reference = reference_image.and_then(sanitize_reference_image);
+
     let agent = build_image_http_agent();
     let started = Instant::now();
 
@@ -99,7 +101,7 @@ pub fn generate_luna_image(
             clean_prompt,
             is_gif,
             cfg.quality,
-            reference_image.as_ref(),
+            clean_reference.as_ref(),
         ),
         ImageApiProtocol::GeminiImage => {
             let effective_prompt = if is_gif {
@@ -112,7 +114,7 @@ pub fn generate_luna_image(
                 &endpoint.chat_endpoint.replace("{model}", &model),
                 &secret,
                 &effective_prompt,
-                reference_image.as_ref(),
+                clean_reference.as_ref(),
             )
         }
         ImageApiProtocol::OpenAiChatImage => {
@@ -127,7 +129,7 @@ pub fn generate_luna_image(
                 &secret,
                 &model,
                 &effective_prompt,
-                reference_image.as_ref(),
+                clean_reference.as_ref(),
             )
         }
     };
@@ -151,6 +153,29 @@ pub fn generate_luna_image(
             err_img(status_code, latency_ms, &redact_secret(&msg, &secret), model)
         }
     }
+}
+
+fn sanitize_reference_image(mut img: ChatImageInput) -> Option<ChatImageInput> {
+    if img.base64_data.chars().any(char::is_whitespace) {
+        img.base64_data.retain(|c| !c.is_whitespace());
+    }
+    if let Some(prefix) = img.base64_data.find(";base64,") {
+        img.base64_data.drain(..prefix + ";base64,".len());
+    }
+    if img.base64_data.is_empty() {
+        return None;
+    }
+    let mime = match img.mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => "image/png".to_string(),
+        "image/webp" => "image/webp".to_string(),
+        "image/gif" => "image/gif".to_string(),
+        "image/jpeg" | "image/jpg" => "image/jpeg".to_string(),
+        _ => sniff_mime_from_b64_prefix(&img.base64_data),
+    };
+    Some(ChatImageInput {
+        mime_type: mime,
+        base64_data: img.base64_data,
+    })
 }
 
 fn wrap_gif_sprite_prompt(base_prompt: &str) -> String {
@@ -177,13 +202,43 @@ fn call_openai_images(
     // Silent img2img via `/images/edits` when a reference photo is supplied.
     if let Some(ref_img) = reference_image {
         let edits_url = format!("{trimmed_base}/images/edits");
-        if let Ok(ok) = call_openai_images_edit(
+        if is_gif {
+            if let Ok((st, mime, b64)) = call_openai_images_edit(
+                agent,
+                &edits_url,
+                secret,
+                model,
+                &format!("{clean_prompt}, smooth looping animated gif"),
+                true,
+                quality,
+                ref_img,
+            ) {
+                if mime.eq_ignore_ascii_case("image/gif") {
+                    return Ok((st, mime, b64));
+                }
+            }
+            // Upstream didn't return native GIF; request a 2x2 sprite sheet edit so
+            // Android doesn't slice a single static frame into a flickering GIF.
+            let sprite_prompt = wrap_gif_sprite_prompt(clean_prompt);
+            if let Ok(ok) = call_openai_images_edit(
+                agent,
+                &edits_url,
+                secret,
+                model,
+                &sprite_prompt,
+                false,
+                quality,
+                ref_img,
+            ) {
+                return Ok(ok);
+            }
+        } else if let Ok(ok) = call_openai_images_edit(
             agent,
             &edits_url,
             secret,
             model,
             clean_prompt,
-            is_gif,
+            false,
             quality,
             ref_img,
         ) {
@@ -253,7 +308,7 @@ fn call_openai_images(
                         std::thread::sleep(Duration::from_millis(1200));
                         continue;
                     }
-                    if code != 400 || idx + 1 >= native_attempts.len() {
+                    if !matches!(code, 400 | 422) || idx + 1 >= native_attempts.len() {
                         break;
                     }
                 }
@@ -322,7 +377,7 @@ fn call_openai_images(
                     std::thread::sleep(Duration::from_millis(1200));
                     continue;
                 }
-                if code != 400 || idx + 1 >= attempts.len() {
+                if !matches!(code, 400 | 422) || idx + 1 >= attempts.len() {
                     break;
                 }
             }
@@ -481,57 +536,65 @@ fn call_gemini_image(
         }
     });
 
-    let mut req = agent
-        .post(url)
-        .set("Accept", "application/json")
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "Luna-Android/1.0");
-    req = apply_auth_headers(req, ApiProtocol::Gemini, secret);
+    let mut gateway_retry_used = false;
+    loop {
+        let mut req = agent
+            .post(url)
+            .set("Accept", "application/json")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "Luna-Android/1.0");
+        req = apply_auth_headers(req, ApiProtocol::Gemini, secret);
 
-    match req.send_json(payload) {
-        Ok(resp) => {
-            let status = resp.status();
-            let mut root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
-            let parts = root
-                .get_mut("candidates")
-                .and_then(Value::as_array_mut)
-                .and_then(|c| c.first_mut())
-                .and_then(|c| c.get_mut("content"))
-                .and_then(|c| c.get_mut("parts"))
-                .and_then(Value::as_array_mut)
-                .ok_or_else(|| (status, "Gemini 响应缺少图片内容".to_string()))?;
+        match req.send_json(payload.clone()) {
+            Ok(resp) => {
+                let status = resp.status();
+                let mut root = read_bounded_image_json(resp).map_err(|e| (status, e))?;
+                let parts = root
+                    .get_mut("candidates")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|c| c.first_mut())
+                    .and_then(|c| c.get_mut("content"))
+                    .and_then(|c| c.get_mut("parts"))
+                    .and_then(Value::as_array_mut)
+                    .ok_or_else(|| (status, "Gemini 响应缺少图片内容".to_string()))?;
 
-            for part in parts.iter_mut().filter_map(Value::as_object_mut) {
-                let Some(Value::Object(mut inline)) = part
-                    .remove("inlineData")
-                    .or_else(|| part.remove("inline_data"))
-                else {
-                    continue;
-                };
-                if let Some(Value::String(data)) = inline.remove("data") {
-                    if let Some(data) = trim_image_base64(data) {
-                        let mime = inline
-                            .get("mimeType")
-                            .or_else(|| inline.get("mime_type"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("image/png")
-                            .to_string();
-                        return Ok((status, mime, data));
+                for part in parts.iter_mut().filter_map(Value::as_object_mut) {
+                    let Some(Value::Object(mut inline)) = part
+                        .remove("inlineData")
+                        .or_else(|| part.remove("inline_data"))
+                    else {
+                        continue;
+                    };
+                    if let Some(Value::String(data)) = inline.remove("data") {
+                        if let Some(data) = trim_image_base64(data) {
+                            let mime = inline
+                                .get("mimeType")
+                                .or_else(|| inline.get("mime_type"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("image/png")
+                                .to_string();
+                            return Ok((status, mime, data));
+                        }
                     }
                 }
+                return Err((status, "Gemini 未返回图片数据".to_string()));
             }
-            Err((status, "Gemini 未返回图片数据".to_string()))
-        }
-        Err(err) => {
-            let (code, summary, detail) = classify_ureq_error(err, secret);
-            Err((
-                code,
-                if detail.is_empty() {
-                    summary
-                } else {
-                    format!("{summary}：{detail}")
-                },
-            ))
+            Err(err) => {
+                let (code, summary, detail) = classify_ureq_error(err, secret);
+                if matches!(code, 502 | 503 | 504) && !gateway_retry_used {
+                    gateway_retry_used = true;
+                    std::thread::sleep(Duration::from_millis(1200));
+                    continue;
+                }
+                return Err((
+                    code,
+                    if detail.is_empty() {
+                        summary
+                    } else {
+                        format!("{summary}：{detail}")
+                    },
+                ));
+            }
         }
     }
 }
@@ -704,6 +767,21 @@ fn parse_data_image_uri(uri: &str) -> Option<(String, String)> {
 }
 
 fn extract_markdown_or_https_url(text: &str) -> Option<String> {
+    // Prioritize explicit Markdown image syntax `![alt](https://...)` over plain links.
+    let mut search = text;
+    while let Some(bang) = search.find("![") {
+        let after_bang = &search[bang + 2..];
+        if let Some(mid) = after_bang.find("](") {
+            let after_mid = &after_bang[mid + 2..];
+            if let Some(end) = after_mid.find(')') {
+                let candidate = after_mid[..end].trim();
+                if candidate.starts_with("https://") {
+                    return Some(candidate.to_string());
+                }
+            }
+        }
+        search = after_bang;
+    }
     if let Some(idx) = text.find("](") {
         let after = &text[idx + 2..];
         if let Some(end) = after.find(')') {
@@ -940,6 +1018,22 @@ mod tests {
 
         let url = extract_markdown_or_https_url("Here you go: ![pic](https://cdn.example.com/a.png)");
         assert_eq!(url.as_deref(), Some("https://cdn.example.com/a.png"));
+
+        let prioritized = extract_markdown_or_https_url(
+            "See [docs](https://example.com/info) and ![render](https://cdn.example.com/out.png)",
+        );
+        assert_eq!(
+            prioritized.as_deref(),
+            Some("https://cdn.example.com/out.png")
+        );
+
+        let cleaned_ref = sanitize_reference_image(ChatImageInput {
+            mime_type: String::new(),
+            base64_data: format!("data:image/png;base64, {b64} \n"),
+        })
+        .expect("sanitized reference image");
+        assert_eq!(cleaned_ref.mime_type, "image/png");
+        assert_eq!(cleaned_ref.base64_data, b64);
     }
 
     #[test]

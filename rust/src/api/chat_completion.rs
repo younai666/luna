@@ -54,6 +54,8 @@ pub struct ChatReplyResultDto {
     pub reply_text: String,
     /// Pre-split segments when Immersive Mode is enabled, or single `[reply_text]` otherwise.
     pub segments: Vec<String>,
+    /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
+    pub post_image_segments: Vec<String>,
     /// Optional single Unicode emoji reaction for the user's latest key message.
     pub reaction_emoji: Option<String>,
     /// Optional AI-authored live status phrase for the top Liquid Glass capsule (e.g. while taking/picking a photo).
@@ -248,11 +250,15 @@ pub fn send_chat_completion(
             let parsed = parsed_reply.unwrap_or_else(|| {
                 extract_silent_directives(&strip_thinking_blocks(&raw_text))
             });
-            let reply_text = parsed.visible_text;
+            let pre_image_text = parsed.visible_text;
+            let post_image_text = parsed.post_image_text;
             let reaction_emoji = parsed.reaction_emoji;
             let status_hint = parsed.status_hint;
             let image_gen_request = parsed.image_gen_request;
-            if reply_text.is_empty() && image_gen_request.is_none() {
+            if pre_image_text.is_empty()
+                && post_image_text.is_empty()
+                && image_gen_request.is_none()
+            {
                 return err_reply(
                     status_code,
                     latency_ms,
@@ -261,20 +267,44 @@ pub fn send_chat_completion(
                     effort,
                 );
             }
-            let segments = if reply_text.is_empty() {
-                Vec::new()
-            } else if immersive.enabled {
-                let split = split_immersive_segments_internal(
-                    &reply_text,
-                    immersive.remove_punctuation,
-                );
-                if split.is_empty() {
-                    vec![reply_text.clone()]
+
+            let split_for_ui = |text: &str| -> Vec<String> {
+                if text.is_empty() {
+                    Vec::new()
+                } else if immersive.enabled {
+                    let split = split_immersive_segments_internal(
+                        text,
+                        immersive.remove_punctuation,
+                    );
+                    if split.is_empty() {
+                        vec![text.to_string()]
+                    } else {
+                        split
+                    }
                 } else {
-                    split
+                    vec![text.to_string()]
                 }
+            };
+
+            let (segments, post_image_segments, reply_text) = if image_gen_request.is_some() {
+                let pre_segs = split_for_ui(&pre_image_text);
+                let post_segs = split_for_ui(&post_image_text);
+                let combined = match (pre_image_text.is_empty(), post_image_text.is_empty()) {
+                    (false, false) => format!("{pre_image_text}\n{post_image_text}"),
+                    (false, true) => pre_image_text,
+                    (true, false) => post_image_text,
+                    (true, true) => String::new(),
+                };
+                (pre_segs, post_segs, combined)
             } else {
-                vec![reply_text.clone()]
+                let combined = match (pre_image_text.is_empty(), post_image_text.is_empty()) {
+                    (false, false) => format!("{pre_image_text}\n{post_image_text}"),
+                    (false, true) => pre_image_text,
+                    (true, false) => post_image_text,
+                    (true, true) => String::new(),
+                };
+                let segs = split_for_ui(&combined);
+                (segs, Vec::new(), combined)
             };
 
             ChatReplyResultDto {
@@ -283,6 +313,7 @@ pub fn send_chat_completion(
                 latency_ms,
                 reply_text,
                 segments,
+                post_image_segments,
                 reaction_emoji,
                 status_hint,
                 image_gen_request,
@@ -355,9 +386,14 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
             base64_data: b64,
         });
     }
+    let content = if turn.role == "assistant" || turn.role == "model" {
+        sanitize_assistant_history_content(&turn.content)
+    } else {
+        turn.content
+    };
     ChatTurnInput {
         role: turn.role,
-        content: turn.content,
+        content,
         images: clean_images,
     }
 }
@@ -721,10 +757,12 @@ fn append_silent_companion_capabilities(
     if image_ready {
         let idx = if allow_web_search { 3 } else { 2 };
         extra.push_str(&format!(
-            "\n{idx}. 真实发图 / 图生图 / 动图(GIF)能力：你拥有真实相册与拍照能力。每当用户想看你现在的样子/自拍/照片、让你画图、让你修改用户发来的图片（图生图），或要求发一个动图/GIF时，必须自然口语回复，并且**必须**在回复最末尾附上对应隐藏指令（缺一不可，否则用户收不到图）：\n\
-             - 可选附带 `[[STATUS:<4~9字正在找图或拍照的鲜活真人动作，如“翻相册挑自拍中”“正在对镜拍一张”“录个眨眼动图”>]]` 让顶部状态胶囊自然变化（不加标点和省略号）\n\
-             - 静态图或图生图：`[[GEN_IMAGE:{{\"prompt\":\"<详细英文画面提示词，融合你的人设外貌、场景、光线、构图与用户需求>\",\"img2img\":false}}]]`（基于用户发的图片修改/参考时 `\"img2img\":true`）\n\
-             - 动图/GIF：`[[GEN_GIF:{{\"prompt\":\"<详细英文画面与连贯动态动作提示词>\",\"img2img\":false}}]]`"
+            "\n{idx}. 真实发图 / 图生图 / 动图(GIF)能力：你拥有真实相册与拍照能力。每当用户想看你现在的样子/自拍/照片、让你画图、让你修改图片（图生图）、要求发动图/GIF，或说“没看见/重新发/再发一张”时，必须自然口语回复，并且**必须**附上严格双层英文方括号 `[[...]]` 隐藏指令（缺一不可，否则用户收不到图）：\n\
+             - 可选附带 `[[STATUS:<4~9字正在找图或拍照的鲜活真人动作，如“翻相册挑自拍中”“正在对镜拍一张”“录个眨眼动图”>]]` 让顶部状态胶囊自然变化（不加标点和省略号；**严禁只发 STATUS 却不发 GEN_IMAGE/GEN_GIF**）\n\
+             - 静态图或图生图：`[[GEN_IMAGE:{{\"prompt\":\"<详细英文画面提示词，融合你的人设外貌、场景、光线、构图与用户需求>\",\"img2img\":false}}]]`（基于已有图片修改/参考时 `\"img2img\":true`；JSON 字段之间必须有英文逗号）\n\
+             - 动图/GIF：`[[GEN_GIF:{{\"prompt\":\"<详细英文画面与连贯动态动作提示词>\",\"img2img\":false}}]]`\n\
+             - 真人发图节奏（重要）：像真人微信发照片一样自然，**不要每次发完图就死板地一句话不说**！你可以在发图前先说 1~2 句预告（也可以直接发图），然后放 `[[GEN_IMAGE:...]]`/`[[GEN_GIF:...]]`，并且**在多数情况（约 65%~75% 概率，视当下情绪自然把握）可以在指令后面再顺嘴补 1~2 句发完图后的自然追评/小羞涩/吐槽/追问**（例如“哎呀感觉光线有点暗，将就看吧”“怎么样，这次满意了没”“不许拿去笑我哦”），系统会在照片真正发出后再隔一小会儿把这几句发给对方；偶尔干脆利落地发完图留白也可以。\n\
+             - 格式铁律：必须使用双层英文方括号 `[[...]]`（严禁单层 `[...]`）；**绝对禁止**输出 `[用户发送了一张图片]`、`[发送了一张图片]`、`[图片]` 等任何文字占位符假装发图。"
         ));
     }
     if base.trim().is_empty() {
@@ -1358,30 +1396,207 @@ fn is_valid_reaction_emoji(candidate: &str) -> bool {
     !trimmed.chars().any(|c| c.is_ascii_alphanumeric() || c == '[' || c == ']')
 }
 
+fn parse_image_directive_value(val: &Value, is_gif: bool) -> Option<ImageGenDirectiveDto> {
+    let prompt = val
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if prompt.is_empty() {
+        return None;
+    }
+    let use_img2img = val
+        .get("img2img")
+        .or_else(|| val.get("use_img2img"))
+        .or_else(|| val.get("image_to_image"))
+        .and_then(|v| match v {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => Some(true),
+                "false" | "0" | "no" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or(false);
+    let effective_gif = is_gif
+        || val
+            .get("is_gif")
+            .or_else(|| val.get("gif"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    Some(ImageGenDirectiveDto {
+        prompt,
+        is_gif: effective_gif,
+        use_img2img,
+    })
+}
+
+/// Repairs common LLM JSON typos inside `GEN_IMAGE`/`GEN_GIF` directives:
+/// - Missing comma between string value and next key (e.g. `"soft pastel tones""img2img": false`)
+/// - Trailing comma before `}`
+/// - Missing closing `}` on truncated JSON objects
+fn repair_malformed_directive_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let chars: Vec<char> = raw.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut expect_value = false;
+
+    while i < len {
+        let ch = chars[i];
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+                // If we just closed a string VALUE (not a key) and the next non-whitespace
+                // char is `"`, a comma was omitted before the next key.
+                if expect_value {
+                    let mut j = i + 1;
+                    while j < len && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < len && chars[j] == '"' {
+                        out.push(',');
+                        expect_value = false;
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        match ch {
+            '"' => {
+                in_string = true;
+                out.push(ch);
+            }
+            ':' => {
+                expect_value = true;
+                out.push(ch);
+            }
+            ',' => {
+                // Skip trailing comma directly before `}`.
+                let mut j = i + 1;
+                while j < len && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < len && chars[j] == '}' {
+                    i += 1;
+                    continue;
+                }
+                expect_value = false;
+                out.push(ch);
+            }
+            '}' => {
+                expect_value = false;
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+        i += 1;
+    }
+
+    let trimmed = out.trim_end();
+    if trimmed.starts_with('{') && !trimmed.ends_with('}') {
+        let mut closed = trimmed.to_string();
+        if in_string {
+            closed.push('"');
+        }
+        closed.push('}');
+        return closed;
+    }
+    out
+}
+
+fn extract_image_fields_lenient(raw: &str, is_gif: bool) -> Option<ImageGenDirectiveDto> {
+    let lower = raw.to_ascii_lowercase();
+    let key_idx = lower
+        .find("\"prompt\"")
+        .or_else(|| lower.find("'prompt'"))?;
+    let after_key = &raw[key_idx + 8..];
+    let colon_idx = after_key.find(':')?;
+    let after_colon = after_key[colon_idx + 1..].trim_start();
+    let quote = after_colon.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+
+    let mut prompt = String::new();
+    let mut escaped = false;
+    let mut closed = false;
+    for ch in after_colon[quote.len_utf8()..].chars() {
+        if escaped {
+            match ch {
+                'n' => prompt.push(' '),
+                't' => prompt.push(' '),
+                '\\' | '"' | '\'' => prompt.push(ch),
+                other => prompt.push(other),
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            closed = true;
+            break;
+        } else {
+            prompt.push(ch);
+        }
+    }
+    let clean_prompt = prompt.trim().to_string();
+    if clean_prompt.is_empty() || (!closed && clean_prompt.len() < 4) {
+        return None;
+    }
+
+    let use_img2img = ["\"img2img\"", "'img2img'", "\"use_img2img\"", "\"image_to_image\""]
+        .iter()
+        .find_map(|k| {
+            let idx = lower.find(k)?;
+            let tail = lower[idx + k.len()..].trim_start();
+            let tail = tail.strip_prefix(':')?.trim_start();
+            if tail.starts_with("true") || tail.starts_with("\"true\"") {
+                Some(true)
+            } else if tail.starts_with("false") || tail.starts_with("\"false\"") {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false);
+
+    Some(ImageGenDirectiveDto {
+        prompt: clean_prompt,
+        is_gif,
+        use_img2img,
+    })
+}
+
 fn parse_image_directive_json(payload: &str, is_gif: bool) -> Option<ImageGenDirectiveDto> {
     let trimmed = payload.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        let prompt = val
-            .get("prompt")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string();
-        if prompt.is_empty() {
-            return None;
+        return parse_image_directive_value(&val, is_gif);
+    }
+    if trimmed.starts_with('{') {
+        let repaired = repair_malformed_directive_json(trimmed);
+        if let Ok(val) = serde_json::from_str::<Value>(&repaired) {
+            return parse_image_directive_value(&val, is_gif);
         }
-        let use_img2img = val
-            .get("img2img")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        return Some(ImageGenDirectiveDto {
-            prompt,
-            is_gif,
-            use_img2img,
-        });
+        return extract_image_fields_lenient(trimmed, is_gif);
+    }
+    // Reject obvious broken JSON fragments that aren't valid plain prompts.
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("\"prompt\"") || lower.contains("\"img2img\"") {
+        return extract_image_fields_lenient(trimmed, is_gif);
     }
     // Fallback if model wrote plain prompt text inside `[[GEN_IMAGE:...]]`.
     Some(ImageGenDirectiveDto {
@@ -1391,8 +1606,210 @@ fn parse_image_directive_json(payload: &str, is_gif: bool) -> Option<ImageGenDir
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectiveKind {
+    React,
+    Status,
+    WebSearch,
+    GenImage,
+    GenGif,
+}
+
+fn match_directive_header(after_open: &str) -> Option<(DirectiveKind, usize)> {
+    let ws_len = after_open.len() - after_open.trim_start().len();
+    let rest = &after_open[ws_len..];
+    const HEADERS: &[(&str, DirectiveKind)] = &[
+        ("GEN_IMAGE", DirectiveKind::GenImage),
+        ("GEN IMAGE", DirectiveKind::GenImage),
+        ("GEN_GIF", DirectiveKind::GenGif),
+        ("GEN GIF", DirectiveKind::GenGif),
+        ("WEB_SEARCH", DirectiveKind::WebSearch),
+        ("WEB SEARCH", DirectiveKind::WebSearch),
+        ("STATUS", DirectiveKind::Status),
+        ("REACT", DirectiveKind::React),
+    ];
+    for &(kw, kind) in HEADERS {
+        if rest.len() >= kw.len()
+            && rest.is_char_boundary(kw.len())
+            && rest[..kw.len()].eq_ignore_ascii_case(kw)
+        {
+            let after_kw = &rest[kw.len()..];
+            let sep_ws = after_kw.len() - after_kw.trim_start().len();
+            let after_sep_ws = &after_kw[sep_ws..];
+            if let Some(colon) = after_sep_ws.chars().next() {
+                if colon == ':' || colon == '：' {
+                    return Some((kind, ws_len + kw.len() + sep_ws + colon.len_utf8()));
+                }
+                // Tolerate missing colon for JSON image directives, e.g. `[GEN_IMAGE {"prompt":...}]`.
+                if matches!(kind, DirectiveKind::GenImage | DirectiveKind::GenGif) && colon == '{' {
+                    return Some((kind, ws_len + kw.len() + sep_ws));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Finds the byte index immediately after the matching `}` of a JSON object starting at index 0.
+fn find_json_object_end(s: &str) -> Option<usize> {
+    if !s.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx + ch.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn consume_closing_brackets(s: &str, max_brackets: usize) -> usize {
+    let mut consumed = 0usize;
+    let mut count = 0usize;
+    while count < max_brackets {
+        let rest = &s[consumed..];
+        let ws = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let after_ws = &rest[ws..];
+        match after_ws.chars().next() {
+            Some(']') => {
+                consumed += ws + 1;
+                count += 1;
+            }
+            Some('】') => {
+                consumed += ws + '】'.len_utf8();
+                count += 1;
+            }
+            _ => break,
+        }
+    }
+    consumed
+}
+
+fn is_fake_media_placeholder_token(inner: &str) -> bool {
+    let compact: String = inner
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(
+        compact.as_str(),
+        "用户发送了一张图片"
+            | "用户发了一张图片"
+            | "发送了一张图片"
+            | "对方发送了一张图片"
+            | "发送了图片"
+            | "发了一张图片"
+            | "已发送图片"
+            | "图片"
+            | "照片"
+            | "动图"
+            | "image"
+            | "photo"
+            | "picture"
+            | "gif"
+            | "usersentanimage"
+            | "sentanimage"
+            | "sentaphoto"
+    )
+}
+
+fn scrub_leaked_directives(text: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        // Drop lines that are purely a fake image placeholder (e.g. `[用户发送了一张图片]`).
+        let unwrapped = trimmed
+            .trim_matches('`')
+            .trim_start_matches(['[', '【', '(', '（'])
+            .trim_end_matches([']', '】', ')', '）']);
+        if trimmed != unwrapped && is_fake_media_placeholder_token(unwrapped) {
+            continue;
+        }
+        // Drop standalone leaked JSON image payloads if brackets were completely stripped/omitted.
+        let lower_trim = trimmed.to_ascii_lowercase();
+        if lower_trim.starts_with("{\"prompt\"")
+            && (lower_trim.contains("\"img2img\"") || lower_trim.ends_with('}'))
+        {
+            continue;
+        }
+
+        // Remove any inline fake media placeholders like `[用户发送了一张图片]`.
+        let mut line = raw_line.to_string();
+        for token in [
+            "[用户发送了一张图片]",
+            "【用户发送了一张图片】",
+            "[用户发了一张图片]",
+            "[发送了一张图片]",
+            "【发送了一张图片】",
+            "[对方发送了一张图片]",
+            "[发送了图片]",
+            "[发了一张图片]",
+            "[已发送图片]",
+        ] {
+            if line.contains(token) {
+                line = line.replace(token, "");
+            }
+        }
+        let mut collapsed = String::with_capacity(line.len());
+        let mut prev_space = false;
+        for ch in line.trim().chars() {
+            if ch == ' ' || ch == '\t' {
+                if !prev_space {
+                    collapsed.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                collapsed.push(ch);
+                prev_space = false;
+            }
+        }
+        if !collapsed.is_empty() {
+            out_lines.push(collapsed);
+        }
+    }
+    out_lines.join("\n").trim().to_string()
+}
+
+/// Purifies persisted assistant history turns before sending them back to the LLM so
+/// previously leaked tags or fake placeholders never poison future generations.
+pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
+    let parsed = extract_silent_directives(&strip_thinking_blocks(raw));
+    match (
+        parsed.visible_text.is_empty(),
+        parsed.post_image_text.is_empty(),
+    ) {
+        (false, false) => format!("{}\n{}", parsed.visible_text, parsed.post_image_text),
+        (false, true) => parsed.visible_text,
+        (true, false) => parsed.post_image_text,
+        (true, true) => String::new(),
+    }
+}
+
 struct ParsedSilentDirectives {
     visible_text: String,
+    post_image_text: String,
     reaction_emoji: Option<String>,
     status_hint: Option<String>,
     image_gen_request: Option<ImageGenDirectiveDto>,
@@ -1401,57 +1818,139 @@ struct ParsedSilentDirectives {
 
 fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let mut visible = String::with_capacity(raw.len());
+    let mut post_visible = String::new();
+    let mut seen_image_directive = false;
     let mut reaction: Option<String> = None;
     let mut status_hint: Option<String> = None;
     let mut image_req: Option<ImageGenDirectiveDto> = None;
     let mut web_search_query: Option<String> = None;
     let mut cursor = 0usize;
 
-    while let Some(rel_start) = raw[cursor..].find("[[") {
-        let abs_start = cursor + rel_start;
-        visible.push_str(&raw[cursor..abs_start]);
-        if let Some(rel_end) = raw[abs_start + 2..].find("]]") {
-            let abs_end = abs_start + 2 + rel_end;
-            let inner = raw[abs_start + 2..abs_end].trim();
-            if let Some(rest) = inner.strip_prefix("REACT:") {
-                let emoji = rest.trim();
+    while cursor < raw.len() {
+        let rest = &raw[cursor..];
+        let Some(rel_open) = rest.find(['[', '【']) else {
+            if seen_image_directive {
+                post_visible.push_str(rest);
+            } else {
+                visible.push_str(rest);
+            }
+            break;
+        };
+        let open_pos = cursor + rel_open;
+        let open_slice = &raw[open_pos..];
+        let open_len = if open_slice.starts_with("[[") {
+            2
+        } else if open_slice.starts_with("【【") {
+            "【【".len()
+        } else if open_slice.starts_with('[') {
+            1
+        } else {
+            '【'.len_utf8()
+        };
+
+        let after_open = &raw[open_pos + open_len..];
+        let Some((kind, header_len)) = match_directive_header(after_open) else {
+            // Not a known silent directive — preserve opening bracket verbatim and advance.
+            let chunk = &raw[cursor..open_pos + open_len];
+            if seen_image_directive {
+                post_visible.push_str(chunk);
+            } else {
+                visible.push_str(chunk);
+            }
+            cursor = open_pos + open_len;
+            continue;
+        };
+
+        // Append text before this directive; if wrapped in inline markdown backtick, strip it.
+        let mut prefix = &raw[cursor..open_pos];
+        let had_leading_backtick = prefix.ends_with('`');
+        if had_leading_backtick {
+            prefix = &prefix[..prefix.len() - 1];
+        }
+        if seen_image_directive {
+            post_visible.push_str(prefix);
+        } else {
+            visible.push_str(prefix);
+        }
+
+        let payload_start = open_pos + open_len + header_len;
+        let after_header = &raw[payload_start..];
+
+        let (payload_raw, next_cursor) = match kind {
+            DirectiveKind::GenImage | DirectiveKind::GenGif => {
+                let trim_ws = after_header.len() - after_header.trim_start().len();
+                let json_candidate = &after_header[trim_ws..];
+                if let Some(json_end) = find_json_object_end(json_candidate) {
+                    let payload = &json_candidate[..json_end];
+                    let after_json = &json_candidate[json_end..];
+                    let close_len = consume_closing_brackets(after_json, 2);
+                    (payload, payload_start + trim_ws + json_end + close_len)
+                } else if let Some(rel_close) = after_header.find([']', '】']) {
+                    let payload = &after_header[..rel_close];
+                    let close_len = consume_closing_brackets(&after_header[rel_close..], 2);
+                    (payload, payload_start + rel_close + close_len)
+                } else {
+                    // Truncated/unclosed GEN_IMAGE or GEN_GIF directive — consume to end
+                    // so raw JSON/tags never leak into chat bubbles.
+                    (after_header, raw.len())
+                }
+            }
+            DirectiveKind::React | DirectiveKind::Status | DirectiveKind::WebSearch => {
+                let line_end = after_header.find('\n').unwrap_or(after_header.len());
+                let same_line = &after_header[..line_end];
+                if let Some(rel_close) = same_line.find([']', '】']) {
+                    let payload = &same_line[..rel_close];
+                    let close_len = consume_closing_brackets(&after_header[rel_close..], 2);
+                    (payload, payload_start + rel_close + close_len)
+                } else {
+                    // Unclosed single-line directive — consume only up to newline so
+                    // subsequent normal lines remain intact and no tag leaks.
+                    (same_line, payload_start + line_end)
+                }
+            }
+        };
+
+        cursor = next_cursor;
+        if had_leading_backtick && raw[cursor..].starts_with('`') {
+            cursor += 1;
+        }
+
+        match kind {
+            DirectiveKind::React => {
+                let emoji = payload_raw.trim();
                 if is_valid_reaction_emoji(emoji) {
                     reaction = Some(emoji.to_string());
                 }
-            } else if let Some(rest) = inner.strip_prefix("STATUS:") {
-                if let Some(clean_status) = sanitize_status_hint(rest) {
+            }
+            DirectiveKind::Status => {
+                if let Some(clean_status) = sanitize_status_hint(payload_raw) {
                     status_hint = Some(clean_status);
                 }
-            } else if let Some(rest) = inner.strip_prefix("WEB_SEARCH:") {
-                let clean_q = sanitize_search_query(rest);
+            }
+            DirectiveKind::WebSearch => {
+                let clean_q = sanitize_search_query(payload_raw);
                 if !clean_q.is_empty() {
                     web_search_query = Some(clean_q);
                 }
-            } else if let Some(rest) = inner.strip_prefix("GEN_IMAGE:") {
-                if let Some(dir) = parse_image_directive_json(rest, false) {
-                    image_req = Some(dir);
-                }
-            } else if let Some(rest) = inner.strip_prefix("GEN_GIF:") {
-                if let Some(dir) = parse_image_directive_json(rest, true) {
-                    image_req = Some(dir);
-                }
-            } else {
-                // Unknown bracket content — preserve verbatim.
-                visible.push_str(&raw[abs_start..abs_end + 2]);
             }
-            cursor = abs_end + 2;
-        } else {
-            visible.push_str(&raw[abs_start..]);
-            cursor = raw.len();
-            break;
+            DirectiveKind::GenImage => {
+                if let Some(dir) = parse_image_directive_json(payload_raw, false) {
+                    image_req = Some(dir);
+                    seen_image_directive = true;
+                }
+            }
+            DirectiveKind::GenGif => {
+                if let Some(dir) = parse_image_directive_json(payload_raw, true) {
+                    image_req = Some(dir);
+                    seen_image_directive = true;
+                }
+            }
         }
-    }
-    if cursor < raw.len() {
-        visible.push_str(&raw[cursor..]);
     }
 
     ParsedSilentDirectives {
-        visible_text: visible.trim().to_string(),
+        visible_text: scrub_leaked_directives(&visible),
+        post_image_text: scrub_leaked_directives(&post_visible),
         reaction_emoji: reaction,
         status_hint,
         image_gen_request: image_req,
@@ -1472,6 +1971,7 @@ fn err_reply(
         latency_ms,
         reply_text: String::new(),
         segments: Vec::new(),
+        post_image_segments: Vec::new(),
         reaction_emoji: None,
         status_hint: None,
         image_gen_request: None,
@@ -1600,6 +2100,82 @@ mod tests {
             sanitize_status_hint("<think>hmm</think>\n「脸红着敲字中…」").as_deref(),
             Some("脸红着敲字中")
         );
+    }
+
+    #[test]
+    fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never_leaks() {
+        // Real-world regression: single-bracket STATUS + single-bracket GEN_IMAGE with missing comma in JSON.
+        let drifted = "那我再发一次，你仔细点看\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"A cute anime-style catgirl with long hair, soft pastel tones\"\"img2img\": false}]";
+        let parsed = extract_silent_directives(drifted);
+        assert_eq!(parsed.visible_text, "那我再发一次，你仔细点看");
+        assert_eq!(parsed.status_hint.as_deref(), Some("正在对镜拍一张"));
+        let dir = parsed.image_gen_request.expect("repaired image directive");
+        assert_eq!(
+            dir.prompt,
+            "A cute anime-style catgirl with long hair, soft pastel tones"
+        );
+        assert!(!dir.is_gif);
+        assert!(!dir.use_img2img);
+
+        // Asymmetric brackets, full-width brackets/colons, case drift, trailing comma, nested brackets in prompt, backticks.
+        let mixed = "给你看呀 `[react：❤️]` 【STATUS：翻相册挑自拍中】 [gen image: {\"prompt\":\"girl wearing [cozy] sweater\", \"img2img\": true,}]][微笑]";
+        let parsed_mixed = extract_silent_directives(mixed);
+        assert_eq!(parsed_mixed.visible_text, "给你看呀");
+        assert_eq!(parsed_mixed.post_image_text, "[微笑]");
+        assert_eq!(parsed_mixed.reaction_emoji.as_deref(), Some("❤️"));
+        assert_eq!(parsed_mixed.status_hint.as_deref(), Some("翻相册挑自拍中"));
+        let mixed_dir = parsed_mixed.image_gen_request.expect("mixed image directive");
+        assert_eq!(mixed_dir.prompt, "girl wearing [cozy] sweater");
+        assert!(mixed_dir.use_img2img);
+
+        // Post-image follow-up speech splits cleanly from pre-image teaser.
+        let with_followup = "等我换身衣服对镜拍一张～\n[[STATUS: 正在对镜拍一张]]\n[[GEN_IMAGE:{\"prompt\":\"cozy mirror selfie\",\"img2img\":false}]]\n哎呀刚拍完感觉光线有点暗，将就看吧\n不许笑我哦";
+        let parsed_followup = extract_silent_directives(with_followup);
+        assert_eq!(parsed_followup.visible_text, "等我换身衣服对镜拍一张～");
+        assert_eq!(
+            parsed_followup.post_image_text,
+            "哎呀刚拍完感觉光线有点暗，将就看吧\n不许笑我哦"
+        );
+        assert!(parsed_followup.image_gen_request.is_some());
+
+        // Direct photo with only post-image follow-up.
+        let post_only = "[[GEN_IMAGE:{\"prompt\":\"smiling close-up\",\"img2img\":false}]] 喏，刚拍的，满意了没？";
+        let parsed_post_only = extract_silent_directives(post_only);
+        assert!(parsed_post_only.visible_text.is_empty());
+        assert_eq!(parsed_post_only.post_image_text, "喏，刚拍的，满意了没？");
+        assert!(parsed_post_only.image_gen_request.is_some());
+
+        // Unclosed / truncated directives must NEVER leak raw tags or JSON to visible text.
+        let truncated = "马上拍给你看\n[STATUS: 正在对镜拍一张\n好的等我一下\n[[GEN_IMAGE: {\"prompt\":\"";
+        let parsed_trunc = extract_silent_directives(truncated);
+        assert_eq!(parsed_trunc.visible_text, "马上拍给你看\n好的等我一下");
+        assert_eq!(parsed_trunc.status_hint.as_deref(), Some("正在对镜拍一张"));
+        assert!(parsed_trunc.image_gen_request.is_none());
+        assert!(!parsed_trunc.visible_text.contains("GEN_IMAGE"));
+        assert!(!parsed_trunc.visible_text.contains("STATUS"));
+
+        // Fake media placeholder lines echoed by the model are stripped completely.
+        let fake_placeholder = "行吧，那我再发一张\n[用户发送了一张图片]";
+        let parsed_fake = extract_silent_directives(fake_placeholder);
+        assert_eq!(parsed_fake.visible_text, "行吧，那我再发一张");
+        assert!(!parsed_fake.visible_text.contains("用户发送了一张图片"));
+    }
+
+    #[test]
+    fn sanitize_chat_turn_purifies_assistant_history_without_touching_user_text() {
+        let dirty_assistant = sanitize_chat_turn(ChatTurnInput {
+            role: "assistant".to_string(),
+            content: "那我再发一次\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"catgirl\"\"img2img\": false}]\n[用户发送了一张图片]".to_string(),
+            images: Vec::new(),
+        });
+        assert_eq!(dirty_assistant.content, "那我再发一次");
+
+        let user_turn = sanitize_chat_turn(ChatTurnInput {
+            role: "user".to_string(),
+            content: "你怎么发了个[用户发送了一张图片]".to_string(),
+            images: Vec::new(),
+        });
+        assert_eq!(user_turn.content, "你怎么发了个[用户发送了一张图片]");
     }
 
     #[test]

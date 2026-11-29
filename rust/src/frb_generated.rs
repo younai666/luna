@@ -711,13 +711,14 @@ let mut var_statusCode = <u16>::sse_decode(deserializer);
 let mut var_latencyMs = <u32>::sse_decode(deserializer);
 let mut var_replyText = <String>::sse_decode(deserializer);
 let mut var_segments = <Vec<String>>::sse_decode(deserializer);
+let mut var_postImageSegments = <Vec<String>>::sse_decode(deserializer);
 let mut var_reactionEmoji = <Option<String>>::sse_decode(deserializer);
 let mut var_statusHint = <Option<String>>::sse_decode(deserializer);
 let mut var_imageGenRequest = <Option<crate::api::chat_completion::ImageGenDirectiveDto>>::sse_decode(deserializer);
 let mut var_errorMessage = <String>::sse_decode(deserializer);
 let mut var_usedModel = <String>::sse_decode(deserializer);
 let mut var_reasoningEffort = <crate::api::provider_config::ReasoningEffort>::sse_decode(deserializer);
-return crate::api::chat_completion::ChatReplyResultDto{ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, reply_text: var_replyText, segments: var_segments, reaction_emoji: var_reactionEmoji, status_hint: var_statusHint, image_gen_request: var_imageGenRequest, error_message: var_errorMessage, used_model: var_usedModel, reasoning_effort: var_reasoningEffort};}
+return crate::api::chat_completion::ChatReplyResultDto{ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, reply_text: var_replyText, segments: var_segments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, status_hint: var_statusHint, image_gen_request: var_imageGenRequest, error_message: var_errorMessage, used_model: var_usedModel, reasoning_effort: var_reasoningEffort};}
                 }
                 
                 impl SseDecode for crate::api::chat_completion::ChatTurnInput {
@@ -1282,6 +1283,7 @@ self.status_code.into_into_dart().into_dart(),
 self.latency_ms.into_into_dart().into_dart(),
 self.reply_text.into_into_dart().into_dart(),
 self.segments.into_into_dart().into_dart(),
+self.post_image_segments.into_into_dart().into_dart(),
 self.reaction_emoji.into_into_dart().into_dart(),
 self.status_hint.into_into_dart().into_dart(),
 self.image_gen_request.into_into_dart().into_dart(),
@@ -1763,6 +1765,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <u32>::sse_encode(self.latency_ms, serializer);
 <String>::sse_encode(self.reply_text, serializer);
 <Vec<String>>::sse_encode(self.segments, serializer);
+<Vec<String>>::sse_encode(self.post_image_segments, serializer);
 <Option<String>>::sse_encode(self.reaction_emoji, serializer);
 <Option<String>>::sse_encode(self.status_hint, serializer);
 <Option<crate::api::chat_completion::ImageGenDirectiveDto>>::sse_encode(self.image_gen_request, serializer);

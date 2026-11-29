@@ -12,6 +12,7 @@ import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
@@ -129,6 +130,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   Timer? _replyTimer;
   Timer? _mergeSendTimer;
   final List<Timer> _segmentTimers = <Timer>[];
+  Completer<void>? _segmentDeliveryCompleter;
 
   bool _sidebarTargetOpen = false;
   bool _isPhotoMenuOpen = false;
@@ -453,6 +455,11 @@ class _LunaHomePageState extends State<LunaHomePage>
       t.cancel();
     }
     _segmentTimers.clear();
+    if (_segmentDeliveryCompleter != null &&
+        !_segmentDeliveryCompleter!.isCompleted) {
+      _segmentDeliveryCompleter!.complete();
+    }
+    _segmentDeliveryCompleter = null;
     _setAiTyping(false);
   }
 
@@ -657,7 +664,9 @@ class _LunaHomePageState extends State<LunaHomePage>
           .map(
             (LunaChatMessage m) => ContextMessageDto(
               role: m.isUser ? 'user' : 'assistant',
-              content: m.text,
+              content: m.isUser
+                  ? m.text
+                  : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(m.text),
               imageCount: m.photos.length,
             ),
           )
@@ -701,14 +710,17 @@ class _LunaHomePageState extends State<LunaHomePage>
       final int start = math.max(0, history.length - 6);
       final List<ContextMessageDto> recent = history
           .sublist(start)
-          .where((LunaChatMessage m) => m.text.trim().isNotEmpty)
-          .map(
-            (LunaChatMessage m) => ContextMessageDto(
+          .map((LunaChatMessage m) {
+            final String content = m.isUser
+                ? m.text.trim()
+                : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(m.text);
+            return ContextMessageDto(
               role: m.isUser ? 'user' : 'assistant',
-              content: m.text.trim(),
+              content: content,
               imageCount: m.photos.length,
-            ),
-          )
+            );
+          })
+          .where((ContextMessageDto m) => m.content.isNotEmpty)
           .toList(growable: false);
       if (recent.isEmpty) return;
       final String cardId = LunaRustBridge.activeCharacterCard.id;
@@ -724,7 +736,9 @@ class _LunaHomePageState extends State<LunaHomePage>
 
   void _appendAiBubble(String conversationId, String text) {
     if (!mounted || _activeConversationId != conversationId) return;
-    final String clean = text.trim();
+    final String clean = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
+      text,
+    );
     if (clean.isEmpty) return;
     final LunaChatMessage aiMessage = LunaChatMessage(
       id: 'msg_${++_messageSeq}',
@@ -792,7 +806,10 @@ class _LunaHomePageState extends State<LunaHomePage>
     required String conversationId,
     required int gen,
     required ImageGenDirectiveDto directive,
+    required ImmersiveModeConfigDto immersive,
     String? statusHint,
+    Future<void>? waitForTextDelivery,
+    List<String> postImageSegments = const <String>[],
   }) async {
     final String? cleanHint =
         (statusHint != null && statusHint.trim().isNotEmpty)
@@ -804,24 +821,46 @@ class _LunaHomePageState extends State<LunaHomePage>
       keepCustomText: cleanHint == null,
     );
 
-    // Silent img2img: pick the latest user photo when the LLM requested editing/referencing it.
+    // Silent img2img: prefer the latest user photo in recent turns, and fall back
+    // to a recent AI photo so requests like "re-shoot/edit that last photo" work.
     ChatImageInput? referenceImage;
     if (directive.useImg2Img) {
       final List<LunaChatMessage> history =
           _messagesByConversation[conversationId] ?? const <LunaChatMessage>[];
-      for (int i = history.length - 1; i >= 0; i--) {
+      final int recentFloor = math.max(0, history.length - 8);
+      LunaPickedPhoto? targetPhoto;
+      for (int i = history.length - 1; i >= recentFloor; i--) {
         final LunaChatMessage m = history[i];
         if (m.isUser && m.photos.isNotEmpty) {
-          final LunaEncodedPhoto? encoded = await _loadEncodedPhoto(
-            m.photos.last,
-          );
-          if (encoded != null) {
-            referenceImage = ChatImageInput(
-              mimeType: encoded.mimeType,
-              base64Data: encoded.base64Data,
-            );
-          }
+          targetPhoto = m.photos.last;
           break;
+        }
+      }
+      if (targetPhoto == null) {
+        for (int i = history.length - 1; i >= recentFloor; i--) {
+          final LunaChatMessage m = history[i];
+          if (m.photos.isNotEmpty) {
+            targetPhoto = m.photos.last;
+            break;
+          }
+        }
+      }
+      if (targetPhoto == null) {
+        for (int i = recentFloor - 1; i >= 0; i--) {
+          final LunaChatMessage m = history[i];
+          if (m.isUser && m.photos.isNotEmpty) {
+            targetPhoto = m.photos.last;
+            break;
+          }
+        }
+      }
+      if (targetPhoto != null) {
+        final LunaEncodedPhoto? encoded = await _loadEncodedPhoto(targetPhoto);
+        if (encoded != null) {
+          referenceImage = ChatImageInput(
+            mimeType: encoded.mimeType,
+            base64Data: encoded.base64Data,
+          );
         }
       }
     }
@@ -839,6 +878,14 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
 
     if (result == null || !result.ok) {
+      if (waitForTextDelivery != null) {
+        await waitForTextDelivery;
+      }
+      if (!mounted ||
+          gen != _replyGen ||
+          _activeConversationId != conversationId) {
+        return;
+      }
       _setTopPillStatus(LunaTopPillStatus.idle);
       if (result != null && result.errorMessage.isNotEmpty) {
         showLunaToast(context, result.errorMessage, isError: true);
@@ -853,6 +900,10 @@ class _LunaHomePageState extends State<LunaHomePage>
           isSpriteSheetForGif: result.isSpriteSheetForGif,
         );
 
+    if (waitForTextDelivery != null) {
+      await waitForTextDelivery;
+    }
+
     if (!mounted ||
         gen != _replyGen ||
         _activeConversationId != conversationId) {
@@ -861,6 +912,31 @@ class _LunaHomePageState extends State<LunaHomePage>
 
     if (savedPhoto != null) {
       _appendAiPhotoBubble(conversationId, savedPhoto);
+      if (postImageSegments.isNotEmpty) {
+        _setTopPillStatus(LunaTopPillStatus.typing);
+        final int leadDelayMs =
+            (postImageSegments.first.runes.length * immersive.charDelayMs)
+                .clamp(650, 1800);
+        final Timer followUpTimer = Timer(
+          Duration(milliseconds: leadDelayMs),
+          () {
+            if (!mounted ||
+                gen != _replyGen ||
+                _activeConversationId != conversationId) {
+              return;
+            }
+            _deliverReplySegments(
+              conversationId: conversationId,
+              gen: gen,
+              segments: postImageSegments,
+              immersive: immersive,
+              keepStatusActive: false,
+            );
+          },
+        );
+        _segmentTimers.add(followUpTimer);
+        return;
+      }
     } else {
       showLunaToast(context, '图片保存失败', isError: true);
     }
@@ -872,7 +948,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   /// Delivers 1 or more AI reply segments using Operit Waifu typing cadence:
   /// first segment emits immediately, subsequent segments space naturally by
   /// `clamp(charCount * charDelayMs, 280, 3000)` ms.
-  void _deliverReplySegments({
+  Future<void> _deliverReplySegments({
     required String conversationId,
     required int gen,
     required List<String> segments,
@@ -883,7 +959,7 @@ class _LunaHomePageState extends State<LunaHomePage>
         gen != _replyGen ||
         _activeConversationId != conversationId ||
         segments.isEmpty) {
-      return;
+      return Future<void>.value();
     }
 
     _appendAiBubble(conversationId, segments.first);
@@ -893,8 +969,11 @@ class _LunaHomePageState extends State<LunaHomePage>
         unawaited(_maybeIngestCharacterMemorySilently(conversationId));
         unawaited(_maybeCompactConversationSilently(conversationId));
       }
-      return;
+      return Future<void>.value();
     }
+
+    final Completer<void> deliveryCompleter = Completer<void>();
+    _segmentDeliveryCompleter = deliveryCompleter;
 
     int cumulativeMs = 0;
     for (int i = 1; i < segments.length; i++) {
@@ -909,17 +988,26 @@ class _LunaHomePageState extends State<LunaHomePage>
         if (!mounted ||
             gen != _replyGen ||
             _activeConversationId != conversationId) {
+          if (!deliveryCompleter.isCompleted) {
+            deliveryCompleter.complete();
+          }
           return;
         }
         _appendAiBubble(conversationId, seg);
-        if (isLast && !keepStatusActive) {
-          _setAiTyping(false);
-          unawaited(_maybeIngestCharacterMemorySilently(conversationId));
-          unawaited(_maybeCompactConversationSilently(conversationId));
+        if (isLast) {
+          if (!deliveryCompleter.isCompleted) {
+            deliveryCompleter.complete();
+          }
+          if (!keepStatusActive) {
+            _setAiTyping(false);
+            unawaited(_maybeIngestCharacterMemorySilently(conversationId));
+            unawaited(_maybeCompactConversationSilently(conversationId));
+          }
         }
       });
       _segmentTimers.add(timer);
     }
+    return deliveryCompleter.future;
   }
 
   void _removeCachedPhoto(String path) {
@@ -1009,12 +1097,17 @@ class _LunaHomePageState extends State<LunaHomePage>
       final String role = msg.isUser ? 'user' : 'assistant';
       final List<ChatImageInput> images =
           encodedByMessageId[msg.id] ?? const <ChatImageInput>[];
-      final String rawText = msg.text.trim();
-      final String body = rawText.isNotEmpty
-          ? rawText
-          : (images.isEmpty && msg.photos.isNotEmpty ? '[用户发送了一张图片]' : '');
+      final bool previousTurnIsSameRole =
+          turns.isNotEmpty && turns.last.role == role;
+      final String body = LunaDirectiveSanitizer.buildHistoryTurnBody(
+        isUser: msg.isUser,
+        rawText: msg.text,
+        hasPhotos: msg.photos.isNotEmpty,
+        hasEncodedImages: images.isNotEmpty,
+        previousTurnIsSameRole: previousTurnIsSameRole,
+      );
       if (body.isEmpty && images.isEmpty) continue;
-      if (turns.isNotEmpty && turns.last.role == role) {
+      if (previousTurnIsSameRole) {
         final ChatTurnInput prev = turns.removeLast();
         final String mergedText = prev.content.isEmpty
             ? body
@@ -1030,6 +1123,11 @@ class _LunaHomePageState extends State<LunaHomePage>
         turns.add(ChatTurnInput(role: role, content: body, images: images));
       }
     }
+
+    final String latestUserTurnText =
+        turns.isNotEmpty && turns.last.role == 'user'
+        ? turns.last.content
+        : fallbackOutgoing.text;
 
     final ChatReplyResultDto? live = await LunaRustBridge.sendLiveChatMessage(
       messages: turns,
@@ -1073,7 +1171,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
-    final bool userAskedForGif = _looksLikeGifRequest(fallbackOutgoing.text);
+    final bool userAskedForGif = _looksLikeGifRequest(latestUserTurnText);
     if (LunaRustBridge.isImageProviderReady) {
       if (imageDirective != null && userAskedForGif && !imageDirective.isGif) {
         imageDirective = ImageGenDirectiveDto(
@@ -1088,7 +1186,7 @@ class _LunaHomePageState extends State<LunaHomePage>
             .trim();
         final String fallbackPrompt =
             'Cute expressive character animation, ${cardHint.isNotEmpty ? '$cardHint, ' : ''}'
-            'user request: ${fallbackOutgoing.text.trim()}, warm aesthetic lighting';
+            'user request: ${latestUserTurnText.trim()}, warm aesthetic lighting';
         imageDirective = ImageGenDirectiveDto(
           prompt: fallbackPrompt,
           isGif: true,
@@ -1109,12 +1207,12 @@ class _LunaHomePageState extends State<LunaHomePage>
         keepCustomText: liveStatusHint == null,
       );
       if (liveStatusHint == null &&
-          !_looksLikePhotoOrGifRequest(fallbackOutgoing.text)) {
+          !_looksLikePhotoOrGifRequest(latestUserTurnText)) {
         unawaited(
           _refreshDynamicStatusHint(
             conversationId: conversationId,
             gen: gen,
-            userMessage: fallbackOutgoing.text,
+            userMessage: latestUserTurnText,
             isPhotoIntent: true,
             isGifIntent: imageDirective.isGif,
           ),
@@ -1122,13 +1220,24 @@ class _LunaHomePageState extends State<LunaHomePage>
       }
     }
 
-    final List<String> segments = live.segments.isNotEmpty
+    final List<String> postImageSegments = live.postImageSegments
+        .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
+        .where((String s) => s.isNotEmpty)
+        .toList(growable: false);
+    final List<String> rawSegments = live.segments.isNotEmpty
         ? live.segments
-        : (live.replyText.trim().isNotEmpty
+        : (postImageSegments.isEmpty && live.replyText.trim().isNotEmpty
               ? <String>[live.replyText]
               : const <String>[]);
+    final List<String> segments = <String>[
+      ...rawSegments
+          .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
+          .where((String s) => s.isNotEmpty),
+      if (!hasImageTask) ...postImageSegments,
+    ];
+    Future<void>? deliveryFuture;
     if (segments.isNotEmpty) {
-      _deliverReplySegments(
+      deliveryFuture = _deliverReplySegments(
         conversationId: conversationId,
         gen: gen,
         segments: segments,
@@ -1145,7 +1254,10 @@ class _LunaHomePageState extends State<LunaHomePage>
           conversationId: conversationId,
           gen: gen,
           directive: imageDirective,
+          immersive: immersive,
           statusHint: liveStatusHint,
+          waitForTextDelivery: deliveryFuture,
+          postImageSegments: postImageSegments,
         ),
       );
     }

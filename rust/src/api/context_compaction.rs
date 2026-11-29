@@ -3,6 +3,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::api::chat_completion::sanitize_assistant_history_content;
 use crate::api::provider_config::{
     active_character_card_snapshot, apply_auth_headers, build_background_http_agent,
     load_provider_config, normalize_and_validate_endpoint, read_bounded_json, ApiProtocol,
@@ -254,7 +255,12 @@ fn build_local_extractive_summary(
     let mut timeline: Vec<String> = Vec::new();
 
     for msg in evicted {
-        let clean = collapse_whitespace(&msg.content);
+        let raw_content = if msg.role == "user" {
+            msg.content.clone()
+        } else {
+            sanitize_assistant_history_content(&msg.content)
+        };
+        let clean = collapse_whitespace(&raw_content);
         if clean.is_empty() && msg.image_count == 0 {
             continue;
         }
@@ -344,7 +350,12 @@ fn run_remote_incremental_summary(
     let mut transcript = String::new();
     for msg in evicted {
         let speaker = if msg.role == "user" { "User" } else { "Assistant" };
-        let body = take_head_chars(&collapse_whitespace(&msg.content), 600);
+        let raw_content = if msg.role == "user" {
+            msg.content.clone()
+        } else {
+            sanitize_assistant_history_content(&msg.content)
+        };
+        let body = take_head_chars(&collapse_whitespace(&raw_content), 600);
         transcript.push_str(speaker);
         transcript.push_str(": ");
         transcript.push_str(&body);
