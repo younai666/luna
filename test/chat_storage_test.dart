@@ -100,6 +100,86 @@ void main() {
     },
   );
 
+  test(
+    'restores an older reply group when message IDs identify its user turn',
+    () async {
+      const messages = [
+        LunaChatMessage(
+          id: 'msg_1',
+          sender: LunaMessageSender.user,
+          text: 'User',
+        ),
+        LunaChatMessage(
+          id: 'msg_2',
+          sender: LunaMessageSender.ai,
+          text: 'First',
+          sentAtMs: 1000,
+        ),
+        LunaChatMessage(
+          id: 'msg_3',
+          sender: LunaMessageSender.ai,
+          text: 'Resumed',
+          sentAtMs: 91000,
+        ),
+        LunaChatMessage(
+          id: 'msg_8',
+          sender: LunaMessageSender.ai,
+          text: 'Unrelated',
+          sentAtMs: 182000,
+        ),
+        LunaChatMessage(
+          id: 'msg_9',
+          sender: LunaMessageSender.user,
+          text: 'Again',
+          replyTurnId: 'msg_9',
+          replyState: LunaReplyState.failed,
+        ),
+        LunaChatMessage(
+          id: 'msg_11',
+          sender: LunaMessageSender.ai,
+          text: 'Staged',
+          replyTurnId: 'msg_9',
+          replyDeferred: true,
+        ),
+      ];
+      expect(
+        await LunaChatStorage.save(_snapshot('', messages: messages)),
+        isTrue,
+      );
+      final restored =
+          (await LunaChatStorage.load())!.messagesByConversation['chat_1']!;
+      expect(restored.map((m) => m.replyGroupId), [
+        null,
+        'msg_1',
+        'msg_1',
+        null,
+        null,
+        'msg_9',
+      ]);
+      expect(restored[2].sentAtMs, 91000);
+      expect(restored[2].replyTurnId, isNull);
+      expect(restored.last.replyDeferred, isTrue);
+    },
+  );
+
+  test('invalid saved timestamps do not remove the message', () async {
+    const message = LunaChatMessage(
+      id: 'msg_1',
+      sender: LunaMessageSender.user,
+      text: 'kept',
+      sentAtMs: 8_640_000_000_000_001,
+    );
+    expect(
+      await LunaChatStorage.save(_snapshot('', messages: [message])),
+      isTrue,
+    );
+    final restored = (await LunaChatStorage.load())!
+        .messagesByConversation['chat_1']!
+        .single;
+    expect(restored.text, message.text);
+    expect(restored.sentAtMs, isNull);
+  });
+
   test('recall and correction survive a reload with the original line only in context', () async {
     const original = LunaChatMessage(
       id: 'msg_2',

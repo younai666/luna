@@ -31,44 +31,52 @@ class LunaPageBackdrop extends StatelessWidget {
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (BuildContext context, AppearanceConfigDto cfg, Widget? body) {
-        final Color baseColor = Color(
-          isChat ? cfg.chatBgColor : cfg.settingsBgColor,
-        );
+        final int baseColor = isChat ? cfg.chatBgColor : cfg.settingsBgColor;
         final String imagePath = isChat
             ? cfg.chatBgImagePath
             : cfg.settingsBgImagePath;
         final bool hasImage =
             imagePath.isNotEmpty && File(imagePath).existsSync();
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 320),
-          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-          color: baseColor,
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 340),
-                switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                switchOutCurve: Curves.easeOutCubic,
-                child: hasImage
-                    ? Stack(
-                        key: ValueKey<String>(imagePath),
-                        fit: StackFit.expand,
-                        children: <Widget>[
-                          LunaCoverFileImage(
-                            path: imagePath,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+        final ivory = !hasImage && baseColor == LunaColors.warmIvoryArgb;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: ivory ? lunaIvoryUiOverlayStyle : lunaDarkUiOverlayStyle,
+          child: LunaBackdropStyle(
+            solidColor: hasImage ? null : Color(baseColor),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 320),
+              curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+              color: Color(baseColor),
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 340),
+                    switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                    switchOutCurve: Curves.easeOutCubic,
+                    child: hasImage
+                        ? Stack(
+                            key: ValueKey<String>(imagePath),
+                            fit: StackFit.expand,
+                            children: <Widget>[
+                              LunaCoverFileImage(
+                                path: imagePath,
+                                errorBuilder: (_, _, _) =>
+                                    const SizedBox.shrink(),
+                              ),
+                              const IgnorePointer(
+                                child: ColoredBox(color: Color(0x88000000)),
+                              ),
+                            ],
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey<String>('no_bg_img'),
                           ),
-                          const IgnorePointer(
-                            child: ColoredBox(color: Color(0x88000000)),
-                          ),
-                        ],
-                      )
-                    : const SizedBox.shrink(key: ValueKey<String>('no_bg_img')),
+                  ),
+                  body!,
+                ],
               ),
-              body!,
-            ],
+            ),
           ),
         );
       },
@@ -423,9 +431,19 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (BuildContext context, AppearanceConfigDto cfg, _) {
-        final Color veilBase = cfg.settingsBgImagePath.isNotEmpty
-            ? LunaColors.pureBlack
-            : Color(cfg.settingsBgColor);
+        final ivory = LunaBackdropStyle.ivoryOf(context);
+        final titleStyle = ivory
+            ? _titleStyle.copyWith(
+                color: LunaColors.ivoryForeground,
+                shadows: const <Shadow>[],
+              )
+            : _titleStyle;
+        final Color veilBase =
+            LunaBackdropStyle.solidColorOf(context) ??
+            (cfg.settingsBgImagePath.isNotEmpty ||
+                    cfg.settingsBgColor == LunaColors.warmIvoryArgb
+                ? LunaColors.pureBlack
+                : Color(cfg.settingsBgColor));
 
         return Stack(
           clipBehavior: Clip.none,
@@ -486,7 +504,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                         final double rawMorph = _morphController.value;
                         final double morph = rawMorph.clamp(0.0, 1.0);
                         if (morph <= 0.004 && !_toastActive) {
-                          return Text(widget.title, style: _titleStyle);
+                          return Text(widget.title, style: titleStyle);
                         }
 
                         final double maxW = _maxSafeWidth();
@@ -517,7 +535,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                               IgnorePointer(
                                 child: Opacity(
                                   opacity: titleOpacity,
-                                  child: Text(widget.title, style: _titleStyle),
+                                  child: Text(widget.title, style: titleStyle),
                                 ),
                               ),
                             if (capsuleOpacity > 0.01)

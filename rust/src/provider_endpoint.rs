@@ -13,6 +13,31 @@ const DOH_ENDPOINT: &str = "https://cloudflare-dns.com/dns-query";
 const DOH_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DOH_BYTES: u64 = 16 * 1024;
 
+#[cfg(target_os = "android")]
+static ANDROID_VPN_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_luna_luna_ProviderVpnObserver_setVpnActive(
+    _env: *mut std::ffi::c_void,
+    _receiver: *mut std::ffi::c_void,
+    active: u8,
+) {
+    ANDROID_VPN_ACTIVE.store(active != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn vpn_handles_fake_ip() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        ANDROID_VPN_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
 pub(crate) fn loopback_or_public(host: Host<impl AsRef<str>>) -> Option<bool> {
     match host {
         Host::Ipv4(ip) => allowed_ip(ip.into()),
@@ -144,8 +169,21 @@ fn is_proxy_fake_ip(ip: IpAddr) -> bool {
 fn select_addresses(
     system_addrs: Vec<SocketAddr>,
     loopback: bool,
+    vpn_active: bool,
     fallback: impl FnOnce() -> Vec<SocketAddr>,
 ) -> Result<Vec<SocketAddr>, ProviderDnsError> {
+    if vpn_active
+        && !loopback
+        && !system_addrs.is_empty()
+        && system_addrs.iter().all(|addr| {
+            let ip = addr.ip();
+            allowed_ip(ip) == Some(false) || is_proxy_fake_ip(ip)
+        })
+    {
+        // A VPN owns these synthetic addresses and uses them to route by hostname.
+        // The HTTP client still verifies TLS for the original hostname.
+        return Ok(system_addrs);
+    }
     let failure = if system_addrs.is_empty() {
         ProviderDnsError::Unresolved
     } else if !loopback && system_addrs.iter().all(|addr| is_proxy_fake_ip(addr.ip())) {
@@ -246,7 +284,9 @@ fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProviderDnsErr
                 .to_socket_addrs()
                 .map(|addrs| addrs.collect())
                 .unwrap_or_default();
-            return select_addresses(system_addrs, loopback, || https_dns_lookup(&host, port));
+            return select_addresses(system_addrs, loopback, vpn_handles_fake_ip(), || {
+                https_dns_lookup(&host, port)
+            });
         }
         Host::Ipv4(ip) => ip.into(),
         Host::Ipv6(ip) => ip.into(),
@@ -256,7 +296,7 @@ fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProviderDnsErr
 }
 
 /// Resolve at the actual connect boundary so rebinding or mixed answers cannot
-/// bypass URL validation. HTTPS DNS never connects to the system's Fake-IP.
+/// bypass URL validation. Only an active Android VPN can use its Fake-IP answers.
 pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr>> {
     let (host, port) = netloc
         .rsplit_once(':')
@@ -314,7 +354,7 @@ mod tests {
         let loopback = "[::1]:8443".parse().unwrap();
         let unexpected_fallback = || panic!("unexpected external DNS lookup");
         assert_eq!(
-            select_addresses(vec![public], false, unexpected_fallback),
+            select_addresses(vec![public], false, false, unexpected_fallback),
             Ok(vec![public])
         );
         assert_eq!(
@@ -322,7 +362,7 @@ mod tests {
             vec![loopback]
         );
         assert_eq!(
-            select_addresses(Vec::new(), true, unexpected_fallback),
+            select_addresses(Vec::new(), true, false, unexpected_fallback),
             Err(ProviderDnsError::Unresolved)
         );
     }
@@ -331,7 +371,7 @@ mod tests {
     fn failed_dns_and_recognized_proxy_pools_use_backup_dns() {
         let public = "1.1.1.1:8443".parse().unwrap();
         assert_eq!(
-            select_addresses(Vec::new(), false, || vec![public]),
+            select_addresses(Vec::new(), false, false, || vec![public]),
             Ok(vec![public])
         );
         for fake_ip in [
@@ -343,15 +383,29 @@ mod tests {
         ] {
             let fake = fake_ip.parse().unwrap();
             assert_eq!(
-                select_addresses(vec![fake], false, || vec![public]),
+                select_addresses(vec![fake], false, false, || vec![public]),
                 Ok(vec![public])
             );
             assert_eq!(
-                select_addresses(vec![fake], false, Vec::new),
+                select_addresses(vec![fake], false, false, Vec::new),
                 Err(ProviderDnsError::FakeIpUnresolved)
             );
             assert!(resolve_provider_socket(fake_ip).is_err());
         }
+    }
+
+    #[test]
+    fn android_vpn_preserves_system_fake_ip_even_when_public_doh_is_blocked() {
+        let ipv4 = "198.18.0.42:443".parse().unwrap();
+        let ipv6 = "[fc00::42]:443".parse().unwrap();
+        let public = "1.1.1.1:443".parse().unwrap();
+        for system in [vec![ipv4, ipv6], vec![ipv4, public]] {
+            assert_eq!(
+                select_addresses(system.clone(), false, true, || panic!("VPN handles DNS")),
+                Ok(system)
+            );
+        }
+        assert!(resolve_provider_socket("198.18.0.42:443").is_err());
     }
 
     #[test]
@@ -367,16 +421,24 @@ mod tests {
             vec![fake, public],
         ] {
             assert_eq!(
-                select_addresses(system, false, || panic!("unexpected external DNS lookup")),
+                select_addresses(system, false, false, || panic!(
+                    "unexpected external DNS lookup"
+                )),
+                Err(ProviderDnsError::Restricted)
+            );
+        }
+        for system in [vec![fake, private], vec![fake, ula], vec![private]] {
+            assert_eq!(
+                select_addresses(system, false, true, || panic!("unsafe system answer")),
                 Err(ProviderDnsError::Restricted)
             );
         }
         assert_eq!(
-            select_addresses(vec![fake], false, || vec![public, private]),
+            select_addresses(vec![fake], false, false, || vec![public, private]),
             Err(ProviderDnsError::Restricted)
         );
         assert_eq!(
-            select_addresses(Vec::new(), false, || vec![fake]),
+            select_addresses(Vec::new(), false, false, || vec![fake]),
             Err(ProviderDnsError::Restricted)
         );
     }
@@ -396,7 +458,7 @@ mod tests {
             assert!(parse_dns_answers(reply.as_bytes(), 443).is_empty());
         }
         assert_eq!(
-            select_addresses(Vec::new(), false, Vec::new),
+            select_addresses(Vec::new(), false, false, Vec::new),
             Err(ProviderDnsError::Unresolved)
         );
     }

@@ -315,8 +315,12 @@ fn default_character_card_id() -> String {
     "luna_default".to_string()
 }
 
+const LEGACY_IMMERSIVE_PROMPT: &str = "你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。";
+const PREVIOUS_IMMERSIVE_PROMPT: &str = "用角色的口吻发消息，只写对话，不写动作、神态或心理旁白。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。";
+
 fn default_immersive_prompt() -> String {
-    "你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。".to_string()
+    DEFAULT_IMMERSIVE_PROMPT.to_string()
 }
 
 impl Default for PersonaConfigDto {
@@ -468,11 +472,11 @@ fn default_pure_black() -> u32 {
 }
 
 fn default_user_bubble_color() -> u32 {
-    0xFF470125
+    0xFF652553
 }
 
 fn default_ai_bubble_color() -> u32 {
-    0xFF23262E
+    0xFF353F54
 }
 
 impl Default for AppearanceConfigDto {
@@ -1414,7 +1418,7 @@ pub(crate) fn split_immersive_segments_internal(
     while let Some(fence_start) = rest.find("```") {
         let before = &rest[..fence_start];
         if !before.trim().is_empty() {
-            split_plain_prose_into_segments(before, remove_punctuation, &mut segments);
+            push_bubble_lines(before, remove_punctuation, &mut segments);
         }
         let after_open = &rest[fence_start + 3..];
         if let Some(fence_end_rel) = after_open.find("```") {
@@ -1434,80 +1438,15 @@ pub(crate) fn split_immersive_segments_internal(
         }
     }
     if !rest.trim().is_empty() {
-        split_plain_prose_into_segments(rest, remove_punctuation, &mut segments);
+        push_bubble_lines(rest, remove_punctuation, &mut segments);
     }
 
     merge_punctuation_only_segments(segments)
 }
 
-fn split_plain_prose_into_segments(
-    text: &str,
-    remove_punctuation: bool,
-    out: &mut Vec<String>,
-) {
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let chars: Vec<char> = line.chars().collect();
-        let len = chars.len();
-        let mut buf = String::new();
-        let mut i = 0usize;
-
-        while i < len {
-            let ch = chars[i];
-            buf.push(ch);
-
-            let is_cjk_end = matches!(ch, '。' | '！' | '？' | '~' | '～' | '…');
-            let is_latin_bang_q = matches!(ch, '!' | '?');
-            let is_latin_dot = ch == '.';
-
-            let mut should_split = false;
-            if is_cjk_end || is_latin_bang_q {
-                // Keep repeated punctuation together (e.g., "！！", "……", "?!").
-                let next_same_punct = i + 1 < len
-                    && matches!(chars[i + 1], '。' | '！' | '？' | '~' | '～' | '…' | '!' | '?');
-                if !next_same_punct {
-                    should_split = true;
-                }
-            } else if is_latin_dot {
-                // Protect decimals (3.14), URLs/domains (api.openai.com), and ellipsis (...).
-                let prev_alnum = i > 0 && chars[i - 1].is_ascii_alphanumeric();
-                let next_alnum = i + 1 < len && chars[i + 1].is_ascii_alphanumeric();
-                let next_dot = i + 1 < len && chars[i + 1] == '.';
-                let prev_dot = i > 0 && chars[i - 1] == '.';
-                if next_dot {
-                    should_split = false;
-                } else if prev_dot {
-                    // End of "..." ellipsis -> allow natural split after ellipsis.
-                    should_split = true;
-                } else if !(prev_alnum && next_alnum) {
-                    should_split = true;
-                }
-            }
-
-            if should_split {
-                // Attach any immediately following closing quotes/brackets to this sentence.
-                while i + 1 < len
-                    && matches!(
-                        chars[i + 1],
-                        '"' | '\'' | '”' | '’' | '」' | '』' | ')' | '）'
-                    )
-                {
-                    i += 1;
-                    buf.push(chars[i]);
-                }
-                push_cleaned_segment(&buf, remove_punctuation, out);
-                buf.clear();
-            }
-
-            i += 1;
-        }
-
-        if !buf.trim().is_empty() {
-            push_cleaned_segment(&buf, remove_punctuation, out);
-        }
+fn push_bubble_lines(text: &str, remove_punctuation: bool, out: &mut Vec<String>) {
+    for line in text.lines() {
+        push_cleaned_segment(line, remove_punctuation, out);
     }
 }
 
@@ -1627,7 +1566,9 @@ fn compile_character_system_prompt(
     let mut sections: Vec<String> = Vec::new();
     let name = card.name.trim();
     if !name.is_empty() {
-        sections.push(format!("你现在扮演的角色是「{name}」。请始终保持角色身份自然对话，不要跳出角色。"));
+        sections.push(format!(
+            "你是「{name}」，正在和对方发消息。用这张角色卡确定你的身份、关系、态度和边界；用对话风格决定称呼、用词和句长。接着对方刚才的意思说，不复述设定，也不从历史回复或参考资料继承另一种人设。"
+        ));
     }
     if !card.description.trim().is_empty() {
         sections.push(format!("[角色简介]\n{}", card.description.trim()));
@@ -1639,11 +1580,12 @@ fn compile_character_system_prompt(
         sections.push(format!("[对话风格与称呼]\n{}", card.chat_style.trim()));
     }
     if !card.advanced_prompt.trim().is_empty() {
-        sections.push(format!("[附加指令]\n{}", card.advanced_prompt.trim()));
+        sections.push(format!("[角色的具体行为要求]\n{}", card.advanced_prompt.trim()));
     }
-    if let Some(imm) = immersive {
-        if imm.enabled && !imm.custom_prompt.trim().is_empty() {
-            sections.push(format!("[沉浸聊天规范]\n{}", imm.custom_prompt.trim()));
+    if let Some(imm) = immersive.filter(|imm| imm.enabled) {
+        let format = imm.custom_prompt.trim();
+        if !format.is_empty() {
+            sections.push(format!("[沉浸聊天格式，沿用角色卡的身份与口吻]\n{format}"));
         }
     }
     sections.join("\n\n")
@@ -2409,7 +2351,53 @@ fn normalize_catalog_entries(models: Vec<ModelCatalogEntry>) -> Vec<ModelCatalog
     out
 }
 
+fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) {
+    fn background(color: u32) -> u32 {
+        match color {
+            0xFF12141A | 0xFF0C1018 => 0xFFF4EBDD,
+            0xFF0C182B => 0xFF070F1E,
+            0xFF16102B => 0xFF110C20,
+            0xFF1E0F18 => 0xFF170D18,
+            0xFF0D1F1D => 0xFF071714,
+            _ => color,
+        }
+    }
+
+    // Individual swatch selections also use the `custom` preset id.
+    appearance.chat_bg_color = background(appearance.chat_bg_color);
+    appearance.settings_bg_color = background(appearance.settings_bg_color);
+    appearance.user_bubble_color = match appearance.user_bubble_color {
+        0xFF470125 => default_user_bubble_color(),
+        0xFF8E2058 => 0xFF793043,
+        0xFF1D5696 => 0xFF22518D,
+        0xFF553294 => 0xFF57388B,
+        0xFF14665B => 0xFF185C54,
+        0xFF2F333C => 0xFF3B506E,
+        color => color,
+    };
+    appearance.ai_bubble_color = match appearance.ai_bubble_color {
+        // Beta 1 used Cocoa both for OLED Sakura and for the first swatch.
+        0xFF381D1A if appearance.preset_id == "oled_sakura" => default_ai_bubble_color(),
+        0xFF381D1A => 0xFF254452,
+        0xFF23262E => default_ai_bubble_color(),
+        0xFF1A2B42 => 0xFF263B5A,
+        0xFF28203B => 0xFF3A3058,
+        0xFF1A2F2C => 0xFF264239,
+        0xFF332724 => 0xFF49324D,
+        color => color,
+    };
+}
+
 fn sanitize_persisted_state(state: &mut PersistedState) {
+    migrate_appearance_swatches(&mut state.appearance);
+    for immersive in state.immersive_by_card.values_mut() {
+        if matches!(
+            immersive.custom_prompt.as_str(),
+            LEGACY_IMMERSIVE_PROMPT | PREVIOUS_IMMERSIVE_PROMPT
+        ) {
+            immersive.custom_prompt = default_immersive_prompt();
+        }
+    }
     if state.base_url.trim().is_empty() {
         state.base_url = state.protocol.default_base_url().to_string();
     }
@@ -2459,6 +2447,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn appearance_swatches_migrate_from_saved_colors() {
+        let fresh: PersistedState = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
+        assert_eq!(fresh.appearance, AppearanceConfigDto::default());
+        assert_eq!(fresh.appearance.preset_id, "oled_sakura");
+        assert_eq!(fresh.appearance.chat_bg_color, 0xFF000000);
+        assert_eq!(fresh.appearance.settings_bg_color, 0xFF000000);
+        assert_eq!(fresh.appearance.user_bubble_color, 0xFF652553);
+        assert_eq!(fresh.appearance.ai_bubble_color, 0xFF353F54);
+
+        let cases: &[(&str, [u32; 4], [u32; 4])] = &[
+            (
+                "oled_sakura",
+                [0xFF000000, 0xFF000000, 0xFF470125, 0xFF381D1A],
+                [0xFF000000, 0xFF000000, 0xFF652553, 0xFF353F54],
+            ),
+            (
+                "oled_sakura",
+                [0xFF000000, 0xFF000000, 0xFF470125, 0xFF23262E],
+                [0xFF000000, 0xFF000000, 0xFF652553, 0xFF353F54],
+            ),
+            (
+                "graphite_silver",
+                [0xFF000000, 0xFF000000, 0xFF2F333C, 0xFF23262E],
+                [0xFF000000, 0xFF000000, 0xFF3B506E, 0xFF353F54],
+            ),
+            (
+                "midnight_ocean",
+                [0xFF0C182B, 0xFF0C182B, 0xFF1D5696, 0xFF1A2B42],
+                [0xFF070F1E, 0xFF070F1E, 0xFF22518D, 0xFF263B5A],
+            ),
+            (
+                "violet_dusk",
+                [0xFF16102B, 0xFF16102B, 0xFF553294, 0xFF28203B],
+                [0xFF110C20, 0xFF110C20, 0xFF57388B, 0xFF3A3058],
+            ),
+            (
+                "warm_cocoa",
+                [0xFF1E0F18, 0xFF1E0F18, 0xFF8E2058, 0xFF332724],
+                [0xFF170D18, 0xFF170D18, 0xFF793043, 0xFF49324D],
+            ),
+            (
+                "custom",
+                [0xFF0C182B, 0xFF0D1F1D, 0xFF1D5696, 0xFF381D1A],
+                [0xFF070F1E, 0xFF071714, 0xFF22518D, 0xFF254452],
+            ),
+            (
+                "custom",
+                [0xFF12141A, 0xFF12141A, 0xFF14665B, 0xFF1A2F2C],
+                [0xFFF4EBDD, 0xFFF4EBDD, 0xFF185C54, 0xFF264239],
+            ),
+            (
+                "custom",
+                [0xFF0C1018, 0xFF070F1E, 0xFF652553, 0xFF353F54],
+                [0xFFF4EBDD, 0xFF070F1E, 0xFF652553, 0xFF353F54],
+            ),
+            (
+                "custom",
+                [0x800C182B, 0xFF081523, 0xFF381D1A, 0xFF23262F],
+                [0x800C182B, 0xFF081523, 0xFF381D1A, 0xFF23262F],
+            ),
+        ];
+        for &(preset_id, [chat, settings, user, ai], expected) in cases {
+            let mut state: PersistedState = serde_json::from_value(serde_json::json!({
+                "appearance": {
+                    "preset_id": preset_id,
+                    "accent_color": 0xFFC1B3DEu32,
+                    "chat_bg_color": chat,
+                    "chat_bg_image_path": "wallpapers/chat.png",
+                    "settings_bg_color": settings,
+                    "settings_bg_image_path": "wallpapers/settings.png",
+                    "user_bubble_color": user,
+                    "ai_bubble_color": ai,
+                }
+            }))
+            .unwrap();
+            let expected = AppearanceConfigDto {
+                chat_bg_color: expected[0],
+                settings_bg_color: expected[1],
+                user_bubble_color: expected[2],
+                ai_bubble_color: expected[3],
+                ..state.appearance.clone()
+            };
+
+            sanitize_persisted_state(&mut state);
+            assert_eq!(state.appearance, expected, "{preset_id}: {ai:#010X}");
+
+            let saved = serde_json::to_vec(&state).unwrap();
+            let mut reloaded: PersistedState = serde_json::from_slice(&saved).unwrap();
+            sanitize_persisted_state(&mut reloaded);
+            assert_eq!(reloaded.appearance, expected, "{preset_id}: {ai:#010X}");
+        }
+    }
+
+    #[test]
     fn immersive_defaults_fill_missing_config_and_preserve_saved_values() {
         let fresh = active_immersive_config_locked(&PersistedState::default());
         assert_eq!((fresh.enabled, fresh.char_delay_ms), (true, 500));
@@ -2483,6 +2565,38 @@ mod tests {
             sanitize_persisted_state(&mut state);
             let config = active_immersive_config_locked(&state);
             assert_eq!((config.enabled, config.char_delay_ms), expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn immersive_prompt_migrates_factory_defaults_and_preserves_role_edits() {
+        let card = CharacterCardDto {
+            chat_style: "擅长把一件事讲得细致".into(),
+            ..CharacterCardDto::default()
+        };
+        for (stored, expected) in [
+            (LEGACY_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
+            (PREVIOUS_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
+            ("收尾时不写旁白", "收尾时不写旁白"),
+            ("", ""),
+        ] {
+            let mut state = PersistedState::default();
+            state.immersive_by_card.insert(
+                card.id.clone(),
+                ImmersiveModeConfigDto {
+                    custom_prompt: stored.into(),
+                    char_delay_ms: 500,
+                    ..ImmersiveModeConfigDto::default()
+                },
+            );
+            sanitize_persisted_state(&mut state);
+            let migrated = immersive_for_card(&state, &card);
+            assert_eq!(migrated.custom_prompt, expected);
+            assert_eq!(migrated.char_delay_ms, 500);
+            let compiled = compile_character_system_prompt(&card, Some(&migrated));
+            assert!(compiled.contains(&card.chat_style));
+            assert!(compiled.contains(expected));
+            assert_eq!(compiled.contains(DEFAULT_IMMERSIVE_PROMPT), expected == DEFAULT_IMMERSIVE_PROMPT);
         }
     }
 

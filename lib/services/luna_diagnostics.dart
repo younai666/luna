@@ -11,6 +11,17 @@ enum LunaEvent {
   engineFailed('应用', 'Rust 引擎初始化失败', warning: true),
   chatReady('对话', '回复已生成'),
   chatFailed('对话', '回复生成失败', warning: true),
+  chatInterrupted('对话', '回复已中断，可重试', warning: true),
+  chatUnavailable('对话', '对话服务或角色不可用', warning: true),
+  chatNetworkFailed('对话', '无法连接对话服务', warning: true),
+  chatTimedOut('对话', '对话请求超时', warning: true),
+  chatReadFailed('对话', '读取回复中断或超时', warning: true),
+  chatStreamFailed('对话', '流式回复不完整或无法解析', warning: true),
+  chatInvalidResponse('对话', '对话服务返回无效回复', warning: true),
+  chatAuthFailed('对话', '对话服务鉴权失败（HTTP 401/403）', warning: true),
+  chatRateLimited('对话', '对话服务限流（HTTP 429）', warning: true),
+  chatClientFailed('对话', '对话请求被拒绝（HTTP 4xx）', warning: true),
+  chatServerFailed('对话', '对话服务报错（HTTP 5xx）', warning: true),
   imageReady('图片', '图片或 GIF 已生成'),
   imageFailed('图片', '媒体生成失败', warning: true),
   mediaOpened('图片', '已打开图片预览'),
@@ -102,6 +113,30 @@ class LunaDiagnostics {
       _scheduleSave();
     }
   }
+
+  // Match fixed transport messages. Provider-supplied text never enters the log.
+  static LunaEvent chatFailureFor(int status, String detail) =>
+      switch (status) {
+        401 || 403 => LunaEvent.chatAuthFailed,
+        429 => LunaEvent.chatRateLimited,
+        >= 400 && < 500 => LunaEvent.chatClientFailed,
+        >= 500 && < 600 => LunaEvent.chatServerFailed,
+        _ => switch (detail) {
+          '连接超时，请检查网络或代理' => LunaEvent.chatTimedOut,
+          '网络连接失败，请检查 API 地址和网络' ||
+          'API 域名解析到受限地址，请检查代理 DNS 设置' ||
+          '无法解析 API 域名，请检查网络和代理 DNS' ||
+          '代理返回了虚拟地址，备用解析失败' => LunaEvent.chatNetworkFailed,
+          '读取响应失败' => LunaEvent.chatReadFailed,
+          '上游流式回复不完整或无法解析' => LunaEvent.chatStreamFailed,
+          '模型返回内容为空' ||
+          '未能从上游响应解析回复文本' ||
+          '非有效 JSON 响应' ||
+          '响应体积超出 2 MiB 限制' => LunaEvent.chatInvalidResponse,
+          '请求已取消' => LunaEvent.chatInterrupted,
+          _ => LunaEvent.chatFailed,
+        },
+      };
 
   static void record(LunaEvent event) {
     _publish([(time: DateTime.now(), event: event), ..._entries.value]);

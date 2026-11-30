@@ -16,6 +16,13 @@ Luna targets Android. Flutter/Dart renders the interface and manages conversatio
 | Appearance and Liquid Glass | `lib/theme/`, `lib/widgets/`, `shaders/` |
 | Launcher artwork | Source artwork is in `assets/icon/`. Android packages the density-specific resources in `android/app/src/main/res/`. |
 
+## Beta 4 developer summary
+
+- **Conversation state.** `lib/services/luna_composer_drafts.dart` saves text, quote IDs, and adopted photos using a debounced snapshot with lifecycle and conversation-switch flushes. The chat snapshot records sent draft revisions to suppress stale drafts after interrupted saves. Stable turn IDs tie retries to existing user bubbles. Partial assistant segments remain provisional until the turn completes.
+- **Context and providers.** `rust/src/api/chat_completion/search_grounding.rs` separates explicit public lookups from private recall and preserves precise query subjects. The latter can pair an earlier user message with nearby corrections. The `LUNA_CONTEXT` tail carries the result and the reusable character prefix stays stable during a turn. `ProviderVpnObserver.kt` propagates Android's active VPN transport to Rust DNS routing.
+- **Chat and appearance.** The feed renders local-date separators and groups neighboring text bubbles. Typing can pause and resume during delivery. The composer, text actions, palettes and soft-edge shaders were refined. The background swatches include warm ivory independently for chat and settings.
+- **Verification.** `flutter analyze --no-pub` reported zero issues. All 95 Flutter tests and 87 Rust tests passed. Two opt-in Rust live tests were skipped. The three signed APKs passed manifest, ABI, certificate, ZIP alignment, and SHA-256 checks. Android 15 x86_64 accepted an in-place upgrade from the published Beta 3 APK and retained its conversation and selected text provider. The signed Beta 4 build then completed live English text and image replies, an image quote with a reaction, and quote-draft restoration after a process restart. The public screenshots came from that emulator.
+
 ## Current chat and settings
 
 - Immersive chat defaults to segmented replies at typing speed 2. The status pill uses a cancelable typing rhythm with brief pauses. Adjacent text bubbles from the same sender group visually, while images and recall notices create a break.
@@ -30,7 +37,7 @@ Luna targets Android. Flutter/Dart renders the interface and manages conversatio
 
 The Observer processes debounced blocks of earlier turns in one background call for summary and notes. Source evidence gates admission and legacy migration filters obvious questions, instructions, and duplicates. New notes resolve references and anchor relative dates to the message's local calendar day when the source supports it. The Reflector consolidates evidence, soft-retires stale or superseded notes, and synthesizes a role impression. Conversation versions and role revisions reject stale background writes.
 
-The reply path retrieves up to five relevant notes or earlier snippets from local SQLite FTS5. Memory, current-turn device time, and quote metadata go near the current turn. Persona and static rules stay in the reusable prefix. Observer and Reflector calls run outside the foreground request.
+The reply path retrieves up to five relevant observations or earlier excerpts. Explicit recall can use nearby messages from a bounded same-conversation window and fall back to SQLite FTS5. The foreground reply waits up to 120 ms for this context. Memory, current-turn device time, and quote metadata go near the current turn. Persona and static rules stay in the reusable prefix. Observer and Reflector calls run outside the foreground request.
 
 ## Repository audit and fixes
 
@@ -74,6 +81,12 @@ Targeted verification: Dart analysis of the feed and signed ARM64/x86_64 Release
 - **History purification & elimination of fake media placeholders (`lib/main.dart`, `rust/src/api/chat_completion.rs`, `rust/src/memory/`)**: Removed the hardcoded `[用户发送了一张图片]` history fallback that caused models to mimic placeholder text instead of invoking `[[GEN_IMAGE:...]]`. Assistant photo-only bubbles following text bubbles emit no synthetic placeholder; standalone assistant photo bubbles use natural phrasing; older user photos beyond the 4-image vision budget use unbracketed annotations. Persisted assistant history is purified before live completions, silent context compaction, and character memory ingestion.
 - **Image generation pipeline polish (`rust/src/api/image_generation.rs`, `lib/main.dart`)**: Image generation runs in parallel with segmented text delivery while waiting for pre-image text segments to finish before inserting the photo bubble; merge-send intent detection inspects the coalesced user turn; `img2img` prefers recent user photos and falls back to recent assistant photos; `/images/edits` no longer misclassifies static non-GIF outputs as 2×2 GIF sprite sheets; OpenAI image fallbacks handle HTTP `422` alongside `400`; Gemini image calls retry once on transient `502`/`503`/`504`; reference images strip data-URI prefixes/whitespace; Markdown image links `![alt](https://...)` take precedence over earlier plain links.
 - **Natural post-photo follow-up cadence (`ChatReplyResultDto.post_image_segments`)**: Silent `GEN_IMAGE`/`GEN_GIF` directives split visible reply text into pre-image and post-image segments (regenerated via `flutter_rust_bridge_codegen`). After a generated photo/GIF is saved and rendered, any `post_image_segments` transition the top status pill to typing and deliver naturally after a short typing delay (`650–1800 ms`, cancellable on new input/switch); if generation fails, post-image follow-ups are suppressed.
+
+## Search grounding and reply rhythm
+
+`rust/src/api/chat_completion/search_grounding.rs` resolves lookup intent and preserves named subjects, corrections, and reply references. `rust/src/api/web_search.rs` races up to three sources, with a 4.8-second total budget and a short evidence window. Bilibili uses its public search page. X and Douyin searches use public indexes and accept only links to the selected platform's content. Literal subjects must match the title or excerpt before ranking. Rank fusion deduplicates by document and post ID, with one vote per engine. Search evidence stays at the current turn's tail. A lookup with no usable evidence gets a brief reply without an extra model pass.
+
+The chat system prompt starts with the conversation's bound character and keeps the same prefix on the search follow-up. `LunaTypingRhythm` uses the model's pause choice when it arrives while a reply is pending. A ready reply is delivered immediately. Text and media use the same status pill.
 
 ## Verification
 

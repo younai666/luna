@@ -10,17 +10,14 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_typing_indicator.dart';
 
 /// Live activity state shown inside the top-center Liquid Glass pill.
-enum LunaTopPillStatus { idle, typing, searchingAlbum }
+enum LunaTopPillStatus { idle, typing }
 
 /// Top-center Dynamic Liquid Glass status capsule on Luna's chat canvas.
 ///
 /// - At rest: displays the active character's display name (`remarkName` if
 ///   configured, otherwise `name`) inside a chubby, symmetrically sized
 ///   Liquid Glass pill with **0% idle GPU/CPU ticks**.
-/// - While composing replies (`typing`) or generating an image/GIF
-///   (`searchingAlbum`): smoothly stretches horizontally via physical spring
-///   dynamics while liquid-morphing the label into `对方正在输入` or
-///   `对方正在寻找相册` with a compact activity indicator.
+/// - While composing a reply or preparing media, shows `对方正在输入`.
 /// - Tapping the pill delivers tactile liquid-jelly squish, optical refraction
 ///   ripple, haptic feedback, and a rare hidden floating-hearts easter egg.
 class LunaTopStatusLiquidPill extends StatefulWidget {
@@ -48,7 +45,6 @@ class LunaTopStatusLiquidPill extends StatefulWidget {
   final VoidCallback? onTap;
 
   static const String typingLabel = '对方正在输入';
-  static const String searchingAlbumLabel = '对方正在寻找相册';
 
   LunaTopPillStatus get effectiveStatus =>
       status ?? (isTyping ? LunaTopPillStatus.typing : LunaTopPillStatus.idle);
@@ -111,31 +107,19 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
   late final AnimationController _widthController;
   late final AnimationController _morphController;
-  late final AnimationController _albumPulseController;
   late final AnimationController _tapPressController;
   late final AnimationController _tapRippleController;
   late final Listenable _paintListenable;
 
   ui.FragmentProgram? _program;
   ui.FragmentShader? _shader;
-  String _activeStatusText = LunaTopStatusLiquidPill.typingLabel;
   Offset? _tapTouchLocal;
   bool _hasMeasuredInitialWidth = false;
-
-  String _labelForStatus(LunaTopPillStatus status) => switch (status) {
-    LunaTopPillStatus.typing => LunaTopStatusLiquidPill.typingLabel,
-    LunaTopPillStatus.searchingAlbum =>
-      LunaTopStatusLiquidPill.searchingAlbumLabel,
-    LunaTopPillStatus.idle => _activeStatusText,
-  };
 
   @override
   void initState() {
     super.initState();
     final LunaTopPillStatus initialStatus = widget.effectiveStatus;
-    if (initialStatus != LunaTopPillStatus.idle) {
-      _activeStatusText = _labelForStatus(initialStatus);
-    }
     final double initialWidth = _computeTargetWidth(
       displayName: widget.displayName,
       status: initialStatus,
@@ -151,10 +135,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
       vsync: this,
       value: initialStatus != LunaTopPillStatus.idle ? 1.0 : 0.0,
     );
-    _albumPulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1350),
-    );
     _tapPressController = AnimationController.unbounded(
       vsync: this,
       value: 0.0,
@@ -163,9 +143,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
       vsync: this,
       duration: const Duration(milliseconds: 520),
     );
-    if (initialStatus == LunaTopPillStatus.searchingAlbum) {
-      _albumPulseController.repeat();
-    }
     _paintListenable = Listenable.merge(<Listenable>[
       _widthController,
       _morphController,
@@ -210,7 +187,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
         ? 'Luna'
         : displayName.trim();
     if (status != LunaTopPillStatus.idle) {
-      final String label = _labelForStatus(status);
+      final String label = LunaTopStatusLiquidPill.typingLabel;
       final double textW = _measureTextWidth(label, _statusTextStyle);
       return (textW + 58.0).clamp(math.max(widget.minWidth, 112.0), maxWidth);
     }
@@ -354,16 +331,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     final bool boundsChanged = oldWidget.maxWidth != widget.maxWidth;
 
     if (statusChanged) {
-      if (nextStatus != LunaTopPillStatus.idle) {
-        _activeStatusText = _labelForStatus(nextStatus);
-      }
-      if (nextStatus == LunaTopPillStatus.searchingAlbum) {
-        _albumPulseController.repeat();
-      } else if (prevStatus == LunaTopPillStatus.searchingAlbum) {
-        _albumPulseController
-          ..stop()
-          ..value = 0.0;
-      }
       _springMorph(nextStatus != LunaTopPillStatus.idle);
     }
 
@@ -390,7 +357,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     _activeHeartOverlays.clear();
     _widthController.dispose();
     _morphController.dispose();
-    _albumPulseController.dispose();
     _tapPressController.dispose();
     _tapRippleController.dispose();
     _shader?.dispose();
@@ -405,13 +371,9 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
         ? 'Luna'
         : widget.displayName.trim();
     final LunaTopPillStatus activeStatus = widget.effectiveStatus;
-    final Widget activityIndicator =
-        _activeStatusText == LunaTopStatusLiquidPill.searchingAlbumLabel
-        ? _LiquidTypingDots(
-            animation: _albumPulseController,
-            color: widget.accentColor,
-          )
-        : LunaTypingIndicator(active: activeStatus == LunaTopPillStatus.typing);
+    final activityIndicator = LunaTypingIndicator(
+      active: activeStatus == LunaTopPillStatus.typing,
+    );
 
     return AnimatedBuilder(
       animation: _paintListenable,
@@ -451,7 +413,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
         final String semanticLabel = activeStatus == LunaTopPillStatus.idle
             ? safeName
-            : _labelForStatus(activeStatus);
+            : LunaTopStatusLiquidPill.typingLabel;
 
         return Semantics(
           liveRegion: true,
@@ -536,11 +498,11 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
                                         ),
                                         child: FittedBox(
                                           key: ValueKey<String>(
-                                            _activeStatusText,
+                                            LunaTopStatusLiquidPill.typingLabel,
                                           ),
                                           fit: BoxFit.scaleDown,
                                           child: Text(
-                                            _activeStatusText,
+                                            LunaTopStatusLiquidPill.typingLabel,
                                             maxLines: 1,
                                             softWrap: false,
                                             style: _statusTextStyle,
@@ -713,76 +675,4 @@ class _FloatingHeartsPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _FloatingHeartsPainter oldDelegate) =>
       oldDelegate.progress != progress;
-}
-
-class _LiquidTypingDots extends StatelessWidget {
-  const _LiquidTypingDots({required this.animation, required this.color});
-
-  final Animation<double> animation;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    // Keep the original row footprint; give the paint its own bounds for
-    // the upward bob and the slight overshoot of the circles.
-    return SizedBox(
-      width: 19.0,
-      height: 4.2,
-      child: OverflowBox(
-        minWidth: 20.0,
-        maxWidth: 20.0,
-        minHeight: 8.4,
-        maxHeight: 8.4,
-        child: RepaintBoundary(
-          child: CustomPaint(
-            willChange: true,
-            painter: _LiquidTypingDotsPainter(
-              animation: animation,
-              color: color,
-              textDirection: Directionality.of(context),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LiquidTypingDotsPainter extends CustomPainter {
-  _LiquidTypingDotsPainter({
-    required this.animation,
-    required this.color,
-    required this.textDirection,
-  }) : super(repaint: animation);
-
-  final Animation<double> animation;
-  final Color color;
-  final TextDirection textDirection;
-  final Paint _paint = Paint();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double phase = animation.value * math.pi * 2.0;
-    final bool isRtl = textDirection == TextDirection.rtl;
-    for (int index = 0; index < 3; index++) {
-      final double wave = 0.5 + 0.5 * math.sin(phase - index * 0.95);
-      final double scale = 0.72 + 0.36 * wave;
-      final double centeredX = size.width * 0.5 + (index - 1) * 7.4;
-      final double x = isRtl
-          ? size.width - centeredX + (index == 0 ? 0.0 : 3.2)
-          : centeredX;
-      _paint.color = color.withValues(alpha: 0.38 + 0.62 * wave);
-      canvas.drawCircle(
-        Offset(x, size.height * 0.5 - 1.6 * wave),
-        2.1 * scale,
-        _paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _LiquidTypingDotsPainter oldDelegate) =>
-      oldDelegate.animation != animation ||
-      oldDelegate.color != color ||
-      oldDelegate.textDirection != textDirection;
 }

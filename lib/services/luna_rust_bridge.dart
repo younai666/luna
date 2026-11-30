@@ -43,7 +43,7 @@ class LunaRustBridge {
         mergeSendDelayMs: 5000,
         charDelayMs: defaultImmersiveCharDelayMs,
         removePunctuation: false,
-        customPrompt: '你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。',
+        customPrompt: '你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。',
       );
 
   static bool _initialized = false;
@@ -104,7 +104,7 @@ class LunaRustBridge {
           chatBgImagePath: '',
           settingsBgColor: 0xFF000000,
           settingsBgImagePath: '',
-          userBubbleColor: 0xFF470125,
+          userBubbleColor: LunaColors.defaultUserBubbleArgb,
           aiBubbleColor: LunaColors.defaultAiBubbleArgb,
         ),
       );
@@ -348,7 +348,6 @@ class LunaRustBridge {
       _initialized = true;
       unawaited(_refreshActiveMemory());
       LunaDiagnostics.record(LunaEvent.engineReady);
-
     } catch (_) {
       _status = 'unavailable';
       LunaDiagnostics.record(LunaEvent.engineFailed);
@@ -1018,16 +1017,12 @@ class LunaRustBridge {
     if (!_initialized || !isImageProviderReady) {
       return null;
     }
-    final result = await generateLunaImage(
+    return generateLunaImage(
       prompt: prompt,
       isGif: isGif,
       referenceImage: referenceImage,
       apiKeyOverride: null,
     );
-    LunaDiagnostics.record(
-      result.ok ? LunaEvent.imageReady : LunaEvent.imageFailed,
-    );
-    return result;
   }
 
   /// Sends a live chat completion through Rust with active CharacterCard,
@@ -1057,11 +1052,6 @@ class LunaRustBridge {
     );
     if (result.memoryUnavailable) {
       LunaDiagnostics.record(LunaEvent.memoryFailed);
-    }
-    if (result.ok || result.errorMessage != '请求已取消') {
-      LunaDiagnostics.record(
-        result.ok ? LunaEvent.chatReady : LunaEvent.chatFailed,
-      );
     }
     return result;
   }
@@ -1096,7 +1086,7 @@ class LunaRustBridge {
     );
   }
 
-  /// Splits text into natural Immersive Mode short chat segments.
+  /// Turns deliberately separated lines into Immersive Mode chat bubbles.
   static List<String> splitImmersiveReply(
     String text, {
     bool removePunctuation = false,
@@ -1110,8 +1100,16 @@ class LunaRustBridge {
       } catch (_) {}
     }
     final List<String> parts = text
-        .split(RegExp(r'(?<=[。！？~～!?])'))
-        .map((String s) => s.trim())
+        .split('\n')
+        .map((line) {
+          final text = line.trim();
+          if (!removePunctuation ||
+              text.endsWith('...') ||
+              text.endsWith('…')) {
+            return text;
+          }
+          return text.replaceFirst(RegExp(r'[。！？.!?]+$'), '').trimRight();
+        })
         .where((String s) => s.isNotEmpty)
         .toList(growable: false);
     return parts.isEmpty ? <String>[text.trim()] : parts;
@@ -1466,5 +1464,4 @@ class LunaRustBridge {
       errorMessage: '',
     );
   }
-
 }

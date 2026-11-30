@@ -7,7 +7,7 @@ mod store;
 mod regression;
 
 pub(crate) use engine::{observe, reflect};
-pub(crate) use store::{dialogue_context, DialogueContext, Store};
+pub(crate) use store::{asks_about_chat, dialogue_context, DialogueContext, Store};
 
 const RETAIN_TURNS: usize = 8;
 const BLOCK_TURNS: usize = 6;

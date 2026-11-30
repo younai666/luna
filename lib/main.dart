@@ -21,7 +21,6 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
-import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
@@ -95,6 +94,10 @@ class LunaApp extends StatelessWidget {
           navigatorKey: _appNavigator,
           debugShowCheckedModeBanner: false,
           theme: buildLunaTheme(accentColor: Color(appearance.accentColor)),
+          builder: (_, child) => AnnotatedRegion<SystemUiOverlayStyle>(
+            value: lunaDarkUiOverlayStyle,
+            child: child!,
+          ),
           home: const LunaRootRouteParallaxHost(child: LunaHomePage()),
         );
       },
@@ -102,8 +105,20 @@ class LunaApp extends StatelessWidget {
   }
 }
 
+typedef LunaChatCompletion = Future<ChatReplyResultDto?> Function({
+  required List<ChatTurnInput> messages,
+  required String conversationId,
+  required int retainedStart,
+  required String cardId,
+  required int? requestId,
+  RecallHistoryDto? recallHistory,
+});
+
 class LunaHomePage extends StatefulWidget {
-  const LunaHomePage({super.key});
+  const LunaHomePage({super.key, this.chatCompletion});
+
+  @visibleForTesting
+  final LunaChatCompletion? chatCompletion;
 
   static const Key topSidebarButtonKey = Key('luna_top_sidebar_button');
   static const Key topCenterCapsuleKey = Key('luna_top_center_capsule');
@@ -111,6 +126,24 @@ class LunaHomePage extends StatefulWidget {
 
   @override
   State<LunaHomePage> createState() => _LunaHomePageState();
+}
+
+class _LunaReplyTurn {
+  const _LunaReplyTurn(
+    this.conversationId,
+    this.id, {
+    required this.useLiveApi,
+  });
+
+  final String conversationId;
+  final String id;
+  final bool useLiveApi;
+}
+
+class _LunaReplyFailure implements Exception {
+  const _LunaReplyFailure(this.event);
+
+  final LunaEvent event;
 }
 
 class _LunaHomePageState extends State<LunaHomePage>
@@ -139,6 +172,16 @@ class _LunaHomePageState extends State<LunaHomePage>
 
   final GlobalKey<LiquidGlassInputBarState> _inputBarKey =
       GlobalKey<LiquidGlassInputBarState>();
+  final _composerController = TextEditingController();
+  final _composerDrafts = LunaComposerDrafts();
+  String? _composerScope;
+  String? _pendingComposerPick;
+  bool _editedBeforeRestore = false;
+
+  LunaComposerDraft? get _composerDraft =>
+      _composerScope == null ? null : _composerDrafts[_composerScope!];
+  List<LunaPickedPhoto> get _composerPhotos =>
+      _composerDraft?.photos ?? const [];
 
   late final AnimationController _sidebarController;
 
@@ -163,17 +206,19 @@ class _LunaHomePageState extends State<LunaHomePage>
     56.0,
   );
   String? _activeConversationId;
-  String? _replyToMessageId;
   String? _conversationEntryMessageId;
   int _conversationSeq = 0;
   int _messageSeq = 0;
   int _replySeq = 0;
   int _replyGen = 0;
-  Timer? _replyTimer;
+  final List<_LunaReplyTurn> _replyQueue = [];
+  _LunaReplyTurn? _activeReplyTurn;
+  _LunaReplyTurn? _mergingReplyTurn;
+  bool _chatPaused = false;
   Timer? _mergeSendTimer;
-  final List<Timer> _segmentTimers = <Timer>[];
+  Timer? _segmentTimer;
   Completer<void>? _segmentDeliveryCompleter;
-  ({LunaChatMessage? draft, String correctionId})? _recallPreview;
+  LunaChatMessage? _recallPreview;
 
   bool _sidebarTargetOpen = false;
   bool _isPhotoMenuOpen = false;
@@ -183,13 +228,13 @@ class _LunaHomePageState extends State<LunaHomePage>
   late final _typingRhythm = LunaTypingRhythm(_setAiTyping);
   int _sidebarAnimGen = 0;
 
-  void _setTopPillStatus(LunaTopPillStatus next) {
-    if (mounted) _topPillStatus.value = next;
+  void _setAiTyping(bool typing) {
+    if (mounted) {
+      _topPillStatus.value = typing
+          ? LunaTopPillStatus.typing
+          : LunaTopPillStatus.idle;
+    }
   }
-
-  void _setAiTyping(bool typing) => _setTopPillStatus(
-    typing ? LunaTopPillStatus.typing : LunaTopPillStatus.idle,
-  );
 
   Future<void> _planTypingRhythm({
     required String conversationId,
@@ -240,7 +285,10 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   void _handleBackInvoked(bool didPop, Object? _) {
-    if (didPop) return;
+    if (didPop) {
+      unawaited(_composerDrafts.flush());
+      return;
+    }
     if (_isSidebarOpen) {
       _closeSidebar();
     } else if (_isPhotoMenuOpen) {
@@ -252,6 +300,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    LunaRustBridge.personaLibrary.addListener(_handleComposerRoleChanged);
     _sidebarController = AnimationController.unbounded(vsync: this, value: 0.0)
       ..addListener(_syncBackInterception);
     _historyReady = _hydratePersistedChatHistory()
@@ -264,15 +313,31 @@ class _LunaHomePageState extends State<LunaHomePage>
             showLunaToast(context, '聊天记录暂时无法读取，请重启后重试', isError: true);
           },
         )
-        .whenComplete(() => _historyHydrated = true);
+        .whenComplete(() {
+          if (mounted) setState(() => _historyHydrated = true);
+        });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_historyHydrated && state == AppLifecycleState.paused) {
-      // Mutations already enqueue a save. Retry an interrupted write without
-      // capturing a second snapshot on each lifecycle transition.
-      _runDetached(LunaChatStorage.flushPending(), LunaEvent.storageFailed);
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_composerDrafts.flush());
+    }
+    if (state == AppLifecycleState.resumed) {
+      _chatPaused = false;
+      _drainReplyQueue();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _chatPaused = true;
+      // Keep the active request alive while Android leaves the process running.
+      if (state == AppLifecycleState.detached && _cancelPendingReply()) {
+        setState(() {});
+        _persistChatHistory();
+      } else if (_historyHydrated) {
+        _runDetached(LunaChatStorage.flushPending(), LunaEvent.storageFailed);
+      }
     }
   }
 
@@ -285,6 +350,7 @@ class _LunaHomePageState extends State<LunaHomePage>
       activeConversationId: _activeConversationId,
       conversationSeq: _conversationSeq,
       messageSeq: _messageSeq,
+      sentComposerDrafts: _composerDrafts.sentRevisions,
     );
   }
 
@@ -311,10 +377,17 @@ class _LunaHomePageState extends State<LunaHomePage>
           ? LunaRustBridge.ensureAppearanceReady()
           : Future<void>.value(),
     ).wait;
-    if (!mounted || saved == null) return;
-    _memoryReconciliation = _reconcileMemory(saved.conversations);
-    _runDetached(_backfillMemory(saved), LunaEvent.memoryFailed);
-    if (saved.isEmpty) return;
+    if (!mounted) return;
+    await _composerDrafts.restore(saved);
+    if (!mounted) return;
+    if (saved != null) {
+      _memoryReconciliation = _reconcileMemory(saved.conversations);
+      _runDetached(_backfillMemory(saved), LunaEvent.memoryFailed);
+    }
+    if (saved == null || saved.isEmpty) {
+      setState(() => _activateComposerScope(keepText: _editedBeforeRestore));
+      return;
+    }
     setState(() {
       _suppressFeedEntranceOnce = true;
       // Sends and new-chat actions wait for this single initial snapshot, so
@@ -325,6 +398,7 @@ class _LunaHomePageState extends State<LunaHomePage>
       _conversationSeq = saved.conversationSeq;
       _messageSeq = saved.messageSeq;
       _activeConversationId = saved.activeConversationId;
+      _activateComposerScope(keepText: _editedBeforeRestore);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _suppressFeedEntranceOnce) {
@@ -333,49 +407,12 @@ class _LunaHomePageState extends State<LunaHomePage>
     });
   }
 
-  Future<void> _promoteMessagePhotosPermanently({
-    required String conversationId,
-    required String messageId,
-    required List<LunaPickedPhoto> photos,
-  }) async {
-    if (photos.isEmpty) return;
-    final List<LunaPickedPhoto> persisted =
-        await LunaChatStorage.persistConversationPhotos(
-          conversationId: conversationId,
-          photos: photos,
-        );
-    if (!mounted) return;
-    final List<LunaChatMessage>? current =
-        _messagesByConversation[conversationId];
-    if (current == null) return;
-    final int idx = current.indexWhere(
-      (LunaChatMessage m) => m.id == messageId,
-    );
-    if (idx < 0) return;
-
-    bool changed = persisted.length != current[idx].photos.length;
-    if (!changed) {
-      for (int i = 0; i < persisted.length; i++) {
-        if (persisted[i].path != current[idx].photos[i].path) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    if (!changed) return;
-
-    final List<LunaChatMessage> updated = List<LunaChatMessage>.from(current);
-    updated[idx] = updated[idx].copyWith(photos: persisted);
-    setState(() {
-      _messagesByConversation[conversationId] =
-          List<LunaChatMessage>.unmodifiable(updated);
-    });
-    _persistChatHistory();
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    LunaRustBridge.personaLibrary.removeListener(_handleComposerRoleChanged);
+    unawaited(_composerDrafts.flush());
+    _composerController.dispose();
     for (final id in _memoryRequests.values) {
       LunaRustBridge.cancelRequest(id);
     }
@@ -387,7 +424,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     for (final request in _reflectionRequests) {
       LunaRustBridge.cancelRequest(request);
     }
-    _cancelPendingReply(resetPill: false);
+    _cancelPendingReply(retryable: false, resetPill: false);
     _topPillStatus.dispose();
     _inputBarVisibleHeight.dispose();
     _sidebarController
@@ -480,26 +517,41 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
   }
 
-  void _cancelPendingReply({bool resetPill = true}) {
+  void _stopActiveReply({bool resetPill = true}) {
     _replyGen++;
-    _typingRhythm.stop();
+    _activeReplyTurn = null;
+    _typingRhythm.stop(notify: resetPill);
     LunaRustBridge.cancelRequest(_replyRequest);
     _replyRequest = null;
-    _replyTimer?.cancel();
-    _replyTimer = null;
+    _segmentTimer?.cancel();
+    _segmentTimer = null;
+    final delivery = _segmentDeliveryCompleter;
+    _segmentDeliveryCompleter = null;
+    if (delivery != null && !delivery.isCompleted) delivery.complete();
+    _recallPreview = null;
+  }
+
+  bool _cancelPendingReply({bool retryable = true, bool resetPill = true}) {
+    final interrupted = _activeReplyTurn != null || _replyQueue.isNotEmpty;
     _mergeSendTimer?.cancel();
     _mergeSendTimer = null;
-    for (final Timer t in _segmentTimers) {
-      t.cancel();
+    _mergingReplyTurn = null;
+    _replyQueue.clear();
+    _stopActiveReply(resetPill: resetPill);
+    final id = _activeConversationId;
+    final messages = _messagesByConversation[id];
+    if (!retryable || !interrupted || id == null || messages == null) {
+      return false;
     }
-    _segmentTimers.clear();
-    if (_segmentDeliveryCompleter != null &&
-        !_segmentDeliveryCompleter!.isCompleted) {
-      _segmentDeliveryCompleter!.complete();
-    }
-    _segmentDeliveryCompleter = null;
-    _recallPreview = null;
-    if (resetPill) _setAiTyping(false);
+    _messagesByConversation[id] = List.unmodifiable([
+      for (final message in messages)
+        if (message.replyState == LunaReplyState.pending)
+          message.copyWith(replyState: LunaReplyState.failed)
+        else
+          message,
+    ]);
+    LunaDiagnostics.record(LunaEvent.chatInterrupted);
+    return true;
   }
 
   void _handleInputBarHeightChanged(double height) {
@@ -513,19 +565,129 @@ class _LunaHomePageState extends State<LunaHomePage>
     _inputBarKey.currentState?.closeMenu();
   }
 
-  void _quoteMessage(String id) {
-    final messages = _messagesByConversation[_activeConversationId];
-    if (messages == null ||
-        !messages.any((message) => message.id == id && !message.isRecalled)) {
-      return;
-    }
+  String get _activeComposerScope => switch (_activeConversationId) {
+    final id? => LunaComposerDrafts.chatScope(id),
+    null => LunaComposerDrafts.roleScope(LunaRustBridge.activeCharacterCard.id),
+  };
+
+  void _activateComposerScope({bool keepText = false}) {
+    final scope = _activeComposerScope;
+    if (_composerScope == scope) return;
+    unawaited(_composerDrafts.flush());
+    _composerScope = scope;
     _inputBarKey.currentState?.closeMenu();
-    if (_replyToMessageId != id) setState(() => _replyToMessageId = id);
+    final draft = _composerDraft;
+    if (keepText) {
+      // Typing during startup wins over text from the disk snapshot.
+      _updateComposer(draft?.quoteId, _composerPhotos);
+      unawaited(_composerDrafts.flush());
+    } else {
+      final text = draft?.text ?? '';
+      _composerController.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    }
+  }
+
+  void _handleComposerRoleChanged() {
+    if (_composerScope != null && _composerScope != _activeComposerScope) {
+      setState(_activateComposerScope);
+    }
+  }
+
+  void _updateComposer(String? quoteId, List<LunaPickedPhoto> photos) {
+    if (_composerScope case final scope?) {
+      _composerDrafts.update(
+        scope,
+        text: _composerController.text,
+        quoteId: quoteId,
+        photos: photos,
+      );
+    }
+  }
+
+  void _handleComposerTextChanged(String _) {
+    if (_composerScope == null) _editedBeforeRestore = true;
+    _updateComposer(_composerDraft?.quoteId, _composerPhotos);
+  }
+
+  LunaChatMessage? _quoteSource(String? id) => id == null
+      ? null
+      : _messagesByConversation[_activeConversationId]
+            ?.where(
+              (message) =>
+                  message.id == id &&
+                  !message.isRecalled &&
+                  !message.replyDeferred,
+            )
+            .firstOrNull;
+
+  void _quoteMessage(String id) {
+    if (_quoteSource(id) == null) return;
+    _inputBarKey.currentState?.closeMenu();
+    if (_composerDraft?.quoteId != id) {
+      setState(() => _updateComposer(id, _composerPhotos));
+    }
     _inputBarKey.currentState?.focusComposer();
   }
 
   void _cancelQuote() {
-    if (_replyToMessageId != null) setState(() => _replyToMessageId = null);
+    if (_composerDraft?.quoteId == null) return;
+    setState(() => _updateComposer(null, _composerPhotos));
+    unawaited(_composerDrafts.flush());
+  }
+
+  Future<void> _attachComposerPhoto() async {
+    final scope = _composerScope;
+    if (!_historyHydrated || _historyLoadFailed || scope == null) return;
+    _pendingComposerPick = scope;
+    try {
+      final picked = await LunaPhotoPicker.pickPhoto();
+      if (!mounted || picked == null || _pendingComposerPick != scope) return;
+      final staged = await _composerDrafts.stagePhoto(picked);
+      if (!mounted || _pendingComposerPick != scope) {
+        await _composerDrafts.discardStagedPhoto(staged);
+        return;
+      }
+      final draft = _composerDrafts[scope];
+      _composerDrafts.update(
+        scope,
+        text: draft?.text ?? '',
+        quoteId: draft?.quoteId,
+        photos: [...?draft?.photos, staged],
+      );
+      if (_composerScope == scope) setState(() {});
+      unawaited(_composerDrafts.flush());
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      if (mounted && _composerScope == scope && _pendingComposerPick == scope) {
+        showLunaToast(context, '暂时无法添加这张图片', isError: true);
+      }
+    } finally {
+      _pendingComposerPick = null;
+    }
+  }
+
+  void _cancelComposerPick(String? scope) {
+    if (_pendingComposerPick == scope) _pendingComposerPick = null;
+  }
+
+  void _removeComposerPhoto(LunaPickedPhoto photo) {
+    setState(
+      () => _updateComposer(_composerDraft?.quoteId, [
+        for (final current in _composerPhotos)
+          if (current != photo) current,
+      ]),
+    );
+    unawaited(_composerDrafts.flush());
+  }
+
+  void _clearComposer() {
+    _cancelComposerPick(_composerScope);
+    _composerController.clear();
+    setState(() => _updateComposer(null, const []));
+    unawaited(_composerDrafts.flush());
   }
 
   void _startNewChat() {
@@ -540,12 +702,11 @@ class _LunaHomePageState extends State<LunaHomePage>
       return;
     }
     _cancelPendingReply();
-    FocusManager.instance.primaryFocus?.unfocus();
-    _inputBarKey.currentState?.resetForNewChat();
+    _dismissCanvasFocusAndMenu();
     setState(() {
       _activeConversationId = null;
-      _replyToMessageId = null;
       _conversationEntryMessageId = null;
+      _activateComposerScope();
     });
     _persistChatHistory();
     if (_sidebarController.value > 0.0) {
@@ -564,8 +725,8 @@ class _LunaHomePageState extends State<LunaHomePage>
     _cancelPendingReply();
     setState(() {
       _activeConversationId = id;
-      _replyToMessageId = null;
       _conversationEntryMessageId = null;
+      _activateComposerScope();
     });
     _persistChatHistory();
     _scheduleMaintenance(id);
@@ -576,6 +737,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   void _handlePersonaTap() {
+    unawaited(_composerDrafts.flush());
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).push<void>(
       LunaGlassPageRoute<void>(builder: (_) => const PersonaScreen()),
@@ -635,7 +797,7 @@ class _LunaHomePageState extends State<LunaHomePage>
       if (nextArchived && _activeConversationId == id) {
         _cancelPendingReply();
         _activeConversationId = null;
-        _replyToMessageId = null;
+        _activateComposerScope();
       }
     });
     _persistChatHistory();
@@ -649,6 +811,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   void _handleDeleteConversation(String id) {
     final int idx = _conversations.indexWhere((c) => c.id == id);
     if (idx < 0) return;
+    _cancelComposerPick(LunaComposerDrafts.chatScope(id));
     final List<LunaChatMessage> deletedMessages =
         _messagesByConversation[id] ?? const <LunaChatMessage>[];
     LunaRustBridge.cancelRequest(_memoryRequests.remove(id));
@@ -658,9 +821,9 @@ class _LunaHomePageState extends State<LunaHomePage>
       _conversations.removeAt(idx);
       _messagesByConversation.remove(id);
       if (_activeConversationId == id) {
-        _cancelPendingReply();
+        _cancelPendingReply(retryable: false);
         _activeConversationId = null;
-        _replyToMessageId = null;
+        _activateComposerScope();
       }
     });
     for (final LunaChatMessage message in deletedMessages) {
@@ -671,6 +834,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     _runDetached(
       _persistChatHistory(discardBackup: true).then((bool saved) async {
         if (saved) {
+          await _composerDrafts.forgetConversation(id);
           if (cardId != null) {
             try {
               await _memoryReconciliation;
@@ -697,6 +861,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   void _handleCustomizeTap() {
+    unawaited(_composerDrafts.flush());
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).push<void>(
       LunaGlassPageRoute<void>(builder: (_) => const CustomizeScreen()),
@@ -704,6 +869,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   void _handleSettingsTap() {
+    unawaited(_composerDrafts.flush());
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).push<void>(
       LunaGlassPageRoute<void>(builder: (_) => const SettingsScreen()),
@@ -727,99 +893,18 @@ class _LunaHomePageState extends State<LunaHomePage>
         : null;
   }
 
-  void _appendAiBubble(
-    String conversationId,
-    String text, {
-    String? replyToMessageId,
-  }) {
-    if (!mounted || _activeConversationId != conversationId) return;
-    final String clean = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
-      text,
-    );
-    if (clean.isEmpty) return;
-    final LunaChatMessage aiMessage = LunaChatMessage(
-      id: 'msg_${++_messageSeq}',
-      sender: LunaMessageSender.ai,
-      text: clean,
-      sentAtMs: DateTime.now().millisecondsSinceEpoch,
-      replyToMessageId: replyToMessageId,
-    );
-    _appendAiMessages(conversationId, [aiMessage]);
-  }
-
-  void _appendAiMessages(
-    String conversationId,
-    List<LunaChatMessage> messages,
-  ) {
-    setState(() {
-      final current =
-          _messagesByConversation[conversationId] ?? const <LunaChatMessage>[];
-      _messagesByConversation[conversationId] =
-          List<LunaChatMessage>.unmodifiable([...current, ...messages]);
-    });
-    _persistChatHistory();
-  }
-
-  void _appendAiPhotoBubble(
-    String conversationId,
-    LunaPickedPhoto photo, {
-    String? replyToMessageId,
-  }) {
-    if (!mounted || _activeConversationId != conversationId) return;
-    final String messageId = 'msg_${++_messageSeq}';
-    final LunaChatMessage aiPhotoMessage = LunaChatMessage(
-      id: messageId,
-      sender: LunaMessageSender.ai,
-      photos: <LunaPickedPhoto>[photo],
-      sentAtMs: DateTime.now().millisecondsSinceEpoch,
-      replyToMessageId: replyToMessageId,
-    );
-    _appendAiMessages(conversationId, [aiPhotoMessage]);
-    _runDetached(
-      _promoteMessagePhotosPermanently(
-        conversationId: conversationId,
-        messageId: messageId,
-        photos: <LunaPickedPhoto>[photo],
-      ),
-      LunaEvent.storageFailed,
-    );
-  }
-
-  void _applyReactionToLatestUserBubble(String conversationId, String emoji) {
-    final String cleanEmoji = emoji.trim();
-    if (!mounted || cleanEmoji.isEmpty) return;
-    final List<LunaChatMessage> current =
-        _messagesByConversation[conversationId] ?? const <LunaChatMessage>[];
-    final int targetIdx = current.lastIndexWhere(
-      (LunaChatMessage m) => m.isUser,
-    );
-    if (targetIdx < 0) return;
-    final List<LunaChatMessage> updated = List<LunaChatMessage>.from(current);
-    updated[targetIdx] = updated[targetIdx].copyWith(reactionEmoji: cleanEmoji);
-    setState(() {
-      _messagesByConversation[conversationId] =
-          List<LunaChatMessage>.unmodifiable(updated);
-    });
-    _persistChatHistory();
-  }
-
-  Future<void> _fulfillImageDirective({
+  Future<LunaPickedPhoto?> _prepareReplyImage({
     required String conversationId,
     required int gen,
     required ImageGenDirectiveDto directive,
-    required ImmersiveModeConfigDto immersive,
-    Future<void>? waitForTextDelivery,
-    List<String> postImageSegments = const <String>[],
-    String? replyToMessageId,
+    required List<LunaChatMessage> history,
   }) async {
-    _setTopPillStatus(LunaTopPillStatus.searchingAlbum);
+    _typingRhythm.waitForMedia();
 
     // Silent img2img: prefer the latest user photo in recent turns, and fall back
     // to a recent AI photo so requests like "re-shoot/edit that last photo" work.
     ChatImageInput? referenceImage;
     if (directive.useImg2Img) {
-      final List<LunaChatMessage> history =
-          _messagesByConversation[conversationId] ?? const <LunaChatMessage>[];
       final int recentFloor = math.max(0, history.length - 8);
       LunaPickedPhoto? targetPhoto;
       for (int i = history.length - 1; i >= recentFloor; i--) {
@@ -858,89 +943,30 @@ class _LunaHomePageState extends State<LunaHomePage>
       }
     }
 
-    final GeneratedImageResultDto? result = await LunaRustBridge.generateImage(
+    if (!_isCurrentReply(conversationId, gen)) return null;
+    final result = await LunaRustBridge.generateImage(
       prompt: directive.prompt,
       isGif: directive.isGif,
       referenceImage: referenceImage,
     );
-
-    if (!mounted ||
-        gen != _replyGen ||
-        _activeConversationId != conversationId) {
-      return;
-    }
-
+    if (!_isCurrentReply(conversationId, gen)) return null;
     if (result == null || !result.ok) {
-      if (waitForTextDelivery != null) {
-        await waitForTextDelivery;
-      }
-      if (!mounted ||
-          gen != _replyGen ||
-          _activeConversationId != conversationId) {
-        return;
-      }
-      _setTopPillStatus(LunaTopPillStatus.idle);
-      if (result != null && result.errorMessage.isNotEmpty) {
-        showLunaToast(context, result.errorMessage, isError: true);
-      }
-      return;
+      throw const _LunaReplyFailure(LunaEvent.imageFailed);
     }
-
-    final LunaPickedPhoto? savedPhoto =
-        await LunaPhotoPicker.saveGeneratedMedia(
-          base64Data: result.base64Data,
-          mimeType: result.mimeType,
-          isSpriteSheetForGif: result.isSpriteSheetForGif,
-        );
-
-    if (waitForTextDelivery != null) {
-      await waitForTextDelivery;
+    final savedPhoto = await LunaPhotoPicker.saveGeneratedMedia(
+      base64Data: result.base64Data,
+      mimeType: result.mimeType,
+      isSpriteSheetForGif: result.isSpriteSheetForGif,
+    );
+    if (!_isCurrentReply(conversationId, gen)) return null;
+    if (savedPhoto == null) {
+      throw const _LunaReplyFailure(LunaEvent.mediaSaveFailed);
     }
-
-    if (!mounted ||
-        gen != _replyGen ||
-        _activeConversationId != conversationId) {
-      return;
-    }
-
-    if (savedPhoto != null) {
-      _appendAiPhotoBubble(
-        conversationId,
-        savedPhoto,
-        replyToMessageId: _validAiReplySource(conversationId, replyToMessageId),
-      );
-      if (postImageSegments.isNotEmpty) {
-        _setTopPillStatus(LunaTopPillStatus.typing);
-        final int leadDelayMs =
-            (postImageSegments.first.runes.length * immersive.charDelayMs)
-                .clamp(650, 1800);
-        final Timer followUpTimer = Timer(
-          Duration(milliseconds: leadDelayMs),
-          () {
-            if (!mounted ||
-                gen != _replyGen ||
-                _activeConversationId != conversationId) {
-              return;
-            }
-            _runDetached(
-              _deliverReplySegments(
-                conversationId: conversationId,
-                gen: gen,
-                segments: postImageSegments,
-                immersive: immersive,
-              ),
-              LunaEvent.chatFailed,
-            );
-          },
-        );
-        _segmentTimers.add(followUpTimer);
-        return;
-      }
-    } else {
-      showLunaToast(context, '图片保存失败', isError: true);
-    }
-    _setTopPillStatus(LunaTopPillStatus.idle);
-    _scheduleMaintenance(conversationId);
+    final photos = await LunaChatStorage.persistConversationPhotos(
+      conversationId: conversationId,
+      photos: [savedPhoto],
+    );
+    return photos.single;
   }
 
   bool _isCurrentReply(String conversationId, int gen) =>
@@ -953,89 +979,145 @@ class _LunaHomePageState extends State<LunaHomePage>
   ) async {
     final pending = Completer<void>();
     _segmentDeliveryCompleter = pending;
-    final timer = Timer(Duration(milliseconds: ms), pending.complete);
-    _segmentTimers.add(timer);
+    _segmentTimer = Timer(Duration(milliseconds: ms), pending.complete);
     await pending.future;
-    _segmentTimers.remove(timer);
     if (identical(_segmentDeliveryCompleter, pending)) {
       _segmentDeliveryCompleter = null;
+      _segmentTimer = null;
     }
     return _isCurrentReply(conversationId, gen);
   }
 
-  Future<void> _deliverReplySegments({
-    required String conversationId,
-    required int gen,
-    required List<String> segments,
-    required ImmersiveModeConfigDto immersive,
-    bool keepStatusActive = false,
+  void _stageReply(
+    _LunaReplyTurn turn,
+    List<String> segments, {
     RecallDirectiveDto? recall,
     String? replyToMessageId,
-  }) async {
-    if (!_isCurrentReply(conversationId, gen) || segments.isEmpty) return;
+    String? reactionEmoji,
+    LunaPickedPhoto? photo,
+    List<String> postImageSegments = const [],
+  }) {
+    LunaChatMessage stage({
+      String text = '',
+      LunaPickedPhoto? photo,
+      String? replyTo,
+      ({String text, int atMs})? recall,
+    }) => LunaChatMessage(
+      id: 'msg_${++_messageSeq}',
+      sender: LunaMessageSender.ai,
+      text: text,
+      photos: photo == null ? const [] : [photo],
+      replyToMessageId: replyTo,
+      recall: recall,
+      replyGroupId: turn.id,
+      replyTurnId: turn.id,
+      replyDeferred: true,
+    );
 
+    final quote = _validAiReplySource(turn.conversationId, replyToMessageId);
     final draft = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
       recall?.draft ?? '',
     );
-    final recallIndex = draft.isEmpty ? null : recall?.precedingSegments;
+    final staged = <LunaChatMessage>[
+      for (final (index, segment) in segments.indexed) ...[
+        if (draft.isNotEmpty && index == recall?.precedingSegments)
+          stage(recall: (text: draft, atMs: 0)),
+        stage(text: segment, replyTo: index == 0 ? quote : null),
+      ],
+      if (photo != null)
+        stage(photo: photo, replyTo: segments.isEmpty ? quote : null),
+      for (final segment in postImageSegments) stage(text: segment),
+    ];
+    final reaction = reactionEmoji?.trim() ?? '';
+    if (staged.isEmpty && reaction.isEmpty) {
+      throw const _LunaReplyFailure(LunaEvent.chatInvalidResponse);
+    }
+    final current = [..._messagesByConversation[turn.conversationId]!];
+    final owner = current.lastIndexWhere(
+      (message) => message.isUser && message.replyTurnId == turn.id,
+    );
+    if (reaction.isNotEmpty) {
+      current[owner] = current[owner].copyWith(reactionEmoji: reaction);
+    }
+    current.insertAll(owner + 1, staged);
+    _saveReplyMessages(turn.conversationId, current);
+  }
+
+  void _saveReplyMessages(
+    String conversationId,
+    List<LunaChatMessage> messages,
+  ) {
+    setState(() {
+      _messagesByConversation[conversationId] = List.unmodifiable(messages);
+      if (conversationId == _activeConversationId &&
+          _composerDraft?.quoteId != null &&
+          _quoteSource(_composerDraft?.quoteId) == null) {
+        _updateComposer(null, _composerPhotos);
+      }
+    });
+    _persistChatHistory();
+  }
+
+  Future<void> _deliverReplySegments({
+    required _LunaReplyTurn turn,
+    required int gen,
+    required ImmersiveModeConfigDto immersive,
+  }) async {
+    final conversationId = turn.conversationId;
+    final staged = _messagesByConversation[conversationId]!
+        .where((message) => !message.isUser && message.replyTurnId == turn.id)
+        .toList(growable: false);
+    final start = staged.indexWhere((message) => message.replyDeferred);
+    if (start < 0) return;
     final transitionMs = MediaQuery.disableAnimationsOf(context)
         ? 160
         : LunaChatFeed.recallMotion.inMilliseconds + 48;
-    for (int i = 0; i < segments.length; i++) {
-      final segment = segments[i];
-      if (i > 0) {
-        final next = i == recallIndex ? draft : segment;
-        final delay = (next.runes.length * immersive.charDelayMs).clamp(
-          280,
-          3000,
+    for (int i = start; i < staged.length; i++) {
+      final message = staged[i];
+      final draft = message.recall;
+      final text = draft?.text ?? message.text;
+      if (turn.useLiveApi && immersive.enabled && text.isNotEmpty) {
+        await _typingRhythm.waitForBubble(
+          typingMs: text.characters.length * immersive.charDelayMs,
+          reuseWaiting: i == 0,
         );
-        if (!await _waitForReplySegment(conversationId, gen, delay)) return;
+        if (!_isCurrentReply(conversationId, gen)) return;
+      } else if (i > 0 && staged[i - 1].hasPhotos && text.isNotEmpty) {
+        if (!await _waitForReplySegment(conversationId, gen, 650)) return;
       }
-      final replyTo = i == 0
-          ? _validAiReplySource(conversationId, replyToMessageId)
-          : null;
-      if (i != recallIndex) {
-        _appendAiBubble(conversationId, segment, replyToMessageId: replyTo);
+      _typingRhythm.bubbleDelivered();
+      final sentAt = DateTime.now().millisecondsSinceEpoch;
+      final current = [..._messagesByConversation[conversationId]!];
+      final index = current.indexWhere((entry) => entry.id == message.id);
+      if (draft == null) {
+        current[index] = message.copyWith(
+          sentAtMs: sentAt,
+          replyDeferred: false,
+        );
+        _saveReplyMessages(conversationId, current);
         continue;
       }
 
-      final holdMs = (760 + draft.runes.length * 24).clamp(900, 1480);
-      final sentAt = DateTime.now().millisecondsSinceEpoch;
-      final draftBubble = LunaChatMessage(
-        id: 'msg_${++_messageSeq}',
-        sender: LunaMessageSender.ai,
-        text: draft,
+      final holdMs = (760 + draft.text.runes.length * 24).clamp(900, 1480);
+      current[index] = message.copyWith(
         sentAtMs: sentAt,
+        recall: (text: draft.text, atMs: sentAt + holdMs),
+        replyDeferred: false,
       );
-      final correction = LunaChatMessage(
-        id: 'msg_${++_messageSeq}',
+      _recallPreview = LunaChatMessage(
+        id: message.id,
         sender: LunaMessageSender.ai,
-        text: segment,
-        sentAtMs: sentAt + holdMs + transitionMs,
-        replyToMessageId: replyTo,
+        text: draft.text,
+        sentAtMs: sentAt,
+        replyGroupId: message.replyGroupId,
       );
-      // Commit the outcome before the preview so interruption restores both rows together.
-      _recallPreview = (draft: draftBubble, correctionId: correction.id);
-      _appendAiMessages(conversationId, [
-        draftBubble.copyWith(
-          text: '',
-          recall: (text: draft, atMs: sentAt + holdMs),
-        ),
-        correction,
-      ]);
+      // The correction remains durable and queued until its own typing time.
+      _saveReplyMessages(conversationId, current);
       if (!await _waitForReplySegment(conversationId, gen, holdMs)) return;
-      setState(
-        () => _recallPreview = (draft: null, correctionId: correction.id),
-      );
+      setState(() => _recallPreview = null);
       if (!await _waitForReplySegment(conversationId, gen, transitionMs)) {
         return;
       }
-      setState(() => _recallPreview = null);
-    }
-
-    if (!keepStatusActive) {
-      _setAiTyping(false);
-      _scheduleMaintenance(conversationId);
     }
   }
 
@@ -1098,57 +1180,153 @@ class _LunaHomePageState extends State<LunaHomePage>
     return encoded;
   }
 
-  void _startLiveCompletion({
-    required String conversationId,
-    required int gen,
-    required CharacterCardDto card,
-    required ImmersiveModeConfigDto immersive,
-    required int? requestId,
-    required LunaOutgoingMessage fallbackOutgoing,
-  }) {
-    _runDetached(
-      _dispatchLiveCompletion(
-        conversationId: conversationId,
-        gen: gen,
-        card: card,
-        immersive: immersive,
-        requestId: requestId,
-        fallbackOutgoing: fallbackOutgoing,
-      ).whenComplete(() {
-        LunaRustBridge.cancelRequest(requestId);
-        if (_replyRequest == requestId) _replyRequest = null;
-      }),
-      LunaEvent.chatFailed,
-      onFailure: () {
-        if (!mounted ||
-            gen != _replyGen ||
-            _activeConversationId != conversationId) {
-          return;
+  void _enqueueReply(_LunaReplyTurn turn, {int mergeDelayMs = 0}) {
+    if (!identical(_mergingReplyTurn, turn)) _replyQueue.add(turn);
+    if (mergeDelayMs > 0) {
+      _mergeSendTimer?.cancel();
+      _mergingReplyTurn = turn;
+      _mergeSendTimer = Timer(Duration(milliseconds: mergeDelayMs), () {
+        _mergeSendTimer = null;
+        _mergingReplyTurn = null;
+        _drainReplyQueue();
+      });
+    }
+    _drainReplyQueue();
+  }
+
+  void _drainReplyQueue() {
+    if (_chatPaused ||
+        _activeReplyTurn != null ||
+        _replyQueue.isEmpty ||
+        identical(_replyQueue.first, _mergingReplyTurn)) {
+      return;
+    }
+    final turn = _activeReplyTurn = _replyQueue.removeAt(0);
+    unawaited(_runReply(turn, ++_replyGen));
+  }
+
+  void _retryReply(String conversationId, String messageId) {
+    if (_activeConversationId != conversationId || _chatPaused) return;
+    final current = _messagesByConversation[conversationId]!;
+    final target = current
+        .where((message) => message.id == messageId)
+        .firstOrNull;
+    final turnId = target?.replyTurnId;
+    if (target?.replyState != LunaReplyState.failed || turnId == null) return;
+    _saveReplyMessages(conversationId, [
+      for (final message in current)
+        if (message.isUser && message.replyTurnId == turnId)
+          message.copyWith(replyState: LunaReplyState.pending)
+        else
+          message,
+    ]);
+    _enqueueReply(_LunaReplyTurn(conversationId, turnId, useLiveApi: true));
+  }
+
+  Future<void> _runReply(_LunaReplyTurn turn, int gen) async {
+    final conversationId = turn.conversationId;
+    LunaEvent? failure;
+    try {
+      final cardId = _conversation(conversationId)?.characterCardId;
+      final immersive = LunaRustBridge.immersiveFor(cardId ?? '');
+      final history = _messagesByConversation[conversationId]!;
+      final isStaged = history.any(
+        (message) => !message.isUser && message.replyTurnId == turn.id,
+      );
+      if (!isStaged) {
+        final owner = history.lastIndexWhere(
+          (message) => message.isUser && message.replyTurnId == turn.id,
+        );
+        if (turn.useLiveApi) {
+          final card = cardId == null
+              ? null
+              : LunaRustBridge.characterCard(cardId);
+          if (card == null) {
+            throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
+          }
+          _replyRequest = LunaRustBridge.beginRequest();
+          await _dispatchLiveCompletion(
+            turn: turn,
+            gen: gen,
+            card: card,
+            immersive: immersive,
+            requestId: _replyRequest,
+            // Retry at the original user turn and use only completed history.
+            allMessages: [
+              for (final message in history.take(owner + 1))
+                if (message.replyTurnId == null ||
+                    message.replyTurnId == turn.id)
+                  message,
+            ],
+          );
+        } else {
+          final user = history[owner];
+          _typingRhythm.begin(readCharacters: user.text.runes.length);
+          final reply = _buildSimulatedReply(
+            LunaOutgoingMessage(text: user.text, photos: user.photos),
+          );
+          _stageReply(
+            turn,
+            immersive.enabled
+                ? LunaRustBridge.splitImmersiveReply(
+                    reply,
+                    removePunctuation: immersive.removePunctuation,
+                  )
+                : [reply],
+          );
+          // A merge window already provided the delay for a merged demo reply.
+          if (!(immersive.enabled && immersive.mergeSendEnabled) &&
+              !await _waitForReplySegment(conversationId, gen, 520)) {
+            return;
+          }
         }
-        _typingRhythm.stop();
-        if (_recallPreview != null) setState(() => _recallPreview = null);
-        _setAiTyping(false);
-        showLunaToast(context, '回复生成失败，请重试', isError: true);
-      },
-    );
+      }
+      if (!_isCurrentReply(conversationId, gen)) return;
+      await _deliverReplySegments(turn: turn, gen: gen, immersive: immersive);
+    } on _LunaReplyFailure catch (error) {
+      failure = error.event;
+    } on TimeoutException {
+      failure = LunaEvent.chatTimedOut;
+    } catch (_) {
+      failure = LunaEvent.chatFailed;
+    }
+    if (_isCurrentReply(conversationId, gen)) _finishReply(turn, failure);
+  }
+
+  void _finishReply(_LunaReplyTurn turn, LunaEvent? failure) {
+    final conversationId = turn.conversationId;
+    _stopActiveReply();
+    final current = _messagesByConversation[conversationId]!;
+    _saveReplyMessages(conversationId, [
+      for (final message in current)
+        if (message.replyTurnId != turn.id)
+          message
+        else if (failure == null)
+          message.copyWith(completeReply: true)
+        else if (message.isUser)
+          message.copyWith(replyState: LunaReplyState.failed)
+        else
+          message,
+    ]);
+    if (failure != null) {
+      LunaDiagnostics.record(failure);
+    } else {
+      if (turn.useLiveApi) LunaDiagnostics.record(LunaEvent.chatReady);
+      _scheduleMaintenance(conversationId);
+    }
+    _drainReplyQueue();
   }
 
   Future<void> _dispatchLiveCompletion({
-    required String conversationId,
+    required _LunaReplyTurn turn,
     required int gen,
     required CharacterCardDto card,
     required ImmersiveModeConfigDto immersive,
     required int? requestId,
-    required LunaOutgoingMessage fallbackOutgoing,
+    required List<LunaChatMessage> allMessages,
   }) async {
-    if (!mounted ||
-        gen != _replyGen ||
-        _activeConversationId != conversationId) {
-      return;
-    }
-    _typingRhythm.begin();
-    final List<LunaChatMessage> allMessages =
-        _messagesByConversation[conversationId] ?? const <LunaChatMessage>[];
+    final conversationId = turn.conversationId;
+    _typingRhythm.begin(readCharacters: allMessages.last.text.runes.length);
     final int startIdx = await _memoryPromptStart(
       conversationId,
       card.id,
@@ -1282,7 +1460,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     final String latestUserTurnText =
         turns.isNotEmpty && turns.last.role == 'user'
         ? turns.last.content
-        : fallbackOutgoing.text;
+        : allMessages.last.text;
 
     if (turns.isNotEmpty) {
       _runDetached(
@@ -1301,7 +1479,9 @@ class _LunaHomePageState extends State<LunaHomePage>
         },
       );
     }
-    final ChatReplyResultDto? live = await LunaRustBridge.sendLiveChatMessage(
+    final complete =
+        widget.chatCompletion ?? LunaRustBridge.sendLiveChatMessage;
+    final live = await complete(
       messages: turns,
       conversationId: conversationId,
       retainedStart: startIdx,
@@ -1317,29 +1497,12 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
 
     if (live == null) {
-      _typingRhythm.stop();
-      // Offline / unconfigured fallback (preserves headless widget-test behavior).
-      final String simulated = _buildSimulatedReply(fallbackOutgoing);
-      final List<String> segments = immersive.enabled
-          ? LunaRustBridge.splitImmersiveReply(
-              simulated,
-              removePunctuation: immersive.removePunctuation,
-            )
-          : <String>[simulated];
-      await _deliverReplySegments(
-        conversationId: conversationId,
-        gen: gen,
-        segments: segments,
-        immersive: immersive,
-      );
-      return;
+      throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
     }
-
     if (!live.ok) {
-      _typingRhythm.stop();
-      _setAiTyping(false);
-      showLunaToast(context, live.errorMessage, isError: true);
-      return;
+      throw _LunaReplyFailure(
+        LunaDiagnostics.chatFailureFor(live.statusCode, live.errorMessage),
+      );
     }
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
@@ -1361,7 +1524,7 @@ class _LunaHomePageState extends State<LunaHomePage>
         imageDirective = ImageGenDirectiveDto(
           prompt: fallbackPrompt,
           isGif: true,
-          useImg2Img: fallbackOutgoing.photos.isNotEmpty,
+          useImg2Img: allMessages.last.photos.isNotEmpty,
         );
       }
     }
@@ -1383,65 +1546,41 @@ class _LunaHomePageState extends State<LunaHomePage>
       ...cleanedSegments.where((s) => s.isNotEmpty),
       if (!hasImageTask) ...postImageSegments,
     ];
-    if (hasImageTask || segments.isEmpty) {
-      _typingRhythm.stop();
-    } else {
-      await _typingRhythm.finish();
-      if (!_isCurrentReply(conversationId, gen)) return;
-    }
-
-    // Apply optional AI emoji reaction onto the user's latest key message.
-    final String? reaction = live.reactionEmoji;
-    if (reaction != null && reaction.trim().isNotEmpty) {
-      _applyReactionToLatestUserBubble(conversationId, reaction);
-    }
-
-    Future<void>? deliveryFuture;
-    if (segments.isNotEmpty) {
-      RecallDirectiveDto? recall;
-      if (live.recallDirective case final plan?
-          when immersive.enabled && !hasImageTask) {
-        final before = plan.precedingSegments;
-        if (before < cleanedSegments.length &&
-            cleanedSegments.skip(before).any((s) => s.isNotEmpty)) {
-          recall = RecallDirectiveDto(
-            draft: plan.draft,
-            precedingSegments: cleanedSegments
-                .take(before)
-                .where((s) => s.isNotEmpty)
-                .length,
-          );
-        }
+    RecallDirectiveDto? recall;
+    if (live.recallDirective case final plan?
+        when immersive.enabled && !hasImageTask) {
+      final before = plan.precedingSegments;
+      if (before < cleanedSegments.length &&
+          cleanedSegments.skip(before).any((s) => s.isNotEmpty)) {
+        recall = RecallDirectiveDto(
+          draft: plan.draft,
+          precedingSegments: cleanedSegments
+              .take(before)
+              .where((s) => s.isNotEmpty)
+              .length,
+        );
       }
-      if (!hasImageTask && (segments.length > 1 || recall != null)) {
-        _setAiTyping(true);
-      }
-      deliveryFuture = _deliverReplySegments(
-        conversationId: conversationId,
-        gen: gen,
-        segments: segments,
-        immersive: immersive,
-        keepStatusActive: hasImageTask,
-        recall: recall,
-        replyToMessageId: live.replyToMessageId,
-      );
-    } else if (!hasImageTask) {
-      _setAiTyping(false);
     }
-
+    LunaPickedPhoto? photo;
     if (hasImageTask) {
-      await _fulfillImageDirective(
+      photo = await _prepareReplyImage(
         conversationId: conversationId,
         gen: gen,
         directive: imageDirective,
-        immersive: immersive,
-        waitForTextDelivery: deliveryFuture,
-        postImageSegments: postImageSegments,
-        replyToMessageId: segments.isEmpty ? live.replyToMessageId : null,
+        history: allMessages,
       );
-    } else {
-      await deliveryFuture;
+      if (!_isCurrentReply(conversationId, gen)) return;
+      LunaDiagnostics.record(LunaEvent.imageReady);
     }
+    _stageReply(
+      turn,
+      segments,
+      recall: recall,
+      replyToMessageId: live.replyToMessageId,
+      reactionEmoji: live.reactionEmoji,
+      photo: photo,
+      postImageSegments: hasImageTask ? postImageSegments : const [],
+    );
   }
 
   String _buildSimulatedReply(LunaOutgoingMessage outgoing) {
@@ -1469,19 +1608,12 @@ class _LunaHomePageState extends State<LunaHomePage>
     return reply;
   }
 
-  void _handleSend(LunaOutgoingMessage message) {
-    if (_historyLoadFailed) return;
+  bool _handleSend(LunaOutgoingMessage message) {
+    final scope = _composerScope;
+    if (!_historyHydrated || _historyLoadFailed || scope == null) return false;
     final String trimmedText = message.text.trim();
-    if (trimmedText.isEmpty && message.photos.isEmpty) return;
-    if (!_historyHydrated) {
-      _runDetached(
-        _historyReady.then((_) {
-          if (mounted) _handleSend(message);
-        }),
-        LunaEvent.storageFailed,
-      );
-      return;
-    }
+    final photos = _composerPhotos;
+    if (trimmedText.isEmpty && photos.isEmpty) return false;
 
     final conversation = _conversation(_activeConversationId);
     final boundCardId = conversation?.characterCardId;
@@ -1490,9 +1622,16 @@ class _LunaHomePageState extends State<LunaHomePage>
         : LunaRustBridge.characterCard(boundCardId);
     if (card == null) {
       showLunaToast(context, '该会话的角色卡已删除，请新建对话', isError: true);
-      return;
+      return false;
     }
-    _cancelPendingReply();
+    final immersive = LunaRustBridge.immersiveFor(card.id);
+    final useLiveApi =
+        widget.chatCompletion != null ||
+        LunaRustBridge.providerConfig.value.primaryModel.trim().isNotEmpty;
+    final mergeDelayMs = immersive.enabled && immersive.mergeSendEnabled
+        ? immersive.mergeSendDelayMs.clamp(500, 10000)
+        : 0;
+    final merging = _mergingReplyTurn;
 
     final String singleLine = trimmedText.replaceAll('\n', ' ').trim();
     final String titleSource = singleLine.isNotEmpty ? singleLine : '图片对话';
@@ -1502,36 +1641,44 @@ class _LunaHomePageState extends State<LunaHomePage>
         : titleSource;
 
     final String userMessageId = 'msg_${++_messageSeq}';
-    final String? replyTo = message.replyToMessageId;
-    final bool quoteInConversation =
-        replyTo != null &&
-        (_messagesByConversation[_activeConversationId]?.any(
-              (source) => source.id == replyTo,
-            ) ??
-            false);
+    final quoteId = _quoteSource(_composerDraft?.quoteId)?.id;
+    final targetConversationId =
+        _activeConversationId ?? 'chat_${_conversationSeq + 1}';
+    final turn =
+        mergeDelayMs > 0 &&
+            merging != null &&
+            merging.conversationId == targetConversationId &&
+            merging.useLiveApi == useLiveApi
+        ? merging
+        : _LunaReplyTurn(
+            targetConversationId,
+            userMessageId,
+            useLiveApi: useLiveApi,
+          );
     final sentAt = DateTime.now();
     final LunaChatMessage userMessage = LunaChatMessage(
       id: userMessageId,
       sender: LunaMessageSender.user,
       text: trimmedText,
-      photos: message.photos,
+      photos: photos,
       sentAtMs: sentAt.millisecondsSinceEpoch,
       localDate: sentAt.toIso8601String().substring(0, 10),
-      replyToMessageId: quoteInConversation ? replyTo : null,
+      replyToMessageId: quoteId,
+      replyTurnId: turn.id,
+      replyState: LunaReplyState.pending,
     );
-
-    late final String targetConversationId;
+    final sentRevision = _composerDrafts.markSent(scope);
+    _cancelComposerPick(scope);
     setState(() {
-      _replyToMessageId = null;
+      _composerController.clear();
       if (_activeConversationId == null) {
         _conversationSeq++;
-        final String newId = 'chat_$_conversationSeq';
-        _activeConversationId = newId;
+        _activeConversationId = targetConversationId;
         _conversationEntryMessageId = userMessageId;
         _conversations.insert(
           0,
           LunaConversationSummary(
-            id: newId,
+            id: targetConversationId,
             title: summaryTitle,
             characterCardId: card.id,
           ),
@@ -1541,7 +1688,6 @@ class _LunaHomePageState extends State<LunaHomePage>
         final index = _conversations.indexOf(conversation);
         _conversations[index] = conversation.copyWith(characterCardId: card.id);
       }
-      targetConversationId = _activeConversationId!;
       final List<LunaChatMessage> current =
           _messagesByConversation[targetConversationId] ??
           const <LunaChatMessage>[];
@@ -1550,73 +1696,21 @@ class _LunaHomePageState extends State<LunaHomePage>
             ...current,
             userMessage,
           ]);
+      _activateComposerScope();
     });
-    _persistChatHistory();
-    if (message.photos.isNotEmpty) {
+    final saved = _persistChatHistory();
+    unawaited(_composerDrafts.flush());
+    if (sentRevision != null) {
       _runDetached(
-        _promoteMessagePhotosPermanently(
-          conversationId: targetConversationId,
-          messageId: userMessageId,
-          photos: message.photos,
-        ),
+        saved.then((committed) async {
+          if (committed) await _composerDrafts.confirmSent(scope, sentRevision);
+        }),
         LunaEvent.storageFailed,
       );
     }
 
-    final immersive = LunaRustBridge.immersiveFor(card.id);
-    final bool useLiveApi = LunaRustBridge.isLiveProviderReady;
-    final int gen = ++_replyGen;
-    if (useLiveApi) {
-      final requestId = _replyRequest = LunaRustBridge.beginRequest();
-      final int mergeDelayMs = (immersive.enabled && immersive.mergeSendEnabled)
-          ? immersive.mergeSendDelayMs.clamp(500, 10000)
-          : 0;
-      void dispatch() => _startLiveCompletion(
-        conversationId: targetConversationId,
-        gen: gen,
-        card: card,
-        immersive: immersive,
-        requestId: requestId,
-        fallbackOutgoing: message,
-      );
-      if (mergeDelayMs > 0) {
-        _mergeSendTimer = Timer(Duration(milliseconds: mergeDelayMs), () {
-          _mergeSendTimer = null;
-          dispatch();
-        });
-      } else {
-        dispatch();
-      }
-    } else {
-      _setAiTyping(true);
-      final String replyText = _buildSimulatedReply(message);
-      final int delayMs = (immersive.enabled && immersive.mergeSendEnabled)
-          ? immersive.mergeSendDelayMs.clamp(500, 10000)
-          : 520;
-      _replyTimer = Timer(Duration(milliseconds: delayMs), () {
-        _replyTimer = null;
-        if (!mounted ||
-            gen != _replyGen ||
-            _activeConversationId != targetConversationId) {
-          return;
-        }
-        final List<String> segments = immersive.enabled
-            ? LunaRustBridge.splitImmersiveReply(
-                replyText,
-                removePunctuation: immersive.removePunctuation,
-              )
-            : <String>[replyText];
-        _runDetached(
-          _deliverReplySegments(
-            conversationId: targetConversationId,
-            gen: gen,
-            segments: segments,
-            immersive: immersive,
-          ),
-          LunaEvent.chatFailed,
-        );
-      });
-    }
+    _enqueueReply(turn, mergeDelayMs: mergeDelayMs);
+    return true;
   }
 
   @override
@@ -1629,26 +1723,24 @@ class _LunaHomePageState extends State<LunaHomePage>
       _topButtonSize,
       _topButtonSize,
     );
-    final conversationCardId = _conversation(_activeConversationId)
+    final activeConversationId = _activeConversationId;
+    final conversationCardId = _conversation(activeConversationId)
         ?.characterCardId;
     final List<LunaChatMessage> activeMessages = _activeConversationId == null
         ? const <LunaChatMessage>[]
         : (_messagesByConversation[_activeConversationId] ??
               const <LunaChatMessage>[]);
 
-    final replySource = _replyToMessageId == null
-        ? null
-        : activeMessages
-              .where((message) => message.id == _replyToMessageId)
-              .firstOrNull;
     final preview = _recallPreview;
     final feedMessages =
-        preview != null && activeMessages.lastOrNull?.id == preview.correctionId
+        preview != null || activeMessages.any((m) => m.replyDeferred)
         ? <LunaChatMessage>[
-            ...activeMessages.take(activeMessages.length - 2),
-            preview.draft ?? activeMessages[activeMessages.length - 2],
+            for (final message in activeMessages)
+              if (!message.replyDeferred)
+                preview?.id == message.id ? preview! : message,
           ]
         : activeMessages;
+    final replySource = _quoteSource(_composerDraft?.quoteId);
 
     // Main chat stage notifies nested LiquidGlassBackdrop nodes during sidebar
     // parallax transforms so every glass SDF stays in exact pixel lockstep.
@@ -1673,8 +1765,11 @@ class _LunaHomePageState extends State<LunaHomePage>
                       conversationCardId,
                     ),
                     messages: feedMessages,
-                    pendingRecallMessageId: preview?.draft?.id,
+                    pendingRecallMessageId: preview?.id,
                     onReply: _quoteMessage,
+                    onRetry: activeConversationId == null
+                        ? null
+                        : (id) => _retryReply(activeConversationId, id),
                     replyPreviewVisible: replySource != null,
                     inputBarHeightListenable: _inputBarVisibleHeight,
                     suppressNextEntranceAnimation: _suppressFeedEntranceOnce,
@@ -1696,7 +1791,17 @@ class _LunaHomePageState extends State<LunaHomePage>
                   constraints: const BoxConstraints(maxWidth: 560.0),
                   child: LiquidGlassInputBar(
                     key: _inputBarKey,
-                    onSend: _historyLoadFailed ? null : _handleSend,
+                    controller: _composerController,
+                    onChanged: _handleComposerTextChanged,
+                    onSubmit: _historyHydrated && !_historyLoadFailed
+                        ? _handleSend
+                        : null,
+                    photos: _composerPhotos,
+                    onAttachPhoto: _attachComposerPhoto,
+                    onRemovePhoto: _removeComposerPhoto,
+                    onClearDraft: _composerScope == null
+                        ? null
+                        : _clearComposer,
                     replySource: replySource,
                     onCancelReply: _cancelQuote,
                     onMenuOpenChanged: _handlePhotoMenuOpenChanged,

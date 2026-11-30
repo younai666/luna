@@ -107,22 +107,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('an AI quote jumps to and highlights its distant user source', (
+  testWidgets('an AI quote jumps past time separators to its distant source', (
     tester,
   ) async {
+    final start = DateTime(2026, 11, 5, 11);
+    int sentAt(int i) => start
+        .add(Duration(minutes: (i ~/ 11) * 22, seconds: 8 * (i % 11)))
+        .millisecondsSinceEpoch;
     final history = [
       for (int i = 0; i < 100; i++)
         if (i == 33)
-          const LunaChatMessage(
+          LunaChatMessage(
             id: 'quoted-user',
             text: '周末去哪里？',
             sender: LunaMessageSender.user,
+            sentAtMs: sentAt(i),
           )
         else
           LunaChatMessage(
             id: 'history-$i',
             sender: i.isEven ? LunaMessageSender.ai : LunaMessageSender.user,
             text: List.filled(i < 60 ? i % 12 + 1 : 1, '历史消息 $i').join('\n'),
+            sentAtMs: sentAt(i),
           ),
       const LunaChatMessage(
         id: 'reply',

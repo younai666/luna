@@ -34,6 +34,19 @@ class _PalettePreset {
   final int aiBubble;
 }
 
+const int _sapphireBackground = 0xFF070F1E;
+const int _amethystBackground = 0xFF110C20;
+const int _roseBackground = 0xFF170D18;
+
+const int _rubyUserBubble = 0xFF793043;
+const int _sapphireUserBubble = 0xFF22518D;
+const int _amethystUserBubble = 0xFF57388B;
+const int _ioliteUserBubble = 0xFF3B506E;
+
+const int _sapphireAiBubble = 0xFF263B5A;
+const int _amethystAiBubble = 0xFF3A3058;
+const int _roseAiBubble = 0xFF49324D;
+
 const List<_PalettePreset> _kPresets = <_PalettePreset>[
   _PalettePreset(
     id: 'oled_sakura',
@@ -41,7 +54,7 @@ const List<_PalettePreset> _kPresets = <_PalettePreset>[
     accent: 0xFFF973A8,
     chatBg: 0xFF000000,
     settingsBg: 0xFF000000,
-    userBubble: 0xFF470125,
+    userBubble: LunaColors.defaultUserBubbleArgb,
     aiBubble: LunaColors.defaultAiBubbleArgb,
   ),
   _PalettePreset(
@@ -50,35 +63,35 @@ const List<_PalettePreset> _kPresets = <_PalettePreset>[
     accent: 0xFFFFFFFF,
     chatBg: 0xFF000000,
     settingsBg: 0xFF000000,
-    userBubble: 0xFF2F333C,
-    aiBubble: 0xFF23262E,
+    userBubble: _ioliteUserBubble,
+    aiBubble: LunaColors.defaultAiBubbleArgb,
   ),
   _PalettePreset(
     id: 'midnight_ocean',
     name: '极夜海雾',
     accent: 0xFF5BB8FF,
-    chatBg: 0xFF0C182B,
-    settingsBg: 0xFF0C182B,
-    userBubble: 0xFF1D5696,
-    aiBubble: 0xFF1A2B42,
+    chatBg: _sapphireBackground,
+    settingsBg: _sapphireBackground,
+    userBubble: _sapphireUserBubble,
+    aiBubble: _sapphireAiBubble,
   ),
   _PalettePreset(
     id: 'violet_dusk',
     name: '微光薰衣草',
     accent: 0xFFB388FF,
-    chatBg: 0xFF16102B,
-    settingsBg: 0xFF16102B,
-    userBubble: 0xFF553294,
-    aiBubble: 0xFF28203B,
+    chatBg: _amethystBackground,
+    settingsBg: _amethystBackground,
+    userBubble: _amethystUserBubble,
+    aiBubble: _amethystAiBubble,
   ),
   _PalettePreset(
     id: 'warm_cocoa',
-    name: '暖咖暮色',
+    name: '蔷薇暮色',
     accent: 0xFFFF8A65,
-    chatBg: 0xFF1E0F18,
-    settingsBg: 0xFF1E0F18,
-    userBubble: 0xFF8E2058,
-    aiBubble: 0xFF332724,
+    chatBg: _roseBackground,
+    settingsBg: _roseBackground,
+    userBubble: _rubyUserBubble,
+    aiBubble: _roseAiBubble,
   ),
 ];
 
@@ -92,34 +105,31 @@ const List<int> _kAccentSwatches = <int>[
   0xFFFFFFFF, // Pure White
 ];
 
-// Crisp, clean, jewel-clear dark backdrops (zero muddy near-black brown/sludge).
 const List<int> _kBackgroundSwatches = <int>[
-  0xFF000000, // Pure OLED Black
-  0xFF12141A, // Clean Carbon Slate
-  0xFF0C182B, // Clear Midnight Sapphire
-  0xFF16102B, // Pure Twilight Violet
-  0xFF1E0F18, // Velvet Rose Night
-  0xFF0D1F1D, // Crisp Pine Teal
+  0xFF000000, // OLED black
+  LunaColors.warmIvoryArgb, // Warm ivory
+  _sapphireBackground,
+  _amethystBackground,
+  _roseBackground,
+  0xFF071714, // Jade
 ];
 
-// Clean, rich, luminous user bubble tones that pair cleanly with pure white text.
 const List<int> _kUserBubbleSwatches = <int>[
-  0xFF470125, // Wine Red (default)
-  0xFF8E2058, // Berry Sakura
-  0xFF1D5696, // Clear Cobalt Blue
-  0xFF553294, // Crystal Amethyst
-  0xFF14665B, // Luminous Emerald Teal
-  0xFF2F333C, // Crisp Graphite
+  LunaColors.defaultUserBubbleArgb, // Garnet
+  _rubyUserBubble,
+  _sapphireUserBubble,
+  _amethystUserBubble,
+  0xFF185C54, // Jade
+  _ioliteUserBubble,
 ];
 
-// Clean, refined AI reply bubble tones (zero muddy grey-green/sludge).
 const List<int> _kAiBubbleSwatches = <int>[
-  0xFF381D1A, // Cocoa Rosewood
-  LunaColors.defaultAiBubbleArgb, // Clean Charcoal (default)
-  0xFF1A2B42, // Clear Ocean Mist
-  0xFF28203B, // Soft Lavender Slate
-  0xFF1A2F2C, // Crisp Mint Dark
-  0xFF332724, // Warm Espresso Latte
+  0xFF254452, // Blue fluorite
+  LunaColors.defaultAiBubbleArgb, // Blue slate
+  _sapphireAiBubble,
+  _amethystAiBubble,
+  0xFF264239, // Jade
+  _roseAiBubble,
 ];
 
 /// Fullscreen OLED Liquid Glass `外观` page supporting global palettes,

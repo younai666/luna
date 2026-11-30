@@ -2,14 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show PlatformException;
 
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_secure_vault.dart';
+
+part 'luna_composer_drafts.dart';
 
 /// Immutable snapshot of all persisted Luna conversations, messages, reactions,
 /// and media references.
@@ -21,6 +25,7 @@ class LunaChatHistorySnapshot {
     required this.activeConversationId,
     required this.conversationSeq,
     required this.messageSeq,
+    this.sentComposerDrafts = const {},
   });
 
   final List<LunaConversationSummary> conversations;
@@ -28,6 +33,7 @@ class LunaChatHistorySnapshot {
   final String? activeConversationId;
   final int conversationSeq;
   final int messageSeq;
+  final Map<String, int> sentComposerDrafts;
 
   bool get isEmpty => conversations.isEmpty && messagesByConversation.isEmpty;
 }
@@ -397,6 +403,10 @@ class LunaChatStorage {
       if (kDebugMode) debugPrint('[LunaChatStorage] Media removal failed');
     }
 
+    await LunaComposerDrafts._deleteOwnedPhotos(storageDir, [
+      for (final message in deletedMessages) ...message.photos,
+    ]);
+
     // The Android picker stores its temporary copies directly in cache/picked_photos.
     final String separator = Platform.pathSeparator;
     final Directory cacheDir = Directory(
@@ -442,6 +452,10 @@ class LunaChatStorage {
               if (m.localDate != null) 'localDate': m.localDate,
               if (m.replyToMessageId != null)
                 'replyToMessageId': m.replyToMessageId,
+              if (m.replyGroupId != null) 'replyGroupId': m.replyGroupId,
+              if (m.replyTurnId != null) 'replyTurnId': m.replyTurnId,
+              if (m.replyState != null) 'replyState': m.replyState!.name,
+              if (m.replyDeferred) 'replyDeferred': true,
               if (m.recall case final recall?)
                 'recall': <String, Object>{
                   'text': recall.text,
@@ -468,6 +482,8 @@ class LunaChatStorage {
       'activeConversationId': snapshot.activeConversationId,
       'conversationSeq': snapshot.conversationSeq,
       'messageSeq': snapshot.messageSeq,
+      if (snapshot.sentComposerDrafts.isNotEmpty)
+        'sentComposerDrafts': snapshot.sentComposerDrafts,
       'conversations': snapshot.conversations
           .map(
             (LunaConversationSummary c) => <String, Object?>{
@@ -560,9 +576,46 @@ class LunaChatStorage {
             }
           }
 
-          final sentAtMs = entry['sentAtMs'];
+          final rawSentAt = entry['sentAtMs'];
+          final sentAtMs =
+              rawSentAt is int &&
+                  rawSentAt >= 0 &&
+                  rawSentAt <= 8_640_000_000_000_000
+              ? rawSentAt
+              : null;
           final localDate = entry['localDate'];
           final replyTo = entry['replyToMessageId'];
+          final rawTurnId = entry['replyTurnId'];
+          final turnId = rawTurnId is String && rawTurnId.isNotEmpty
+              ? rawTurnId
+              : null;
+          String? replyGroupId;
+          if (sender == LunaMessageSender.ai) {
+            final rawGroupId = entry['replyGroupId'];
+            replyGroupId = rawGroupId is String && rawGroupId.isNotEmpty
+                ? rawGroupId
+                : turnId;
+            // Older snapshots lose the turn ID on completion. Recover the run
+            // only when consecutive message IDs trace back to its user bubble.
+            if (replyGroupId == null &&
+                sentAtMs != null &&
+                seq != null &&
+                parsed.isNotEmpty) {
+              final previous = parsed.last;
+              if (_extractTrailingInt(previous.id, 'msg_') == seq - 1) {
+                replyGroupId = previous.isUser
+                    ? previous.id
+                    : previous.replyGroupId;
+              }
+            }
+          }
+          // A persisted attempt has no live request after process restart.
+          final replyState = sender == LunaMessageSender.user && turnId != null
+              ? switch (entry['replyState']) {
+                  'pending' || 'failed' => LunaReplyState.failed,
+                  _ => null,
+                }
+              : null;
           ({String text, int atMs})? recall;
           if (sender == LunaMessageSender.ai && photos.isEmpty) {
             if (entry['recall']
@@ -581,7 +634,7 @@ class LunaChatStorage {
               id: id,
               sender: sender,
               text: recall == null ? text : '',
-              sentAtMs: sentAtMs is int && sentAtMs >= 0 ? sentAtMs : null,
+              sentAtMs: sentAtMs,
               localDate: localDate is String ? localDate : null,
               recall: recall,
               replyToMessageId:
@@ -590,6 +643,13 @@ class LunaChatStorage {
                   : null,
               photos: List<LunaPickedPhoto>.unmodifiable(photos),
               reactionEmoji: reaction,
+              replyGroupId: replyGroupId,
+              replyTurnId: turnId,
+              replyState: replyState,
+              replyDeferred:
+                  sender == LunaMessageSender.ai &&
+                  turnId != null &&
+                  entry['replyDeferred'] == true,
             ),
           );
         }
@@ -608,12 +668,18 @@ class LunaChatStorage {
         ? savedActive
         : null;
 
+    final sentDrafts = map['sentComposerDrafts'];
     return LunaChatHistorySnapshot(
       conversations: conversations,
       messagesByConversation: messagesByConv,
       activeConversationId: activeId,
       conversationSeq: maxConvSeq,
       messageSeq: maxMsgSeq,
+      sentComposerDrafts: {
+        if (sentDrafts is Map<Object?, Object?>)
+          for (final MapEntry(:key, :value) in sentDrafts.entries)
+            if (key is String && value is int && value > 0) key: value,
+      },
     );
   }
 

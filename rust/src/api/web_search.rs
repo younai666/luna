@@ -1,10 +1,14 @@
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
-use url::form_urlencoded;
+use reqwest::{redirect, Client};
+use serde_json::{json, Value};
+use tokio::task::JoinSet;
+use url::{form_urlencoded, Url};
+
+use crate::provider_endpoint::{loopback_or_public, ProviderDns};
 
 /// Maximum bytes read from a single free search response (512 KiB cap; accommodates YahooJP/360 HTML).
 const MAX_SEARCH_BODY_BYTES: usize = 512 * 1024;
@@ -23,11 +27,16 @@ const MAX_COOLDOWN_SECS: u64 = 1_800;
 /// Short-TTL in-memory query cache to avoid redundant network hits on follow-up turns.
 const CACHE_TTL: Duration = Duration::from_secs(300);
 const CACHE_MAX_ENTRIES: usize = 64;
-const SEARCH_BUDGET: Duration = Duration::from_secs(9);
-const SEARCH_REQUEST_BUDGET: Duration = Duration::from_secs(5);
+const SEARCH_BUDGET: Duration = Duration::from_millis(4800);
+const SEARCH_REQUEST_BUDGET: Duration = Duration::from_millis(3000);
+const EVIDENCE_GRACE: Duration = Duration::from_millis(260);
+const PARALLEL_SOURCES: usize = 3;
+const CANDIDATES_PER_SOURCE: usize = 18;
+const MAX_RESULTS: usize = 6;
 
 /// Weighted Reciprocal Rank Fusion constants (Cormack et al. 2009 / `free-search-mcp`).
 const RRF_K: f64 = 60.0;
+#[cfg(test)]
 const WEIGHT_DIRECT_CLAIMANT: f64 = 5.0;
 const WEIGHT_PRIMARY_SERP: f64 = 1.4;
 const WEIGHT_SECONDARY_SERP: f64 = 1.0;
@@ -82,9 +91,12 @@ pub(crate) enum SearchEngine {
     BingCnRss = 4,
     DuckDuckGoInstant = 5,
     WikipediaApi = 6,
+    BilibiliHtml = 7,
+    OpenMeteo = 8,
 }
 
-const ENGINE_COUNT: usize = 7;
+const ENGINE_COUNT: usize = 9;
+const GENERAL_ENGINE_COUNT: usize = 7;
 
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Debug, Default, Clone, Copy)]
@@ -151,7 +163,11 @@ pub(crate) fn is_engine_ready(engine: SearchEngine, now: Instant) -> bool {
     guard[engine as usize].is_available(now)
 }
 
-pub(crate) fn mark_engine_outcome(engine: SearchEngine, outcome: Result<(), FailureKind>, now: Instant) {
+pub(crate) fn mark_engine_outcome(
+    engine: SearchEngine,
+    outcome: Result<(), FailureKind>,
+    now: Instant,
+) {
     let mut guard = health_table()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -173,18 +189,31 @@ pub(crate) fn reset_search_state_for_test() {
     c.clear();
 }
 
-#[flutter_rust_bridge::frb(ignore)]
-fn fast_search_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(3))
-            .timeout_read(SEARCH_REQUEST_BUDGET)
-            .timeout_write(SEARCH_REQUEST_BUDGET)
-            .max_idle_connections(12)
-            .redirects(3)
-            .build()
-    })
+fn search_client() -> Result<&'static Client, FailureKind> {
+    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .dns_resolver(Arc::new(ProviderDns))
+                .connect_timeout(Duration::from_secs(2))
+                .redirect(redirect::Policy::custom(|attempt| {
+                    let url = attempt.url();
+                    if attempt.previous().len() <= 3
+                        && url.scheme() == "https"
+                        && url.host().and_then(loopback_or_public) == Some(false)
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                    {
+                        attempt.follow()
+                    } else {
+                        attempt.stop()
+                    }
+                }))
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| FailureKind::SoftError)
 }
 
 /// Returns today's calendar date as `YYYY-MM-DD` (UTC+8 civil date)
@@ -215,7 +244,7 @@ pub fn current_date_ymd() -> String {
 /// Selects the optimal ordered engine pool based on query script (CJK vs Latin)
 /// and intent (news/fresh vs general), ensuring zero-decoy full-query engines
 /// from distinct upstream vendors lead the initial parallel 2-engine race.
-pub(crate) fn select_engine_plan(query: &str) -> [SearchEngine; ENGINE_COUNT] {
+pub(crate) fn select_engine_plan(query: &str) -> [SearchEngine; GENERAL_ENGINE_COUNT] {
     let is_cjk = contains_cjk(query);
     let is_news = looks_like_fresh_news(query);
     if is_news {
@@ -263,145 +292,166 @@ pub(crate) fn select_engine_plan(query: &str) -> [SearchEngine; ENGINE_COUNT] {
     }
 }
 
-/// Performs a zero-API-key, silent, multi-engine web search combining the best
-/// patterns of `free-search-mcp` and `dsh-grok-search` (`grok-search-rs`):
-///
-/// 1. 5-minute in-memory TTL cache (0ms repeat lookups).
-/// 2. Direct-claimant fast path for live weather via Open-Meteo (zero-key official forecast).
-/// 3. Parallel 2-engine quorum race across distinct healthy vendors via `std::thread::scope`
-///    + Weighted Reciprocal Rank Fusion (RRF) & canonical-URL / fuzzy-title deduplication.
-/// 4. Automatic exponential-backoff circuit-breaker failover across 7 free engines
-///    (Bing CN RSS, Google News RSS, 360 Search, Bing Global RSS, Bing HTML,
-///     DuckDuckGo Instant, and permanent Wikipedia Open API fallback floor).
-#[flutter_rust_bridge::frb(ignore)]
-pub fn search_web_silently(raw_query: &str, max_results: usize) -> Vec<WebSearchHit> {
-    let query = sanitize_search_query(raw_query);
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let limit = max_results.clamp(1, 8);
-    let now = Instant::now();
-    let cache_key = query.to_ascii_lowercase();
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SocialPlatform {
+    Bilibili,
+    X,
+    Douyin,
+}
 
-    // 1. Short-TTL cache lookup (0ms on follow-up turns).
-    if let Some(cached) = lookup_cache(&cache_key, now) {
-        return cached.into_iter().take(limit).collect();
-    }
-
-    let encoded: String = form_urlencoded::byte_serialize(query.as_bytes()).collect();
-    let mut ranked_batches: Vec<(f64, Vec<WebSearchHit>)> = Vec::new();
-    let deadline = now + SEARCH_BUDGET;
-    let weather_city = extract_weather_city(&query);
-
-    // 3. Build healthy candidate queue in locale/intent priority order.
-    let plan = select_engine_plan(&query);
-    let mut healthy_queue: Vec<SearchEngine> = plan
-        .iter()
-        .copied()
-        .filter(|&e| is_engine_ready(e, now))
-        .collect();
-    // Always guarantee Wikipedia permanent fallback sits at the end even if benched.
-    if !healthy_queue.contains(&SearchEngine::WikipediaApi) {
-        healthy_queue.push(SearchEngine::WikipediaApi);
-    }
-
-    // 4. Parallel 2-engine primary hedge race across distinct healthy providers.
-    let first_wave_len = healthy_queue.len().min(2);
-    let (first_wave, remaining) = healthy_queue.split_at(first_wave_len);
-
-    let (wave_results, weather_hit) = std::thread::scope(|scope| {
-        let weather = weather_city.as_deref().map(|city| {
-            scope.spawn(move || fetch_open_meteo_weather(city, deadline))
-        });
-        let handles: Vec<_> = first_wave
-            .iter()
-            .map(|&engine| {
-                let query = &query;
-                let encoded = &encoded;
-                scope.spawn(move || {
-                    let result = run_single_engine(engine, query, encoded, limit, deadline);
-                    (engine, result)
-                })
-            })
-            .collect();
-        let results: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
-        let weather_hit = weather.and_then(|task| task.join().ok().flatten());
-        (results, weather_hit)
-    });
-    let has_weather = weather_hit.is_some();
-    if let Some(hit) = weather_hit {
-        ranked_batches.push((WEIGHT_DIRECT_CLAIMANT, vec![hit]));
-    }
-
-    let mut total_serp_hits = 0usize;
-    let mut distinct_serp_engines = 0usize;
-    for (engine, outcome) in wave_results {
-        match outcome {
-            Ok(found) if !found.is_empty() => {
-                mark_engine_outcome(engine, Ok(()), now);
-                total_serp_hits += found.len();
-                distinct_serp_engines += 1;
-                ranked_batches.push((engine_weight(engine), found));
-            }
-            Ok(_) => {
-                if should_penalize_empty(engine) {
-                    mark_engine_outcome(engine, Err(FailureKind::SilentEmpty), now);
-                }
-            }
-            Err(kind) => {
-                mark_engine_outcome(engine, Err(kind), now);
-            }
+impl SocialPlatform {
+    fn domain(self) -> &'static str {
+        match self {
+            Self::Bilibili => "bilibili.com",
+            Self::X => "x.com",
+            Self::Douyin => "douyin.com",
         }
     }
+}
 
-    // 5. Ordered sequential failover down the remaining chain until we reach a strong
-    //    multi-engine quorum (>= 4 hits and >= 2 independent SERP engines unless direct weather hit).
-    if total_serp_hits < 4 || (distinct_serp_engines < 2 && !has_weather) {
-        for &engine in remaining {
-            if (total_serp_hits >= 4 && (distinct_serp_engines >= 2 || has_weather))
-                || Instant::now() >= deadline
-            {
-                break;
-            }
-            // Skip DuckDuckGo/Wikipedia when direct weather and two SERP hits are available.
-            if has_weather
-                && total_serp_hits >= 2
-                && matches!(
-                    engine,
-                    SearchEngine::DuckDuckGoInstant | SearchEngine::WikipediaApi
-                )
-            {
-                break;
-            }
-            match run_single_engine(engine, &query, &encoded, limit, deadline) {
-                Ok(found) if !found.is_empty() => {
-                    mark_engine_outcome(engine, Ok(()), now);
-                    total_serp_hits += found.len();
-                    distinct_serp_engines += 1;
-                    ranked_batches.push((engine_weight(engine), found));
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SearchQuery {
+    pub keywords: String,
+    pub exact_subject: Option<String>,
+    pub platform: Option<SocialPlatform>,
+    pub refresh: bool,
+}
+
+impl SearchQuery {
+    fn is_social(&self) -> bool {
+        self.exact_subject.is_some() || self.platform.is_some()
+    }
+
+    fn sources(&self) -> Vec<SearchEngine> {
+        use SearchEngine::*;
+        if self.is_social() {
+            return match self.platform {
+                Some(SocialPlatform::X | SocialPlatform::Douyin) => {
+                    vec![YahooJpHtml, So360Html, DuckDuckGoLite, BingCnRss]
                 }
-                Ok(_) => {
-                    if should_penalize_empty(engine) {
-                        mark_engine_outcome(engine, Err(FailureKind::SilentEmpty), now);
+                _ => vec![
+                    BilibiliHtml,
+                    YahooJpHtml,
+                    So360Html,
+                    DuckDuckGoLite,
+                    BingCnRss,
+                ],
+            };
+        }
+        let mut sources = select_engine_plan(&self.keywords).to_vec();
+        if extract_weather_city(&self.keywords).is_some() {
+            sources.insert(0, OpenMeteo);
+        }
+        sources
+    }
+
+    fn for_engine(&self, engine: SearchEngine) -> String {
+        if engine == SearchEngine::BilibiliHtml {
+            return self
+                .exact_subject
+                .as_deref()
+                .unwrap_or(&self.keywords)
+                .to_owned();
+        }
+        match self.platform {
+            Some(platform) => format!("{} site:{}", self.keywords, platform.domain()),
+            None => self.keywords.clone(),
+        }
+    }
+}
+
+/// One bounded, cancellable race. Irrelevant results never count as evidence.
+pub(crate) async fn search_web_silently(query: &SearchQuery) -> Vec<WebSearchHit> {
+    let started = Instant::now();
+    let cache_key = format!(
+        "{:?}|{:?}|{}",
+        query.platform,
+        query.exact_subject,
+        query.keywords.to_ascii_lowercase()
+    );
+    if !query.refresh {
+        if let Some(cached) = lookup_cache(&cache_key, started) {
+            return cached;
+        }
+    }
+    let candidates = query
+        .sources()
+        .into_iter()
+        .filter(|&engine| is_engine_ready(engine, started));
+    let hits = race_sources(candidates, |engine| {
+        let query = query.clone();
+        async move { run_single_engine(engine, &query, started + SEARCH_BUDGET).await }
+    })
+    .await;
+    if !hits.is_empty() {
+        store_cache(cache_key, hits.clone(), started);
+    }
+    hits
+}
+
+async fn race_sources<Fut>(
+    mut sources: impl Iterator<Item = SearchEngine>,
+    mut run: impl FnMut(SearchEngine) -> Fut,
+) -> Vec<WebSearchHit>
+where
+    Fut: std::future::Future<Output = Result<(bool, Vec<WebSearchHit>), FailureKind>>
+        + Send
+        + 'static,
+{
+    let initial_deadline = tokio::time::Instant::now() + SEARCH_BUDGET;
+    let mut deadline = initial_deadline;
+    let mut pending = JoinSet::new();
+    let mut batches = Vec::new();
+    let mut weather_pending = false;
+    loop {
+        while deadline == initial_deadline && pending.len() < PARALLEL_SOURCES {
+            let Some(engine) = sources.next() else { break };
+            weather_pending |= engine == SearchEngine::OpenMeteo;
+            let job = run(engine);
+            pending.spawn(async move { (engine, job.await) });
+        }
+        let Ok(Some(result)) = tokio::time::timeout_at(deadline, pending.join_next()).await else {
+            break;
+        };
+        let Ok((engine, outcome)) = result else {
+            continue;
+        };
+        if engine == SearchEngine::OpenMeteo {
+            weather_pending = false;
+        }
+        let health = match outcome {
+            Ok((parsed_any, hits)) => {
+                if !hits.is_empty() {
+                    if engine == SearchEngine::OpenMeteo {
+                        mark_engine_outcome(engine, Ok(()), Instant::now());
+                        return hits;
                     }
+                    batches.push((engine, hits));
                 }
-                Err(kind) => {
-                    mark_engine_outcome(engine, Err(kind), now);
+                if !parsed_any && should_penalize_empty(engine) {
+                    Err(FailureKind::SilentEmpty)
+                } else {
+                    Ok(())
                 }
             }
+            Err(error) => Err(error),
+        };
+        mark_engine_outcome(engine, health, Instant::now());
+        if !weather_pending && !batches.is_empty() {
+            deadline = deadline.min(tokio::time::Instant::now() + EVIDENCE_GRACE);
         }
     }
-
-    // 6. Fuse & deduplicate across engines via Weighted RRF + canonical URL / fuzzy title absorption.
-    let fused = fuse_and_dedup_rrf(ranked_batches, limit);
-    if !fused.is_empty() {
-        store_cache(cache_key, fused.clone(), now);
-    }
-    fused
+    batches.sort_by_key(|(engine, _)| *engine as usize);
+    let ranked = batches
+        .into_iter()
+        .map(|(engine, hits)| (engine_weight(engine), hits))
+        .collect();
+    fuse_and_dedup_rrf(ranked, MAX_RESULTS)
 }
 
 fn engine_weight(engine: SearchEngine) -> f64 {
     match engine {
+        SearchEngine::BilibiliHtml => 2.0,
         SearchEngine::YahooJpHtml | SearchEngine::DuckDuckGoLite | SearchEngine::GoogleNewsRss => {
             WEIGHT_PRIMARY_SERP
         }
@@ -454,18 +504,34 @@ fn store_cache(key: String, hits: Vec<WebSearchHit>, now: Instant) {
     );
 }
 
-fn run_single_engine(
+async fn run_single_engine(
     engine: SearchEngine,
-    query: &str,
-    encoded_query: &str,
-    limit: usize,
+    query: &SearchQuery,
     deadline: Instant,
-) -> Result<Vec<WebSearchHit>, FailureKind> {
+) -> Result<(bool, Vec<WebSearchHit>), FailureKind> {
+    let engine_query = query.for_engine(engine);
+    let encoded_query: String = form_urlencoded::byte_serialize(engine_query.as_bytes()).collect();
+    let limit = CANDIDATES_PER_SOURCE;
     let raw_hits = match engine {
+        SearchEngine::OpenMeteo => {
+            let Some(city) = extract_weather_city(&query.keywords) else {
+                return Ok((false, Vec::new()));
+            };
+            let weather = fetch_open_meteo_weather(&city, deadline).await;
+            return Ok((weather.is_some(), weather.into_iter().collect()));
+        }
+        SearchEngine::BilibiliHtml => {
+            let url = format!("https://search.bilibili.com/all?keyword={encoded_query}");
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
+            if contains_gate_wall(&body) {
+                return Err(FailureKind::HardWall);
+            }
+            parse_bilibili_html(&body, limit)
+        }
         SearchEngine::YahooJpHtml => {
             // Google's organic index served keylessly via Yahoo! JAPAN (`free-search-mcp/yahoojp.rs`).
             let url = format!("https://search.yahoo.co.jp/search?p={encoded_query}&ei=UTF-8");
-            let body = fetch_bounded_text(&url, BROWSER_UA, deadline)?;
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             if contains_gate_wall(&body) {
                 return Err(FailureKind::HardWall);
             }
@@ -474,14 +540,14 @@ fn run_single_engine(
         SearchEngine::DuckDuckGoLite => {
             // Ultra-lightweight 23KB zero-JS DuckDuckGo Lite HTML SERP.
             let url = format!("https://lite.duckduckgo.com/lite/?q={encoded_query}");
-            let (status, body) = fetch_bounded_text_with_status(&url, BROWSER_UA, deadline)?;
+            let (status, body) = fetch_bounded_text_with_status(&url, BROWSER_UA, deadline).await?;
             if status == 202 || contains_gate_wall(&body) {
                 return Err(FailureKind::HardWall);
             }
             parse_ddg_lite_html(&body, limit)
         }
         SearchEngine::GoogleNewsRss => {
-            let (hl, gl, ceid) = if contains_cjk(query) {
+            let (hl, gl, ceid) = if contains_cjk(&query.keywords) {
                 ("zh-CN", "CN", "CN:zh-Hans")
             } else {
                 ("en-US", "US", "US:en")
@@ -489,12 +555,12 @@ fn run_single_engine(
             let url = format!(
                 "https://news.google.com/rss/search?q={encoded_query}&hl={hl}&gl={gl}&ceid={ceid}"
             );
-            let body = fetch_bounded_text(&url, BROWSER_UA, deadline)?;
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             parse_rss_items(&body, "google_news", limit)
         }
         SearchEngine::So360Html => {
             let url = format!("https://www.so.com/s?q={encoded_query}&rn=10");
-            let body = fetch_bounded_text(&url, BROWSER_UA, deadline)?;
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             if contains_gate_wall(&body) {
                 return Err(FailureKind::HardWall);
             }
@@ -502,18 +568,18 @@ fn run_single_engine(
         }
         SearchEngine::BingCnRss => {
             let url = format!("https://cn.bing.com/search?format=rss&q={encoded_query}");
-            let body = fetch_bounded_text(&url, BROWSER_UA, deadline)?;
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             parse_rss_items(&body, "bing_cn_rss", limit)
         }
         SearchEngine::DuckDuckGoInstant => {
             let url = format!(
                 "https://api.duckduckgo.com/?q={encoded_query}&format=json&no_html=1&skip_disambig=1"
             );
-            let body = fetch_bounded_text(&url, APP_UA, deadline)?;
+            let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
             parse_ddg_instant_json(&body)
         }
         SearchEngine::WikipediaApi => {
-            let primary_host = if contains_cjk(query) {
+            let primary_host = if contains_cjk(&query.keywords) {
                 "zh.wikipedia.org"
             } else {
                 "en.wikipedia.org"
@@ -521,13 +587,13 @@ fn run_single_engine(
             let url = format!(
                 "https://{primary_host}/w/api.php?action=query&list=search&srsearch={encoded_query}&format=json&utf8=1&srlimit={limit}"
             );
-            let body = fetch_bounded_text(&url, APP_UA, deadline)?;
+            let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
             let mut hits = parse_wikipedia_json(&body, primary_host);
             if hits.is_empty() && primary_host == "zh.wikipedia.org" {
                 let en_url = format!(
                     "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={encoded_query}&format=json&utf8=1&srlimit={limit}"
                 );
-                if let Ok(en_body) = fetch_bounded_text(&en_url, APP_UA, deadline) {
+                if let Ok(en_body) = fetch_bounded_text(&en_url, APP_UA, deadline).await {
                     hits = parse_wikipedia_json(&en_body, "en.wikipedia.org");
                 }
             }
@@ -535,9 +601,58 @@ fn run_single_engine(
         }
     };
 
-    // CJK + Latin coherence guard (inspired by `free-search-mcp/coherence.rs`):
-    // drop off-topic dictionary hijacks (e.g. "meaning of latest" on a Flutter query).
-    Ok(filter_coherent_hits(query, raw_hits))
+    let parsed_any = !raw_hits.is_empty();
+    Ok((parsed_any, relevant_hits(query, raw_hits)))
+}
+
+fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchHit> {
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter_map(|mut hit| {
+            let url = public_result_url(&hit.url)?;
+            if query.platform.is_some_and(|platform| {
+                social_content_key(&url).is_none_or(|(source, _)| source != platform)
+            }) {
+                return None;
+            }
+            hit.url = url.into();
+            Some(hit)
+        })
+        .collect();
+    if let Some(subject) = &query.exact_subject {
+        let mut qualified: Vec<_> = hits
+            .into_iter()
+            .filter(|hit| {
+                contains_subject(&hit.title, subject) || contains_subject(&hit.snippet, subject)
+            })
+            .collect();
+        qualified.sort_by_key(|hit| !contains_subject(&hit.title, subject));
+        qualified
+    } else {
+        filter_coherent_hits(&query.keywords, hits)
+    }
+}
+
+fn contains_subject(text: &str, subject: &str) -> bool {
+    if contains_cjk(subject) {
+        let subject = compact_cjk_phrase(subject);
+        !subject.is_empty() && compact_cjk_phrase(text).contains(&subject)
+    } else {
+        let text = text.to_ascii_lowercase();
+        let subject = subject.to_ascii_lowercase();
+        text.match_indices(&subject).any(|(start, _)| {
+            let end = start + subject.len();
+            (start == 0 || !text.as_bytes()[start - 1].is_ascii_alphanumeric())
+                && (end == text.len() || !text.as_bytes()[end].is_ascii_alphanumeric())
+        })
+    }
+}
+
+fn compact_cjk_phrase(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Filters out off-topic / dictionary-hijacked results that share zero meaningful
@@ -557,10 +672,41 @@ pub(crate) fn filter_coherent_hits(query: &str, hits: Vec<WebSearchHit>) -> Vec<
 
 fn extract_subject_tokens(query: &str) -> Vec<String> {
     const LATIN_STOPWORDS: &[&str] = &[
-        "the", "and", "for", "with", "what", "when", "where", "who", "how", "why",
-        "latest", "recent", "recently", "current", "currently", "today", "now", "new",
-        "news", "stable", "version", "release", "released", "update", "price", "weather",
-        "forecast", "about", "from", "into", "best", "top", "info", "check", "find",
+        "the",
+        "and",
+        "for",
+        "with",
+        "what",
+        "when",
+        "where",
+        "who",
+        "how",
+        "why",
+        "latest",
+        "recent",
+        "recently",
+        "current",
+        "currently",
+        "today",
+        "now",
+        "new",
+        "news",
+        "stable",
+        "version",
+        "release",
+        "released",
+        "update",
+        "price",
+        "weather",
+        "forecast",
+        "about",
+        "from",
+        "into",
+        "best",
+        "top",
+        "info",
+        "check",
+        "find",
     ];
     let mut tokens: Vec<String> = Vec::new();
 
@@ -628,31 +774,45 @@ pub(crate) fn fuse_and_dedup_rrf(
     let mut seq = 0usize;
 
     for (weight, batch) in batches {
+        let mut voted = HashSet::new();
         for (rank, hit) in batch.into_iter().enumerate() {
             if hit.title.is_empty() && hit.snippet.is_empty() {
                 continue;
             }
             let rrf_vote = weight / (RRF_K + (rank as f64) + 1.0);
             let canon_url = canonicalize_url(&hit.url);
-            let norm_title = normalize_title_key(&hit.title);
+            let social = Url::parse(&hit.url)
+                .ok()
+                .is_some_and(|url| social_content_key(&url).is_some());
+            let norm_title = if social {
+                String::new()
+            } else {
+                normalize_title_key(&hit.title)
+            };
 
             let matched_idx = slots.iter().position(|existing| {
                 (!canon_url.is_empty() && existing.canon_url == canon_url)
                     || (!norm_title.is_empty()
-                        && title_similarity(&existing.norm_title, &norm_title) >= 0.85)
+                        && numeric_parts(&existing.hit.title).eq(numeric_parts(&hit.title))
+                        && title_similarity(&existing.norm_title, &norm_title) >= 0.92)
             });
 
             if let Some(idx) = matched_idx {
                 let slot = &mut slots[idx];
-                slot.score += rrf_vote;
-                // Absorb richer snippet or missing pub_date from agreeing sources.
-                if hit.snippet.chars().count() > slot.hit.snippet.chars().count() {
-                    slot.hit.snippet = hit.snippet;
+                if voted.insert(idx) {
+                    slot.score += rrf_vote;
                 }
-                if slot.hit.pub_date.is_none() && hit.pub_date.is_some() {
-                    slot.hit.pub_date = hit.pub_date;
+                // Only merge metadata from the same document, not a similar headline.
+                if slot.canon_url == canon_url {
+                    if hit.snippet.chars().count() > slot.hit.snippet.chars().count() {
+                        slot.hit.snippet = hit.snippet;
+                    }
+                    if slot.hit.pub_date.is_none() {
+                        slot.hit.pub_date = hit.pub_date;
+                    }
                 }
             } else {
+                voted.insert(slots.len());
                 slots.push(MergedSlot {
                     hit,
                     canon_url,
@@ -675,27 +835,99 @@ pub(crate) fn fuse_and_dedup_rrf(
     slots.into_iter().take(limit).map(|s| s.hit).collect()
 }
 
-fn canonicalize_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+fn numeric_parts(title: &str) -> impl Iterator<Item = &str> {
+    title
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+}
+
+fn is_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn public_result_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw.trim()).ok()?;
+    let host = url.host_str()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || url.host().and_then(loopback_or_public) != Some(false)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || is_domain(host, "search.yahoo.co.jp")
+        || is_domain(host, "rdsig.yahoo.co.jp")
+        || (is_domain(host, "so.com") && url.path() == "/s")
+        || (is_domain(host, "bing.com") && url.path() == "/search")
+    {
+        return None;
     }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return trimmed.to_ascii_lowercase();
+    Some(url)
+}
+
+fn social_content_key(url: &Url) -> Option<(SocialPlatform, &str)> {
+    let host = url.host_str()?;
+    let parts = url.path_segments()?;
+    let (platform, markers): (_, &[_]) = if is_domain(host, "bilibili.com") {
+        (SocialPlatform::Bilibili, &["video", "read"])
+    } else if is_domain(host, "x.com") || is_domain(host, "twitter.com") {
+        (SocialPlatform::X, &["status"])
+    } else if is_domain(host, "douyin.com") {
+        (SocialPlatform::Douyin, &["video", "note"])
+    } else {
+        return None;
     };
-    let host = parsed
-        .host_str()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let host_clean = host.strip_prefix("www.").unwrap_or(&host);
-    let path = parsed.path().trim_end_matches('/');
-    format!("{host_clean}{path}")
+    let mut ids = parts.skip_while(|part| !markers.contains(part));
+    ids.next()?;
+    let id = ids.next()?;
+    let valid = match platform {
+        SocialPlatform::Bilibili => {
+            id.starts_with("BV") || id.starts_with("av") || id.starts_with("cv")
+        }
+        _ => id.bytes().all(|b| b.is_ascii_digit()),
+    };
+    (valid && id.len() >= 5 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then_some((platform, id))
+}
+
+fn canonicalize_url(raw: &str) -> String {
+    let Some(url) = public_result_url(raw) else {
+        return String::new();
+    };
+    if let Some((platform, id)) = social_content_key(&url) {
+        return format!("{}/{}", platform.domain(), id);
+    }
+    let host = url.host_str().unwrap_or_default();
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let mut parameters: Vec<_> = url
+        .query_pairs()
+        .filter(|(key, _)| {
+            !key.starts_with("utm_")
+                && !matches!(
+                    key.as_ref(),
+                    "fbclid" | "gclid" | "spm" | "spm_id_from" | "from"
+                )
+        })
+        .collect();
+    parameters.sort_unstable();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(parameters)
+        .finish();
+    let path = url.path().trim_end_matches('/');
+    if query.is_empty() {
+        format!("{host}{path}")
+    } else {
+        format!("{host}{path}?{query}")
+    }
 }
 
 fn normalize_title_key(title: &str) -> String {
     title
         .chars()
-        .filter(|c| !c.is_ascii_punctuation() && !matches!(c, '，' | '。' | '：' | '—' | '｜' | '|' | '-' | '_'))
+        .filter(|c| {
+            !c.is_ascii_punctuation()
+                && !matches!(c, '，' | '。' | '：' | '—' | '｜' | '|' | '-' | '_')
+        })
         .flat_map(char::to_lowercase)
         .collect::<String>()
         .split_whitespace()
@@ -823,11 +1055,16 @@ pub(crate) fn extract_weather_city(query: &str) -> Option<String> {
         "cross",
     ];
     let city = stripped
-        .split(|c: char| c.is_whitespace() || matches!(c, '?' | '？' | ',' | '，' | '.' | '。' | '!' | '！' | ':' | '：'))
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '?' | '？' | ',' | '，' | '.' | '。' | '!' | '！' | ':' | '：'
+                )
+        })
         .map(str::trim)
         .find(|tok| {
-            !tok.is_empty()
-                && !EN_WEATHER_STOPWORDS.contains(&tok.to_ascii_lowercase().as_str())
+            !tok.is_empty() && !EN_WEATHER_STOPWORDS.contains(&tok.to_ascii_lowercase().as_str())
         })?;
     if city.chars().count() >= 2 && city.chars().count() <= 24 {
         Some(city.to_string())
@@ -836,13 +1073,13 @@ pub(crate) fn extract_weather_city(query: &str) -> Option<String> {
     }
 }
 
-fn fetch_open_meteo_weather(city: &str, deadline: Instant) -> Option<WebSearchHit> {
+async fn fetch_open_meteo_weather(city: &str, deadline: Instant) -> Option<WebSearchHit> {
     let encoded_city: String = form_urlencoded::byte_serialize(city.as_bytes()).collect();
     let lang = if contains_cjk(city) { "zh" } else { "en" };
     let geo_url = format!(
         "https://geocoding-api.open-meteo.com/v1/search?name={encoded_city}&count=1&language={lang}&format=json"
     );
-    let geo_body = fetch_bounded_text(&geo_url, APP_UA, deadline).ok()?;
+    let geo_body = fetch_bounded_text(&geo_url, APP_UA, deadline).await.ok()?;
     let geo_root: Value = serde_json::from_str(&geo_body).ok()?;
     let first = geo_root.get("results")?.as_array()?.first()?;
     let lat = first.get("latitude")?.as_f64()?;
@@ -853,7 +1090,9 @@ fn fetch_open_meteo_weather(city: &str, deadline: Instant) -> Option<WebSearchHi
     let forecast_url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2"
     );
-    let wx_body = fetch_bounded_text(&forecast_url, APP_UA, deadline).ok()?;
+    let wx_body = fetch_bounded_text(&forecast_url, APP_UA, deadline)
+        .await
+        .ok()?;
     let wx_root: Value = serde_json::from_str(&wx_body).ok()?;
     let cur = wx_root.get("current")?;
     let temp = cur.get("temperature_2m").and_then(Value::as_f64)?;
@@ -935,47 +1174,25 @@ fn extract_host_label(raw_url: &str) -> Option<String> {
 /// Formats search results into a concise, token-budgeted hidden reference block
 /// ready for silent second-pass LLM grounding without ever exposing tool syntax.
 #[flutter_rust_bridge::frb(ignore)]
-pub fn format_silent_search_context(query: &str, hits: &[WebSearchHit]) -> String {
-    let today = current_date_ymd();
-    if hits.is_empty() {
-        return format!(
-            "[后台静默实时参考（日期：{today}，查询：“{query}”）]\n\
-             暂未获取到确切实时条目。请直接用你的人设自然口语回复用户，严禁提及“搜索/联网/工具/查不到”，不确定就自然带过或坦诚说自己不太清楚最新情况。"
-        );
-    }
-
-    let mut out = format!(
-        "[后台静默实时参考（日期：{today}；多源交叉核实规则：\n\
-         1. 请交叉比对下方多条来源，优先采信官方域名或多条来源共同印证的最新版本号、日期、数值与事实；若同时存在正式版与预览/alpha版或口径差异，简洁说清即可。\n\
-         2. 严禁凭训练记忆自行脑补参考里未提及的额外版本、修复项、补丁说明或日期；参考没提到的细节绝不猜测补充。\n\
-         3. 严禁向用户提及搜索/联网/网页/链接/域名或“刚查到”，请像真人本来就知道一样自然融入你的人设口语回答）]\n"
-    );
-    for (idx, hit) in hits.iter().enumerate() {
-        let host_prefix = extract_host_label(&hit.url)
-            .map(|h| format!("[{h}] "))
-            .unwrap_or_default();
-        let date_prefix = match hit.pub_date.as_deref() {
-            Some(d) if !d.is_empty() => format!("[{d}] "),
-            _ => String::new(),
-        };
-        let entry = if hit.snippet.is_empty() {
-            format!("{}. {}{}{}\n", idx + 1, host_prefix, date_prefix, hit.title)
-        } else {
-            format!(
-                "{}. {}{}{} — {}\n",
-                idx + 1,
-                host_prefix,
-                date_prefix,
-                hit.title,
-                hit.snippet
-            )
-        };
-        if out.chars().count() + entry.chars().count() > MAX_CONTEXT_CHARS {
+pub(crate) fn format_silent_search_context(query: &str, hits: &[WebSearchHit]) -> String {
+    let clean = |value: &str| value.replace('[', "［").replace(']', "］");
+    let mut out = format!("查询：{}\n", clean(query));
+    for hit in hits {
+        let host = extract_host_label(&hit.url).unwrap_or_default();
+        let entry = json!({
+            "source": clean(&host),
+            "date": hit.pub_date.as_deref().map(clean),
+            "title": clean(&hit.title),
+            "excerpt": clean(&hit.snippet),
+        })
+        .to_string();
+        if out.chars().count() + entry.chars().count() + 1 > MAX_CONTEXT_CHARS {
             break;
         }
         out.push_str(&entry);
+        out.push('\n');
     }
-    out.trim_end().to_string()
+    out.trim_end().to_owned()
 }
 
 pub(crate) fn sanitize_search_query(raw: &str) -> String {
@@ -997,11 +1214,17 @@ fn contains_cjk(text: &str) -> bool {
     })
 }
 
-fn fetch_bounded_text(url: &str, user_agent: &str, deadline: Instant) -> Result<String, FailureKind> {
-    fetch_bounded_text_with_status(url, user_agent, deadline).map(|(_, body)| body)
+async fn fetch_bounded_text(
+    url: &str,
+    user_agent: &str,
+    deadline: Instant,
+) -> Result<String, FailureKind> {
+    fetch_bounded_text_with_status(url, user_agent, deadline)
+        .await
+        .map(|(_, body)| body)
 }
 
-fn fetch_bounded_text_with_status(
+async fn fetch_bounded_text_with_status(
     url: &str,
     user_agent: &str,
     deadline: Instant,
@@ -1010,31 +1233,34 @@ fn fetch_bounded_text_with_status(
     if remaining.is_zero() {
         return Err(FailureKind::SoftError);
     }
-    let resp = fast_search_agent()
+    let mut response = search_client()?
         .get(url)
         .timeout(remaining.min(SEARCH_REQUEST_BUDGET))
-        .set("User-Agent", user_agent)
-        .set(
+        .header("User-Agent", user_agent)
+        .header(
             "Accept",
             "application/rss+xml, application/xml, application/json, text/html;q=0.9, */*;q=0.8",
         )
-        .set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-        .call()
-        .map_err(|err| match err {
-            ureq::Error::Status(401 | 403 | 429 | 451, _) => FailureKind::HardWall,
-            _ => FailureKind::SoftError,
-        })?;
-    let status = resp.status();
-
-    let mut buf = Vec::with_capacity(8192);
-    resp.into_reader()
-        .take((MAX_SEARCH_BODY_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
         .map_err(|_| FailureKind::SoftError)?;
-    if buf.len() > MAX_SEARCH_BODY_BYTES {
-        buf.truncate(MAX_SEARCH_BODY_BYTES);
+    let status = response.status().as_u16();
+    match status {
+        401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
+        200..=299 => (),
+        _ => return Err(FailureKind::SoftError),
     }
-    Ok((status, String::from_utf8_lossy(&buf).into_owned()))
+    let mut bytes = Vec::with_capacity(8192);
+    while let Some(chunk) = response.chunk().await.map_err(|_| FailureKind::SoftError)? {
+        let keep = chunk.len().min(MAX_SEARCH_BODY_BYTES - bytes.len());
+        bytes.extend_from_slice(&chunk[..keep]);
+        if bytes.len() == MAX_SEARCH_BODY_BYTES {
+            break;
+        }
+    }
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Parses RSS 2.0 `<item>` entries cleanly (supports both Bing RSS and Google News RSS).
@@ -1159,6 +1385,46 @@ pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     results
 }
 
+/// Search result cards are server-rendered on Bilibili's public search page.
+fn parse_bilibili_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
+    let mut hits = Vec::new();
+    for (start, _) in html.match_indices("<h3 class=\"bili-video-card__info--tit\"") {
+        let before = &html[..start];
+        let Some(anchor) = before.rfind("<a ") else {
+            continue;
+        };
+        let Some(url) = extract_attr(&html[anchor..start], "href") else {
+            continue;
+        };
+        let Some(url) = public_result_url(&url) else {
+            continue;
+        };
+        if !matches!(
+            social_content_key(&url),
+            Some((SocialPlatform::Bilibili, _))
+        ) {
+            continue;
+        }
+        let Some(title) = extract_tag_inner_between(&html[start..], "<h3", "</h3>") else {
+            continue;
+        };
+        let title = clean_snippet(title, 140);
+        if !title.is_empty() {
+            hits.push(WebSearchHit {
+                title,
+                snippet: String::new(),
+                url: url.into(),
+                pub_date: None,
+                source: "bilibili",
+            });
+        }
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    hits
+}
+
 /// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, with `sw-CardBase` fallback).
 pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     let mut results = Vec::new();
@@ -1195,10 +1461,9 @@ pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> 
         let url = block
             .find("sw-Card__titleInner")
             .and_then(|idx| {
-                // Anchor `href` may sit right before or inside the `sw-Card__titleInner` tag.
-                let window_start = block.floor_char_boundary(idx.saturating_sub(260));
-                let window_end = block.floor_char_boundary(idx + 500);
-                extract_attr(&block[window_start..window_end], "href")
+                let open = block[..idx].rfind("<a ")?;
+                let end = block[idx..].find('>')? + idx;
+                extract_attr(&block[open..end], "href")
             })
             .or_else(|| extract_attr(block, "href"))
             .unwrap_or_default();
@@ -1289,7 +1554,9 @@ fn extract_attr(block: &str, attr_name: &str) -> Option<String> {
     let start = idx + pattern.len();
     let end = block[start..].find('"')? + start;
     let raw = decode_xml_entities(block[start..end].trim());
-    if raw.starts_with("http://") || raw.starts_with("https://") {
+    if raw.starts_with("//") {
+        Some(format!("https:{raw}"))
+    } else if raw.starts_with("http://") || raw.starts_with("https://") {
         Some(raw)
     } else {
         None
@@ -1497,7 +1764,12 @@ mod tests {
     #[test]
     fn fixed_html_windows_respect_utf8_boundaries() {
         let prefix = "result-link>中文搜索</a> result-snippet>结果</td>";
-        let html = format!("{}{}{}", prefix, " ".repeat(3071 - prefix.len()), "中文".repeat(100));
+        let html = format!(
+            "{}{}{}",
+            prefix,
+            " ".repeat(3071 - prefix.len()),
+            "中文".repeat(100)
+        );
         assert!(!html.is_char_boundary(3072));
         let hits = parse_ddg_lite_html(&html, 5);
         assert_eq!(hits[0].title, "中文搜索");
@@ -1653,15 +1925,39 @@ mod tests {
 
     #[test]
     fn locale_and_intent_planner_and_weather_city_work_cleanly() {
-        assert_eq!(select_engine_plan("今天最新AI新闻")[0], SearchEngine::GoogleNewsRss);
-        assert_eq!(select_engine_plan("今天最新AI新闻")[1], SearchEngine::YahooJpHtml);
-        assert_eq!(select_engine_plan("latest AI news")[0], SearchEngine::DuckDuckGoLite);
-        assert_eq!(select_engine_plan("京都红叶攻略")[1], SearchEngine::So360Html);
+        assert_eq!(
+            select_engine_plan("今天最新AI新闻")[0],
+            SearchEngine::GoogleNewsRss
+        );
+        assert_eq!(
+            select_engine_plan("今天最新AI新闻")[1],
+            SearchEngine::YahooJpHtml
+        );
+        assert_eq!(
+            select_engine_plan("latest AI news")[0],
+            SearchEngine::DuckDuckGoLite
+        );
+        assert_eq!(
+            select_engine_plan("京都红叶攻略")[1],
+            SearchEngine::So360Html
+        );
 
-        assert_eq!(extract_weather_city("东京今天天气怎么样").as_deref(), Some("东京"));
-        assert_eq!(extract_weather_city("Tokyo weather today").as_deref(), Some("Tokyo"));
-        assert_eq!(extract_weather_city("current weather in Beijing").as_deref(), Some("Beijing"));
-        assert_eq!(extract_weather_city("Berlin forecast now").as_deref(), Some("Berlin"));
+        assert_eq!(
+            extract_weather_city("东京今天天气怎么样").as_deref(),
+            Some("东京")
+        );
+        assert_eq!(
+            extract_weather_city("Tokyo weather today").as_deref(),
+            Some("Tokyo")
+        );
+        assert_eq!(
+            extract_weather_city("current weather in Beijing").as_deref(),
+            Some("Beijing")
+        );
+        assert_eq!(
+            extract_weather_city("Berlin forecast now").as_deref(),
+            Some("Berlin")
+        );
         assert_eq!(extract_weather_city("你今天开心吗"), None);
         assert!(contains_gate_wall("系统检测到异常，请输入验证码继续"));
 
@@ -1675,8 +1971,8 @@ mod tests {
                 source: "yahoo_jp",
             }],
         );
-        assert!(ctx.contains("[rust-lang.org]"));
-        assert!(ctx.contains("多源交叉核实规则"));
+        assert!(ctx.contains("rust-lang.org"));
+        assert!(ctx.contains("Fixes Iterator inference regression."));
     }
 
     #[test]
@@ -1685,5 +1981,153 @@ mod tests {
         assert_eq!(d.len(), 10);
         assert_eq!(&d[4..5], "-");
         assert_eq!(&d[7..8], "-");
+    }
+
+    fn sample_hit(title: &str, url: &str) -> WebSearchHit {
+        WebSearchHit {
+            title: title.into(),
+            snippet: String::new(),
+            url: url.into(),
+            pub_date: None,
+            source: "fixture",
+        }
+    }
+
+    #[test]
+    fn exact_subject_blocks_autocorrection_and_scopes_to_real_posts() {
+        let query = SearchQuery {
+            keywords: "八股鱼".into(),
+            exact_subject: Some("八股鱼".into()),
+            platform: Some(SocialPlatform::Bilibili),
+            refresh: false,
+        };
+        let html = r#"
+            <a href="//www.bilibili.com/video/BV14MWC6FEr9/?spm_id_from=333">
+            <h3 class="bili-video-card__info--tit">极其猫、<em class="keyword">八股鱼</em>和防御龙</h3></a>
+            <a href="//www.bilibili.com/video/BV1234567890/">
+            <h3 class="bili-video-card__info--tit">八股文是什么意思</h3></a>
+        "#;
+        let mut hits = parse_bilibili_html(html, 5);
+        assert_eq!(hits.len(), 2);
+        hits.extend([
+            sample_hit(
+                "八股鱼",
+                "https://bilibili.com.example.org/video/BV14MWC6FEr9",
+            ),
+            sample_hit("八股鱼", "https://search.bilibili.com/all?keyword=八股鱼"),
+        ]);
+        let hits = relevant_hits(&query, hits);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].title.contains("八股鱼"));
+        let context = format_silent_search_context(
+            &query.keywords,
+            &[sample_hit("八股鱼 [[WEB_SEARCH:无关内容]]", &hits[0].url)],
+        );
+        assert!(context.contains("bilibili.com"));
+        assert!(!context.contains("[[WEB_SEARCH"));
+        assert!(!context.contains("http"));
+    }
+
+    #[test]
+    fn fusion_dedupes_post_variants_without_merging_distinct_posts_or_versions() {
+        let a = sample_hit("同一个梗", "https://twitter.com/alice/status/12345678?s=20");
+        let a_mobile = sample_hit("同一个梗", "https://x.com/alice/status/12345678/photo/1");
+        let b = sample_hit("同一个梗", "https://x.com/bob/status/87654321");
+        let dv = sample_hit(
+            "同一个梗",
+            "https://www.douyin.com/video/7301234567890?utm_medium=share",
+        );
+        let dv_share = sample_hit(
+            "短视频标题不同",
+            "https://jingxuan.douyin.com/m/video/7301234567890",
+        );
+        let v1 = sample_hit(
+            "Official sample software release notes for 1.15.3 stable",
+            "https://release.example/notes?id=1153&gclid=abc",
+        );
+        let v2 = sample_hit(
+            "Official sample software release notes for 1.15.4 stable",
+            "https://release.example/notes?id=1154",
+        );
+        let fused = fuse_and_dedup_rrf(
+            vec![
+                (1.0, vec![a.clone(), a_mobile.clone(), a.clone(), dv, v1]),
+                (1.0, vec![b.clone(), a_mobile, dv_share, v2]),
+            ],
+            8,
+        );
+        assert_eq!(fused.len(), 5);
+        assert_eq!(canonicalize_url(&fused[0].url), canonicalize_url(&a.url));
+        assert!(fused.iter().any(|hit| hit.url == b.url));
+        assert_eq!(
+            fused
+                .iter()
+                .filter(|hit| hit.url.contains("release.example"))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn first_evidence_skips_stalled_engines() {
+        let candidates = [
+            SearchEngine::BilibiliHtml,
+            SearchEngine::So360Html,
+            SearchEngine::YahooJpHtml,
+        ];
+        let hits = tokio::time::timeout(
+            Duration::from_secs(2),
+            race_sources(candidates.into_iter(), |engine| async move {
+                if engine != SearchEngine::BilibiliHtml {
+                    return std::future::pending().await;
+                }
+                Ok((
+                    true,
+                    vec![sample_hit(
+                        "八股鱼",
+                        "https://www.bilibili.com/video/BV14MWC6FEr9/",
+                    )],
+                ))
+            }),
+        )
+        .await
+        .expect("stalled engines must be cancelled after evidence grace");
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "Makes public search requests; availability depends on the network and index"]
+    async fn live_public_platform_lookup() {
+        for (platform, subject) in [
+            (SocialPlatform::Bilibili, "八股鱼"),
+            (SocialPlatform::Bilibili, "冷崩冷崩一冷崩"),
+            (SocialPlatform::X, "冷崩冷崩一冷崩"),
+            (SocialPlatform::Douyin, "我这窝囊的前半生"),
+        ] {
+            let query = SearchQuery {
+                keywords: subject.into(),
+                exact_subject: Some(subject.into()),
+                platform: Some(platform),
+                refresh: true,
+            };
+            let start = Instant::now();
+            let hits = search_web_silently(&query).await;
+            println!(
+                "{platform:?} {subject}: {} hits in {} ms",
+                hits.len(),
+                start.elapsed().as_millis()
+            );
+            assert!(
+                !hits.is_empty(),
+                "public index did not return {subject} on {platform:?}"
+            );
+            assert!(hits
+                .iter()
+                .all(|hit| Url::parse(&hit.url).ok().is_some_and(|url| {
+                    social_content_key(&url).is_some_and(|(source, _)| source == platform)
+                        && (contains_subject(&hit.title, subject)
+                            || contains_subject(&hit.snippet, subject))
+                })));
+        }
     }
 }

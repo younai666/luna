@@ -32,6 +32,8 @@ uniform vec2 uAxis;
 uniform float uApplyAtten;
 // Previous composer ramp origin, retained for the original deep glass blur.
 uniform float uLegacyBotCrispNorm;
+// Solid page background revealed as the feed fades out.
+uniform vec3 uCanvasColor;
 
 // Engine-populated snapshot of the chat feed (Pass 1) or horizontally blurred feed (Pass 2).
 uniform sampler2D uInput;
@@ -69,9 +71,9 @@ void main() {
     float barTopPx = uBarTopNorm * safeSize.y;
     float barBottomPx = uBarBottomNorm * safeSize.y;
 
-    // On Pass 2, guarantee 100% pure OLED #000000 strictly beneath the typing bar.
+    // Reveal the solid background below the composer.
     if (uApplyAtten > 0.5 && fragPx.y >= barBottomPx + 0.5 * dpr) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        fragColor = vec4(uCanvasColor, 1.0);
         return;
     }
 
@@ -90,7 +92,7 @@ void main() {
 
         if (uApplyAtten > 0.5) {
             // Keep blurred bubbles softly luminous behind the floating top Liquid Glass
-            // controls while fading gently into deep OLED black under the status bar.
+            // controls while fading into the canvas under the status bar.
             float headerDim = mix(1.0, 0.60, smoothstep(0.0, 0.80, eTop));
             float statusFeather = smoothstep(
                 safeTopPx * 0.18,
@@ -125,13 +127,13 @@ void main() {
     }
 
     if (uApplyAtten > 0.5 && atten <= 0.001) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        fragColor = vec4(uCanvasColor, 1.0);
         return;
     }
 
     if (blurPx < 0.35) {
         vec4 sharp = texture(uInput, uv);
-        fragColor = vec4(sharp.rgb * atten, 1.0);
+        fragColor = vec4(mix(uCanvasColor, sharp.rgb, atten), 1.0);
         return;
     }
 
@@ -166,7 +168,7 @@ void main() {
         blurred = accum / 7.27473131;
     }
 
-    vec3 outRgb = blurred * atten;
+    vec3 outRgb = mix(uCanvasColor, blurred, atten);
     if (uApplyAtten > 0.5) {
         float ign = fract(52.9829189 * fract(dot(fragPx, vec2(0.06711056, 0.00583715))));
         outRgb += (ign - 0.5) * (1.8 / 255.0);

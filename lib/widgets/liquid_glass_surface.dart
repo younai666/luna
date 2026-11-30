@@ -7,6 +7,8 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/theme/luna_theme.dart';
+
 /// Shared loader/cache for Luna's Impeller optical shaders (`liquid_glass.frag`
 /// and `soft_scroll_edge.frag`) so all controls reuse compiled GPU programs.
 class LiquidGlassShaderCache {
@@ -44,7 +46,9 @@ class LiquidGlassShaderCache {
 
   static Future<ui.FragmentProgram?> _loadGlassFromAsset() async {
     try {
-      _glassFuture ??= ui.FragmentProgram.fromAsset('shaders/liquid_glass.frag');
+      _glassFuture ??= ui.FragmentProgram.fromAsset(
+        'shaders/liquid_glass.frag',
+      );
       _glassCached = await _glassFuture!;
       return _glassCached;
     } catch (_) {
@@ -244,6 +248,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       dpr: dpr,
       geometryBuilder: geometryBuilder,
       repaint: repaint,
+      onIvory: LunaBackdropStyle.ivoryOf(context),
       ancestorRepaints: LiquidGlassTransformScope.allOf(context),
       fastPredicates: LiquidGlassTransformScope.fastPredicatesOf(context),
     );
@@ -259,6 +264,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       ..dpr = dpr
       ..geometryBuilder = geometryBuilder
       ..repaint = repaint
+      ..onIvory = LunaBackdropStyle.ivoryOf(context)
       ..ancestorRepaints = LiquidGlassTransformScope.allOf(context)
       ..fastPredicates = LiquidGlassTransformScope.fastPredicatesOf(context);
   }
@@ -272,6 +278,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     required double dpr,
     required LiquidGlassGeometryBuilder geometryBuilder,
     required Listenable? repaint,
+    bool onIvory = false,
     List<Listenable> ancestorRepaints = const <Listenable>[],
     List<bool Function()> fastPredicates = const <bool Function()>[],
   }) {
@@ -279,12 +286,15 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     _dpr = dpr;
     _geometryBuilder = geometryBuilder;
     _repaint = repaint;
+    _onIvory = onIvory;
     _ancestorRepaints = ancestorRepaints;
     _fastPredicates = fastPredicates;
   }
 
   static final Paint _fallbackFillPaint = Paint()
     ..color = const Color(0x40121216);
+  static final Paint _ivoryFallbackFillPaint = Paint()
+    ..color = const Color(0xDE171920);
   static final Paint _fallbackRimPaint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 0.85
@@ -299,6 +309,13 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
   set shader(ui.FragmentShader? value) {
     if (_shader == value) return;
     _shader = value;
+    markNeedsPaint();
+  }
+
+  late bool _onIvory;
+  set onIvory(bool value) {
+    if (_onIvory == value) return;
+    _onIvory = value;
     markNeedsPaint();
   }
 
@@ -455,7 +472,8 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         ..setFloat(22, g.ripple)
         ..setFloat(23, g.rimAngleRad)
         ..setFloat(24, g.rimSpread)
-        ..setFloat(25, g.accentTint);
+        ..setFloat(25, g.accentTint)
+        ..setFloat(26, _onIvory ? 1.0 : 0.0);
 
       final ui.ImageFilter filter = ui.ImageFilter.shader(activeShader);
       final BackdropFilterLayer backdropLayer =
@@ -486,7 +504,10 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         rect.shift(offset).deflate(0.8),
         Radius.circular(r),
       );
-      canvas.drawRRect(rrect, _fallbackFillPaint);
+      canvas.drawRRect(
+        rrect,
+        _onIvory ? _ivoryFallbackFillPaint : _fallbackFillPaint,
+      );
       canvas.drawRRect(rrect, _fallbackRimPaint);
     }
 
@@ -973,7 +994,6 @@ class _LiquidGlassCapsuleState extends State<LiquidGlassCapsule>
   }
 }
 
-
 /// Auto-sizing true Impeller refractive Liquid Glass card/panel with per-card
 /// specular lighting angle & spread (`rimAngleRad`, `rimSpread`, `accentTint`)
 /// so grouped cards on OLED pure black have organic, non-repetitive rim light.
@@ -1137,10 +1157,7 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
       repaint: _motionListenable,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(widget.borderRadius),
-        child: Padding(
-          padding: widget.padding,
-          child: widget.child,
-        ),
+        child: Padding(padding: widget.padding, child: widget.child),
       ),
     );
 

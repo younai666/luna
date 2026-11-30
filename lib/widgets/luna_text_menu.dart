@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:luna/widgets/luna_action_capsule.dart';
 
-Widget buildLunaTextMenu(BuildContext context, EditableTextState editable) {
+Widget buildLunaTextMenu(
+  BuildContext context,
+  EditableTextState editable, {
+  VoidCallback? onClear,
+}) {
   const cause = SelectionChangedCause.toolbar;
   final hasText = editable.textEditingValue.text.isNotEmpty;
   final anchors = editable.contextMenuAnchors;
@@ -21,6 +25,15 @@ Widget buildLunaTextMenu(BuildContext context, EditableTextState editable) {
       (label: '粘贴', key: null, onTap: () => editable.pasteText(cause)),
     if (hasText)
       (label: '全选', key: null, onTap: () => editable.selectAll(cause)),
+    if (onClear != null)
+      (
+        label: '清空',
+        key: null,
+        onTap: () {
+          editable.hideToolbar();
+          onClear();
+        },
+      ),
   ];
   if (actions.isEmpty) return const SizedBox.shrink();
   return TextFieldTapRegion(

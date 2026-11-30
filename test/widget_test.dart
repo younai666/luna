@@ -29,6 +29,8 @@ import 'package:luna/widgets/luna_liquid_sidebar.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
+import 'support/luna_test_io.dart';
+
 Finder _findUserBubbles() => find.byWidgetPredicate((Widget w) {
   final Key? key = w.key;
   return key is ValueKey<String> && key.value.startsWith('luna_msg_user_');
@@ -193,10 +195,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Line 1\nLine 2'), findsOneWidget);
 
-      // Top-right new-chat button clears the draft cleanly.
+      // The active role keeps its draft when reopening the new-chat composer.
       await tester.tap(find.byKey(LunaHomePage.topNewChatButtonKey));
       await tester.pumpAndSettle();
-      expect(find.text('Line 1\nLine 2'), findsNothing);
+      expect(find.text('Line 1\nLine 2'), findsOneWidget);
     },
   );
 
@@ -579,7 +581,7 @@ void main() {
   );
 
   testWidgets(
-    'Chat feed renders right-aligned #470125 wine-red user capsule and left-aligned #23262E charcoal AI reply capsule',
+    'Chat feed renders the default garnet user and blue-slate AI capsules',
     (WidgetTester tester) async {
       await tester.pumpWidget(const LunaApp());
       await tester.pumpAndSettle();
@@ -594,7 +596,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 120));
 
-      // User capsule emerges immediately with exact #470125 wine-red on the right.
+      // The user capsule emerges immediately on the right.
       expect(_findUserBubbles(), findsOneWidget);
       expect(_findAiBubbles(), findsNothing);
 
@@ -603,8 +605,7 @@ void main() {
       );
       final BoxDecoration userDecoration =
           userContainer.decoration! as BoxDecoration;
-      expect(userDecoration.color, LunaColors.userBubbleWine);
-      expect(userDecoration.color, const Color(0xFF470125));
+      expect(userDecoration.color, const Color(0xFF652553));
       expect(userDecoration.boxShadow, isNull);
       expect(userDecoration.borderRadius, BorderRadius.circular(22.0));
 
@@ -624,7 +625,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(_findAiBubbles(), findsNothing);
 
-      // After ~600ms total, AI reply arrives on the left in #23262E charcoal.
+      // After ~600ms total, the AI reply arrives on the left.
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
@@ -634,7 +635,7 @@ void main() {
       final Container aiContainer = tester.widget<Container>(_findAiBubbles());
       final BoxDecoration aiDecoration =
           aiContainer.decoration! as BoxDecoration;
-      expect(aiDecoration.color, const Color(0xFF23262E));
+      expect(aiDecoration.color, const Color(0xFF353F54));
       expect(aiDecoration.boxShadow, isNull);
       expect(aiDecoration.borderRadius, BorderRadius.circular(22.0));
       final Border aiBorder = aiDecoration.border! as Border;
@@ -756,6 +757,7 @@ void main() {
     final Directory tempDir = Directory.systemTemp.createTempSync(
       'luna_photo_test_',
     );
+    LunaChatStorage.storageDirOverride = tempDir.path;
     final File photoFile = File(
       '${tempDir.path}${Platform.pathSeparator}sample.png',
     )..writeAsBytesSync(_kOnePixelPng);
@@ -774,21 +776,25 @@ void main() {
     addTearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(mediaChannel, null);
+      LunaChatStorage.resetForTest();
       if (tempDir.existsSync()) {
         tempDir.deleteSync(recursive: true);
       }
     });
 
     await tester.pumpWidget(const LunaApp());
+    await waitForComposer(tester);
     await tester.pumpAndSettle();
 
     // 1. Photo + caption message.
     await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
+    await pumpUntilIo(
+      tester,
+      () => find.byKey(LiquidGlassInputBar.photoStripKey).evaluate().isNotEmpty,
+    );
     await tester.pumpAndSettle();
-
-    expect(find.byKey(LiquidGlassInputBar.photoStripKey), findsOneWidget);
     await tester.enterText(find.byType(TextField), '看看这张图');
     await tester.pump();
     await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
@@ -817,6 +823,10 @@ void main() {
     await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
+    await pumpUntilIo(
+      tester,
+      () => find.byKey(LiquidGlassInputBar.photoStripKey).evaluate().isNotEmpty,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
     await tester.pump(const Duration(milliseconds: 600));
@@ -831,6 +841,8 @@ void main() {
       ),
       findsOneWidget,
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await readDurableDrafts(tester);
   });
 
   testWidgets(
@@ -1098,8 +1110,8 @@ void main() {
           chatBgImagePath: '',
           settingsBgColor: 0xFF000000,
           settingsBgImagePath: '',
-          userBubbleColor: 0xFF470125,
-          aiBubbleColor: 0xFF23262E,
+          userBubbleColor: LunaColors.defaultUserBubbleArgb,
+          aiBubbleColor: LunaColors.defaultAiBubbleArgb,
         );
       });
 
@@ -1333,7 +1345,7 @@ void main() {
       final pill = find.byKey(LunaHomePage.topCenterCapsuleKey);
       final name = find.descendant(of: pill, matching: find.text('小月亮'));
       final typing = find.descendant(of: pill, matching: find.text('对方正在输入'));
-      for (int frame = 0; frame < 16; frame++) {
+      for (int frame = 0; frame < 31; frame++) {
         await tester.pump(const Duration(milliseconds: 16));
         expect(
           name.evaluate().isNotEmpty && typing.evaluate().isNotEmpty,
@@ -1455,7 +1467,7 @@ void main() {
   );
 
   testWidgets(
-    'Image model screen renders image protocols, auto..high quality without context card; top pill reacts to tap & searchingAlbum; chat supports reactions & AI copy capsule',
+    'Image model screen renders image protocols, auto..high quality without context card; top pill reacts to tap and typing; chat supports reactions & AI copy capsule',
     (WidgetTester tester) async {
       // 1. Customize Hub -> 生图模型 screen verification.
       await tester.pumpWidget(
@@ -1510,13 +1522,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 180));
       await tester.pumpAndSettle();
 
-      setPillState(() => pillStatus = LunaTopPillStatus.searchingAlbum);
+      setPillState(() => pillStatus = LunaTopPillStatus.typing);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
-      expect(
-        find.text(LunaTopStatusLiquidPill.searchingAlbumLabel),
-        findsOneWidget,
-      );
+      expect(find.text(LunaTopStatusLiquidPill.typingLabel), findsOneWidget);
+      expect(find.text('对方正在寻找相册'), findsNothing);
 
       setPillState(() => pillStatus = LunaTopPillStatus.idle);
       await tester.pumpAndSettle();
@@ -1753,6 +1763,7 @@ void main() {
         await tester.pumpWidget(LunaApp(key: UniqueKey()));
         await loading;
       });
+      await waitForComposer(tester);
       await tester.pumpAndSettle();
 
       expect(find.text('退出后台也不能丢哦'), findsOneWidget);

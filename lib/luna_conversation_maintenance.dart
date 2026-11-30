@@ -96,10 +96,13 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
   }
 
   Future<bool> _indexMemoryHistory(String conversationId, String cardId) async {
-    final messages = _messagesByConversation[conversationId];
-    if (messages == null || LunaRustBridge.characterCard(cardId) == null) {
+    final history = _messagesByConversation[conversationId];
+    if (history == null || LunaRustBridge.characterCard(cardId) == null) {
       return false;
     }
+    final messages = history
+        .where((message) => message.replyTurnId == null)
+        .toList(growable: false);
     var checkpoint = await LunaRustBridge.conversationMemoryCheckpoint(
       conversationId: conversationId,
       cardId: cardId,

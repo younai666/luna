@@ -333,6 +333,7 @@ fn is_assertion(text: &str) -> bool {
             "我喜欢",
             "我最喜欢",
             "我更喜欢",
+            "我偏好",
             "我不喜欢",
             "我以前",
             "我现在",
@@ -701,6 +702,19 @@ pub(super) fn proofs(text: &str, local_date: &str) -> Vec<Proof> {
         .filter_map(|line| anchor(line, local_date))
         .take(8)
         .collect()
+}
+
+pub(super) fn recall_statements(text: &str, local_date: &str, today: &str) -> String {
+    let local_date = date(local_date);
+    text.split_inclusive(['\n', '。', '？', '！', '?', '!'])
+        .flat_map(|line| line.split_inclusive(". "))
+        .map(str::trim)
+        .filter(|line| !is_noise(line))
+        .filter_map(|line| anchor(line, local_date))
+        .filter(|proof| proof.expires_on.as_deref().is_none_or(|expiry| expiry >= today))
+        .map(|proof| proof.text)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn has_unresolved_subject(text: &str) -> bool {

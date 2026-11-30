@@ -5,6 +5,8 @@ import 'package:luna/services/luna_photo_picker.dart';
 /// Identifies who authored a message in Luna's conversation feed.
 enum LunaMessageSender { user, ai }
 
+enum LunaReplyState { pending, failed }
+
 /// Lightweight immutable in-memory message entry for Luna's conversation feed.
 @immutable
 class LunaChatMessage {
@@ -18,6 +20,10 @@ class LunaChatMessage {
     this.localDate,
     this.recall,
     this.replyToMessageId,
+    this.replyGroupId,
+    this.replyTurnId,
+    this.replyState,
+    this.replyDeferred = false,
   });
 
   final String id;
@@ -28,10 +34,22 @@ class LunaChatMessage {
   /// Optional native Android emoji reaction added by the AI onto a specific
   /// meaningful user message (e.g. `👍`, `❤️`, `🥰`).
   final String? reactionEmoji;
+
+  /// When the bubble entered the conversation, as Unix milliseconds.
+  /// Older messages and undelivered bubbles may have no timestamp.
   final int? sentAtMs;
   final String? localDate;
   final ({String text, int atMs})? recall;
   final String? replyToMessageId;
+
+  /// The user turn that produced this assistant segment, even after delivery.
+  final String? replyGroupId;
+
+  /// The first user message ID of an unfinished reply. Shared by the merged
+  /// user messages and any validated assistant segments awaiting delivery.
+  final String? replyTurnId;
+  final LunaReplyState? replyState;
+  final bool replyDeferred;
 
   bool get isUser => sender == LunaMessageSender.user;
   bool get hasText => text.trim().isNotEmpty;
@@ -46,15 +64,25 @@ class LunaChatMessage {
     String? reactionEmoji,
     ({String text, int atMs})? recall,
     bool clearReaction = false,
+    int? sentAtMs,
+    LunaReplyState? replyState,
+    bool? replyDeferred,
+    bool completeReply = false,
   }) {
     return LunaChatMessage(
       id: id,
       sender: sender,
       text: text ?? this.text,
       photos: photos ?? this.photos,
-      sentAtMs: sentAtMs,
+      sentAtMs: sentAtMs ?? this.sentAtMs,
       localDate: localDate,
       replyToMessageId: replyToMessageId,
+      replyGroupId: replyGroupId,
+      replyTurnId: completeReply ? null : replyTurnId,
+      replyState: completeReply ? null : replyState ?? this.replyState,
+      replyDeferred: completeReply
+          ? false
+          : replyDeferred ?? this.replyDeferred,
       recall: recall ?? this.recall,
       reactionEmoji: clearReaction
           ? null

@@ -47,6 +47,7 @@ uniform float uRipple;
 uniform vec2 uLightSpec;
 // Subtle Sakura-pink glass edge tint [0..1] for emphasized cards/buttons.
 uniform float uAccentTint;
+uniform float uIvoryBackdrop;
 
 // Engine-populated live backdrop texture behind this glass surface.
 uniform sampler2D uBackdrop;
@@ -269,6 +270,7 @@ void main() {
     float glassTintAlpha = mix(0.18, 0.28, frostStrength)
         + 0.020 * uFocus * rimStrength;
     vec3 glassColor = mix(vibrantRefract, targetGlassTint, clamp(glassTintAlpha, 0.0, 0.82));
+    glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), uIvoryBackdrop * 0.87);
 
     // Single, razor-clean optical Fresnel edge — strictly NO parallel double/triple
     // borders, NO dark molded-plastic trench, and NO chalky inner caustic ring.

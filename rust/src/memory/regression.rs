@@ -438,6 +438,88 @@ fn fifty_turns_keep_clean_memory_and_stable_wire_prefixes() {
 }
 
 #[test]
+fn explicit_recall_finds_a_corrected_detail_across_archived_user_bubbles() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-01";
+    let messages = [
+        "我捡到一张蓝色的公交票，后面写着「仅限下雨天乘坐」。不知道是谁闲得慌。",
+        "看错了，是绿色的，刚才灯是蓝的。",
+        "都不给我捂热，兔子抢走了。说这是给她上缴的税。",
+        "兔子是我室友的外号来着，她今天还把洗衣机当饭桌，说洗一锅算送一桌。",
+        "我最近在练滑板。",
+    ]
+    .into_iter()
+    .enumerate()
+    .flat_map(|(n, text)| exchange(n as u32 + 1, text, today))
+    .collect();
+    append(&store, CHAT, CARD, messages, 100_000);
+
+    let context = store
+        .context(CARD, Some(CHAT), 8, today, "我之前跟你说过，谁拿走了那张绿色公交票？知道的话只回称呼。")
+        .unwrap();
+    let evidence = context.earlier_user_words.join("\n");
+    assert!(evidence.contains("绿色的"), "{evidence}");
+    assert!(evidence.contains("兔子抢走了"), "{evidence}");
+    assert!(evidence.find("绿色的") < evidence.find("兔子抢走了"));
+    assert!(store
+        .context(CARD, Some(CHAT), 8, today, "你还记得我护照的编号吗？")
+        .unwrap()
+        .is_empty());
+    store.ensure_role("sun").unwrap();
+    let question = "我之前跟你说过，谁拿走了那张绿色公交票？";
+    assert!(store.context("sun", Some(CHAT), 8, today, question).unwrap().is_empty());
+    store.clear_role(CARD, 101_000).unwrap();
+    assert!(store.context(CARD, Some(CHAT), 8, today, question).unwrap().is_empty());
+}
+
+#[test]
+fn explicit_reply_length_preference_survives_compaction_without_temporary_requests() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-01";
+    let messages: Vec<_> = (1..=14)
+        .flat_map(|n| {
+            let text = match n {
+                1 => "我偏好平时收到简短的回复。",
+                2 => "只回复一个词作为测试。",
+                _ => "嗯。",
+            };
+            exchange(n, text, today)
+        })
+        .collect();
+    let at = 141_000;
+    append(&store, CHAT, CARD, messages, at);
+    let plan = store
+        .prepare_observer(CHAT, CARD, today, at + OBSERVER_DEBOUNCE_MS, LIMIT)
+        .unwrap()
+        .unwrap();
+    let input = plan.input();
+    let call = input.call().unwrap();
+    let evidence = call.data["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert!(evidence[0]["text"].as_str().unwrap().contains("简短的回复"));
+    let source = &evidence[0]["id"];
+    let summary = "平时交谈时，用户更喜欢简短回复";
+    let reply = json!({
+        "notes": [{"topic":"用户/回复篇幅","text":"用户喜欢日常回复简短","ref":source,"importance":4}],
+        "threads": [{"text":summary,"refs":[source]}]
+    });
+    let observed = input.validate(&reply.to_string()).unwrap();
+    assert_eq!(observed.notes.len(), 1);
+    assert_eq!(observed.threads.len(), 1);
+    let (committed, _, _) = store
+        .commit_observer(&plan, observed, at + OBSERVER_DEBOUNCE_MS, None)
+        .unwrap();
+    assert!(committed);
+    let checkpoint = store.checkpoint(CHAT, CARD).unwrap();
+    let context = store
+        .context(CARD, Some(CHAT), checkpoint.retained_start, today, "嗯")
+        .unwrap();
+    assert_eq!(context.recent_background, vec![summary]);
+}
+
+#[test]
 fn append_and_commit_are_idempotent_and_restart_resumes_the_same_block() {
     let fixture = Fixture::new();
     let store = fixture.open();

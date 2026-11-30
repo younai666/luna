@@ -56,6 +56,25 @@ void main() {
     );
   });
 
+  testWidgets('a delayed segment keeps the spacing and corners of its reply', (
+    tester,
+  ) async {
+    _useTallView(tester);
+    final first = _message('reply start', 1000, replyGroupId: 'msg_1');
+    final resumed = _message('resumed segment', 91000, replyGroupId: 'msg_1');
+    final unrelated = _message(
+      'independent reply',
+      182000,
+      replyGroupId: 'msg_4',
+    );
+    await _pumpFeed(tester, [first, resumed, unrelated]);
+
+    expect(_gap(tester, first, resumed), closeTo(4.0, 0.01));
+    _expectSide(tester, first, top: 22.0, bottom: 8.0);
+    _expectSide(tester, resumed, top: 8.0, bottom: 22.0);
+    expect(_gap(tester, resumed, unrelated), closeTo(14.0, 0.01));
+  });
+
   testWidgets('gap, reversed time, legacy, photos and recalls split groups', (
     tester,
   ) async {
@@ -65,18 +84,33 @@ void main() {
     final late = _message('late', 120001);
     final backwards = _message('backwards', 120000);
     final legacy = _message('legacy', null);
-    final beforePhoto = _message('before photo', 121000);
+    const sameReply = 'msg_1';
+    final beforePhoto = _message(
+      'before photo',
+      121000,
+      replyGroupId: sameReply,
+    );
     final photo = _message(
       'photo with text',
       121100,
+      replyGroupId: sameReply,
       photos: const [LunaPickedPhoto(path: '', name: 'photo')],
     );
-    final beforeRecall = _message('before recall', 121200);
+    final beforeRecall = _message(
+      'before recall',
+      121200,
+      replyGroupId: sameReply,
+    );
     final recalled = _message(
       'recalled',
       121300,
+      replyGroupId: sameReply,
     ).copyWith(text: '', recall: (text: 'original message', atMs: 121350));
-    final afterRecall = _message('after recall', 121400);
+    final afterRecall = _message(
+      'after recall',
+      121400,
+      replyGroupId: sameReply,
+    );
 
     await _pumpFeed(tester, [
       first,
@@ -172,6 +206,7 @@ LunaChatMessage _message(
   int? sentAtMs, {
   LunaMessageSender sender = LunaMessageSender.ai,
   String? reaction,
+  String? replyGroupId,
   List<LunaPickedPhoto> photos = const [],
 }) => LunaChatMessage(
   id: id,
@@ -179,6 +214,7 @@ LunaChatMessage _message(
   sentAtMs: sentAtMs,
   text: id,
   reactionEmoji: reaction,
+  replyGroupId: replyGroupId,
   photos: photos,
 );
 

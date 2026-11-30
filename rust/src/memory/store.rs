@@ -21,7 +21,7 @@ use super::evidence::{
 };
 use super::now_ms;
 
-pub(crate) use recall::{dialogue_context, DialogueContext};
+pub(crate) use recall::{asks_about_chat, dialogue_context, DialogueContext};
 
 pub(super) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

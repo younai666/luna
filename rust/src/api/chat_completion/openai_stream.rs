@@ -82,7 +82,12 @@ impl OpenAiStream {
                 return Err(());
             }
             if let Some(choice) = event["choices"].get(0) {
-                self.finish_reason_seen |= choice["finish_reason"].is_string();
+                if let Some(reason) = choice["finish_reason"].as_str().map(str::trim) {
+                    if matches!(reason, "length" | "content_filter") {
+                        return Err(());
+                    }
+                    self.finish_reason_seen |= !reason.is_empty();
+                }
                 let content = &choice["delta"]["content"];
                 if let Some(text) = content.as_str() {
                     self.output.push(text);
@@ -123,11 +128,40 @@ mod tests {
     }
 
     #[test]
-    fn does_not_commit_an_incomplete_stream() {
+    fn rejects_truncation_and_in_band_errors_after_content() {
+        for terminal in [
+            r#"{"choices":[{"finish_reason":"length"}]}"#,
+            r#"{"choices":[{"finish_reason":"content_filter"}]}"#,
+            r#"{"error":{"message":"upstream failure"}}"#,
+        ] {
+            let mut stream = OpenAiStream::new();
+            stream
+                .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"prefix\"}}]}\n\n")
+                .unwrap();
+            assert!(stream
+                .push(format!("data: {terminal}\n\ndata: [DONE]\n\n").as_bytes())
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn accepts_an_explicit_finish_reason_without_done() {
         let mut stream = OpenAiStream::new();
         stream
-            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"unfinished\"}}]}\n\n")
+            .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}")
             .unwrap();
-        assert!(stream.finish().is_err());
+        assert_eq!(stream.finish().unwrap().text, "complete");
+    }
+
+    #[test]
+    fn does_not_commit_an_incomplete_stream() {
+        for terminal in ["", "data: {\"choices\":[{\"finish_reason\":\"\"}]}\n\n"] {
+            let mut stream = OpenAiStream::new();
+            stream
+                .push(b"data: {\"choices\":[{\"delta\":{\"content\":\"unfinished\"}}]}\n\n")
+                .unwrap();
+            stream.push(terminal.as_bytes()).unwrap();
+            assert!(stream.finish().is_err());
+        }
     }
 }

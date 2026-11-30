@@ -57,6 +57,11 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.focusNode,
     this.onChanged,
     this.onSend,
+    this.onSubmit,
+    this.photos,
+    this.onAttachPhoto,
+    this.onRemovePhoto,
+    this.onClearDraft,
     this.onPhotoPickRequested,
     this.onMenuOpenChanged,
     this.onVisibleHeightChanged,
@@ -68,6 +73,13 @@ class LiquidGlassInputBar extends StatefulWidget {
   final FocusNode? focusNode;
   final ValueChanged<String>? onChanged;
   final ValueChanged<LunaOutgoingMessage>? onSend;
+
+  /// Managed composer submission. The owner clears its draft on acceptance.
+  final bool Function(LunaOutgoingMessage)? onSubmit;
+  final List<LunaPickedPhoto>? photos;
+  final Future<void> Function()? onAttachPhoto;
+  final ValueChanged<LunaPickedPhoto>? onRemovePhoto;
+  final VoidCallback? onClearDraft;
   final LunaChatMessage? replySource;
   final VoidCallback? onCancelReply;
 
@@ -132,6 +144,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   // Keeps the EditableText state alive without losing keyboard/cursor when
   // morphing between compact single-row and 3-row photo-attached layout.
   final GlobalKey _textFieldKey = GlobalKey();
+  final GlobalKey _sendButtonSlotKey = GlobalKey();
   final GlobalKey _composerBodyKey = GlobalKey();
   double _lastReportedBarHeight = _minBarHeight;
 
@@ -178,7 +191,10 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   void focusComposer() => _effectiveFocusNode.requestFocus();
 
   bool get isMenuOpen => _isMenuOpen;
-  bool get _hasPhotos => _attachedPhotos.isNotEmpty;
+  bool get _hasPhotos =>
+      widget.photos?.isNotEmpty ?? _attachedPhotos.isNotEmpty;
+  List<LunaPickedPhoto> get _photos =>
+      widget.photos ?? [for (final entry in _attachedPhotos) entry.photo];
 
   double _currentSheenRadians() {
     final double swept =
@@ -300,16 +316,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     _wakeSheen();
   }
 
-  /// Resets the typing bar draft, removes any attached photos, and closes the menu.
-  void resetForNewChat() {
-    closeMenu();
-    _effectiveController.clear();
-    widget.onChanged?.call('');
-    if (_attachedPhotos.isNotEmpty) {
-      setState(() => _attachedPhotos.clear());
-    }
-  }
-
   void _toggleMenu() {
     HapticFeedback.selectionClick();
     if (_isMenuOpen) {
@@ -325,6 +331,10 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     HapticFeedback.lightImpact();
     closeMenu();
     try {
+      if (widget.onAttachPhoto case final attach?) {
+        await attach();
+        return;
+      }
       final Future<LunaPickedPhoto?> Function() picker =
           widget.onPhotoPickRequested ?? LunaPhotoPicker.pickPhoto;
       final LunaPickedPhoto? picked = await picker();
@@ -352,15 +362,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   void _handleSendTap() {
     final String rawText = _effectiveController.text;
     final String text = rawText.trim();
-    if (text.isEmpty && _attachedPhotos.isEmpty) return;
-
-    HapticFeedback.lightImpact();
-    if (_tickersEnabled && _isAppActive) {
-      _sendLaunchController.forward(from: 0.0);
-    }
-    if (_isMenuOpen) {
-      closeMenu();
-    }
+    if (text.isEmpty && !_hasPhotos) return;
     final RenderBox? bodyBox =
         _composerBodyKey.currentContext?.findRenderObject() as RenderBox?;
     final double currentBodyHeight = (bodyBox != null && bodyBox.hasSize)
@@ -368,31 +370,32 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
         : _lastReportedBarHeight;
     final bool wasMultilineOrExpanded =
         currentBodyHeight > _minBarHeight + 8.0 ||
-        _attachedPhotos.isNotEmpty ||
+        _hasPhotos ||
         rawText.contains('\n');
-    _ejectWasMultiline = wasMultilineOrExpanded;
+    final message = LunaOutgoingMessage(
+      text: text,
+      photos: List.unmodifiable(_photos),
+      replyToMessageId: widget.replySource?.id,
+    );
+    final submit = widget.onSubmit;
+    if (submit != null && !submit(message)) return;
 
+    HapticFeedback.lightImpact();
+    closeMenu();
+    _ejectWasMultiline = wasMultilineOrExpanded;
     if (_tickersEnabled && _isAppActive) {
+      _sendLaunchController.forward(from: 0.0);
       _ejectController.forward(from: 0.0);
       if (wasMultilineOrExpanded && text.isNotEmpty) {
         setState(() => _ghostSendText = rawText);
         _ghostSendController.forward(from: 0.0);
       }
     }
-    final List<LunaPickedPhoto> snapshot = List<LunaPickedPhoto>.unmodifiable(
-      _attachedPhotos.map((_AttachedPhotoEntry e) => e.photo),
-    );
-    widget.onSend?.call(
-      LunaOutgoingMessage(
-        text: text,
-        photos: snapshot,
-        replyToMessageId: widget.replySource?.id,
-      ),
-    );
-    _effectiveController.clear();
-    widget.onChanged?.call('');
-    if (_attachedPhotos.isNotEmpty) {
-      setState(() => _attachedPhotos.clear());
+    if (submit == null) {
+      widget.onSend?.call(message);
+      _effectiveController.clear();
+      widget.onChanged?.call('');
+      if (_attachedPhotos.isNotEmpty) setState(() => _attachedPhotos.clear());
     }
     _wakeSheen();
     _triggerRipple();
@@ -600,7 +603,16 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   Widget _buildTextField({required EdgeInsets contentPadding}) {
     return TextField(
-      contextMenuBuilder: buildLunaTextMenu,
+      contextMenuBuilder: (context, editable) => buildLunaTextMenu(
+        context,
+        editable,
+        onClear:
+            editable.textEditingValue.text.isNotEmpty ||
+                _hasPhotos ||
+                widget.replySource != null
+            ? widget.onClearDraft
+            : null,
+      ),
       key: _textFieldKey,
       controller: _effectiveController,
       focusNode: _effectiveFocusNode,
@@ -641,11 +653,12 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   Widget _buildSendButton() {
     return ValueListenableBuilder<TextEditingValue>(
+      key: _sendButtonSlotKey,
       valueListenable: _effectiveController,
       builder: (context, draft, _) {
         final canSend =
-            widget.onSend != null &&
-            (draft.text.trim().isNotEmpty || _attachedPhotos.isNotEmpty);
+            (widget.onSubmit != null || widget.onSend != null) &&
+            (draft.text.trim().isNotEmpty || _hasPhotos);
         return _SakuraSendButton(
           key: LiquidGlassInputBar.sendButtonKey,
           size: _buttonSize,
@@ -1075,7 +1088,14 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   /// Spacious 3-tier expanded composer layout when one or more photos are
   /// attached: rounded photo card strip -> full-width text field -> dedicated
   /// bottom action row (`+` on left, Sakura Pink `↑` on right).
+  Widget _buildLocalPhotoCard(_AttachedPhotoEntry entry) => _AttachedPhotoCard(
+    key: ValueKey(entry.id),
+    photo: entry.photo,
+    onRemove: () => _removeAttachedPhotoById(entry.id),
+  );
+
   Widget _buildPhotoExpandedComposer() {
+    final photos = _photos;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1090,14 +1110,19 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                for (int i = 0; i < _attachedPhotos.length; i++) ...<Widget>[
+                for (final (i, photo) in photos.indexed) ...<Widget>[
                   if (i > 0) const SizedBox(width: 10.0),
-                  _AttachedPhotoCard(
-                    key: ValueKey<int>(_attachedPhotos[i].id),
-                    photo: _attachedPhotos[i].photo,
-                    onRemove: () =>
-                        _removeAttachedPhotoById(_attachedPhotos[i].id),
-                  ),
+                  if (widget.photos == null)
+                    _buildLocalPhotoCard(_attachedPhotos[i])
+                  else
+                    _AttachedPhotoCard(
+                      key: ValueKey(photo.path),
+                      photo: photo,
+                      onRemove: () {
+                        HapticFeedback.selectionClick();
+                        widget.onRemovePhoto?.call(photo);
+                      },
+                    ),
                 ],
               ],
             ),
@@ -1330,6 +1355,7 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -1344,75 +1370,91 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
           scale: enabled && _isPressed ? 0.90 : 1.0,
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOutCubic,
-          child: AnimatedBuilder(
-            animation: widget.launchAnimation,
-            builder: (BuildContext context, Widget? child) {
-              final double t = widget.launchAnimation.value;
-              final double pulse =
-                  math.sin(t * math.pi * 2.0) * math.exp(-t * 3.8);
-              final double sx = 1.0 - 0.075 * pulse;
-              final double sy = 1.0 + 0.085 * pulse;
-
-              double arrowY = 0.0;
-              double arrowOpacity = 1.0;
-              if (t > 0.001 && t < 0.999) {
-                if (t < 0.42) {
-                  final double u = Curves.easeInCubic.transform(t / 0.42);
-                  arrowY = -14.0 * u;
-                  arrowOpacity = (1.0 - u * 1.15).clamp(0.0, 1.0);
-                } else {
-                  final double u = Curves.easeOutBack.transform(
-                    ((t - 0.42) / 0.58).clamp(0.0, 1.0),
+          child: ValueListenableBuilder<AppearanceConfigDto>(
+            valueListenable: LunaRustBridge.appearanceConfig,
+            builder: (context, cfg, _) {
+              final accent = Color(cfg.accentColor);
+              final activeGlyph = accent.computeLuminance() > 0.72
+                  ? LunaColors.pureBlack
+                  : LunaColors.pureWhite;
+              return TweenAnimationBuilder<double>(
+                tween: Tween<double>(end: enabled ? 1.0 : 0.0),
+                duration: reduceMotion
+                    ? Duration.zero
+                    : Duration(milliseconds: enabled ? 150 : 140),
+                curve: Curves.easeOutCubic,
+                builder: (context, tint, _) {
+                  final fill = Color.alphaBlend(
+                    accent.withValues(alpha: accent.a * tint),
+                    const Color(0x1AFFFFFF),
                   );
-                  arrowY = 12.0 * (1.0 - u);
-                  arrowOpacity = ((t - 0.42) / 0.25).clamp(0.0, 1.0);
-                }
-              }
+                  return AnimatedBuilder(
+                    animation: widget.launchAnimation,
+                    child: LunaUpArrowGlyph(
+                      size: 18.0,
+                      color: Color.lerp(
+                        const Color(0x70FFFFFF),
+                        activeGlyph,
+                        tint,
+                      )!,
+                    ),
+                    builder: (context, arrow) {
+                      final double t = widget.launchAnimation.value;
+                      final double pulse =
+                          math.sin(t * math.pi * 2.0) * math.exp(-t * 3.8);
+                      final double sx = 1.0 - 0.075 * pulse;
+                      final double sy = 1.0 + 0.085 * pulse;
 
-              final accented = enabled || widget.launchAnimation.isAnimating;
-              return ValueListenableBuilder<AppearanceConfigDto>(
-                valueListenable: LunaRustBridge.appearanceConfig,
-                builder: (BuildContext context, AppearanceConfigDto cfg, _) {
-                  final Color accent = Color(cfg.accentColor);
-                  final Color glyphColor = !accented
-                      ? const Color(0x70FFFFFF)
-                      : accent.computeLuminance() > 0.72
-                      ? LunaColors.pureBlack
-                      : LunaColors.pureWhite;
-                  return Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.diagonal3Values(sx, sy, 1.0),
-                    child: ClipOval(
-                      child: Container(
-                        width: widget.size,
-                        height: widget.size,
-                        decoration: BoxDecoration(
-                          color: accented ? accent : const Color(0x1AFFFFFF),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: const Color(0x26FFFFFF),
-                            width: 0.6,
-                          ),
-                        ),
-                        child: Center(
-                          child: Opacity(
-                            opacity: arrowOpacity,
-                            child: Transform.translate(
-                              offset: Offset(0.0, arrowY),
-                              child: LunaUpArrowGlyph(
-                                size: 18.0,
-                                color: glyphColor,
+                      double arrowY = 0.0;
+                      double arrowOpacity = 1.0;
+                      if (t > 0.001 && t < 0.999) {
+                        if (t < 0.42) {
+                          final double u = Curves.easeInCubic.transform(
+                            t / 0.42,
+                          );
+                          arrowY = -14.0 * u;
+                          arrowOpacity = (1.0 - u * 1.15).clamp(0.0, 1.0);
+                        } else {
+                          final double u = Curves.easeOutBack.transform(
+                            ((t - 0.42) / 0.58).clamp(0.0, 1.0),
+                          );
+                          arrowY = 12.0 * (1.0 - u);
+                          arrowOpacity = ((t - 0.42) / 0.25).clamp(0.0, 1.0);
+                        }
+                      }
+
+                      return Transform(
+                        alignment: Alignment.center,
+                        transform: Matrix4.diagonal3Values(sx, sy, 1.0),
+                        child: ClipOval(
+                          child: Container(
+                            width: widget.size,
+                            height: widget.size,
+                            decoration: BoxDecoration(
+                              color: fill,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0x26FFFFFF),
+                                width: 0.6,
+                              ),
+                            ),
+                            child: Center(
+                              child: Opacity(
+                                opacity: arrowOpacity,
+                                child: Transform.translate(
+                                  offset: Offset(0.0, arrowY),
+                                  child: arrow,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   );
                 },
               );
             },
-            child: const LunaUpArrowGlyph(size: 18.0),
           ),
         ),
       ),

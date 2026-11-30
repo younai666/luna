@@ -17,7 +17,7 @@ use crate::api::provider_config::{
 };
 use crate::provider_endpoint::{dns_error_message, ProviderDns};
 
-type Reply = Result<(u16, ModelReply), (u16, String)>;
+pub(super) type Reply = Result<(u16, ModelReply), (u16, String)>;
 
 pub(super) struct ChatModel<'a> {
     pub protocol: ApiProtocol,

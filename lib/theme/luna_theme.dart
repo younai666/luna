@@ -7,6 +7,8 @@ class LunaColors {
 
   /// Pure OLED jet black background (zero gradients, zero color banding).
   static const Color pureBlack = Color(0xFF000000);
+  static const int warmIvoryArgb = 0xFFF4EBDD;
+  static const Color ivoryForeground = Color(0xFF302820);
 
   /// Crisp clean white typography and minimalist rounded glyphs.
   static const Color primaryText = Color(0xFFF5F5F7);
@@ -16,27 +18,51 @@ class LunaColors {
   static const Color sakuraPink = Color(0xFFF973A8);
   static const Color sakuraSelection = Color(0x45F973A8);
 
-  /// Deep velvet wine-red capsule for user messages (right) on OLED black.
-  static const Color userBubbleWine = Color(0xFF470125);
-  static const Color wineRed = userBubbleWine;
+  static const int defaultUserBubbleArgb = 0xFF652553;
+  static const int defaultAiBubbleArgb = 0xFF353F54;
   static const Color userBubbleBorder = Color(0x18FFFFFF);
-
-  static const int defaultAiBubbleArgb = 0xFF23262E;
-  static const Color aiBubbleBorder = Color(0x1FFFD9C8);
+  static const Color aiBubbleBorder = Color(0x26E2EBFF);
 }
+
+class LunaBackdropStyle extends InheritedWidget {
+  const LunaBackdropStyle({
+    super.key,
+    required this.solidColor,
+    required super.child,
+  });
+
+  final Color? solidColor;
+
+  static Color? solidColorOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<LunaBackdropStyle>()
+      ?.solidColor;
+
+  static bool ivoryOf(BuildContext context) =>
+      solidColorOf(context) == const Color(LunaColors.warmIvoryArgb);
+
+  @override
+  bool updateShouldNotify(LunaBackdropStyle oldWidget) =>
+      solidColor != oldWidget.solidColor;
+}
+
+const lunaDarkUiOverlayStyle = SystemUiOverlayStyle(
+  statusBarColor: Colors.transparent,
+  statusBarIconBrightness: Brightness.light,
+  statusBarBrightness: Brightness.dark,
+  systemNavigationBarColor: Colors.transparent,
+  systemNavigationBarIconBrightness: Brightness.light,
+  systemNavigationBarContrastEnforced: false,
+);
+
+final lunaIvoryUiOverlayStyle = lunaDarkUiOverlayStyle.copyWith(
+  statusBarIconBrightness: Brightness.dark,
+  statusBarBrightness: Brightness.light,
+  systemNavigationBarIconBrightness: Brightness.dark,
+);
 
 void configureLunaSystemUi() {
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-      statusBarBrightness: Brightness.dark,
-      systemNavigationBarColor: Colors.transparent,
-      systemNavigationBarIconBrightness: Brightness.light,
-      systemNavigationBarContrastEnforced: false,
-    ),
-  );
+  SystemChrome.setSystemUIOverlayStyle(lunaDarkUiOverlayStyle);
 }
 
 ThemeData buildLunaTheme({Color accentColor = LunaColors.sakuraPink}) {
