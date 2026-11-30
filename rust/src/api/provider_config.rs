@@ -317,7 +317,8 @@ fn default_character_card_id() -> String {
 
 const LEGACY_IMMERSIVE_PROMPT: &str = "你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。";
 const PREVIOUS_IMMERSIVE_PROMPT: &str = "用角色的口吻发消息，只写对话，不写动作、神态或心理旁白。";
-const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。";
+const BETA_4_IMMERSIVE_PROMPT: &str = "你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户进行日常即时消息通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的消息回复，遇到情绪、细节或需要解释的事，就顺着说完整。只写文本对话，不用星号或括号描写动作、神态或心理。";
 
 fn default_immersive_prompt() -> String {
     DEFAULT_IMMERSIVE_PROMPT.to_string()
@@ -2393,7 +2394,7 @@ fn sanitize_persisted_state(state: &mut PersistedState) {
     for immersive in state.immersive_by_card.values_mut() {
         if matches!(
             immersive.custom_prompt.as_str(),
-            LEGACY_IMMERSIVE_PROMPT | PREVIOUS_IMMERSIVE_PROMPT
+            LEGACY_IMMERSIVE_PROMPT | PREVIOUS_IMMERSIVE_PROMPT | BETA_4_IMMERSIVE_PROMPT
         ) {
             immersive.custom_prompt = default_immersive_prompt();
         }
@@ -2577,6 +2578,7 @@ mod tests {
         for (stored, expected) in [
             (LEGACY_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
             (PREVIOUS_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
+            (BETA_4_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
             ("收尾时不写旁白", "收尾时不写旁白"),
             ("", ""),
         ] {

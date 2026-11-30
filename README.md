@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.0-beta.4"><strong>Download Beta 4</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4"><strong>Download Beta 4</strong></a> ·
   <a href="#install-on-android">Install</a> ·
   <a href="docs/PRIVACY.md">Privacy</a> ·
   <a href="#中文简介">中文</a>
@@ -64,7 +64,7 @@ Connect OpenAI-compatible, Anthropic, or Gemini providers, with separate saved k
 
 ## Install on Android
 
-Luna requires **Android 7.0 (API 24) or later**. Pick the signed APK for your device from [Beta 4](https://github.com/younai666/luna/releases/tag/v1.0.0-beta.4).
+Luna requires **Android 7.0 (API 24) or later**. Pick the signed APK for your device from [Beta 4](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4).
 
 | APK | Device |
 | --- | --- |
@@ -88,6 +88,6 @@ For feedback, open a [GitHub issue](https://github.com/younai666/luna/issues) wi
 
 Luna 是一款 Android AI 伴侣应用。你可以创建角色、接入自己的文本和生图模型，用分段气泡、引用和间歇性的输入停顿聊天。角色拥有独立的核心印象与记忆流。Beta 4 加入会话草稿、消息旁重试、持久时间分隔和暖象牙白背景，并改善本地回忆、公开搜索与 VPN 网络下的服务连接。
 
-前往 [Beta 4 发行页](https://github.com/younai666/luna/releases/tag/v1.0.0-beta.4) 下载。多数安卓手机选 `arm64-v8a`，x86_64 模拟器选 `x86_64`。此前安装过官方 Beta 时，可以直接覆盖升级。首次使用在 **自定义 → 文本模型** 配置服务地址、密钥和模型。
+前往 [Beta 4 发行页](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4) 下载。多数安卓手机选 `arm64-v8a`，x86_64 模拟器选 `x86_64`。此前安装过官方 Beta 时，可以直接覆盖升级。首次使用在 **自定义 → 文本模型** 配置服务地址、密钥和模型。
 
 Created by [younai666](https://github.com/younai666).

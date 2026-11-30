@@ -4,7 +4,7 @@ Run the commands from the repository root. Use a checkout of the exact release c
 
 ## Beta 4 handoff
 
-- The Beta 4 Android release uses `1.0.0-beta.4+4004`. Keep `com.luna.luna.beta` and the pinned release certificate. The three signed APKs and `SHA256SUMS.txt` ship together.
+- The Beta 4 Android refresh uses `1.0.1-beta.4+4005`. The higher release tag lets builds on `1.0.0-beta.4+4004` discover it in the in-app updater. Keep `com.luna.luna.beta` and the pinned release certificate. The three signed APKs and `SHA256SUMS.txt` ship together.
 - Chat state now persists per-conversation composer drafts with quote IDs and retained images. The send queue keeps failure status on the original user bubble and rolls back incomplete assistant delivery before retry. Grouping and time separators are view-layer decisions.
 - Explicit questions about past conversations can retrieve adjacent original user messages from the same conversation, with a 120 ms wait budget on the Rust lookup. Live public search uses its own routing and deduplication. The Android VPN observer informs the Rust resolver when system Fake-IP routing applies.
 - Current release screenshots and their provenance live in the [project gallery](../README.md). Demo chats use English and synthetic data. Capture from the signed Android build and keep credentials and personal content out of public screenshots.
@@ -88,16 +88,16 @@ Use an absolute keystore path to avoid path resolution differences. Keep the key
 
 ### GitHub release channel
 
-Keep `com.luna.luna.beta` and the original Beta keystore (`luna-beta.p12`) for every GitHub APK. The expected certificate SHA-256 is pinned in `android/github-release.properties` and checked during signing and artifact verification. Beta 1 and Beta 2 used Flutter's ABI offsets, with a highest published code of `4002`. Beta 3 used code `4003`. Beta 4 declares `1.0.0-beta.4+4004` in `pubspec.yaml`. Use one code across all APK ABIs and increase it with each release. Create the matching version tag on `main` before packaging.
+Keep `com.luna.luna.beta` and the original Beta keystore (`luna-beta.p12`) for every GitHub APK. The expected certificate SHA-256 is pinned in `android/github-release.properties` and checked during signing and artifact verification. Beta 1 and Beta 2 used Flutter's ABI offsets, with a highest published code of `4002`. Beta 3 used code `4003`. The Beta 4 refresh declares `1.0.1-beta.4+4005` in `pubspec.yaml`. Use one code across all APK ABIs and increase it with each release. Create the matching version tag on `main` before packaging.
 
 For a local release build, check out the release tag, set `LUNA_PUBLIC_BETA=true`, and supply the four signing values above. Set `LUNA_COMPACT_APK=true` to match the GitHub build. With Python 3.11+ and `ANDROID_HOME` configured, run:
 
 ```sh
-python tool/prepare_github_release.py v1.0.0-beta.4 --check-version
+python tool/prepare_github_release.py v1.0.1-beta.4 --check-version
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 flutter pub get --enforce-lockfile
 flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
-python tool/prepare_github_release.py v1.0.0-beta.4
+python tool/prepare_github_release.py v1.0.1-beta.4
 ```
 
 The verifier checks that the version and code advance from previous tags and that all three APKs match the release package, version, signature, and target ABI. Publish the staged APKs and `SHA256SUMS.txt` together from `build/github-release/`.

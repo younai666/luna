@@ -18,6 +18,8 @@ Luna targets Android. Flutter/Dart renders the interface and manages conversatio
 
 ## Beta 4 developer summary
 
+- **Immersive prompt refresh (`1.0.1-beta.4+4005`).** The default prompt asks the role to reply in natural, short text messages, with room to finish a thought when emotion, detail, or explanation calls for it. Stored factory prompts migrate by exact match. Per-role edits, empty values, and typing speeds are preserved.
+
 - **Conversation state.** `lib/services/luna_composer_drafts.dart` saves text, quote IDs, and adopted photos using a debounced snapshot with lifecycle and conversation-switch flushes. The chat snapshot records sent draft revisions to suppress stale drafts after interrupted saves. Stable turn IDs tie retries to existing user bubbles. Partial assistant segments remain provisional until the turn completes.
 - **Context and providers.** `rust/src/api/chat_completion/search_grounding.rs` separates explicit public lookups from private recall and preserves precise query subjects. The latter can pair an earlier user message with nearby corrections. The `LUNA_CONTEXT` tail carries the result and the reusable character prefix stays stable during a turn. `ProviderVpnObserver.kt` propagates Android's active VPN transport to Rust DNS routing.
 - **Chat and appearance.** The feed renders local-date separators and groups neighboring text bubbles. Typing can pause and resume during delivery. The composer, text actions, palettes and soft-edge shaders were refined. The background swatches include warm ivory independently for chat and settings.
