@@ -10,16 +10,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5"><img src="https://img.shields.io/badge/Release-v1.0.1--beta.5-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.5"></a>
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><img src="https://img.shields.io/badge/Release-v1.0.1--beta.6-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.6"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/Stack-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%C2%B7%20BYOK-EC4899?style=flat-square" alt="Local-First BYOK">
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5"><strong>Download Beta 5</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><strong>Download Beta 6</strong></a> ·
   <a href="#why-luna-feels-different">Features</a> ·
-  <a href="#whats-new-in-beta-5">What's New</a> ·
+  <a href="#whats-new-in-beta-6">What's New</a> ·
   <a href="#install-on-android">Install</a> ·
   <a href="docs/PRIVACY.md">Privacy</a> ·
   <a href="README_CN.md"><strong>简体中文</strong></a>
@@ -96,29 +96,27 @@ Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endp
 
 ---
 
-## What's New in Beta 5
+## What's New in Beta 6
 
-Beta 5 (`v1.0.1-beta.5`) is our biggest polish and intelligence leap yet:
+Beta 6 (`v1.0.1-beta.6`) delivers a full-stack security hardening, performance optimization, and HTTP stack unification release on top of Beta 5:
 
-- **Conversation Timeline & Time-Aware Recall** — Messages retain send timestamps and local UTC offsets, inserting clean dividers after 20-minute gaps or local day changes. Models now accurately distinguish chat pauses from real activity durations, and FTS recall respects time boundaries so stale topics don't barge in uninvited.
-- **Sharper Reply Delivery & Validation** — OpenAI-compatible JSON responses now validate finish reasons (`length`, `content_filter`, top-level errors, and empty text) before delivery — even on HTTP 200 — paired with clean stream-error diagnostics and seamless one-tap retry.
-- **Upgraded Free Public Search** — Multi-source raced lookup under an 8-second budget covering Bing China, Baidu, Bing/Google News RSS, Hacker News, Open-Meteo / `wttr.in` hourly weather, plus Bilibili, X, and Douyin public indexes.
-- **Local Memory v2** — Active-day note activation/fading, evidence-gated admission, pinned vs. active stream separation, and removable recent background passages.
-- **Refined Appearance & Custom HSV Palette** — Floating Liquid Glass color picker for independent chat backgrounds, settings backgrounds, and user/AI bubbles, plus a clearer startup disclosure ("let's be upfront before you come in").
+- **Faster Liquid Glass & Scrolling** — Precomputes invariant Liquid Glass shader constants on the CPU, caches unchanged `ImageFilter` instances, precomputes chat feed grouping and time separators, and removes offscreen `saveLayer` passes on solid themes.
+- **Snappier Memory & Streaming Engine** — Pools persistent SQLite WAL connections with prepared statement caching, switches SSE chunk parsing to zero-allocation borrowed structs, and adds O(N) fast-path sanitization with ReDoS-free balanced JSON scanning.
+- **Unified Network & Hardened Persistence** — Consolidates all Rust HTTP/DNS/updater traffic onto `reqwest`, guards active async requests with RAII cleanup, narrows VPN Fake-IP IPv6 rules, enforces zero-gap atomic backup rotation, and hardens Android Keystore slot & media file path checks.
 
-> Read the full changelog on the [**Beta 5 Release Page**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5).
+> Read the full changelog on the [**Beta 6 Release Page**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6).
 
 ---
 
 ## Install on Android
 
-Luna requires **Android 7.0 (API 24) or later**. Download the signed APK matching your device from [**Beta 5 (`v1.0.1-beta.5`)**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5):
+Luna requires **Android 7.0 (API 24) or later**. Download the signed APK matching your device from [**Beta 6 (`v1.0.1-beta.6`)**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6):
 
 | APK | Best for |
 | --- | --- |
-| `Luna-1.0.1-beta.5-arm64-v8a.apk` | Most modern Android phones and tablets *(recommended)* |
-| `Luna-1.0.1-beta.5-armeabi-v7a.apk` | Older 32-bit ARM Android devices |
-| `Luna-1.0.1-beta.5-x86_64.apk` | x86_64 Android emulators |
+| `Luna-1.0.1-beta.6-arm64-v8a.apk` | Most modern Android phones and tablets *(recommended)* |
+| `Luna-1.0.1-beta.6-armeabi-v7a.apk` | Older 32-bit ARM Android devices |
+| `Luna-1.0.1-beta.6-x86_64.apk` | x86_64 Android emulators |
 
 1. **Install or upgrade:** Open the APK and confirm. Installing over an earlier official Luna Beta preserves all your chats, characters, memories, appearance, and encrypted keys.
 2. **Plug in your model:** Open the sidebar → **自定义** *(Customize)* → **文本模型** *(Text model)*. Paste your provider URL and API key, fetch models, and pick your favorite. *(Optional: configure **生图模型** for in-chat image generation!)*

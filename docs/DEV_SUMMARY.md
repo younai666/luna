@@ -4,9 +4,9 @@
 
 The current December 1, 2026 checkpoint builds above `dfd1379` (`fefb46c` / `v1.0.1-beta.5`) with a repository-wide pass for security hardening, zero-cost runtime optimization, and `ureq` dependency removal (`reqwest`-only HTTP stack, SQLite connection pooling + `prepare_cached`, zero-alloc borrowed SSE parsing, ReDoS-free balanced-JSON directive sanitization with fast pre-checks, CPU-precomputed Liquid Glass uniforms + `ImageFilter` reuse, precomputed `LunaChatFeed` layout metadata, atomic `.bak` staging, and Android `MainActivity` `runOnUiThread` / media-path / vault-slot hardening). Prior baseline `fefb46c` builds on `5fc1f0b` (chat delivery, directive handling, free search, local memory, appearance, startup agreement, timeline), `c9401ae` (chat gap vs activity duration and OpenAI JSON completion validation), and `b591ee0` (`1.0.1-beta.5+4006` showcase and screenshots). Start with the [system map](#system-map) for implementation entry points and [verification](#verification) for the latest test results.
 
-## Public Beta 5 release
+## Beta 6 target & public Beta 5 baseline
 
-`1.0.1-beta.5+4006` is the public Beta 5 Latest Release on GitHub (`v1.0.1-beta.5`). It ships signed APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64` with `SHA256SUMS.txt`, preserving seamless in-place upgrades over Beta 4 (`1.0.1-beta.4+4005` / `1.0.0-beta.4+4004`). See the [release procedure](HANDOFF.md#github-release-channel).
+`1.0.1-beta.6+4007` (`v1.0.1-beta.6`) prepares the post-Beta 5 hardening, zero-cost optimization, and `reqwest`-only release, keeping seamless in-place upgrades over Beta 4 (`1.0.1-beta.4+4005` / `1.0.0-beta.4+4004`) and Beta 5 (`1.0.1-beta.5+4006` / `v1.0.1-beta.5`). Signed per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and `SHA256SUMS.txt` are built by GitHub Actions using the pinned `com.luna.luna.beta` certificate. See the [release procedure](HANDOFF.md#github-release-channel).
 
 ## System map
 

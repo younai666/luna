@@ -11,9 +11,9 @@ The current December 1, 2026 local development checkpoint on `main` builds above
 
 This checkpoint passed `flutter analyze --no-pub`, all **133** Flutter tests, and **147** Rust tests (`--locked`, five opt-in network tests skipped), plus an isolated Android `x86_64` Release build (`com.luna.luna.validation`, `25.0 MB`) verified end-to-end on the Pixel 9 emulator (live text/image provider probes, 5-turn streaming chat with zero leaked directives, SQLite memory write/re-read persistence, `SurfaceFlinger` scroll pacing at 60 Hz / `17.34 ms` avg frame delta, and in-app update check). Keep synthetic fixtures and provider credentials only in the isolated emulator profile. See [verification](DEV_SUMMARY.md#verification).
 
-## Published Beta 5 reference
+## Published Beta 6 target
 
-**Beta 5** is `1.0.1-beta.5+4006`, built from `fefb46c` and published as the repository Latest Release under `v1.0.1-beta.5` with signed APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing Beta 4 (`1.0.1-beta.4+4005` or `1.0.0-beta.4+4004`) installations can update in place from **Settings → Check for updates** or by installing the matching signed APK over the existing app. Starting from Beta 5, in-app update discovery automatically falls back to `github.com/.../releases/latest` + `SHA256SUMS.txt` when shared proxy IPs hit GitHub API rate limits. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5) and [verification](DEV_SUMMARY.md#verification).
+**Beta 6** is `1.0.1-beta.6+4007` (`v1.0.1-beta.6`), superseding Beta 5 (`1.0.1-beta.5+4006`, built from `fefb46c`). Existing Beta 4 (`1.0.1-beta.4+4005` / `1.0.0-beta.4+4004`) and Beta 5 (`1.0.1-beta.5+4006`) installations can update in place via **Settings → Check for updates** or by installing the matching signed ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with `SHA256SUMS.txt` verification and web/CDN rate-limit fallback. Publish signed assets through the repository **Publish GitHub APKs** workflow (`v1.0.1-beta.6`). See the [releases page](https://github.com/younai666/luna/releases) and [verification](DEV_SUMMARY.md#verification).
 
 ## Where to work
 
@@ -56,10 +56,10 @@ Keep `com.luna.luna.beta` and the original Beta signing certificate pinned in `a
 For a local public build, check out the exact tag, supply the original keystore by absolute path, and set `LUNA_PUBLIC_BETA=true` and `LUNA_COMPACT_APK=true`. With Python 3.11+ and `ANDROID_HOME` configured, run:
 
 ```sh
-python tool/prepare_github_release.py v1.0.1-beta.5 --check-version
+python tool/prepare_github_release.py v1.0.1-beta.6 --check-version
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
-python tool/prepare_github_release.py v1.0.1-beta.5
+python tool/prepare_github_release.py v1.0.1-beta.6
 ```
 
 Use the intended tag in both verifier commands. Publish all three verified APKs and `SHA256SUMS.txt` from `build/github-release/`. For a new release through CI, run **Publish GitHub APKs** from `main` with the existing tag and the four signing secrets. Confirm the public assets and test the update from the previous official build. Android asks for install confirmation and requests this source's install permission when needed.

@@ -10,16 +10,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5"><img src="https://img.shields.io/badge/发行版-v1.0.1--beta.5-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.5"></a>
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><img src="https://img.shields.io/badge/发行版-v1.0.1--beta.6-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.6"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/技术栈-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/隐私-纯本地%20%C2%B7%20自带密钥-EC4899?style=flat-square" alt="Local-First BYOK">
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5"><strong>下载 Beta 5</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><strong>下载 Beta 6</strong></a> ·
   <a href="#为什么-luna-聊起来更像真人">核心亮点</a> ·
-  <a href="#beta-5-更新了什么">更新亮点</a> ·
+  <a href="#beta-6-更新了什么">更新亮点</a> ·
   <a href="#安装与上手">安装指南</a> ·
   <a href="docs/PRIVACY.md">隐私说明</a> ·
   <a href="README.md"><strong>English</strong></a>
@@ -96,29 +96,27 @@ Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边�
 
 ---
 
-## Beta 5 更新了什么
+## Beta 6 更新了什么
 
-**Beta 5 (`v1.0.1-beta.5`)** 是一次覆盖「时间感知、回复稳健度、记忆系统、联网搜索与视觉自由度」的全面进化：
+**Beta 6 (`v1.0.1-beta.6`)** 在 Beta 5 的基础上完成了一轮全栈零代价性能优化、安全加固与网络栈统一瘦身：
 
-- **对话时间线与时间感知回忆** — 气泡完整保留发送时间戳与本地时区偏移，间隔满 20 分钟或跨本地自然日自动插入时间分隔线；模型能够准确区分“隔了多久没发消息”与“做某件事花了多久”，本地 FTS 召回也遵循时间边界，不再把八百年前的旧话题硬塞进当下对话。
-- **回复交付更稳健** — OpenAI 兼容 JSON 响应在交付前严格校验 `length`、`content_filter`、顶层错误及空回复（即便服务端返回 HTTP 200），配合更清晰的流式错误诊断与原消息旁一键重试。
-- **免费联网搜索全面升级** — 多引擎竞速搜索（8 秒预算），覆盖必应中国、百度、Bing / Google News RSS、Hacker News、Open-Meteo / `wttr.in` 逐小时天气，以及 B 站、X、抖音公开索引。
-- **本地记忆系统 v2** — 引入按活跃聊天天数自然淡化与命中升温机制、证据门控准入、置顶与活跃记忆流分层展示，以及可移除的近期背景语境。
-- **全新自定义调色盘 & 启动透明声明** — 悬浮液态玻璃 HSV 调色盘随心调色，聊天背景与设置背景彻底解耦；首次进入附带坦诚直白的本地隐私与空壳框架说明。
+- **液态玻璃与滚动流畅度升级** — 着色器常量与光照旋转向量预计算上移至 Dart CPU、复用未变 `ImageFilter` 实例；聊天流列表一次预计算分组关系与时间分割线，并在纯色主题下消除全屏 `saveLayer` 开销。
+- **记忆读写与流式解析提速** — SQLite 复用 WAL 持久连接池与 `prepare_cached`；SSE 流式解析消除逐 token `Value` 构造；指令清洗全面改用 O(N) 平衡括号 JSON 扫描并加入纯文本零分配快路径，彻底消除 ReDoS 风险。
+- **HTTP 栈瘦身与本地安全加固** — 移除冗余 `ureq` 依赖并全量收口到复用 `reqwest::Client`；活跃请求加入 RAII 自动清理，收窄 VPN IPv6 Fake-IP 匹配范围，修复聊天备份轮转短暂空窗，并加固 Android 侧视觉编码路径与 Keystore 槽位白名单校验。
 
-> 查看完整详细更新日志，请前往 [**Beta 5 发行页**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5)。
+> 查看完整详细更新日志，请前往 [**Beta 6 发行页**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6)。
 
 ---
 
 ## 安装与上手
 
-Luna 支持 **Android 7.0（API 24）及以上**。前往 [**Beta 5 (`v1.0.1-beta.5`)**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5) 选择对应架构的官方签名 APK：
+Luna 支持 **Android 7.0（API 24）及以上**。前往 [**Beta 6 (`v1.0.1-beta.6`)**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6) 选择对应架构的官方签名 APK：
 
 | 安装包 | 适用设备 |
 | --- | --- |
-| `Luna-1.0.1-beta.5-arm64-v8a.apk` | 绝大多数现代安卓手机和平板 *（推荐）* |
-| `Luna-1.0.1-beta.5-armeabi-v7a.apk` | 较老的 32 位 ARM 安卓机型 |
-| `Luna-1.0.1-beta.5-x86_64.apk` | x86_64 安卓模拟器 |
+| `Luna-1.0.1-beta.6-arm64-v8a.apk` | 绝大多数现代安卓手机和平板 *（推荐）* |
+| `Luna-1.0.1-beta.6-armeabi-v7a.apk` | 较老的 32 位 ARM 安卓机型 |
+| `Luna-1.0.1-beta.6-x86_64.apk` | x86_64 安卓模拟器 |
 
 1. **安装或无损升级：** 下载后直接安装。已安装旧版官方 Luna Beta 的用户可直接覆盖安装，聊天记录、人设、记忆、外观与加密密钥全部自动保留。
 2. **接入你的模型：** 打开侧边栏 → **自定义** → **文本模型**，填写服务商 API 地址与密钥，拉取并选择心仪的模型。*（顺手配上 **生图模型**，就能在聊天里直接让 TA 画图给你看！）*
