@@ -1,4 +1,3 @@
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::{header::HeaderValue, Client};
@@ -16,7 +15,7 @@ use crate::api::provider_config::{
     MAX_ERROR_RESPONSE_BYTES, MAX_RESPONSE_BYTES,
 };
 use crate::chat_time::{parse_message_time, MessageGap};
-use crate::provider_endpoint::{dns_error_message, ProviderDns};
+use crate::provider_endpoint::dns_error_message;
 
 pub(super) type Reply = Result<(u16, String), (u16, String)>;
 
@@ -359,21 +358,7 @@ fn rejects_reasoning_control(detail: &str) -> bool {
 }
 
 fn chat_client() -> Result<&'static Client, (u16, String)> {
-    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .user_agent("Luna-Android/1.0")
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver(Arc::new(ProviderDns))
-                .connect_timeout(Duration::from_secs(10))
-                .read_timeout(Duration::from_secs(60))
-                .timeout(Duration::from_secs(90))
-                .build()
-        })
-        .as_ref()
-        .map_err(|_| (0, "无法初始化网络连接".into()))
+    crate::api::provider_config::provider_http_client().map_err(|msg| (0, msg))
 }
 
 fn build_provider_turns(

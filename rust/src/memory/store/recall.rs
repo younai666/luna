@@ -191,7 +191,7 @@ impl Store {
         let evidence = &query.evidence;
         let fts_query = evidence.fts_query();
         if !query.explicit {
-            let mut pinned = snapshot.prepare("SELECT content FROM observations WHERE card_id=?1 AND state='active' AND pinned=1
+            let mut pinned = snapshot.prepare_cached("SELECT content FROM observations WHERE card_id=?1 AND state='active' AND pinned=1
                 AND (expires_on IS NULL OR expires_on>=?2) ORDER BY importance DESC,updated_at_ms DESC LIMIT ?3")?;
             let limit = if fts_query.is_empty() {
                 MAX_RECALL
@@ -340,7 +340,7 @@ fn related_observations(
     fts_query: &str,
     scope: &ArchiveScope<'_>,
 ) -> DbResult<Vec<RankedRecall>> {
-    let mut related = conn.prepare("SELECT o.note_id,o.content,o.pinned,o.engaged_on,o.recall_days,o.last_recalled_on
+    let mut related = conn.prepare_cached("SELECT o.note_id,o.content,o.pinned,o.engaged_on,o.recall_days,o.last_recalled_on
         FROM observation_fts f JOIN observations o ON o.row_id=f.rowid
         WHERE observation_fts MATCH ?1 AND o.card_id=?2 AND o.state='active' AND o.manually_archived=0
           AND (o.expires_on IS NULL OR o.expires_on>=?3)
@@ -406,7 +406,7 @@ fn nearby_user_words(
     if end == 0 {
         return Ok(());
     }
-    let mut statement = conn.prepare("SELECT m.position,substr(m.content,1,501),m.local_date FROM chat_messages m
+    let mut statement = conn.prepare_cached("SELECT m.position,substr(m.content,1,501),m.local_date FROM chat_messages m
         WHERE m.conversation_id=?1 AND m.position>=?2 AND m.position<?3 AND m.is_user=1 AND m.recalled=0
           AND (m.expires_on IS NULL OR m.expires_on>=?4) AND (?5=0 OR m.sent_at_ms>?5)
           AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.card_id=?6 AND o.source_conversation=?1
@@ -475,7 +475,7 @@ fn archived(
     fts_query: &str,
     scope: &ArchiveScope<'_>,
 ) -> DbResult<()> {
-    let mut statement = conn.prepare("SELECT m.searchable FROM chat_fts f JOIN chat_messages m ON m.row_id=f.rowid
+    let mut statement = conn.prepare_cached("SELECT m.searchable FROM chat_fts f JOIN chat_messages m ON m.row_id=f.rowid
         JOIN conversations c ON c.conversation_id=m.conversation_id
         WHERE chat_fts MATCH ?1 AND c.card_id=?2 AND c.deleted=0 AND m.position<c.ready_count
           AND (c.conversation_id<>?3 OR m.position<?4) AND (m.expires_on IS NULL OR m.expires_on>=?5)

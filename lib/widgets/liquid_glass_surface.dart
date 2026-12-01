@@ -120,6 +120,48 @@ class LiquidGlassGeometry {
   final double rimAngleRad;
   final double rimSpread;
   final double accentTint;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is LiquidGlassGeometry &&
+        other.barRect == barRect &&
+        other.barRadius == barRadius &&
+        other.menuRect == menuRect &&
+        other.menuRadius == menuRadius &&
+        other.menuVisibility == menuVisibility &&
+        other.sminK == sminK &&
+        other.touchLocal == touchLocal &&
+        other.timeRadians == timeRadians &&
+        other.press == press &&
+        other.focus == focus &&
+        other.ripple == ripple &&
+        other.rimIntensity == rimIntensity &&
+        other.frostStrength == frostStrength &&
+        other.rimAngleRad == rimAngleRad &&
+        other.rimSpread == rimSpread &&
+        other.accentTint == accentTint;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    barRect,
+    barRadius,
+    menuRect,
+    menuRadius,
+    menuVisibility,
+    sminK,
+    touchLocal,
+    timeRadians,
+    press,
+    focus,
+    ripple,
+    rimIntensity,
+    frostStrength,
+    rimAngleRad,
+    rimSpread,
+    accentTint,
+  );
 }
 
 typedef LiquidGlassGeometryBuilder = LiquidGlassGeometry Function(Size size);
@@ -312,9 +354,17 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
       LayerHandle<BackdropFilterLayer>();
 
   ui.FragmentShader? _shader;
+  ui.FragmentShader? _lastShader;
+  ui.ImageFilter? _cachedFilter;
+  final Float64List _lastUniforms = Float64List.fromList(
+    List<double>.filled(_uniformCount, double.nan),
+  );
+  static const int _uniformCount = 44;
+
   set shader(ui.FragmentShader? value) {
     if (_shader == value) return;
     _shader = value;
+    _cachedFilter = null;
     markNeedsPaint();
   }
 
@@ -332,9 +382,14 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  LiquidGlassGeometry? _lastGeometry;
   late LiquidGlassGeometryBuilder _geometryBuilder;
   set geometryBuilder(LiquidGlassGeometryBuilder value) {
+    if (identical(_geometryBuilder, value)) return;
     _geometryBuilder = value;
+    if (hasSize && _lastGeometry != null) {
+      if (value(size) == _lastGeometry) return;
+    }
     markNeedsPaint();
   }
 
@@ -370,6 +425,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
 
   List<bool Function()> _fastPredicates = const <bool Function()>[];
   set fastPredicates(List<bool Function()> value) {
+    if (listEquals(_fastPredicates, value)) return;
     _fastPredicates = value;
   }
 
@@ -408,9 +464,187 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
 
   @override
   void dispose() {
+    _cachedFilter = null;
+    _lastShader = null;
     _clipLayerHandle.layer = null;
     _backdropLayerHandle.layer = null;
     super.dispose();
+  }
+
+  final Float64List _pendingUniforms = Float64List(_uniformCount);
+
+  ui.ImageFilter _resolveShaderFilter(
+    ui.FragmentShader shader,
+    LiquidGlassGeometry g,
+  ) {
+    final Matrix4 transform = getTransformTo(null);
+    final Offset origin = MatrixUtils.transformPoint(transform, Offset.zero);
+    final Offset dxVec =
+        MatrixUtils.transformPoint(transform, const Offset(1.0, 0.0)) - origin;
+    final Offset dyVec =
+        MatrixUtils.transformPoint(transform, const Offset(0.0, 1.0)) - origin;
+    final double scaleX = dxVec.distance > 0.001 ? dxVec.distance : 1.0;
+    final double scaleY = dyVec.distance > 0.001 ? dyVec.distance : 1.0;
+    final double avgScale = (scaleX + scaleY) * 0.5;
+    final double dpr = math.max(_dpr * avgScale, 1.0);
+    final double invDpr = 1.0 / dpr;
+
+    Offset toPhys(Offset local) {
+      final Offset global = MatrixUtils.transformPoint(transform, local);
+      return Offset(global.dx * _dpr, global.dy * _dpr);
+    }
+
+    final Offset barCenterPx = toPhys(g.barRect.center);
+    final double barHalfX = math.max(
+      g.barRect.width * 0.5 * scaleX * _dpr - 0.5 * dpr,
+      1.0,
+    );
+    final double barHalfY = math.max(
+      g.barRect.height * 0.5 * scaleY * _dpr - 0.5 * dpr,
+      1.0,
+    );
+    final double barR = math.min(
+      g.barRadius * avgScale * _dpr,
+      math.min(barHalfX, barHalfY),
+    );
+
+    final Offset menuCenterPx = toPhys(g.menuRect.center);
+    final double menuHalfX = math.max(
+      g.menuRect.width * 0.5 * scaleX * _dpr - 0.5 * dpr,
+      1.0,
+    );
+    final double menuHalfY = math.max(
+      g.menuRect.height * 0.5 * scaleY * _dpr - 0.5 * dpr,
+      1.0,
+    );
+    final double menuR = math.min(
+      g.menuRadius * avgScale * _dpr,
+      math.min(menuHalfX, menuHalfY),
+    );
+
+    final Offset touchPx = toPhys(g.touchLocal ?? g.barRect.center);
+
+    final bool hasMenu = g.menuVisibility > 0.001;
+    final double sminKPx = g.sminK * avgScale * _dpr;
+    final bool hasNeck = hasMenu && sminKPx > 0.4 * dpr;
+    final double neckNorm = hasNeck
+        ? (sminKPx / (22.0 * dpr)).clamp(0.0, 1.0)
+        : 0.0;
+
+    final double rimStrength = g.rimIntensity.clamp(0.0, 1.0);
+    final double frostStrength = (_isFastTransitionActive ? 0.0 : g.frostStrength)
+        .clamp(0.0, 1.0);
+    final double frostMixPx = (1.4 + (3.2 - 1.4) * frostStrength) * dpr;
+    final double glassTintAlpha =
+        ((0.18 + (0.28 - 0.18) * frostStrength) +
+                0.020 * g.focus * rimStrength)
+            .clamp(0.0, 0.82);
+    final double lightFrostTint = 0.20 + 0.15 * frostStrength;
+
+    final double bezelRefractBaseDp = 8.5 + 2.8 * rimStrength;
+    final double coreDomingDp = 2.0 + 0.7 * rimStrength;
+    final double rimScale = 0.52 + 0.48 * rimStrength;
+    final double baseRim = 0.015 + 0.022 * g.focus;
+    final double rimBrightness = 0.88 + 0.14 * g.focus;
+
+    final double lightAngle = g.rimAngleRad;
+    final double cosL = math.cos(lightAngle);
+    final double sinL = math.sin(lightAngle);
+    const double baseKx = -0.66;
+    const double baseKy = -0.75;
+    final double keyX = baseKx * cosL - baseKy * sinL;
+    final double keyY = baseKx * sinL + baseKy * cosL;
+
+    final double bounceAngle = lightAngle * 0.72;
+    final double cosB = math.cos(bounceAngle);
+    final double sinB = math.sin(bounceAngle);
+    const double baseBx = 0.66;
+    const double baseBy = 0.75;
+    final double bounceX = baseBx * cosB - baseBy * sinB;
+    final double bounceY = baseBx * sinB + baseBy * cosB;
+
+    final double lightSpread = g.rimSpread.clamp(-1.0, 1.0);
+    final double keyPowBroad = (4.2 - lightSpread * 0.9).clamp(2.8, 6.0);
+    final double keyPowSharp = (14.0 - lightSpread * 3.0).clamp(9.0, 20.0);
+    final double bouncePowBroad = (4.8 - lightSpread * 0.8).clamp(3.2, 6.8);
+    final double glintPhaseBias = 1.05 - lightAngle * 0.85 - g.timeRadians;
+
+    final double pressGain = 5.2 * g.press;
+    final double rippleGain = 2.6 * g.ripple;
+    final double touchSpecGain =
+        (0.55 * g.press + 0.06 * g.focus) * math.max(rimStrength, 0.45);
+    final double touchActiveFlag =
+        (g.press > 0.001 || g.ripple > 0.001 || g.focus > 0.001) ? 1.0 : 0.0;
+    final double focusActiveFlag = g.focus > 0.001 ? 1.0 : 0.0;
+
+    final Float64List next = _pendingUniforms;
+    next[0] = 0.0;
+    next[1] = 0.0;
+    next[2] = dpr;
+    next[3] = invDpr;
+    next[4] = touchPx.dx;
+    next[5] = touchPx.dy;
+    next[6] = barCenterPx.dx;
+    next[7] = barCenterPx.dy;
+    next[8] = barHalfX;
+    next[9] = barHalfY;
+    next[10] = menuCenterPx.dx;
+    next[11] = menuCenterPx.dy;
+    next[12] = menuHalfX;
+    next[13] = menuHalfY;
+    next[14] = barR;
+    next[15] = menuR;
+    next[16] = g.menuVisibility;
+    next[17] = sminKPx;
+    next[18] = neckNorm;
+    next[19] = hasNeck ? 1.0 : 0.0;
+    next[20] = pressGain;
+    next[21] = rippleGain;
+    next[22] = touchSpecGain;
+    next[23] = touchActiveFlag;
+    next[24] = frostStrength;
+    next[25] = frostMixPx;
+    next[26] = glassTintAlpha;
+    next[27] = lightFrostTint;
+    next[28] = bezelRefractBaseDp;
+    next[29] = coreDomingDp;
+    next[30] = rimScale;
+    next[31] = baseRim;
+    next[32] = keyX;
+    next[33] = keyY;
+    next[34] = bounceX;
+    next[35] = bounceY;
+    next[36] = keyPowBroad;
+    next[37] = keyPowSharp;
+    next[38] = bouncePowBroad;
+    next[39] = glintPhaseBias;
+    next[40] = rimBrightness;
+    next[41] = g.timeRadians * 5.2;
+    next[42] = _tone.shaderValue;
+    next[43] = focusActiveFlag;
+
+    bool unchanged = identical(shader, _lastShader) && _cachedFilter != null;
+    if (unchanged) {
+      for (int i = 0; i < _uniformCount; i++) {
+        if (next[i] != _lastUniforms[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) {
+      return _cachedFilter!;
+    }
+
+    for (int i = 0; i < _uniformCount; i++) {
+      final double v = next[i];
+      _lastUniforms[i] = v;
+      shader.setFloat(i, v);
+    }
+    _lastShader = shader;
+    final ui.ImageFilter filter = ui.ImageFilter.shader(shader);
+    _cachedFilter = filter;
+    return filter;
   }
 
   @override
@@ -421,67 +655,11 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     }
 
     final LiquidGlassGeometry g = _geometryBuilder(size);
+    _lastGeometry = g;
     final ui.FragmentShader? activeShader = _shader;
 
     if (activeShader != null && ui.ImageFilter.isShaderFilterSupported) {
-      final Matrix4 transform = getTransformTo(null);
-      final Offset origin = MatrixUtils.transformPoint(transform, Offset.zero);
-      final Offset dxVec =
-          MatrixUtils.transformPoint(transform, const Offset(1.0, 0.0)) -
-          origin;
-      final Offset dyVec =
-          MatrixUtils.transformPoint(transform, const Offset(0.0, 1.0)) -
-          origin;
-      final double scaleX = dxVec.distance > 0.001 ? dxVec.distance : 1.0;
-      final double scaleY = dyVec.distance > 0.001 ? dyVec.distance : 1.0;
-      final double avgScale = (scaleX + scaleY) * 0.5;
-      final double effectiveDpr = math.max(_dpr * avgScale, 1.0);
-
-      Offset toPhys(Offset local) {
-        final Offset global = MatrixUtils.transformPoint(transform, local);
-        return Offset(global.dx * _dpr, global.dy * _dpr);
-      }
-
-      final Offset barCenterPx = toPhys(g.barRect.center);
-      final double barHwPx = g.barRect.width * 0.5 * scaleX * _dpr;
-      final double barHhPx = g.barRect.height * 0.5 * scaleY * _dpr;
-
-      final Offset menuCenterPx = toPhys(g.menuRect.center);
-      final double menuHwPx = g.menuRect.width * 0.5 * scaleX * _dpr;
-      final double menuHhPx = g.menuRect.height * 0.5 * scaleY * _dpr;
-
-      final Offset touchPx = toPhys(g.touchLocal ?? g.barRect.center);
-
-      activeShader
-        ..setFloat(0, 0.0) // engine-populated uSize.x
-        ..setFloat(1, 0.0) // engine-populated uSize.y
-        ..setFloat(2, g.timeRadians)
-        ..setFloat(3, touchPx.dx)
-        ..setFloat(4, touchPx.dy)
-        ..setFloat(5, g.press)
-        ..setFloat(6, g.focus)
-        ..setFloat(7, effectiveDpr)
-        ..setFloat(8, barCenterPx.dx)
-        ..setFloat(9, barCenterPx.dy)
-        ..setFloat(10, barHwPx)
-        ..setFloat(11, barHhPx)
-        ..setFloat(12, menuCenterPx.dx)
-        ..setFloat(13, menuCenterPx.dy)
-        ..setFloat(14, menuHwPx)
-        ..setFloat(15, menuHhPx)
-        ..setFloat(16, g.barRadius * avgScale * _dpr)
-        ..setFloat(17, g.menuRadius * avgScale * _dpr)
-        ..setFloat(18, g.menuVisibility)
-        ..setFloat(19, g.sminK * avgScale * _dpr)
-        ..setFloat(20, g.rimIntensity)
-        ..setFloat(21, _isFastTransitionActive ? 0.0 : g.frostStrength)
-        ..setFloat(22, g.ripple)
-        ..setFloat(23, g.rimAngleRad)
-        ..setFloat(24, g.rimSpread)
-        ..setFloat(25, g.accentTint)
-        ..setFloat(26, _tone.shaderValue);
-
-      final ui.ImageFilter filter = ui.ImageFilter.shader(activeShader);
+      final ui.ImageFilter filter = _resolveShaderFilter(activeShader, g);
       final BackdropFilterLayer backdropLayer =
           (_backdropLayerHandle.layer ?? BackdropFilterLayer())
             ..filter = filter

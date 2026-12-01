@@ -67,10 +67,24 @@ void main() {
       const String raw =
           '那我再发一次，你仔细点看\n'
           '[STATUS: 正在对镜拍一张]\n'
-          '[GEN_IMAGE: {"prompt":"A cute catgirl, soft pastel tones""img2img": false}]';
+          '[GEN_IMAGE: {"prompt":"A cute catgirl, soft pastel tones""img2img": false}]\n'
+          '［［GEN_IMAGE:{"prompt":"white [cat] ears ] inside JSON","img2img":false}］］';
       expect(
         LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw),
         '那我再发一次，你仔细点看',
+      );
+    });
+
+    test('handles long malformed REPLY_QUOTE without ReDoS and fast-paths plain text', () {
+      final evil =
+          '[[REPLY_QUOTE: {"id":1,"text":"${'a' * 2000}'
+          ' \\"quoted\\" [inner]]]\n正文保留';
+      expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(evil), '正文保留');
+
+      const plain = '今天晚霞好好看\n要不要一起散散步';
+      expect(
+        identical(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(plain), plain),
+        isTrue,
       );
     });
 

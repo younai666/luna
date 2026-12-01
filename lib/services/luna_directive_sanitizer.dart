@@ -12,18 +12,8 @@
 class LunaDirectiveSanitizer {
   const LunaDirectiveSanitizer._();
 
-  static final RegExp _closedDirectiveRegex = RegExp(
-    r'`?[\[【]{1,2}\s*(?:GEN[_ ]IMAGE|GEN[_ ]GIF|WEB[_ ]SEARCH|STATUS)\s*(?:[:：]|(?=\{))[\s\S]*?[\]】]{1,2}`?',
-    caseSensitive: false,
-  );
-
-  static final RegExp _unclosedGenDirectiveRegex = RegExp(
-    r'`?[\[【]{1,2}\s*(?:GEN[_ ]IMAGE|GEN[_ ]GIF)\s*(?:[:：]|(?=\{))[\s\S]*$',
-    caseSensitive: false,
-  );
-
-  static final RegExp _unclosedSingleLineDirectiveRegex = RegExp(
-    r'`?[\[【]{1,2}\s*(?:WEB[_ ]SEARCH|STATUS)\s*[:：][^\n]*',
+  static final RegExp _closedOrStartMediaDirective = RegExp(
+    r'`?[\[【［]{1,2}[ \t]*(?:GEN[_ ]IMAGE|GEN[_ ]GIF|WEB[_ ]SEARCH|STATUS)[ \t]*(?:[:：]|(?=\{))',
     caseSensitive: false,
   );
 
@@ -32,44 +22,42 @@ class LunaDirectiveSanitizer {
     caseSensitive: false,
   );
 
-  static final RegExp _replyQuoteDirectiveRegex = RegExp(
-    r'`?[\[【［]+[ \t]*REPLY_QUOTE[ \t]*[:：](?:[ \t]*\{(?:"(?:\\.|[^"\\\r\n])*"|[^"{}\r\n])*\}[ \t]*[\]】］]{0,2}|[^\r\n]*?(?:\]\]|］］|】】|(?=\r?$)))`?',
-    caseSensitive: false,
-    multiLine: true,
-  );
-  static final RegExp _runtimeContextStart = RegExp(
-    r'\x60?[\[【［]+[ \t]*LUNA_CONTEXT[ \t]*[:：]|^[ \t\x60]*LUNA_CONTEXT[ \t]*[:：]',
+  static final RegExp _replyOrContextStart = RegExp(
+    r'\x60?[\[【［]+[ \t]*(?:LUNA_CONTEXT|REPLY_QUOTE)[ \t]*(?:[:：]|(?=\{))|^[ \t\x60]*LUNA_CONTEXT[ \t]*[:：]',
     caseSensitive: false,
     multiLine: true,
   );
 
-  static final RegExp _runtimeContextClose = RegExp(r'[ \t]*[\]】］]+\x60?');
+  static final RegExp _directiveClose = RegExp(r'[ \t]*[\]】］]{1,2}\x60?');
+  static final RegExp _contextClose = RegExp(r'[ \t]*[\]】］]+\x60?');
 
-  static String _stripRuntimeContext(String raw) {
+  static String _stripBalancedDirectives(
+    String raw,
+    RegExp startPattern, {
+    required bool isRequestContext,
+  }) {
     StringBuffer? clean;
     var copied = 0;
-    for (final tag in _runtimeContextStart.allMatches(raw)) {
-      if (tag.start < copied) continue;
-      (clean ??= StringBuffer()).write(raw.substring(copied, tag.start));
-      copied = _runtimeContextEnd(raw, tag.end);
+    for (final match in startPattern.allMatches(raw)) {
+      if (match.start < copied) continue;
+      (clean ??= StringBuffer()).write(raw.substring(copied, match.start));
+      copied = _balancedDirectiveEnd(
+        raw,
+        match,
+        isRequestContext: isRequestContext,
+      );
     }
     if (clean == null) return raw;
     clean.write(raw.substring(copied));
     return clean.toString();
   }
 
-  static int _runtimeContextEnd(String raw, int start) {
-    var i = start;
-    while (i < raw.length && raw.codeUnitAt(i) <= 0x20) {
-      i++;
-    }
-    if (i == raw.length || raw.codeUnitAt(i) != 0x7b) {
-      final newline = raw.indexOf('\n', start);
-      return newline == -1 ? raw.length : newline;
-    }
+  /// Finds the end offset of a balanced `{...}` JSON payload, returning
+  /// `(endIndex, isBalanced)`.
+  static (int, bool) _scanBalancedJsonObject(String raw, int openBraceIndex) {
     var depth = 1;
     var inString = false;
-    i++;
+    var i = openBraceIndex + 1;
     for (; i < raw.length && depth > 0; i++) {
       final code = raw.codeUnitAt(i);
       if (inString && code == 0x5c) {
@@ -82,9 +70,123 @@ class LunaDirectiveSanitizer {
         depth--;
       }
     }
-    if (i >= raw.length) return raw.length;
-    final closing = _runtimeContextClose.matchAsPrefix(raw, i);
-    return closing?.end ?? i;
+    return (i, depth == 0);
+  }
+
+  static int _balancedDirectiveEnd(
+    String raw,
+    RegExpMatch match, {
+    required bool isRequestContext,
+  }) {
+    final header = match.group(0)!;
+    final upperHeader = header.toUpperCase();
+    final start = match.end;
+    final isDoubleBracket =
+        header.contains('[[') ||
+        header.contains('【【') ||
+        header.contains('［［');
+    final isGen = upperHeader.contains('GEN');
+    final isRuntime = upperHeader.contains('LUNA_CONTEXT');
+
+    var i = start;
+    while (i < raw.length && raw.codeUnitAt(i) <= 0x20) {
+      // Single-line directives only inspect JSON if it starts on the same line or
+      // right after whitespace/newlines for GEN/LUNA_CONTEXT.
+      if (!isGen &&
+          !isRuntime &&
+          (raw.codeUnitAt(i) == 0x0a || raw.codeUnitAt(i) == 0x0d)) {
+        break;
+      }
+      i++;
+    }
+    if (i < raw.length && raw.codeUnitAt(i) == 0x7b) {
+      final (jsonEnd, balanced) = _scanBalancedJsonObject(raw, i);
+      if (!balanced) {
+        if (isGen || isRuntime) return raw.length;
+        final nl = raw.indexOf('\n', start);
+        if (nl == -1) return raw.length;
+        return nl > 0 && raw.codeUnitAt(nl - 1) == 0x0d ? nl - 1 : nl;
+      }
+      final closerPattern = isRequestContext ? _contextClose : _directiveClose;
+      final closing = closerPattern.matchAsPrefix(raw, jsonEnd);
+      return closing?.end ?? jsonEnd;
+    }
+
+    if (isRuntime) {
+      final nl = raw.indexOf('\n', start);
+      return nl == -1 ? raw.length : nl;
+    }
+
+    // Non-JSON payload: match up to closing brackets (prefer double closer when double-opened).
+    if (isRequestContext) {
+      // REPLY_QUOTE non-JSON: single-line until double closer or EOL.
+      final eol = _lineEndBeforeNewline(raw, start);
+      final closer = _findCloserInRange(
+        raw,
+        start,
+        eol,
+        preferDouble: true,
+      );
+      return closer ?? eol;
+    }
+
+    // Media / search / status non-JSON payload.
+    final searchLimit = isGen ? raw.length : _lineEndBeforeNewline(raw, start);
+    final closer = _findCloserInRange(
+      raw,
+      start,
+      searchLimit,
+      preferDouble: isDoubleBracket,
+    );
+    if (closer != null) return closer;
+    if (isGen) return raw.length;
+    final nl = raw.indexOf('\n', start);
+    return nl == -1 ? raw.length : nl;
+  }
+
+  static int _lineEndBeforeNewline(String raw, int from) {
+    final nl = raw.indexOf('\n', from);
+    if (nl == -1) {
+      return (raw.isNotEmpty && raw.codeUnitAt(raw.length - 1) == 0x0d)
+          ? raw.length - 1
+          : raw.length;
+    }
+    return (nl > 0 && raw.codeUnitAt(nl - 1) == 0x0d) ? nl - 1 : nl;
+  }
+
+  static int? _findCloserInRange(
+    String raw,
+    int start,
+    int limit, {
+    required bool preferDouble,
+  }) {
+    if (preferDouble) {
+      for (var i = start; i + 1 < limit; i++) {
+        final a = raw.codeUnitAt(i);
+        final b = raw.codeUnitAt(i + 1);
+        if ((a == 0x5d && b == 0x5d) ||
+            (a == 0x3011 && b == 0x3011) ||
+            (a == 0xff3d && b == 0xff3d)) {
+          var end = i + 2;
+          if (end < limit && raw.codeUnitAt(end) == 0x60) end++;
+          return end;
+        }
+      }
+      if (!preferDouble) return null;
+    }
+    for (var i = start; i < limit; i++) {
+      final a = raw.codeUnitAt(i);
+      if (a == 0x5d || a == 0x3011 || a == 0xff3d) {
+        var end = i + 1;
+        if (end < limit) {
+          final b = raw.codeUnitAt(end);
+          if (b == 0x5d || b == 0x3011 || b == 0xff3d) end++;
+        }
+        if (end < limit && raw.codeUnitAt(end) == 0x60) end++;
+        return end;
+      }
+    }
+    return null;
   }
 
   static final RegExp _partialRequestContextRegex = RegExp(
@@ -153,8 +255,11 @@ class LunaDirectiveSanitizer {
     if (!_possibleContext.hasMatch(raw) || !_contextSyntax.hasMatch(raw)) {
       return raw;
     }
-    return _stripRuntimeContext(raw)
-        .replaceAll(_replyQuoteDirectiveRegex, '')
+    return _stripBalancedDirectives(
+          raw,
+          _replyOrContextStart,
+          isRequestContext: true,
+        )
         .replaceAll(_timeDirectiveRegex, '')
         .replaceAll(_aiQuoteDirectiveRegex, '')
         .replaceAll(_wrappedPaceDirectiveRegex, '')
@@ -168,7 +273,7 @@ class LunaDirectiveSanitizer {
   static const String _recallHistoryNote = '【角色已撤回｜仅供续聊】';
 
   static final RegExp _bracketedRecall = RegExp(
-    r'`?[\[【［]+[^\S\r\n]*(?:RECALL\b|RECAL\b|RECA\b|REC\b|RE?(?=[^\S\r\n]*$))[^\r\n\[\]【】［］]*(?:[^\S\r\n]*[\]】］])*`?',
+    r'`?[\[【［]+[^\S\r\n]*(?:RECALL\b|RECAL\b|RECA\b|REC\b|RE?(?=[^\S\r\n]*(?:[\]】］`]+|\r?$)))[^\r\n\[\]【】［］]*(?:[^\S\r\n]*[\]】］])*`?',
     caseSensitive: false,
     multiLine: true,
   );
@@ -216,22 +321,95 @@ class LunaDirectiveSanitizer {
     caseSensitive: false,
   );
 
+  /// Fast single-pass scan over UTF-16 code units: detects whether [raw]
+  /// contains any syntax marker that could match a directive/placeholder AND
+  /// whether line-by-line trimming would leave [raw] unchanged.
+  static ({bool hasTrigger, bool alreadyCleanLines}) _precheckVisibleText(
+    String raw,
+  ) {
+    var atLineStart = true;
+    var atLineTrimEdge = true;
+    var alreadyCleanLines = true;
+    var hasTrigger = false;
+    final len = raw.length;
+    for (var i = 0; i < len; i++) {
+      final code = raw.codeUnitAt(i);
+      if (code == 0x0a) {
+        if (atLineTrimEdge) {
+          // Trailing whitespace before '\n' or empty line.
+          alreadyCleanLines = false;
+        }
+        atLineStart = true;
+        atLineTrimEdge = true;
+        continue;
+      }
+      if (code == 0x5b || // [
+          code == 0x3010 || // 【
+          code == 0xff3b || // ［
+          code == 0x3a || // :
+          code == 0xff1a || // ：
+          code == 0x28 || // (
+          code == 0xff08 || // （
+          code == 0x7b) {
+        hasTrigger = true;
+        break;
+      }
+      final isWs =
+          code <= 0x20 ||
+          code == 0x3000 ||
+          code == 0x00a0 ||
+          code == 0xfeff;
+      if (isWs) {
+        if (atLineStart || i + 1 == len) {
+          alreadyCleanLines = false;
+        }
+        atLineTrimEdge = true;
+      } else {
+        if (atLineStart && (code == 0x51 || code == 0x71)) {
+          // Bare `QREF` at line start without brackets or colon.
+          hasTrigger = true;
+          break;
+        }
+        atLineStart = false;
+        atLineTrimEdge = false;
+      }
+    }
+    if (atLineTrimEdge) {
+      alreadyCleanLines = false;
+    }
+    return (hasTrigger: hasTrigger, alreadyCleanLines: alreadyCleanLines);
+  }
+
   /// Strips any leaked silent directives or fake media placeholders from
   /// assistant-visible text.
   static String sanitizeAssistantVisibleText(String raw) {
     if (raw.isEmpty) return '';
-    final String cleaned = stripRecallDirectives(stripRequestContext(raw))
-        .replaceAll(_closedDirectiveRegex, '')
-        .replaceAll(_unclosedGenDirectiveRegex, '')
-        .replaceAll(_unclosedSingleLineDirectiveRegex, '')
-        .replaceAll(_inlineFakeMediaPlaceholderRegex, '');
+    final precheck = _precheckVisibleText(raw);
+    if (!precheck.hasTrigger && precheck.alreadyCleanLines) {
+      return raw;
+    }
+
+    final String cleaned;
+    if (!precheck.hasTrigger) {
+      cleaned = raw;
+    } else {
+      final afterContext = stripRecallDirectives(stripRequestContext(raw));
+      final afterMedia = _stripBalancedDirectives(
+        afterContext,
+        _closedOrStartMediaDirective,
+        isRequestContext: false,
+      );
+      cleaned = afterMedia.replaceAll(_inlineFakeMediaPlaceholderRegex, '');
+    }
 
     final List<String> keptLines = <String>[];
     for (final String line in cleaned.split('\n')) {
       final String trimmed = line.trim();
       if (trimmed.isEmpty) continue;
-      if (_standaloneFakeMediaLineRegex.hasMatch(trimmed)) continue;
-      if (_standaloneImageJsonLineRegex.hasMatch(trimmed)) continue;
+      if (precheck.hasTrigger) {
+        if (_standaloneFakeMediaLineRegex.hasMatch(trimmed)) continue;
+        if (_standaloneImageJsonLineRegex.hasMatch(trimmed)) continue;
+      }
       keptLines.add(trimmed);
     }
     return keptLines.join('\n').trim();

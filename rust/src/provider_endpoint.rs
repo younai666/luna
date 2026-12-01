@@ -49,7 +49,11 @@ pub(crate) fn loopback_or_public(host: Host<impl AsRef<str>>) -> Option<bool> {
             } else if !domain.contains('.')
                 || [".localhost", ".local", ".internal", ".lan", ".home.arpa"]
                     .iter()
-                    .any(|suffix| domain.ends_with(suffix))
+                    .any(|suffix| {
+                        domain
+                            .get(domain.len().saturating_sub(suffix.len())..)
+                            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+                    })
             {
                 None
             } else {
@@ -220,38 +224,57 @@ struct DnsAnswer {
 }
 
 fn https_dns_lookup(host: &str, port: u16) -> Vec<SocketAddr> {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    let Some(client) = CLIENT.get_or_init(|| {
         // Bootstrap without system DNS. TLS still verifies cloudflare-dns.com.
-        ureq::AgentBuilder::new()
-            .try_proxy_from_env(false)
-            .resolver(|_: &str| {
-                Ok(vec![
+        reqwest::Client::builder()
+            .no_proxy()
+            .resolve_to_addrs(
+                "cloudflare-dns.com",
+                &[
                     (Ipv4Addr::new(1, 1, 1, 1), 443).into(),
                     (
                         Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
                         443,
                     )
                         .into(),
-                ])
-            })
+                ],
+            )
             .timeout(DOH_QUERY_TIMEOUT)
-            .redirects(0)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-    });
-    let mut addresses = Vec::new();
-    for rr_type in ["A", "AAAA"] {
-        if let Ok(response) = agent
-            .get(DOH_ENDPOINT)
-            .set("Accept", "application/dns-json")
-            .query("name", host)
-            .query("type", rr_type)
-            .call()
-        {
-            addresses.extend(parse_dns_answers(response.into_reader(), port));
+            .ok()
+    }) else {
+        return Vec::new();
+    };
+    let host = host.to_owned();
+    crate::api::provider_config::block_on_http(async move {
+        let mut addresses = Vec::new();
+        for rr_type in ["A", "AAAA"] {
+            let Ok(mut response) = client
+                .get(DOH_ENDPOINT)
+                .header("Accept", "application/dns-json")
+                .query(&[("name", host.as_str()), ("type", rr_type)])
+                .send()
+                .await
+            else {
+                continue;
+            };
+            let mut body = Vec::new();
+            while let Ok(Some(chunk)) = response.chunk().await {
+                let remaining = (MAX_DOH_BYTES as usize).saturating_sub(body.len());
+                if remaining == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                if body.len() >= MAX_DOH_BYTES as usize {
+                    break;
+                }
+            }
+            addresses.extend(parse_dns_answers(body.as_slice(), port));
         }
-    }
-    addresses
+        addresses
+    })
 }
 
 fn parse_dns_answers(reader: impl Read, port: u16) -> Vec<SocketAddr> {
@@ -297,6 +320,7 @@ fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProviderDnsErr
 
 /// Resolve at the actual connect boundary so rebinding or mixed answers cannot
 /// bypass URL validation. Only an active Android VPN can use its Fake-IP answers.
+#[cfg(test)]
 pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr>> {
     let (host, port) = netloc
         .rsplit_once(':')
@@ -427,12 +451,35 @@ mod tests {
                 Err(ProviderDnsError::Restricted)
             );
         }
-        for system in [vec![fake, private], vec![fake, ula], vec![private]] {
+        for system in [
+            vec![fake, private],
+            vec![fake, ula],
+            vec![private],
+            vec!["[fc00:4000::1]:443".parse().unwrap()],
+            vec!["[fc01::1]:443".parse().unwrap()],
+            vec!["[fd12:3456::1]:443".parse().unwrap()],
+        ] {
             assert_eq!(
                 select_addresses(system, false, true, || panic!("unsafe system answer")),
                 Err(ProviderDnsError::Restricted)
             );
         }
+        assert_eq!(
+            loopback_or_public(Host::Domain("METADATA.GOOGLE.INTERNAL.")),
+            None
+        );
+        assert_eq!(
+            loopback_or_public(Host::Domain("Device.LOCAL")),
+            None
+        );
+        assert_eq!(
+            loopback_or_public(Host::Domain("Api.LOCALHOST")),
+            None
+        );
+        assert_eq!(
+            loopback_or_public(Host::Domain("API.OPENAI.COM.")),
+            Some(false)
+        );
         assert_eq!(
             select_addresses(vec![fake], false, false, || vec![public, private]),
             Err(ProviderDnsError::Restricted)
@@ -464,18 +511,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn both_http_clients_preserve_the_restricted_dns_diagnostic() {
+    async fn reqwest_client_preserves_the_restricted_dns_diagnostic() {
         let endpoint = "https://metadata.google.internal/";
         let expected = Some("API 域名解析到受限地址，请检查代理 DNS 设置");
-        let error = ureq::AgentBuilder::new()
-            .try_proxy_from_env(false)
-            .resolver(resolve_provider_socket)
-            .build()
-            .get(endpoint)
-            .call()
-            .unwrap_err();
-        assert_eq!(dns_error_message(&error), expected);
-
         let error = reqwest::Client::builder()
             .no_proxy()
             .dns_resolver(std::sync::Arc::new(ProviderDns))

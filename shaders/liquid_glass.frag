@@ -21,39 +21,38 @@
 
 // Engine-populated physical size of the bound backdrop texture.
 uniform vec2 uSize;
-// Phase in radians (glint & release capillary wave).
-uniform float uTime;
+// Effective device pixel ratio (physical px per logical dp) and its reciprocal.
+uniform float uDpr;
+uniform float uInvDpr;
 // Touch position in physical backdrop pixels.
 uniform vec2 uTouchPx;
-// Viscoelastic press depth [0..1].
-uniform float uPress;
-// Active focus elevation [0..1].
-uniform float uFocus;
-// Effective device pixel ratio (physical px per logical dp).
-uniform float uDpr;
-// Main capsule (centerX, centerY, halfWidth, halfHeight) in physical px.
+// Main capsule (centerX, centerY, halfWidthAdjusted, halfHeightAdjusted) in physical px.
 uniform vec4 uBarRectPx;
-// Secondary morphing capsule (centerX, centerY, halfWidth, halfHeight) in physical px.
+// Secondary morphing capsule (centerX, centerY, halfWidthAdjusted, halfHeightAdjusted) in physical px.
 uniform vec4 uMenuRectPx;
-// Corner radii (barRadiusPx, menuRadiusPx) in physical px.
+// Clamped corner radii (barRadiusPx, menuRadiusPx) in physical px.
 uniform vec2 uRadiiPx;
-// (menuVisibility [0..1], smoothUnionKPx in physical px).
-uniform vec2 uMorph;
-// (rimIntensity [0..1], frostStrength [0..1]).
-uniform vec2 uStyle;
-// Decaying tactile release ripple amplitude [0..1].
-uniform float uRipple;
-// (rimAngleRad, rimSpread [-1..1]) for organic per-surface specular variation.
-uniform vec2 uLightSpec;
-// Subtle Sakura-pink glass edge tint [0..1] for emphasized cards/buttons.
-uniform float uAccentTint;
-// Ambient (0), light glass (1), or dark glass over a light canvas (-1).
-uniform float uGlassTone;
+// (menuVisibility [0..1], smoothUnionKPx, neckNorm, hasNeckFlag).
+uniform vec4 uMorph;
+// (pressGain, rippleGain, touchSpecGain, touchActiveFlag).
+uniform vec4 uTouchParams;
+// (frostStrength, frostMixPx, glassTintAlpha, lightFrostTint).
+uniform vec4 uFrostTint;
+// (bezelRefractBaseDp, coreDomingDp, rimScale, baseRim).
+uniform vec4 uRefractRim;
+// Pre-rotated lighting unit vectors (keyDir.xy, bounceDir.xy).
+uniform vec4 uLightDirs;
+// (keyPowBroad, keyPowSharp, bouncePowBroad, glintPhaseBias).
+uniform vec4 uSpecCurves;
+// (rimBrightness, wavePhase, glassTone, focusActiveFlag).
+uniform vec4 uToneParams;
 
 // Engine-populated live backdrop texture behind this glass surface.
 uniform sampler2D uBackdrop;
 
 out vec4 fragColor;
+
+const float kLog2E = 1.44269504;
 
 float sdRoundedBox(vec2 p, vec2 halfSize, float r) {
     vec2 q = abs(p) - halfSize + vec2(r);
@@ -83,11 +82,6 @@ float sminCubic(float a, float b, float k) {
     return min(a, b) - h * h * h * k * (1.0 / 6.0);
 }
 
-vec3 sampleBackdropClamped(vec2 px, vec2 invSize) {
-    vec2 clamped = clamp(px, vec2(0.5), uSize - vec2(0.5));
-    return texture(uBackdrop, clamped * invSize).rgb;
-}
-
 void main() {
     vec2 fragPx = FlutterFragCoord().xy;
     vec2 safeSize = max(uSize, vec2(1.0));
@@ -95,8 +89,8 @@ void main() {
     vec2 uv = fragPx * invSize;
 
     float dpr = max(uDpr, 1.0);
-    vec2 barHalf = max(uBarRectPx.zw - vec2(0.5 * dpr), vec2(1.0));
-    float barR = min(uRadiiPx.x, min(barHalf.x, barHalf.y));
+    vec2 barHalf = uBarRectPx.zw;
+    float barR = uRadiiPx.x;
     vec2 barDelta = fragPx - uBarRectPx.xy;
     float dBar = sdRoundedBox(barDelta, barHalf, barR);
 
@@ -108,8 +102,8 @@ void main() {
     float d = dBar;
 
     if (hasMenu) {
-        menuHalf = max(uMenuRectPx.zw - vec2(0.5 * dpr), vec2(1.0));
-        menuR = min(uRadiiPx.y, min(menuHalf.x, menuHalf.y));
+        menuHalf = uMenuRectPx.zw;
+        menuR = uRadiiPx.y;
         menuDelta = fragPx - uMenuRectPx.xy;
         dMenu = sdRoundedBox(menuDelta, menuHalf, menuR);
         d = sminCubic(dBar, dMenu, uMorph.y);
@@ -122,9 +116,8 @@ void main() {
         return;
     }
 
-    float edgeDp = max(-d, 0.0) / dpr;
-    float rimStrength = clamp(uStyle.x, 0.0, 1.0);
-    float frostStrength = clamp(uStyle.y, 0.0, 1.0);
+    float edgeDp = max(-d, 0.0) * uInvDpr;
+    float frostStrength = uFrostTint.x;
 
     float menuWeight = !hasMenu
         ? 0.0
@@ -162,15 +155,15 @@ void main() {
 
     // Stretching liquid-neck surface-tension curvature when `+ -> 照片` flows.
     float neckBand = 0.0;
-    if (hasMenu && uMorph.y > 0.4 * dpr) {
+    if (uMorph.w > 0.5) {
         float diff = abs(dBar - dMenu);
         float blendProx = clamp(1.0 - diff / max(uMorph.y * 1.15, 1.0), 0.0, 1.0);
-        neckBand = blendProx * blendProx * clamp(uMorph.y / (22.0 * dpr), 0.0, 1.0);
+        neckBand = blendProx * blendProx * uMorph.z;
     }
 
     // 3D convex pillow-lens profile: steep refractive curvature around the bezel,
     // transitioning with C2 smoothness into a gentle magnifying dome across the core.
-    float minHalfDp = min(localHalf.x, localHalf.y) / dpr;
+    float minHalfDp = min(localHalf.x, localHalf.y) * uInvDpr;
     float bezelDp = clamp(minHalfDp * 0.64, 10.5, 18.0);
     float b = clamp(edgeDp / bezelDp, 0.0, 1.0);
     float oneMinusB = 1.0 - b;
@@ -179,19 +172,19 @@ void main() {
     // Tactile liquid lens indentation on finger press + decaying capillary ripple.
     vec2 touchLensDp = vec2(0.0);
     float touchAura = 0.0;
-    if (uPress > 0.001 || uRipple > 0.001 || uFocus > 0.001) {
-        vec2 toTouchDp = (fragPx - uTouchPx) / dpr;
+    if (uTouchParams.w > 0.5) {
+        vec2 toTouchDp = (fragPx - uTouchPx) * uInvDpr;
         float tDist = length(toTouchDp);
         vec2 tDir = toTouchDp / max(tDist, 0.001);
         float auraDist = tDist * (1.0 / 68.0);
-        touchAura = exp(-(auraDist * auraDist));
-        if (uPress > 0.001) {
-            float dimple = tDist * 0.11 * exp(-(tDist * tDist) / 620.0);
-            touchLensDp += tDir * dimple * (5.2 * uPress);
+        touchAura = exp2(-(auraDist * auraDist) * kLog2E);
+        if (uTouchParams.x > 0.0052) {
+            float dimple = tDist * 0.11 * exp2(-(tDist * tDist) * (kLog2E / 620.0));
+            touchLensDp += tDir * (dimple * uTouchParams.x);
         }
-        if (uRipple > 0.001) {
-            float wave = sin(tDist * 0.25 - uTime * 5.2) * exp(-tDist * 0.032);
-            touchLensDp += tDir * wave * (2.6 * uRipple);
+        if (uTouchParams.y > 0.0026) {
+            float wave = sin(tDist * 0.25 - uToneParams.y) * exp2(-tDist * (0.032 * kLog2E));
+            touchLensDp += tDir * (wave * uTouchParams.y);
         }
     }
 
@@ -199,10 +192,10 @@ void main() {
     // - Curved bezel bends eye rays inward (`-n2`), wrapping & magnifying
     //   underlying bubbles and photos around the rounded crystal edge smoothly.
     // - Subtle interior dome gently magnifies content (~3.5%).
-    float bezelRefractDp = 8.5 + 2.8 * rimStrength + 3.8 * neckBand;
+    float bezelRefractDp = uRefractRim.x + 3.8 * neckBand;
     vec2 refractDispPx = (
         -n2 * (bezelSlope * bezelRefractDp) -
-        normPos * (2.0 + 0.7 * rimStrength) +
+        normPos * uRefractRim.y +
         touchLensDp
     ) * dpr;
 
@@ -213,28 +206,28 @@ void main() {
     // Deterministic, grain-free 9-tap optical crystal micro-frost when resting;
     // drops smoothly to 1-tap fast sampling when frostStrength <= 0.01 (during
     // high-velocity route slide transitions) for locked 120fps fluidity.
-    vec2 sampleOrigin = fragPx + refractDispPx;
+    // Precompute UV origin & offsets outside taps and rely on hardware CLAMP_TO_EDGE.
+    vec2 sampleUv = clamp(fragPx + refractDispPx, vec2(0.5), safeSize - vec2(0.5)) * invSize;
     vec3 refracted;
     if (frostStrength <= 0.01) {
-        refracted = sampleBackdropClamped(sampleOrigin, invSize);
+        refracted = texture(uBackdrop, sampleUv).rgb;
     } else {
-        float frostRadiusPx = mix(1.4, 3.2, frostStrength) * (0.35 + 0.65 * b) * dpr;
-        refracted = sampleBackdropClamped(sampleOrigin, invSize) * 0.24;
-        float rInner = frostRadiusPx * 0.52;
-        float rOuter = frostRadiusPx;
+        float frostRadiusPx = uFrostTint.y * (0.35 + 0.65 * b);
+        vec2 uvInner = vec2(frostRadiusPx * 0.52) * invSize;
+        vec2 uvOuter = vec2(frostRadiusPx * 0.70710678) * invSize;
+        refracted = texture(uBackdrop, sampleUv).rgb * 0.24;
         // 4 cardinal inner taps + 4 diagonal outer taps (zero stochastic speckle!).
         refracted += (
-            sampleBackdropClamped(sampleOrigin + vec2( rInner, 0.0), invSize) +
-            sampleBackdropClamped(sampleOrigin + vec2(-rInner, 0.0), invSize) +
-            sampleBackdropClamped(sampleOrigin + vec2(0.0,  rInner), invSize) +
-            sampleBackdropClamped(sampleOrigin + vec2(0.0, -rInner), invSize)
+            texture(uBackdrop, sampleUv + vec2( uvInner.x, 0.0)).rgb +
+            texture(uBackdrop, sampleUv + vec2(-uvInner.x, 0.0)).rgb +
+            texture(uBackdrop, sampleUv + vec2(0.0,  uvInner.y)).rgb +
+            texture(uBackdrop, sampleUv + vec2(0.0, -uvInner.y)).rgb
         ) * 0.12;
-        float dOuter = rOuter * 0.70710678;
         refracted += (
-            sampleBackdropClamped(sampleOrigin + vec2( dOuter,  dOuter), invSize) +
-            sampleBackdropClamped(sampleOrigin + vec2(-dOuter,  dOuter), invSize) +
-            sampleBackdropClamped(sampleOrigin + vec2( dOuter, -dOuter), invSize) +
-            sampleBackdropClamped(sampleOrigin + vec2(-dOuter, -dOuter), invSize)
+            texture(uBackdrop, sampleUv + vec2( uvOuter.x,  uvOuter.y)).rgb +
+            texture(uBackdrop, sampleUv + vec2(-uvOuter.x,  uvOuter.y)).rgb +
+            texture(uBackdrop, sampleUv + vec2( uvOuter.x, -uvOuter.y)).rgb +
+            texture(uBackdrop, sampleUv + vec2(-uvOuter.x, -uvOuter.y)).rgb
         ) * 0.07;
     }
 
@@ -242,9 +235,9 @@ void main() {
     // Skipped during 1-tap fast transition frames for peak GPU headroom.
     float dispFactor = clamp(bezelSlope + 0.55 * neckBand, 0.0, 1.0);
     if (frostStrength > 0.01 && dispFactor > 0.05) {
-        vec2 dispShiftPx = refractDispPx * (0.17 * dispFactor);
-        float rDisp = sampleBackdropClamped(sampleOrigin - dispShiftPx, invSize).r;
-        float bDisp = sampleBackdropClamped(sampleOrigin + dispShiftPx, invSize).b;
+        vec2 dispUv = refractDispPx * (0.17 * dispFactor) * invSize;
+        float rDisp = texture(uBackdrop, sampleUv - dispUv).r;
+        float bDisp = texture(uBackdrop, sampleUv + dispUv).b;
         float dispBlend = clamp(dispFactor * 0.72, 0.0, 0.72);
         refracted.r = mix(refracted.r, rDisp, dispBlend);
         refracted.b = mix(refracted.b, bDisp, dispBlend);
@@ -268,16 +261,14 @@ void main() {
     vec3 pureCrystalLift = clamp(vibrantRefract * 0.90 + vec3(0.052), vec3(0.0), vec3(1.0));
     vec3 obsidianBase = vec3(0.050, 0.050, 0.050);
     vec3 targetGlassTint = mix(pureCrystalLift, obsidianBase, isNearBlack);
-    float glassTintAlpha = mix(0.18, 0.28, frostStrength)
-        + 0.020 * uFocus * rimStrength;
-    vec3 glassColor = mix(vibrantRefract, targetGlassTint, clamp(glassTintAlpha, 0.0, 0.82));
-    if (uGlassTone > 0.5) {
+    vec3 glassColor = mix(vibrantRefract, targetGlassTint, uFrostTint.z);
+    if (uToneParams.z > 0.5) {
         // Preserve the refracted backdrop. Lift dark details underneath enough
         // for dark controls to stay readable as a bubble crosses the glass.
-        float tint = mix(0.64, 0.20 + 0.15 * frostStrength,
+        float tint = mix(0.64, uFrostTint.w,
                          smoothstep(0.08, 0.72, envLuma));
         glassColor = mix(vibrantRefract, vec3(1.0), tint);
-    } else if (uGlassTone < -0.5) {
+    } else if (uToneParams.z < -0.5) {
         glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), 0.87);
     }
 
@@ -286,29 +277,12 @@ void main() {
     float lipCenterDp = 0.55;
     float lipHalfWidthDp = 0.45;
     float oDist = (edgeDp - lipCenterDp) * (1.0 / lipHalfWidthDp);
-    float outerLip = exp(-(oDist * oDist));
+    float outerLip = exp2(-(oDist * oDist) * kLog2E);
 
     // Asymmetric dual-arc studio lighting sculpted toward curved corners/end-caps,
-    // rotated per surface via `uLightSpec` so cards feel organically lit.
-    float lightAngle = uLightSpec.x;
-    float lightSpread = clamp(uLightSpec.y, -1.0, 1.0);
-    float cosL = cos(lightAngle);
-    float sinL = sin(lightAngle);
-    const vec2 baseKeyDir = vec2(-0.66, -0.75);
-    vec2 keyDir = vec2(
-        baseKeyDir.x * cosL - baseKeyDir.y * sinL,
-        baseKeyDir.x * sinL + baseKeyDir.y * cosL
-    );
-    float bounceAngle = lightAngle * 0.72;
-    float cosB = cos(bounceAngle);
-    float sinB = sin(bounceAngle);
-    const vec2 baseBounceDir = vec2(0.66, 0.75);
-    vec2 bounceDir = vec2(
-        baseBounceDir.x * cosB - baseBounceDir.y * sinB,
-        baseBounceDir.x * sinB + baseBounceDir.y * cosB
-    );
-    float keyAlign = max(dot(n2, keyDir), 0.0);
-    float bounceAlign = max(dot(n2, bounceDir), 0.0);
+    // using pre-rotated lighting directions computed on CPU.
+    float keyAlign = max(dot(n2, uLightDirs.xy), 0.0);
+    float bounceAlign = max(dot(n2, uLightDirs.zw), 0.0);
 
     // Sculpt specular energy onto curved end-caps & rounded corners so long straight
     // horizontal spans dissolve softly instead of forming rigid plastic bars.
@@ -318,7 +292,7 @@ void main() {
     // Gentle orbital specular drift strictly during interaction impulses.
     float aspectScale = localHalf.x / max(localHalf.y, 1.0);
     float angle = atan(localDelta.y * aspectScale, localDelta.x);
-    float cosGlint = cos(angle - uTime + 1.05 - lightAngle * 0.85);
+    float cosGlint = cos(angle + uSpecCurves.w);
     float ga = 0.5 + 0.5 * cosGlint;
     float ga2 = ga * ga;
     float ga4 = ga2 * ga2;
@@ -328,17 +302,14 @@ void main() {
     float gb4 = gb2 * gb2;
     float slowGlintB = gb4 * gb4 * gb2;
 
-    float keyPowBroad = clamp(4.2 - lightSpread * 0.9, 2.8, 6.0);
-    float keyPowSharp = clamp(14.0 - lightSpread * 3.0, 9.0, 20.0);
-    float bouncePowBroad = clamp(4.8 - lightSpread * 0.8, 3.2, 6.8);
     float cardDamp = 0.72;
 
     float keySpec = (keyAlign > 0.001)
-        ? (pow(keyAlign, keyPowBroad) * 0.42 + pow(keyAlign, keyPowSharp) * 0.34)
+        ? (pow(keyAlign, uSpecCurves.x) * 0.42 + pow(keyAlign, uSpecCurves.y) * 0.34)
             * curvedArcWeight * cardDamp
         : 0.0;
     float bounceSpec = (bounceAlign > 0.001)
-        ? (pow(bounceAlign, bouncePowBroad) * 0.22 + pow(bounceAlign, 11.0) * 0.14)
+        ? (pow(bounceAlign, uSpecCurves.z) * 0.22 + pow(bounceAlign, 11.0) * 0.14)
             * curvedArcWeight * cardDamp
         : 0.0;
     float endCapSheen = (absNx > 0.001)
@@ -346,10 +317,9 @@ void main() {
         : 0.0;
 
     // Ultra-subtle shadow-side hairline so unlit edges melt seamlessly into OLED black.
-    float baseRim = 0.015 + 0.022 * uFocus;
-    float rimScale = 0.52 + 0.48 * rimStrength;
+    float rimScale = uRefractRim.z;
     float outerSpec = (
-        baseRim +
+        uRefractRim.w +
         keySpec +
         bounceSpec +
         endCapSheen * (0.65 + 0.35 * (slowGlintA + slowGlintB)) +
@@ -366,8 +336,8 @@ void main() {
         clamp(vibrantRefract * 1.45 + vec3(0.42), vec3(0.0), vec3(1.25)),
         0.48 * envWeight
     );
-    glassColor += rimLightTint * specScalar * (0.88 + 0.14 * uFocus);
-    if (uGlassTone > 0.5) {
+    glassColor += rimLightTint * specScalar * uToneParams.x;
+    if (uToneParams.z > 0.5) {
         // A soft shadow at the unlit edge keeps the rim visible on pale solids.
         glassColor *= 1.0 - 0.09 * outerLip * (1.0 - keyAlign) * rimScale;
     }
@@ -379,14 +349,10 @@ void main() {
     }
 
     // Live finger-tracked specular aura on active press/focus.
-    if (uPress > 0.001 || uFocus > 0.001) {
-        float touchSpec = touchAura * (outerLip * 0.36 + 0.020)
-            * (0.55 * uPress + 0.06 * uFocus) * max(rimStrength, 0.45);
+    if (uToneParams.w > 0.5 || uTouchParams.x > 0.0052) {
+        float touchSpec = touchAura * (outerLip * 0.36 + 0.020) * uTouchParams.z;
         glassColor += vec3(0.96, 0.96, 0.96) * touchSpec;
     }
-
-    // Keep uAccentTint referenced cleanly for shader uniform layout compatibility.
-    glassColor += vec3(0.0) * uAccentTint;
 
     vec3 finalGlass = clamp(glassColor + dither, 0.0, 1.0);
     vec4 glass = vec4(finalGlass, 1.0);

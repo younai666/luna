@@ -56,7 +56,7 @@ impl Store {
         conversation: &str,
         card: &str,
     ) -> DbResult<MemoryCheckpointDto> {
-        let value = history(&self.connect()?, conversation)?;
+        let value = history(&*self.connect()?, conversation)?;
         Ok(value
             .filter(|value| value.card_id == card && !value.deleted)
             .map(History::checkpoint)
@@ -262,7 +262,7 @@ pub(super) fn block_messages(
     start: u32,
     end: u32,
 ) -> DbResult<Vec<Message>> {
-    let mut query = conn.prepare(
+    let mut query = conn.prepare_cached(
         "SELECT message_id,is_user,substr(content,1,5000),image_count,recalled,sent_at_ms,local_date FROM chat_messages
          WHERE conversation_id=?1 AND position>=?2 AND position<?3 ORDER BY position",
     )?;
@@ -361,7 +361,7 @@ pub(super) fn recent_background(
     card: &str,
     today: &str,
 ) -> DbResult<Vec<RecentMemoryBackgroundDto>> {
-    let mut query = conn.prepare("SELECT conversation_id,rolling_summary,retained_start FROM conversations
+    let mut query = conn.prepare_cached("SELECT conversation_id,rolling_summary,retained_start FROM conversations
         WHERE card_id=?1 AND deleted=0 AND rolling_summary<>'[]' ORDER BY changed_at_ms DESC,conversation_id")?;
     let mut rows = query.query([card])?;
     let mut background = Vec::new();

@@ -15,6 +15,21 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(temporary);
         return Err(error);
     }
+    #[cfg(unix)]
+    {
+        let dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Err(error) = fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) {
+                return Err(error);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -28,10 +43,14 @@ pub(crate) fn write_unique(path: &Path, label: &str, bytes: &[u8]) -> io::Result
     let mut name = path.as_os_str().to_os_string();
     name.push(format!(".{label}-{now}-{}-{sequence}", std::process::id()));
     let sibling = PathBuf::from(name);
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&sibling)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&sibling)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(error) = written {

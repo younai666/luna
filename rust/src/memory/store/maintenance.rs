@@ -52,7 +52,7 @@ impl Store {
         )?;
         let messages = block_messages(&snapshot, conversation, old.retained, end)?;
         let topics = {
-            let mut query = snapshot.prepare(
+            let mut query = snapshot.prepare_cached(
                 "SELECT topic,content FROM observations
                 WHERE card_id=?1 AND state='active' AND (expires_on IS NULL OR expires_on>=?2)
                 ORDER BY pinned DESC, updated_at_ms DESC LIMIT 40",
@@ -180,7 +180,7 @@ impl Store {
                 return Ok(None);
             }
             let notes = {
-                let mut query = tx.prepare(
+                let mut query = tx.prepare_cached(
                     "SELECT note_id,topic,content,source_at_ms,expires_on,pinned FROM observations
                     WHERE card_id=?1 AND state='active' AND manually_archived=0
                     ORDER BY pinned DESC, importance DESC, updated_at_ms DESC LIMIT 48",

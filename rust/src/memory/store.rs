@@ -4,8 +4,9 @@ mod maintenance;
 mod recall;
 
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{
@@ -30,6 +31,41 @@ pub(super) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Clone, Debug)]
 pub(crate) struct Store {
     path: PathBuf,
+    pool: Arc<Mutex<Vec<Connection>>>,
+}
+
+pub(super) struct PooledConnection {
+    connection: Option<Connection>,
+    pool: Arc<Mutex<Vec<Connection>>>,
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.connection.as_ref().expect("connection taken")
+    }
+}
+
+impl DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.connection.as_mut().expect("connection taken")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        if !connection.is_autocommit() {
+            return;
+        }
+        let mut pool = self.pool.lock().unwrap_or_else(|error| error.into_inner());
+        if pool.len() < 4 {
+            pool.push(connection);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -53,27 +89,36 @@ struct LegacyEntry {
 }
 
 impl Store {
-    pub(crate) fn current() -> DbResult<Self> {
-        static INITIALIZED: Mutex<Option<PathBuf>> = Mutex::new(None);
-        let root = storage_dir_clone().ok_or("记忆存储尚未初始化")?;
-        let mut initialized = INITIALIZED
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let store = Self {
-            path: root.join("memory.sqlite3"),
-        };
-        if initialized.as_ref() != Some(&store.path) {
-            store.initialize(&root)?;
-            *initialized = Some(store.path.clone());
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            pool: Arc::new(Mutex::new(Vec::with_capacity(4))),
         }
+    }
+
+    pub(crate) fn current() -> DbResult<Self> {
+        static CURRENT: Mutex<Option<Store>> = Mutex::new(None);
+        let root = storage_dir_clone().ok_or("记忆存储尚未初始化")?;
+        let path = root.join("memory.sqlite3");
+        {
+            let current = CURRENT.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(store) = current.as_ref().filter(|store| store.path == path) {
+                return Ok(store.clone());
+            }
+        }
+        let store = Self::new(path);
+        store.initialize(&root)?;
+        let mut current = CURRENT.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = current.as_ref().filter(|existing| existing.path == store.path) {
+            return Ok(existing.clone());
+        }
+        *current = Some(store.clone());
         Ok(store)
     }
 
     #[cfg(test)]
     pub(super) fn at(root: &Path) -> DbResult<Self> {
-        let store = Self {
-            path: root.join("memory.sqlite3"),
-        };
+        let store = Self::new(root.join("memory.sqlite3"));
         store.initialize(root)?;
         Ok(store)
     }
@@ -115,15 +160,35 @@ impl Store {
 
     fn configure(connection: Connection) -> DbResult<Connection> {
         connection.busy_timeout(Duration::from_secs(3))?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -8000;",
+        )?;
         Ok(connection)
     }
 
-    fn connect(&self) -> DbResult<Connection> {
-        Self::configure(Connection::open_with_flags(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?)
+    fn connect(&self) -> DbResult<PooledConnection> {
+        let cached = {
+            let mut pool = self.pool.lock().unwrap_or_else(|error| error.into_inner());
+            pool.pop()
+        };
+        let connection = match cached {
+            Some(connection) => {
+                // Restore the default lock wait in case a caller lowered it (e.g. recall).
+                connection.busy_timeout(Duration::from_secs(3))?;
+                connection
+            }
+            None => Self::configure(Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?)?,
+        };
+        Ok(PooledConnection {
+            connection: Some(connection),
+            pool: Arc::clone(&self.pool),
+        })
     }
 
     fn write<T: Default>(
@@ -229,7 +294,7 @@ impl Store {
         )?;
         let activity = ActivityClock::read(&snapshot, card_id, today)?;
         let entries = {
-            let mut statement = snapshot.prepare(
+            let mut statement = snapshot.prepare_cached(
                 "SELECT note_id, content, importance, pinned, created_at_ms, updated_at_ms,
                         state='active' AND (expires_on IS NULL OR expires_on>=?2) AS current,
                         engaged_on,recall_days,manually_archived
@@ -533,6 +598,7 @@ mod tests {
         connection.pragma_update(None, "user_version", 3).unwrap();
         assert!(Store::at(&root).is_err());
         drop(connection);
+        drop(store);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -555,6 +621,7 @@ mod tests {
             .query_row("SELECT count(*) FROM role_memory", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 0);
+        drop(store);
         fs::remove_dir_all(root).unwrap();
     }
 

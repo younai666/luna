@@ -355,23 +355,29 @@ class LunaChatStorage {
     final File target = _historyFile(storageDir);
     final File tmp = File('${target.path}.tmp');
     final File backup = File('${target.path}.bak');
+    final File backupTmp = File('${target.path}.bak.tmp');
 
     try {
       target.parent.createSync(recursive: true);
       tmp.writeAsStringSync(jsonEncode(_encodeSnapshot(snapshot)), flush: true);
-      if (discardBackup) {
-        // A recovery copy must never reintroduce a deleted conversation.
-        if (backup.existsSync()) backup.deleteSync();
-      } else if (target.existsSync()) {
-        // Rotate the previous snapshot without copying its contents.
-        target.renameSync(backup.path);
+      if (!discardBackup && target.existsSync()) {
+        // Stage and promote the backup first so the primary file never
+        // disappears in the gap between two renames.
+        target.copySync(backupTmp.path);
+        backupTmp.renameSync(backup.path);
       }
       tmp.renameSync(target.path);
+      if (discardBackup && backup.existsSync()) {
+        // A recovery copy must never reintroduce a deleted conversation.
+        backup.deleteSync();
+      }
     } catch (_) {
-      try {
-        if (tmp.existsSync()) tmp.deleteSync();
-      } on FileSystemException {
-        // The reader ignores a temporary file left by a failed write.
+      for (final File orphan in <File>[tmp, backupTmp]) {
+        try {
+          if (orphan.existsSync()) orphan.deleteSync();
+        } on FileSystemException {
+          // The reader ignores temporary files left by a failed write.
+        }
       }
       rethrow;
     }

@@ -98,127 +98,147 @@ pub(super) fn needs_local_time(context: &ChatTimeContextDto) -> bool {
 }
 
 fn mentions_calendar_time(text: &str) -> bool {
-    const EXPRESSIONS: &[&str] = &[
-        "今天",
-        "今日",
-        "昨天",
-        "前天",
-        "明天",
-        "后天",
-        "後天",
-        "今晚",
-        "昨晚",
-        "今早",
-        "明早",
-        "明晚",
-        "早上",
-        "上午",
-        "中午",
-        "下午",
-        "晚上",
-        "凌晨",
-        "半夜",
-        "几点",
-        "点钟",
-        "时间",
-        "日期",
-        "什么时候",
-        "哪天",
-        "几号",
-        "星期",
-        "周几",
-        "周末",
-        "这周",
-        "上周",
-        "下周",
-        "礼拜",
-        "周一",
-        "周二",
-        "周三",
-        "周四",
-        "周五",
-        "周六",
-        "周日",
-        "周天",
-        "这个月",
-        "上个月",
-        "下个月",
-        "月底",
-        "约定",
-        "约好",
-        "预约",
-        "改期",
-        "改天",
-        "日程",
-    ];
-    if EXPRESSIONS.iter().any(|cue| text.contains(cue))
-        || text
-            .match_indices(['点', '點', '时', '時', '月', '日', '号', '號'])
-            .any(|(index, _)| {
-                text[..index]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| ch.is_ascii_digit())
-            })
-    {
-        return true;
-    }
-
-    let english = text.to_ascii_lowercase();
-    let mut previous = "";
-    for word in english
-        .split(|ch: char| !ch.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-    {
-        let is_hour = |digits: &str| {
-            digits
-                .parse::<u8>()
-                .is_ok_and(|hour| (1..=12).contains(&hour))
-        };
-        if matches!(
-            word,
-            "today"
-                | "yesterday"
-                | "tomorrow"
-                | "tonight"
-                | "noon"
-                | "midnight"
-                | "weekend"
-                | "monday"
-                | "tuesday"
-                | "wednesday"
-                | "thursday"
-                | "friday"
-                | "saturday"
-                | "sunday"
-                | "appointment"
-                | "schedule"
-                | "reschedule"
-                | "calendar"
-                | "deadline"
-                | "timezone"
-        ) || matches!(
-            (previous, word),
-            ("what" | "which", "time" | "date" | "day")
-                | (
-                    "this" | "next" | "last",
-                    "morning" | "afternoon" | "evening" | "night" | "week" | "month" | "year"
-                )
-                | (
-                    "when",
-                    "can" | "could" | "should" | "will" | "do" | "did" | "are" | "is"
-                )
-        ) || (matches!(word, "am" | "pm") && is_hour(previous))
-            || word
-                .strip_suffix("am")
-                .or_else(|| word.strip_suffix("pm"))
-                .is_some_and(is_hour)
-        {
-            return true;
+    if !text.is_ascii() {
+        let bytes = text.as_bytes();
+        for (idx, ch) in text.char_indices() {
+            if matches!(ch, '点' | '點' | '时' | '時' | '月' | '日' | '号' | '號')
+                && idx > 0
+                && bytes[idx - 1].is_ascii_digit()
+            {
+                return true;
+            }
+            let candidates: &[&str] = match ch {
+                '今' => &["今天", "今日", "今晚", "今早"],
+                '昨' => &["昨天", "昨晚"],
+                '前' => &["前天"],
+                '明' => &["明天", "明早", "明晚"],
+                '后' => &["后天"],
+                '後' => &["後天"],
+                '早' => &["早上"],
+                '上' => &["上午", "上周", "上个月"],
+                '中' => &["中午"],
+                '下' => &["下午", "下周", "下个月"],
+                '晚' => &["晚上"],
+                '凌' => &["凌晨"],
+                '半' => &["半夜"],
+                '几' => &["几点", "几号"],
+                '点' => &["点钟"],
+                '时' => &["时间"],
+                '日' => &["日期", "日程"],
+                '什' => &["什么时候"],
+                '哪' => &["哪天"],
+                '星' => &["星期"],
+                '周' => &[
+                    "周几", "周末", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天",
+                ],
+                '这' => &["这周", "这个月"],
+                '礼' => &["礼拜"],
+                '月' => &["月底"],
+                '约' => &["约定", "约好", "预约"],
+                '改' => &["改期", "改天"],
+                _ => continue,
+            };
+            let rest = &text[idx..];
+            if candidates.iter().any(|cue| rest.starts_with(cue)) {
+                return true;
+            }
         }
-        previous = word;
     }
 
+    if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+        let mut previous = "";
+        for word in text
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+        {
+            let is_hour = |digits: &str| {
+                digits
+                    .parse::<u8>()
+                    .is_ok_and(|hour| (1..=12).contains(&hour))
+            };
+            let mut lower_buf = [0u8; 16];
+            let lower = if word.len() <= lower_buf.len() {
+                for (dst, &src) in lower_buf.iter_mut().zip(word.as_bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                std::str::from_utf8(&lower_buf[..word.len()]).unwrap_or("")
+            } else {
+                ""
+            };
+            let matched = matches!(
+                lower,
+                "today"
+                    | "yesterday"
+                    | "tomorrow"
+                    | "tonight"
+                    | "noon"
+                    | "midnight"
+                    | "weekend"
+                    | "monday"
+                    | "tuesday"
+                    | "wednesday"
+                    | "thursday"
+                    | "friday"
+                    | "saturday"
+                    | "sunday"
+                    | "appointment"
+                    | "schedule"
+                    | "reschedule"
+                    | "calendar"
+                    | "deadline"
+                    | "timezone"
+            ) || (matches!(
+                lower,
+                "time"
+                    | "date"
+                    | "day"
+                    | "morning"
+                    | "afternoon"
+                    | "evening"
+                    | "night"
+                    | "week"
+                    | "month"
+                    | "year"
+                    | "can"
+                    | "could"
+                    | "should"
+                    | "will"
+                    | "do"
+                    | "did"
+                    | "are"
+                    | "is"
+            ) && (matches!(lower, "time" | "date" | "day")
+                && (previous.eq_ignore_ascii_case("what")
+                    || previous.eq_ignore_ascii_case("which"))
+                || matches!(
+                    lower,
+                    "morning" | "afternoon" | "evening" | "night" | "week" | "month" | "year"
+                ) && (previous.eq_ignore_ascii_case("this")
+                    || previous.eq_ignore_ascii_case("next")
+                    || previous.eq_ignore_ascii_case("last"))
+                || matches!(
+                    lower,
+                    "can" | "could" | "should" | "will" | "do" | "did" | "are" | "is"
+                ) && previous.eq_ignore_ascii_case("when")))
+                || (matches!(lower, "am" | "pm") && is_hour(previous))
+                || (word.len() > 2
+                    && (word[word.len() - 2..].eq_ignore_ascii_case("am")
+                        || word[word.len() - 2..].eq_ignore_ascii_case("pm"))
+                    && is_hour(&word[..word.len() - 2]));
+            if matched {
+                return true;
+            }
+            previous = word;
+        }
+    }
+
+    if !text.bytes().any(|b| b.is_ascii_digit())
+        || !text
+            .bytes()
+            .any(|b| matches!(b, b':' | b'-' | b'/') || b == 0xef)
+    {
+        return false;
+    }
     const SEPARATORS: [char; 4] = [':', '：', '-', '/'];
     text.split(|ch: char| !ch.is_ascii_digit() && !SEPARATORS.contains(&ch))
         .map(|part| part.trim_matches(SEPARATORS))
@@ -572,33 +592,47 @@ fn consume_closing_brackets(s: &str, max_brackets: usize) -> usize {
     s.len() - rest.len()
 }
 
+const INLINE_FAKE_MEDIA_PHRASES: &[&str] = &[
+    "用户发送了一张图片",
+    "用户发了一张图片",
+    "发送了一张图片",
+    "对方发送了一张图片",
+    "发送了图片",
+    "发了一张图片",
+    "已发送图片",
+];
+
 fn is_fake_media_placeholder_token(inner: &str) -> bool {
-    let compact: String = inner
-        .trim()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    matches!(
-        compact.as_str(),
-        "用户发送了一张图片"
-            | "用户发了一张图片"
-            | "发送了一张图片"
-            | "对方发送了一张图片"
-            | "发送了图片"
-            | "发了一张图片"
-            | "已发送图片"
-            | "图片"
-            | "照片"
-            | "动图"
-            | "image"
-            | "photo"
-            | "picture"
-            | "gif"
-            | "usersentanimage"
-            | "sentanimage"
-            | "sentaphoto"
-    )
+    let trimmed = inner.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    let mut len = 0usize;
+    for ch in trimmed.chars().filter(|c| !c.is_whitespace()) {
+        let lower = ch.to_ascii_lowercase();
+        let char_len = lower.len_utf8();
+        if len + char_len > buf.len() {
+            return false;
+        }
+        lower.encode_utf8(&mut buf[len..]);
+        len += char_len;
+    }
+    let compact = std::str::from_utf8(&buf[..len]).unwrap_or("");
+    INLINE_FAKE_MEDIA_PHRASES.contains(&compact)
+        || matches!(
+            compact,
+            "图片"
+                | "照片"
+                | "动图"
+                | "image"
+                | "photo"
+                | "picture"
+                | "gif"
+                | "usersentanimage"
+                | "sentanimage"
+                | "sentaphoto"
+        )
 }
 
 pub(super) fn strip_request_context(raw: &str) -> Cow<'_, str> {
@@ -666,6 +700,9 @@ fn strip_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
 }
 
 fn hide_bare_runtime_context(raw: &str) -> Option<String> {
+    if !raw.as_bytes().contains(&b'_') {
+        return None;
+    }
     let mut clean = String::new();
     let mut line_start = 0;
     let mut copied = 0;
@@ -858,6 +895,15 @@ fn strip_bracketed_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
     }
     fn bare_kind(line: &str) -> Option<BareMarker> {
         let line = line.trim().trim_start_matches('`');
+        let Some(&first) = line.as_bytes().first() else {
+            return None;
+        };
+        if !matches!(
+            first.to_ascii_uppercase(),
+            b'Q' | b'U' | b'P' | b'R' | b'L' | b'C'
+        ) {
+            return None;
+        }
         let end = line
             .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .unwrap_or(line.len());
@@ -985,8 +1031,16 @@ fn leading_reply_headers(mut raw: &str) -> (Option<usize>, ReplyTypingRhythm) {
     (quote_slot, rhythm)
 }
 
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 fn scrub_leaked_directives(text: &str) -> String {
-    let mut out_lines: Vec<String> = Vec::new();
+    let mut out = String::with_capacity(text.len());
+    let mut scratch = String::new();
     for raw_line in text.lines() {
         let trimmed = raw_line.trim();
         // Drop lines that are purely a fake image placeholder (e.g. `[用户发送了一张图片]`).
@@ -998,50 +1052,85 @@ fn scrub_leaked_directives(text: &str) -> String {
             continue;
         }
         // Drop standalone leaked JSON image payloads if brackets were completely stripped/omitted.
-        if trimmed.starts_with('{') {
-            let lower_trim = trimmed.to_ascii_lowercase();
-            if lower_trim.starts_with("{\"prompt\"")
-                && (lower_trim.contains("\"img2img\"") || lower_trim.ends_with('}'))
-            {
-                continue;
-            }
+        if trimmed
+            .as_bytes()
+            .get(..9)
+            .is_some_and(|head| head.eq_ignore_ascii_case(b"{\"prompt\""))
+            && (contains_ascii_ignore_case(trimmed, b"\"img2img\"") || trimmed.ends_with('}'))
+        {
+            continue;
         }
 
         // Remove any inline fake media placeholders like `[用户发送了一张图片]`.
-        let mut line = recall::strip_bare_commands(raw_line);
-        for token in [
-            "[用户发送了一张图片]",
-            "【用户发送了一张图片】",
-            "[用户发了一张图片]",
-            "[发送了一张图片]",
-            "【发送了一张图片】",
-            "[对方发送了一张图片]",
-            "[发送了图片]",
-            "[发了一张图片]",
-            "[已发送图片]",
-        ] {
-            if line.contains(token) {
-                line = Cow::Owned(line.replace(token, ""));
-            }
-        }
-        let mut collapsed = String::with_capacity(line.len());
-        let mut prev_space = false;
-        for ch in line.trim().chars() {
-            if ch == ' ' || ch == '\t' {
-                if !prev_space {
-                    collapsed.push(' ');
-                    prev_space = true;
+        let bare_cleaned = recall::strip_bare_commands(raw_line);
+        let line_str: &str = if bare_cleaned.contains(['[', '【']) {
+            scratch.clear();
+            let src = bare_cleaned.as_ref();
+            let mut cursor = 0usize;
+            let mut changed = false;
+            while let Some(rel) = src[cursor..].find(['[', '【']) {
+                let start = cursor + rel;
+                let rest = &src[start..];
+                let (open_len, close) = if rest.starts_with('[') {
+                    (1, ']')
+                } else {
+                    ('【'.len_utf8(), '】')
+                };
+                let after_open = &rest[open_len..];
+                let matched = INLINE_FAKE_MEDIA_PHRASES.iter().find_map(|phrase| {
+                    let tail = after_open.strip_prefix(phrase)?;
+                    tail.starts_with(close)
+                        .then_some(open_len + phrase.len() + close.len_utf8())
+                });
+                if let Some(token_len) = matched {
+                    if !changed {
+                        scratch.reserve(src.len());
+                        changed = true;
+                    }
+                    scratch.push_str(&src[cursor..start]);
+                    cursor = start + token_len;
+                } else {
+                    if changed {
+                        scratch.push_str(&src[cursor..start + open_len]);
+                    }
+                    cursor = start + open_len;
                 }
-            } else {
-                collapsed.push(ch);
-                prev_space = false;
             }
+            if changed {
+                scratch.push_str(&src[cursor..]);
+                scratch.as_str()
+            } else {
+                src
+            }
+        } else {
+            bare_cleaned.as_ref()
+        };
+
+        let trimmed_line = line_str.trim();
+        if trimmed_line.is_empty() {
+            continue;
         }
-        if !collapsed.is_empty() {
-            out_lines.push(collapsed);
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if !trimmed_line.contains([' ', '\t']) {
+            out.push_str(trimmed_line);
+        } else {
+            let mut prev_space = false;
+            for ch in trimmed_line.chars() {
+                if ch == ' ' || ch == '\t' {
+                    if !prev_space {
+                        out.push(' ');
+                        prev_space = true;
+                    }
+                } else {
+                    out.push(ch);
+                    prev_space = false;
+                }
+            }
         }
     }
-    out_lines.join("\n").trim().to_string()
+    out
 }
 
 /// Purifies persisted assistant history turns before sending them back to the LLM so

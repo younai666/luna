@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::future::Future;
+use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -887,20 +889,38 @@ pub fn test_image_provider_connection(
     }
 
     let clean_model = sanitize_model_id(&model_id);
-    let agent = build_secure_http_agent();
+    let client = match provider_http_client() {
+        Ok(client) => client,
+        Err(err) => {
+            return ConnectionTestResultDto {
+                ok: false,
+                status_code: 0,
+                latency_ms: 0,
+                probed_endpoint: endpoint.models_endpoint,
+                message: "网络连接初始化失败".to_string(),
+                detail: err,
+            };
+        }
+    };
     let started = Instant::now();
-    let mut req = agent
-        .get(&endpoint.models_endpoint)
-        .set("Accept", "application/json")
-        .set("User-Agent", "Luna-Android/1.0");
-    req = apply_auth_headers(req, protocol.as_base_api_protocol(), &secret);
+    let req = apply_reqwest_auth_headers(
+        client
+            .get(&endpoint.models_endpoint)
+            .header(ACCEPT, "application/json"),
+        protocol.as_base_api_protocol(),
+        &secret,
+    );
 
-    let response = req.call();
+    let outcome = block_on_http(send_json_request(
+        req,
+        MAX_RESPONSE_BYTES as usize,
+        &secret,
+        "响应体积超出 2 MiB 限制",
+    ));
     let latency_ms = elapsed_ms(started);
-    match response {
-        Ok(resp) => {
-            let status = resp.status();
-            let detail = match read_bounded_json(resp) {
+    match outcome {
+        Ok((status, json_result)) => {
+            let detail = match json_result {
                 Ok(json) => {
                     let parsed = parse_models_response(protocol.as_base_api_protocol(), &json);
                     if !clean_model.is_empty()
@@ -932,17 +952,14 @@ pub fn test_image_provider_connection(
                 detail,
             }
         }
-        Err(err) => {
-            let (status, summary, detail) = classify_ureq_error(err, &secret);
-            ConnectionTestResultDto {
-                ok: false,
-                status_code: status,
-                latency_ms,
-                probed_endpoint: endpoint.models_endpoint,
-                message: summary,
-                detail,
-            }
-        }
+        Err((status, summary, detail)) => ConnectionTestResultDto {
+            ok: false,
+            status_code: status,
+            latency_ms,
+            probed_endpoint: endpoint.models_endpoint,
+            message: summary,
+            detail,
+        },
     }
 }
 
@@ -1812,16 +1829,25 @@ fn request_model_catalog(
         return (0, 0, Err("请先填写 API 密钥后再获取模型列表".to_string()));
     }
 
-    let agent = build_secure_http_agent();
+    let Ok(client) = provider_http_client() else {
+        return (0, 0, Err("无法初始化网络连接".to_string()));
+    };
     let started = Instant::now();
-    let req = agent
-        .get(&endpoint.models_endpoint)
-        .set("Accept", "application/json")
-        .set("User-Agent", "Luna-Android/1.0");
-    match apply_auth_headers(req, protocol, secret).call() {
-        Ok(resp) => {
-            let status = resp.status();
-            let result = read_bounded_json(resp)
+    let req = apply_reqwest_auth_headers(
+        client
+            .get(&endpoint.models_endpoint)
+            .header(ACCEPT, "application/json"),
+        protocol,
+        secret,
+    );
+    match block_on_http(send_json_request(
+        req,
+        MAX_RESPONSE_BYTES as usize,
+        secret,
+        "响应体积超出 2 MiB 限制",
+    )) {
+        Ok((status, json_result)) => {
+            let result = json_result
                 .map_err(|err| redact_secret(&format!("模型列表解析失败：{err}"), secret))
                 .and_then(|json| {
                     let models = parse_models_response(protocol, &json);
@@ -1833,10 +1859,7 @@ fn request_model_catalog(
                 });
             (status, elapsed_ms(started), result)
         }
-        Err(err) => {
-            let (status, summary, _) = classify_ureq_error(err, secret);
-            (status, elapsed_ms(started), Err(summary))
-        }
+        Err((status, summary, _)) => (status, elapsed_ms(started), Err(summary)),
     }
 }
 
@@ -1894,7 +1917,19 @@ pub fn test_provider_connection(
     }
 
     let clean_model = sanitize_model_id(&primary_model);
-    let agent = build_secure_http_agent();
+    let client = match provider_http_client() {
+        Ok(client) => client,
+        Err(err) => {
+            return ConnectionTestResultDto {
+                ok: false,
+                status_code: 0,
+                latency_ms: 0,
+                probed_endpoint: endpoint.models_endpoint,
+                message: "网络连接初始化失败".to_string(),
+                detail: err,
+            };
+        }
+    };
     let started = Instant::now();
 
     // If a primary model is chosen, run a tiny 1-token chat probe so URL, protocol,
@@ -1927,60 +1962,62 @@ pub fn test_provider_connection(
             ),
         };
 
-        let mut req = agent
-            .post(&target_url)
-            .set("Accept", "application/json")
-            .set("Content-Type", "application/json")
-            .set("User-Agent", "Luna-Android/1.0");
-        req = apply_auth_headers(req, protocol, &secret);
+        let req = apply_reqwest_auth_headers(
+            client
+                .post(&target_url)
+                .header(ACCEPT, "application/json")
+                .json(&payload),
+            protocol,
+            &secret,
+        );
 
-        let response = req.send_json(payload);
+        let response = block_on_http(send_status_only(req, &secret));
         let latency_ms = elapsed_ms(started);
 
         return match response {
-            Ok(resp) => {
-                let status = resp.status();
-                ConnectionTestResultDto {
-                    ok: true,
-                    status_code: status,
-                    latency_ms,
-                    probed_endpoint: target_url,
-                    message: format!("连接成功 · {latency_ms} ms"),
-                    detail: format!(
-                        "{} 鉴权与主模型 {} 响应正常 (HTTP {status})",
-                        protocol.display_name(),
-                        clean_model
-                    ),
-                }
-            }
-            Err(err) => {
-                let (status, summary, detail) = classify_ureq_error(err, &secret);
-                ConnectionTestResultDto {
-                    ok: false,
-                    status_code: status,
-                    latency_ms,
-                    probed_endpoint: target_url,
-                    message: summary,
-                    detail,
-                }
-            }
+            Ok(status) => ConnectionTestResultDto {
+                ok: true,
+                status_code: status,
+                latency_ms,
+                probed_endpoint: target_url,
+                message: format!("连接成功 · {latency_ms} ms"),
+                detail: format!(
+                    "{} 鉴权与主模型 {} 响应正常 (HTTP {status})",
+                    protocol.display_name(),
+                    clean_model
+                ),
+            },
+            Err((status, summary, detail)) => ConnectionTestResultDto {
+                ok: false,
+                status_code: status,
+                latency_ms,
+                probed_endpoint: target_url,
+                message: summary,
+                detail,
+            },
         };
     }
 
     // No primary model selected yet: verify endpoint & auth via GET models list.
-    let mut req = agent
-        .get(&endpoint.models_endpoint)
-        .set("Accept", "application/json")
-        .set("User-Agent", "Luna-Android/1.0");
-    req = apply_auth_headers(req, protocol, &secret);
+    let req = apply_reqwest_auth_headers(
+        client
+            .get(&endpoint.models_endpoint)
+            .header(ACCEPT, "application/json"),
+        protocol,
+        &secret,
+    );
 
-    let response = req.call();
+    let response = block_on_http(send_json_request(
+        req,
+        MAX_RESPONSE_BYTES as usize,
+        &secret,
+        "响应体积超出 2 MiB 限制",
+    ));
     let latency_ms = elapsed_ms(started);
 
     match response {
-        Ok(resp) => {
-            let status = resp.status();
-            let count_note = match read_bounded_json(resp) {
+        Ok((status, json_result)) => {
+            let count_note = match json_result {
                 Ok(json) => {
                     let parsed = parse_models_response(protocol, &json);
                     if parsed.is_empty() {
@@ -2000,91 +2037,178 @@ pub fn test_provider_connection(
                 detail: format!("{count_note} (HTTP {status})"),
             }
         }
-        Err(err) => {
-            let (status, summary, detail) = classify_ureq_error(err, &secret);
-            ConnectionTestResultDto {
-                ok: false,
-                status_code: status,
-                latency_ms,
-                probed_endpoint: endpoint.models_endpoint,
-                message: summary,
-                detail,
-            }
-        }
+        Err((status, summary, detail)) => ConnectionTestResultDto {
+            ok: false,
+            status_code: status,
+            latency_ms,
+            probed_endpoint: endpoint.models_endpoint,
+            message: summary,
+            detail,
+        },
     }
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn build_secure_http_agent() -> ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT
+pub(crate) fn block_on_http<F: Future>(fut: F) -> F::Output
+where
+    F: Send,
+    F::Output: Send,
+{
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("luna-http")
+            .enable_all()
+            .build()
+            .expect("tokio runtime for HTTP requests")
+    });
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| runtime.block_on(fut))
+                .join()
+                .expect("HTTP worker thread panicked")
+        })
+    } else {
+        runtime.block_on(fut)
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn provider_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    CLIENT
         .get_or_init(|| {
-            ureq::AgentBuilder::new()
-                .try_proxy_from_env(false)
-                .resolver(provider_endpoint::resolve_provider_socket)
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(60))
-                .timeout_write(Duration::from_secs(30))
+            reqwest::Client::builder()
+                .user_agent("Luna-Android/1.0")
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(provider_endpoint::ProviderDns))
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(Duration::from_secs(120))
                 .timeout(Duration::from_secs(90))
-                // Authentication belongs to each request. Do not follow redirects.
-                .redirects(0)
                 .build()
         })
-        .clone()
+        .as_ref()
+        .map_err(|_| "无法初始化网络连接".to_string())
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn build_background_http_agent() -> ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT
-        .get_or_init(|| {
-            ureq::AgentBuilder::new()
-                .try_proxy_from_env(false)
-                .resolver(provider_endpoint::resolve_provider_socket)
-                .timeout_connect(Duration::from_secs(6))
-                .timeout_read(Duration::from_secs(16))
-                .timeout_write(Duration::from_secs(10))
-                .timeout(Duration::from_secs(16))
-                .max_idle_connections(4)
-                .redirects(0)
-                .build()
-        })
-        .clone()
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn apply_auth_headers(
-    req: ureq::Request,
+pub(crate) fn apply_reqwest_auth_headers(
+    req: reqwest::RequestBuilder,
     protocol: ApiProtocol,
     secret: &str,
-) -> ureq::Request {
+) -> reqwest::RequestBuilder {
     if secret.is_empty() {
         return req;
     }
     match protocol {
         ApiProtocol::OpenAiCompatible => {
             let header = Zeroizing::new(format!("Bearer {secret}"));
-            req.set("Authorization", &header)
+            req.header(reqwest::header::AUTHORIZATION, header.as_str())
         }
         ApiProtocol::Anthropic => req
-            .set("x-api-key", secret)
-            .set("anthropic-version", "2023-06-01"),
+            .header("x-api-key", secret)
+            .header("anthropic-version", "2023-06-01"),
         // Send Gemini API key via header rather than URL query to avoid proxy/log leaks.
-        ApiProtocol::Gemini => req.set("x-goog-api-key", secret),
+        ApiProtocol::Gemini => req.header("x-goog-api-key", secret),
     }
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn read_bounded_json(resp: ureq::Response) -> Result<Value, String> {
-    let mut buf = Vec::new();
-    resp.into_reader()
-        .take(MAX_RESPONSE_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("读取响应流失败: {e}"))?;
-    if buf.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err("响应体积超出 2 MiB 限制".to_string());
+pub(crate) async fn read_bounded_bytes(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err("size_limit".to_string());
     }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取响应流失败: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("size_limit".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) async fn read_bounded_json_response(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    too_large_msg: &str,
+) -> Result<Value, String> {
+    let buf = read_bounded_bytes(&mut resp, max_bytes)
+        .await
+        .map_err(|err| {
+            if err == "size_limit" {
+                too_large_msg.to_string()
+            } else {
+                err
+            }
+        })?;
     serde_json::from_slice::<Value>(&buf).map_err(|e| format!("非有效 JSON 响应: {e}"))
+}
+
+async fn send_status_only(
+    req: reqwest::RequestBuilder,
+    secret: &str,
+) -> Result<u16, (u16, String, String)> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|err| classify_reqwest_error(err, secret))?;
+    let status = resp.status();
+    if status.is_success() {
+        Ok(status.as_u16())
+    } else {
+        Err(read_error_status_response(resp, secret).await)
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) async fn send_json_request(
+    req: reqwest::RequestBuilder,
+    max_json_bytes: usize,
+    secret: &str,
+    too_large_msg: &str,
+) -> Result<(u16, Result<Value, String>), (u16, String, String)> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|err| classify_reqwest_error(err, secret))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(read_error_status_response(resp, secret).await);
+    }
+    let json = read_bounded_json_response(resp, max_json_bytes, too_large_msg).await;
+    Ok((status.as_u16(), json))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) async fn read_error_status_response(
+    mut resp: reqwest::Response,
+    secret: &str,
+) -> (u16, String, String) {
+    let code = resp.status().as_u16();
+    let html = is_html_content_type(
+        resp.headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+    );
+    let body = read_bounded_bytes(&mut resp, MAX_ERROR_RESPONSE_BYTES as usize).await;
+    let raw = match &body {
+        Ok(bytes) => String::from_utf8_lossy(bytes),
+        Err(_) => "".into(),
+    };
+    let (summary, detail) = upstream_status_message(code, &raw, secret, html);
+    (code, summary, detail)
 }
 
 fn parse_models_response(protocol: ApiProtocol, root: &Value) -> Vec<ModelCatalogEntry> {
@@ -2208,38 +2332,25 @@ fn merge_and_persist_fetched_models(
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, String, String) {
-    match err {
-        ureq::Error::Status(code, resp) => {
-            let html = is_html_content_type(resp.header("Content-Type"));
-            let mut body = Vec::new();
-            let body_read = resp
-                .into_reader()
-                .take(MAX_ERROR_RESPONSE_BYTES + 1)
-                .read_to_end(&mut body)
-                .ok()
-                .is_some_and(|size| size as u64 <= MAX_ERROR_RESPONSE_BYTES);
-            let raw = if body_read { String::from_utf8_lossy(&body) } else { "".into() };
-            let (summary, detail) = upstream_status_message(code, &raw, secret, html);
-            (code, summary, detail)
-        }
-        ureq::Error::Transport(transport) => {
-            let raw_msg = redact_secret(&transport.to_string(), secret);
-            let lower = raw_msg.to_ascii_lowercase();
-            let summary = if let Some(message) = provider_endpoint::dns_error_message(&transport) {
-                message
-            } else if transport.kind() == ureq::ErrorKind::Dns {
-                "无法解析 API 域名，请检查网络和代理 DNS"
-            } else if lower.contains("timed out") || lower.contains("timeout") {
-                "连接超时，请检查网络或代理"
-            } else if lower.contains("tls") || lower.contains("certificate") {
-                "TLS 证书校验失败，请确认服务端证书有效"
-            } else {
-                "网络连接失败"
-            };
-            (0, summary.to_string(), raw_msg)
-        }
-    }
+pub(crate) fn classify_reqwest_error(err: reqwest::Error, secret: &str) -> (u16, String, String) {
+    let raw_msg = redact_secret(&err.to_string(), secret);
+    let lower = raw_msg.to_ascii_lowercase();
+    let summary = if let Some(message) = provider_endpoint::dns_error_message(&err) {
+        message
+    } else if err.is_timeout() || lower.contains("timed out") || lower.contains("timeout") {
+        "连接超时，请检查网络或代理"
+    } else if lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("rustls")
+        || lower.contains("webpki")
+    {
+        "TLS 证书校验失败，请确认服务端证书有效"
+    } else if lower.contains("dns") || lower.contains("resolve") {
+        "无法解析 API 域名，请检查网络和代理 DNS"
+    } else {
+        "网络连接失败"
+    };
+    (0, summary.to_string(), raw_msg)
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -2863,16 +2974,60 @@ mod tests {
         assert_eq!(after.models, before.models);
     }
 
+    fn serve_once_raw(response_head_and_body: Vec<u8>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(&response_head_and_body);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/")
+    }
+
     #[test]
     fn bounded_json_rejects_a_valid_prefix_when_the_body_exceeds_the_limit() {
         let mut body = String::from("{}");
         body.push_str(&" ".repeat(MAX_RESPONSE_BYTES as usize - body.len()));
-        let response = ureq::Response::new(200, "OK", &body).unwrap();
-        assert_eq!(read_bounded_json(response).unwrap(), serde_json::json!({}));
+        let url_ok = serve_once_raw(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_bytes(),
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, json_ok) = block_on_http(send_json_request(
+            client.get(&url_ok),
+            MAX_RESPONSE_BYTES as usize,
+            "",
+            "响应体积超出 2 MiB 限制",
+        ))
+        .unwrap();
+        assert_eq!(json_ok.unwrap(), serde_json::json!({}));
 
         body.push(' ');
-        let response = ureq::Response::new(200, "OK", &body).unwrap();
-        assert!(read_bounded_json(response).unwrap_err().contains("2 MiB"));
+        let url_too_big = serve_once_raw(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_bytes(),
+        );
+        let (_, json_err) = block_on_http(send_json_request(
+            client.get(&url_too_big),
+            MAX_RESPONSE_BYTES as usize,
+            "",
+            "响应体积超出 2 MiB 限制",
+        ))
+        .unwrap();
+        assert!(json_err.unwrap_err().contains("2 MiB"));
     }
 
     #[test]
@@ -2896,8 +3051,16 @@ mod tests {
         let raw = serde_json::json!({"error":{"message":format!("{}{key}", "界".repeat(164))}}).to_string();
         let (_, safe) = upstream_status_message(401, &raw, key, false);
         assert!(safe.ends_with("[REDACTED]"));
-        let response = ureq::Response::new(401, "Unauthorized", &raw).unwrap();
-        let (_, _, native_detail) = classify_ureq_error(ureq::Error::Status(401, response), key);
+        let url_401 = serve_once_raw(
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                raw.len(),
+                raw
+            )
+            .into_bytes(),
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, _, native_detail) = block_on_http(send_status_only(client.get(&url_401), key)).unwrap_err();
         assert_eq!(native_detail, safe);
     }
 

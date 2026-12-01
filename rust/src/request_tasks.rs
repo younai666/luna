@@ -12,11 +12,21 @@ struct Tasks {
 
 static TASKS: LazyLock<Mutex<Tasks>> = LazyLock::new(|| Mutex::new(Tasks::default()));
 
+struct ActiveGuard(u32);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        cancel(self.0);
+    }
+}
+
 pub(crate) fn start() -> u32 {
     let mut tasks = TASKS.lock().unwrap_or_else(|error| error.into_inner());
-    let mut id = tasks.next.wrapping_add(1);
+    let start = tasks.next.wrapping_add(1);
+    let mut id = start;
     while tasks.active.contains_key(&id) {
         id = id.wrapping_add(1);
+        assert_ne!(id, start, "no available request task IDs");
     }
     tasks.next = id;
     tasks.active.insert(id, watch::channel(false).0);
@@ -52,6 +62,7 @@ pub(crate) async fn run<T>(id: Option<u32>, operation: impl Future<Output = T>) 
     let Some(id) = id else {
         return Some(operation.await);
     };
+    let _guard = ActiveGuard(id);
     let mut state = subscribe(id)?;
     if *state.borrow() {
         return None;
@@ -60,5 +71,27 @@ pub(crate) async fn run<T>(id: Option<u32>, operation: impl Future<Output = T>) 
         biased;
         _ = state.changed() => None,
         value = operation => Some(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn run_cleans_up_active_task_on_completion_and_early_drop() {
+        let completed = start();
+        assert!(!cancelled(Some(completed)));
+        assert_eq!(run(Some(completed), async { 42 }).await, Some(42));
+        assert!(cancelled(Some(completed)));
+
+        let dropped = start();
+        assert!(!cancelled(Some(dropped)));
+        tokio::select! {
+            biased;
+            _ = run(Some(dropped), std::future::pending::<()>()) => unreachable!(),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert!(cancelled(Some(dropped)));
     }
 }

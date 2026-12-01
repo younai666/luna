@@ -6,8 +6,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::api::provider_config::{block_on_http, read_bounded_bytes};
 
 const REPO: &str = "https://github.com/younai666/luna";
 const API: &str = "https://api.github.com/repos/younai666/luna/releases?per_page=30";
@@ -42,7 +44,7 @@ pub enum LunaDownloadStatus {
     Storage,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Release {
     tag_name: String,
     draft: bool,
@@ -50,7 +52,7 @@ struct Release {
     assets: Vec<Asset>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Asset {
     name: String,
     size: u64,
@@ -104,8 +106,16 @@ fn version_number(value: &str) -> Option<u32> {
 }
 
 fn allowed_name(version: &str, name: &str) -> bool {
-    ABIS.iter()
-        .any(|abi| name == format!("Luna-{version}-{abi}.apk"))
+    let Some(rest) = name.strip_prefix("Luna-") else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix(version) else {
+        return false;
+    };
+    let Some(abi) = rest.strip_prefix('-').and_then(|s| s.strip_suffix(".apk")) else {
+        return false;
+    };
+    ABIS.contains(&abi)
 }
 
 fn asset_url(version: &str, name: &str) -> String {
@@ -187,14 +197,20 @@ fn select_release(
     }
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .user_agent("Luna-Android-Updater")
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(6))
-        .timeout_read(Duration::from_secs(7))
-        .timeout_write(Duration::from_secs(7))
-        .build()
+fn client() -> Result<&'static reqwest::Client, &'static str> {
+    static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Luna-Android-Updater")
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(6))
+                .read_timeout(Duration::from_secs(7))
+                .timeout(Duration::from_secs(180))
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| "network")
 }
 
 #[derive(Deserialize, Serialize)]
@@ -233,7 +249,7 @@ fn write_cache(path: &Path, value: &ReleaseCache) -> io::Result<()> {
 }
 
 fn refresh_releases(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     url: &str,
     cache_path: &Path,
     now: u64,
@@ -256,63 +272,78 @@ fn refresh_releases(
             Err("rate_limit")
         };
     }
-    let mut request = http
-        .get(url)
-        .timeout(Duration::from_secs(10))
-        .set("Accept", "application/vnd.github+json");
-    let validator = cache.etag.as_deref().filter(|_| has_cached_result);
-    if let Some(etag) = validator {
-        request = request.set("If-None-Match", etag);
-    }
-    let response = match request.call() {
-        Ok(response) => response,
-        Err(ureq::Error::Status(status @ (403 | 429), response)) => {
-            let retry_after: Option<u64> = response
-                .header("Retry-After")
-                .and_then(|value| value.parse().ok());
-            let remaining = response.header("X-RateLimit-Remaining");
-            let exhausted = remaining == Some("0");
-            if !exhausted && retry_after.is_none() && status == 403 {
-                return Err("network");
-            }
+    let validator = cache
+        .etag
+        .as_deref()
+        .filter(|_| has_cached_result)
+        .map(str::to_owned);
+    let has_validator = validator.is_some();
+    let url = url.to_owned();
+    let (status, etag, retry_headers, body) = block_on_http(async move {
+        let mut request = http
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        if let Some(etag) = validator.as_deref() {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let mut response = request.send().await.map_err(|_| "network")?;
+        let status = response.status().as_u16();
+        let header_str = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        if matches!(status, 403 | 429) {
+            let retry_after = header_str("Retry-After").and_then(|v| v.parse::<u64>().ok());
+            let exhausted = header_str("X-RateLimit-Remaining").as_deref() == Some("0");
             let reset = if exhausted {
-                response
-                    .header("X-RateLimit-Reset")
-                    .and_then(|value| value.parse::<u64>().ok())
+                header_str("X-RateLimit-Reset").and_then(|v| v.parse::<u64>().ok())
             } else {
                 None
             };
-            cache.retry_at = reset
-                .unwrap_or(now)
-                .max(now.saturating_add(retry_after.unwrap_or(MANUAL_FRESHNESS)))
-                .min(now.saturating_add(24 * 60 * 60));
-            let _ = write_cache(cache_path, &cache);
-            return if has_cached_result && age < AUTO_FRESHNESS {
-                Ok(cache.releases)
-            } else {
-                Err("rate_limit")
-            };
+            return Ok((status, None, Some((retry_after, exhausted, reset)), None));
         }
-        Err(_) => return Err("network"),
-    };
-    match response.status() {
+        let etag = header_str("ETag");
+        let body = if status == 200 {
+            Some(
+                read_bounded_bytes(&mut response, MAX_METADATA as usize)
+                    .await
+                    .map_err(|err| if err == "size_limit" { "metadata" } else { "network" })?,
+            )
+        } else {
+            None
+        };
+        Ok::<_, &'static str>((status, etag, None, body))
+    })?;
+
+    if let Some((retry_after, exhausted, reset)) = retry_headers {
+        if !exhausted && retry_after.is_none() && status == 403 {
+            return Err("network");
+        }
+        cache.retry_at = reset
+            .unwrap_or(now)
+            .max(now.saturating_add(retry_after.unwrap_or(MANUAL_FRESHNESS)))
+            .min(now.saturating_add(24 * 60 * 60));
+        let _ = write_cache(cache_path, &cache);
+        return if has_cached_result && age < AUTO_FRESHNESS {
+            Ok(cache.releases)
+        } else {
+            Err("rate_limit")
+        };
+    }
+
+    match status {
         200 => {
-            let etag = response.header("ETag").map(str::to_owned);
-            let mut bytes = Vec::new();
-            response
-                .into_reader()
-                .take(MAX_METADATA + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| "network")?;
-            if bytes.len() as u64 > MAX_METADATA {
-                return Err("metadata");
-            }
+            let bytes = body.ok_or("metadata")?;
             cache.releases = serde_json::from_slice(&bytes).map_err(|_| "metadata")?;
             cache.etag = etag;
         }
-        304 if validator.is_some() => {
-            if let Some(etag) = response.header("ETag") {
-                cache.etag = Some(etag.to_owned());
+        304 if has_validator => {
+            if let Some(etag) = etag {
+                cache.etag = Some(etag);
             }
         }
         _ => return Err("metadata"),
@@ -349,26 +380,44 @@ fn is_trusted_asset_redirect(url: &url::Url) -> bool {
         )
 }
 
-fn probe_asset_size(http: &ureq::Agent, url: &str) -> Result<u64, LunaDownloadStatus> {
+fn is_allowed_asset_entry(url: &url::Url) -> bool {
+    is_trusted_asset_redirect(url)
+        || (cfg!(test) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+}
+
+async fn send_asset_request_async(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    offset: u64,
+) -> Result<reqwest::Response, LunaDownloadStatus> {
     use LunaDownloadStatus::*;
     let mut url = url::Url::parse(url).map_err(|_| Integrity)?;
+    if !is_allowed_asset_entry(&url) {
+        return Err(Integrity);
+    }
     for _ in 0..4 {
-        let response = match http.head(url.as_str()).call() {
-            Ok(response) => response,
-            Err(ureq::Error::Status(404 | 410, _)) => return Err(Integrity),
-            Err(_) => return Err(Network),
-        };
-        match response.status() {
-            200 => {
-                let size = response
-                    .header("Content-Length")
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .filter(|size| (1..=MAX_APK).contains(size))
-                    .ok_or(Integrity)?;
-                return Ok(size);
-            }
+        let mut request = http
+            .request(method.clone(), url.as_str())
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if method == reqwest::Method::HEAD {
+            request = request.timeout(Duration::from_secs(10));
+        }
+        if offset > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        let response = request.send().await.map_err(|_| Network)?;
+        match response.status().as_u16() {
+            404 | 410 => return Err(Integrity),
+            416 if offset > 0 || method == reqwest::Method::GET => return Err(Integrity),
+            200 => return Ok(response),
+            206 if offset > 0 && method == reqwest::Method::GET => return Ok(response),
             301 | 302 | 303 | 307 | 308 => {
-                let location = response.header("Location").ok_or(Integrity)?;
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or(Integrity)?;
                 url = url.join(location).map_err(|_| Integrity)?;
                 if !is_trusted_asset_redirect(&url) {
                     return Err(Integrity);
@@ -380,24 +429,70 @@ fn probe_asset_size(http: &ureq::Agent, url: &str) -> Result<u64, LunaDownloadSt
     Err(Integrity)
 }
 
+fn probe_asset_size(http: &reqwest::Client, url: &str) -> Result<u64, LunaDownloadStatus> {
+    use LunaDownloadStatus::*;
+    let url = url.to_owned();
+    block_on_http(async move {
+        let response = send_asset_request_async(http, reqwest::Method::HEAD, &url, 0).await?;
+        let size = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|size| (1..=MAX_APK).contains(size))
+            .ok_or(Integrity)?;
+        Ok(size)
+    })
+}
+
+fn read_asset_text(
+    http: &reqwest::Client,
+    url: &str,
+    max_bytes: usize,
+) -> Result<String, LunaDownloadStatus> {
+    let url = url.to_owned();
+    block_on_http(async move {
+        let mut response = send_asset_request_async(http, reqwest::Method::GET, &url, 0).await?;
+        let bytes = read_bounded_bytes(&mut response, max_bytes)
+            .await
+            .map_err(|err| {
+                if err == "size_limit" {
+                    LunaDownloadStatus::Integrity
+                } else {
+                    LunaDownloadStatus::Network
+                }
+            })?;
+        String::from_utf8(bytes).map_err(|_| LunaDownloadStatus::Integrity)
+    })
+}
+
 fn discover_latest_via_web(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     repo_base: &str,
     installed: &Version,
     abis: &[String],
 ) -> Result<Option<Release>, &'static str> {
     let base = url::Url::parse(repo_base).map_err(|_| "metadata")?;
     let latest_url = format!("{}/releases/latest", repo_base.trim_end_matches('/'));
-    let response = http
-        .head(&latest_url)
-        .timeout(Duration::from_secs(10))
-        .call()
-        .map_err(|_| "network")?;
-    if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+    let (status, location) = block_on_http(async move {
+        let response = http
+            .head(&latest_url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| "network")?;
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok::<_, &'static str>((response.status().as_u16(), location))
+    })?;
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Err("metadata");
     }
-    let location = response.header("Location").ok_or("metadata")?;
-    let target = base.join(location).map_err(|_| "metadata")?;
+    let location = location.ok_or("metadata")?;
+    let target = base.join(&location).map_err(|_| "metadata")?;
     if target.scheme() != base.scheme()
         || target.host_str() != base.host_str()
         || target.port_or_known_default() != base.port_or_known_default()
@@ -418,16 +513,13 @@ fn discover_latest_via_web(
         "{}/releases/download/v{version}/SHA256SUMS.txt",
         repo_base.trim_end_matches('/')
     );
-    let mut text = String::new();
-    request_asset(http, &checksums_url, 0)
-        .map_err(|_| "network")?
-        .into_reader()
-        .take(MAX_CHECKSUMS + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| "network")?;
-    if text.len() as u64 > MAX_CHECKSUMS {
-        return Err("metadata");
-    }
+    let text = read_asset_text(http, &checksums_url, MAX_CHECKSUMS as usize).map_err(|err| {
+        if matches!(err, LunaDownloadStatus::Integrity) {
+            "metadata"
+        } else {
+            "network"
+        }
+    })?;
     let mut matched = None;
     for abi in abis.iter().filter(|abi| ABIS.contains(&abi.as_str())) {
         let apk_name = format!("Luna-{version}-{abi}.apk");
@@ -456,7 +548,7 @@ fn discover_latest_via_web(
 }
 
 fn check_with_fallback(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     api_url: &str,
     repo_base: &str,
     cache_path: &Path,
@@ -472,10 +564,7 @@ fn check_with_fallback(
                 .map_err(|_| "rate_limit")?;
             let releases: Vec<Release> = discovered.into_iter().collect();
             let mut cache = read_cache(cache_path);
-            cache.releases = serde_json::from_slice(
-                &serde_json::to_vec(&releases).unwrap_or_else(|_| b"[]".to_vec()),
-            )
-            .unwrap_or_default();
+            cache.releases = releases.clone();
             cache.etag = None;
             cache.checked_at = now;
             let _ = write_cache(cache_path, &cache);
@@ -507,7 +596,7 @@ pub fn check_luna_update(
             AUTO_FRESHNESS
         };
         check_with_fallback(
-            &agent(),
+            client()?,
             API,
             REPO,
             &cache_path,
@@ -538,15 +627,18 @@ pub fn download_luna_update(release: LunaRelease, cache_dir: String) -> LunaDown
     let Ok(_guard) = TRANSFER.try_lock() else {
         return LunaDownloadStatus::Storage;
     };
+    let Ok(http) = client() else {
+        return LunaDownloadStatus::Network;
+    };
     let folder = PathBuf::from(cache_dir);
-    match download(&agent(), &release, &folder) {
+    match download(http, &release, &folder) {
         Ok(()) => LunaDownloadStatus::Ready,
         Err(status) => status,
     }
 }
 
 fn download(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     release: &LunaRelease,
     folder: &Path,
 ) -> Result<(), LunaDownloadStatus> {
@@ -563,21 +655,11 @@ fn download(
     }
     let url = asset_url(&release.version, &release.apk_name);
     let expected = if release.digest == "SHA256SUMS.txt" {
-        let mut text = String::new();
-        request_asset(http, &asset_url(&release.version, "SHA256SUMS.txt"), 0)?
-            .into_reader()
-            .take(MAX_CHECKSUMS + 1)
-            .read_to_string(&mut text)
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::InvalidData {
-                    Integrity
-                } else {
-                    Network
-                }
-            })?;
-        if text.len() as u64 > MAX_CHECKSUMS {
-            return Err(Integrity);
-        }
+        let text = read_asset_text(
+            http,
+            &asset_url(&release.version, "SHA256SUMS.txt"),
+            MAX_CHECKSUMS as usize,
+        )?;
         parse_checksum_entry(&text, &release.apk_name)
     } else {
         digest_value(&release.digest)
@@ -608,7 +690,7 @@ fn download(
 }
 
 fn download_verified(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     url: &str,
     part: &Path,
     ready: &Path,
@@ -659,7 +741,7 @@ fn download_verified(
 }
 
 fn fill_and_verify(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     url: &str,
     part: &Path,
     offset: u64,
@@ -684,40 +766,21 @@ fn discard_partial(part: &Path) -> Result<(), LunaDownloadStatus> {
 }
 
 fn request_asset(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     url: &str,
     offset: u64,
-) -> Result<ureq::Response, LunaDownloadStatus> {
-    use LunaDownloadStatus::*;
-    let mut url = url::Url::parse(url).map_err(|_| Integrity)?;
-    for _ in 0..4 {
-        let mut request = http.get(url.as_str()).set("Accept-Encoding", "identity");
-        if offset > 0 {
-            request = request.set("Range", &format!("bytes={offset}-"));
-        }
-        let response = match request.call() {
-            Ok(response) => response,
-            Err(ureq::Error::Status(404 | 410 | 416, _)) => return Err(Integrity),
-            Err(_) => return Err(Network),
-        };
-        match response.status() {
-            200 => return Ok(response),
-            206 if offset > 0 => return Ok(response),
-            301 | 302 | 303 | 307 | 308 => {
-                let location = response.header("Location").ok_or(Integrity)?;
-                url = url.join(location).map_err(|_| Integrity)?;
-                if !is_trusted_asset_redirect(&url) {
-                    return Err(Integrity);
-                }
-            }
-            _ => return Err(Integrity),
-        }
-    }
-    Err(Integrity)
+) -> Result<reqwest::Response, LunaDownloadStatus> {
+    let url = url.to_owned();
+    block_on_http(send_asset_request_async(
+        http,
+        reqwest::Method::GET,
+        &url,
+        offset,
+    ))
 }
 
 fn transfer(
-    http: &ureq::Agent,
+    http: &reqwest::Client,
     url: &str,
     part: &Path,
     mut offset: u64,
@@ -727,47 +790,80 @@ fn transfer(
     if PAUSE.load(Relaxed) {
         return Err(Paused);
     }
-    let response = request_asset(http, url, offset)?;
-    match response.status() {
-        200 => offset = 0,
-        206 if offset > 0 => {
-            let expected = format!("bytes {offset}-{}/{size}", size - 1);
-            if response.header("Content-Range") != Some(expected.as_str()) {
+    let url = url.to_owned();
+    let part = part.to_path_buf();
+    block_on_http(async move {
+        let mut response =
+            send_asset_request_async(http, reqwest::Method::GET, &url, offset).await?;
+        match response.status().as_u16() {
+            200 => offset = 0,
+            206 if offset > 0 => {
+                let expected = format!("bytes {offset}-{}/{size}", size - 1);
+                let header = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok());
+                if header != Some(expected.as_str()) {
+                    return Err(Integrity);
+                }
+            }
+            _ => return Err(Integrity),
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .append(offset > 0)
+            .open(&part)
+            .map_err(|_| Storage)?;
+        loop {
+            if PAUSE.load(Relaxed) {
+                return Err(Paused);
+            }
+            let Some(chunk) = response.chunk().await.map_err(|_| Network)? else {
+                break;
+            };
+            offset += chunk.len() as u64;
+            if offset > size {
                 return Err(Integrity);
             }
+            file.write_all(&chunk).map_err(|_| Storage)?;
         }
-        _ => return Err(Integrity),
+        match offset.cmp(&size) {
+            Ordering::Equal => file.sync_all().map_err(|_| Storage),
+            _ => Err(Network),
+        }
+    })
+}
+
+fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(offset == 0)
-        .append(offset > 0)
-        .open(part)
-        .map_err(|_| Storage)?;
-    let mut reader = response.into_reader();
-    let mut buf = [0; 64 * 1024];
-    loop {
-        if PAUSE.load(Relaxed) {
-            return Err(Paused);
-        }
-        let read = reader.read(&mut buf).map_err(|_| Network)?;
-        if read == 0 {
-            break;
-        }
-        offset += read as u64;
-        if offset > size {
-            return Err(Integrity);
-        }
-        file.write_all(&buf[..read]).map_err(|_| Storage)?;
+    let mut out = [0u8; 32];
+    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        let hi = match pair[0] {
+            b'0'..=b'9' => pair[0] - b'0',
+            b'a'..=b'f' => pair[0] - b'a' + 10,
+            b'A'..=b'F' => pair[0] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match pair[1] {
+            b'0'..=b'9' => pair[1] - b'0',
+            b'a'..=b'f' => pair[1] - b'a' + 10,
+            b'A'..=b'F' => pair[1] - b'A' + 10,
+            _ => return None,
+        };
+        *slot = (hi << 4) | lo;
     }
-    match offset.cmp(&size) {
-        Ordering::Equal => file.sync_all().map_err(|_| Storage),
-        _ => Err(Network),
-    }
+    Some(out)
 }
 
 fn verify(path: &Path, size: u64, expected: &str) -> Result<bool, LunaDownloadStatus> {
+    let Some(expected_bytes) = decode_sha256_hex(expected) else {
+        return Ok(false);
+    };
     let mut file = File::open(path).map_err(|_| LunaDownloadStatus::Storage)?;
     if file
         .metadata()
@@ -787,13 +883,7 @@ fn verify(path: &Path, size: u64, expected: &str) -> Result<bool, LunaDownloadSt
             Err(_) => return Err(LunaDownloadStatus::Storage),
         }
     }
-    let actual = digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    Ok(actual == expected)
+    Ok(digest.finish().as_ref() == expected_bytes)
 }
 
 #[cfg(test)]
@@ -935,16 +1025,16 @@ mod tests {
                 ),
             ],
         );
-        let http = agent();
+        let http = client().unwrap();
         let now = 10_000;
         assert_eq!(
-            refresh_releases(&http, &url, &path, now - 1, MANUAL_FRESHNESS).err(),
+            refresh_releases(http, &url, &path, now - 1, MANUAL_FRESHNESS).err(),
             Some("metadata")
         );
         let revalidated_at = now + MANUAL_FRESHNESS;
         for check_at in [now, revalidated_at - 1, revalidated_at] {
             assert!(
-                refresh_releases(&http, &url, &path, check_at, MANUAL_FRESHNESS)
+                refresh_releases(http, &url, &path, check_at, MANUAL_FRESHNESS)
                     .unwrap()
                     .is_empty()
             );
@@ -952,7 +1042,7 @@ mod tests {
         assert_eq!(read_cache(&path).checked_at, revalidated_at);
         server.join().unwrap();
         assert!(
-            refresh_releases(&http, &url, &path, revalidated_at + 1, MANUAL_FRESHNESS)
+            refresh_releases(http, &url, &path, revalidated_at + 1, MANUAL_FRESHNESS)
                 .unwrap()
                 .is_empty()
         );
@@ -988,15 +1078,15 @@ mod tests {
                 ),
             ],
         );
+        let http = client().unwrap();
         for check_at in [10_000, 10_001, 10_239] {
-            // A fresh agent on every check also verifies that the cooldown survives on disk.
             assert_eq!(
-                refresh_releases(&agent(), &url, &path, check_at, MANUAL_FRESHNESS).err(),
+                refresh_releases(http, &url, &path, check_at, MANUAL_FRESHNESS).err(),
                 Some("rate_limit")
             );
             assert_eq!(read_cache(&path).retry_at, 10_240);
         }
-        assert!(refresh_releases(&agent(), &url, &path, 10_240, MANUAL_FRESHNESS).is_ok());
+        assert!(refresh_releases(http, &url, &path, 10_240, MANUAL_FRESHNESS).is_ok());
         assert_eq!(read_cache(&path).retry_at, 0);
         server.join().unwrap();
         fs::remove_file(path).unwrap();
@@ -1025,7 +1115,7 @@ mod tests {
             addr.port()
         ));
         fs::write(&path, b"he").unwrap();
-        assert!(transfer(&agent(), &url, &path, 2, 5).is_ok());
+        assert!(transfer(client().unwrap(), &url, &path, 2, 5).is_ok());
         server.join().unwrap();
         assert!(verify(&path, 5, HELLO_SHA256).unwrap());
         assert!(!verify(&path, 5, &"0".repeat(64)).unwrap());
@@ -1054,7 +1144,8 @@ mod tests {
             addr.port()
         ));
         let part = ready.with_extension("apk.part");
-        let download = || download_verified(&agent(), &url, &part, &ready, 5, HELLO_SHA256);
+        let http = client().unwrap();
+        let download = || download_verified(http, &url, &part, &ready, 5, HELLO_SHA256);
         assert!(matches!(download(), Err(LunaDownloadStatus::Network)));
         assert_eq!(fs::read(&part).unwrap(), b"he");
         assert!(!ready.exists());
@@ -1084,11 +1175,24 @@ mod tests {
                 ),
             )],
         );
+        let http = client().unwrap();
         assert!(matches!(
-            request_asset(&agent(), &url, 0),
+            request_asset(http, &url, 0),
             Err(LunaDownloadStatus::Integrity)
         ));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_untrusted_asset_entry_url_before_connecting() {
+        let http = client().unwrap();
+        for bad in [
+            "https://untrusted.invalid/Luna-1.0.0-arm64-v8a.apk",
+            "http://example.com/Luna-1.0.0-arm64-v8a.apk",
+        ] {
+            assert!(matches!(probe_asset_size(http, bad), Err(LunaDownloadStatus::Integrity)));
+            assert!(matches!(request_asset(http, bad, 0), Err(LunaDownloadStatus::Integrity)));
+        }
     }
 
     #[test]
@@ -1148,8 +1252,9 @@ mod tests {
             }
         });
 
+        let http = client().unwrap();
         let found = check_with_fallback(
-            &agent(),
+            http,
             &api_url,
             &repo_base,
             &path,
@@ -1167,7 +1272,7 @@ mod tests {
 
         // Already up-to-date device should see Ok(None) even when API is still cooling down.
         let up_to_date = check_with_fallback(
-            &agent(),
+            http,
             &api_url,
             &repo_base,
             &path,
@@ -1206,7 +1311,7 @@ mod tests {
         });
         assert_eq!(
             discover_latest_via_web(
-                &agent(),
+                client().unwrap(),
                 &repo_base,
                 &Version::parse("1.0.1-beta.4").unwrap(),
                 &["arm64-v8a".into()],

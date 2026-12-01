@@ -118,8 +118,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
 
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _sliverKey = GlobalKey();
-  Map<String, int>? _messageIndices;
-  int? _firstDatedIndex;
+  _FeedLayoutMeta? _feedMeta;
   late DateTime _localDay;
   Timer? _midnightTimer;
   double _feedTopPadding = 0;
@@ -162,6 +161,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     _localDay = DateUtils.dateOnly(now);
     _scheduleMidnight(now);
     LunaRustBridge.appearanceConfig.addListener(_handleAppearanceChanged);
+    _syncWallpaperAvailability(
+      LunaRustBridge.appearanceConfig.value.chatBgImagePath,
+    );
     _switchController = AnimationController(
       vsync: this,
       value: 1.0,
@@ -194,8 +196,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void didUpdateWidget(covariant LunaChatFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.messages, widget.messages)) {
-      _messageIndices = null;
-      _firstDatedIndex = null;
+      _feedMeta = null;
     }
     final bool conversationChanged =
         oldWidget.conversationId != widget.conversationId;
@@ -305,12 +306,67 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     }
   }
 
+  _FeedLayoutMeta _layoutMetaFor(List<LunaChatMessage> messages) {
+    final _FeedLayoutMeta? cached = _feedMeta;
+    if (cached != null && identical(cached.messages, messages)) {
+      return cached;
+    }
+    final int count = messages.length;
+    final Map<String, int> indexById = <String, int>{};
+    final Map<String, String> lastFailedByGroup = <String, String>{};
+    final Uint8List groupFlags = Uint8List(count);
+    final List<String?> separatorLabels = List<String?>.filled(count, null);
+
+    int? firstDatedIndex;
+    int? lastDatedIdx;
+    DateTime? lastDatedTime;
+    for (int i = 0; i < count; i++) {
+      final LunaChatMessage msg = messages[i];
+      indexById[msg.id] = i;
+      final String? failedGroup = msg.failedReplyGroupId;
+      if (failedGroup != null) {
+        lastFailedByGroup[failedGroup] = msg.id;
+      }
+      if (i > 0 && _canGroup(messages[i - 1], msg)) {
+        groupFlags[i] |= _FeedLayoutMeta.joinsPrevBit;
+        groupFlags[i - 1] |= _FeedLayoutMeta.joinsNextBit;
+      }
+      final int? sentAtMs = msg.sentAtMs;
+      if (sentAtMs != null) {
+        firstDatedIndex ??= i;
+        final DateTime time = DateTime.fromMillisecondsSinceEpoch(sentAtMs);
+        final int? previousMs = i > 0 ? messages[i - 1].sentAtMs : null;
+        if (previousMs == null) {
+          if (i == firstDatedIndex) {
+            separatorLabels[i] = _formatSeparator(time);
+          }
+        } else {
+          final DateTime previousTime = lastDatedIdx == i - 1
+              ? lastDatedTime!
+              : DateTime.fromMillisecondsSinceEpoch(previousMs);
+          if (sentAtMs - previousMs >= _timeSeparatorGapMs ||
+              !DateUtils.isSameDay(time, previousTime)) {
+            separatorLabels[i] = _formatSeparator(time);
+          }
+        }
+        lastDatedIdx = i;
+        lastDatedTime = time;
+      }
+    }
+
+    final _FeedLayoutMeta built = _FeedLayoutMeta(
+      messages: messages,
+      indexById: indexById,
+      lastFailedByGroup: lastFailedByGroup,
+      groupFlags: groupFlags,
+      separatorLabels: separatorLabels,
+    );
+    _feedMeta = built;
+    return built;
+  }
+
   int? _indexOfMessage(String id) {
-    final messages = widget.messages;
-    _messageIndices ??= {
-      for (final (index, message) in messages.indexed) message.id: index,
-    };
-    return _messageIndices![id];
+    return _layoutMetaFor(widget.messages).indexById[id];
   }
 
   RenderBox? _laidOutMessage(RenderSliverList sliver, int index) {
@@ -530,7 +586,33 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     return false;
   }
 
-  void _handleAppearanceChanged() => setState(() {});
+  void _handleAppearanceChanged() {
+    _syncWallpaperAvailability(
+      LunaRustBridge.appearanceConfig.value.chatBgImagePath,
+    );
+    setState(() {});
+  }
+
+  void _syncWallpaperAvailability(String path) {
+    if (_checkedWallpaperPath == path) return;
+    _checkedWallpaperPath = path;
+    if (path.isEmpty) {
+      if (_hasCustomChatWallpaper) {
+        if (mounted) {
+          setState(() => _hasCustomChatWallpaper = false);
+        } else {
+          _hasCustomChatWallpaper = false;
+        }
+      }
+      return;
+    }
+    File(path).exists().then((bool exists) {
+      if (!mounted || _checkedWallpaperPath != path) return;
+      if (_hasCustomChatWallpaper != exists) {
+        setState(() => _hasCustomChatWallpaper = exists);
+      }
+    });
+  }
 
   void _scheduleMidnight(DateTime now) {
     _midnightTimer?.cancel();
@@ -541,7 +623,12 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void _refreshLocalDay() {
     final now = widget.localNow();
     final today = DateUtils.dateOnly(now);
-    if (_localDay != today) setState(() => _localDay = today);
+    if (_localDay != today) {
+      setState(() {
+        _localDay = today;
+        _feedMeta = null;
+      });
+    }
     _scheduleMidnight(now);
   }
 
@@ -685,26 +772,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     );
   }
 
-  DateTime? _timeSeparatorAt(int index, int? sentAtMs, int? previousMs) {
-    if (sentAtMs == null) return null;
-    if (previousMs == null) {
-      final first = _firstDatedIndex ??= widget.messages.indexWhere(
-        (message) => message.sentAtMs != null,
-      );
-      if (index != first) return null;
-    }
-    final time = DateTime.fromMillisecondsSinceEpoch(sentAtMs);
-    if (previousMs == null ||
-        sentAtMs - previousMs >= _timeSeparatorGapMs ||
-        !DateUtils.isSameDay(
-          time,
-          DateTime.fromMillisecondsSinceEpoch(previousMs),
-        )) {
-      return time;
-    }
-    return null;
-  }
-
   Widget _buildStage({
     required double safeTop,
     required double topPadding,
@@ -713,9 +780,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }) {
     final List<LunaChatMessage> messages = widget.messages;
     final int count = messages.length;
-    final lastFailedByGroup = {
-      for (final message in messages) ?message.failedReplyGroupId: message.id,
-    };
+    final _FeedLayoutMeta meta = _layoutMetaFor(messages);
     final double bottomPadding =
         barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
     _feedTopPadding = topPadding;
@@ -732,12 +797,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
 
         final AppearanceConfigDto appearance =
             LunaRustBridge.appearanceConfig.value;
-        final wallpaperPath = appearance.chatBgImagePath;
-        if (count != 0 && _checkedWallpaperPath != wallpaperPath) {
-          _checkedWallpaperPath = wallpaperPath;
-          _hasCustomChatWallpaper =
-              wallpaperPath.isNotEmpty && File(wallpaperPath).existsSync();
-        }
         final Color feedCanvasColor =
             LunaBackdropStyle.solidColorOf(context) ??
             Color(appearance.chatBgColor);
@@ -769,23 +828,20 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                     final replyId = message.replyToMessageId;
                     final sourceIndex = replyId == null
                         ? null
-                        : _indexOfMessage(replyId);
+                        : meta.indexById[replyId];
                     final LunaChatMessage? replySource =
                         sourceIndex != null && sourceIndex < index
                         ? messages[sourceIndex]
                         : null;
-                    final LunaChatMessage? previous = index > 0
-                        ? messages[index - 1]
-                        : null;
-                    final LunaChatMessage? next = index + 1 < count
-                        ? messages[index + 1]
-                        : null;
                     final canRetry =
-                        lastFailedByGroup[message.failedReplyGroupId] ==
+                        meta.lastFailedByGroup[message.failedReplyGroupId] ==
                         message.id;
-                    final bool joinsPrevious = _canGroup(previous, message);
-                    final bool joinsNext = _canGroup(message, next);
-                    final double topSpacing = previous == null
+                    final int flags = meta.groupFlags[index];
+                    final bool joinsPrevious =
+                        (flags & _FeedLayoutMeta.joinsPrevBit) != 0;
+                    final bool joinsNext =
+                        (flags & _FeedLayoutMeta.joinsNextBit) != 0;
+                    final double topSpacing = index == 0
                         ? 0.0
                         : (joinsPrevious ? _groupSpacing : _separateSpacing);
                     final double bottomSpacing =
@@ -819,11 +875,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                           bottom: bottomSpacing,
                         ),
                         child: _withTimeSeparator(
-                          time: _timeSeparatorAt(
-                            index,
-                            message.sentAtMs,
-                            previous?.sentAtMs,
-                          ),
+                          timeLabel: meta.separatorLabels[index],
                           canvas: feedCanvasColor,
                           child: _LunaMessageBubble(
                             message: message,
@@ -958,16 +1010,116 @@ class _LunaChatFeedState extends State<LunaChatFeed>
           );
         }
 
-        return ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (Rect bounds) => _buildEdgeDissolveShader(
-            bounds: bounds,
-            safeTop: safeTop,
-            barTop: barTop,
-          ),
+        if (_hasCustomChatWallpaper) {
+          return ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (Rect bounds) => _buildEdgeDissolveShader(
+              bounds: bounds,
+              safeTop: safeTop,
+              barTop: barTop,
+            ),
+            child: transitionedListView,
+          );
+        }
+
+        // Solid background fallback: render non-saveLayer edge scrims directly
+        // over the feed using the exact smoothstep alpha curve.
+        return _buildSolidEdgeScrims(
+          viewportHeight: viewportHeight,
+          safeTop: safeTop,
+          barTop: barTop,
+          canvas: feedCanvasColor,
           child: transitionedListView,
         );
       },
+    );
+  }
+
+  Widget _buildSolidEdgeScrims({
+    required double viewportHeight,
+    required double safeTop,
+    required double barTop,
+    required Color canvas,
+    required Widget child,
+  }) {
+    if (viewportHeight < 25.0) return child;
+    final double topZeroY = (safeTop + 34.0).clamp(0.0, viewportHeight * 0.44);
+    final double topFullY = (safeTop + 88.0).clamp(
+      topZeroY + 1.0,
+      viewportHeight * 0.48,
+    );
+    final double botFullY = (barTop - 30.0).clamp(
+      topFullY + 1.0,
+      viewportHeight - 1.0,
+    );
+    final double botZeroY = (barTop + 4.0).clamp(botFullY + 1.0, viewportHeight);
+
+    final List<Color> topColors = <Color>[canvas, canvas];
+    final List<double> topStops = <double>[0.0, topZeroY / topFullY];
+    for (int i = 1; i < _rampSamples; i++) {
+      final double t = i / _rampSamples;
+      final double eased = 1.0 - t * t * (3.0 - 2.0 * t);
+      topStops.add(ui.lerpDouble(topZeroY, topFullY, t)! / topFullY);
+      topColors.add(canvas.withValues(alpha: eased));
+    }
+    topStops.add(1.0);
+    topColors.add(canvas.withValues(alpha: 0.0));
+
+    final double botSpan = viewportHeight - botFullY;
+    final List<Color> botColors = <Color>[canvas.withValues(alpha: 0.0)];
+    final List<double> botStops = <double>[0.0];
+    for (int i = 1; i < _rampSamples; i++) {
+      final double t = i / _rampSamples;
+      final double eased = t * t * (3.0 - 2.0 * t);
+      botStops.add((ui.lerpDouble(botFullY, botZeroY, t)! - botFullY) / botSpan);
+      botColors.add(canvas.withValues(alpha: eased));
+    }
+    botStops.add((botZeroY - botFullY) / botSpan);
+    botColors.add(canvas);
+    botStops.add(1.0);
+    botColors.add(canvas);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: topFullY,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: topColors,
+                  stops: topStops,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top: botFullY,
+          left: 0,
+          right: 0,
+          height: botSpan,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: botColors,
+                  stops: botStops,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -976,11 +1128,11 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   /// (`barTop-30dp` -> `barTop+4dp`), melting messages into `#000000` with
   /// zero blurry smudge dots, zero cut lines, and zero leak below the bar.
   Widget _withTimeSeparator({
-    required DateTime? time,
+    required String? timeLabel,
     required Color canvas,
     required Widget child,
   }) {
-    if (time == null) return child;
+    if (timeLabel == null) return child;
     final onWallpaper = _hasCustomChatWallpaper;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -990,7 +1142,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
           child: Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 11),
             child: Text(
-              _formatSeparator(time),
+              timeLabel,
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: onWallpaper
@@ -1084,6 +1236,25 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       tileMode: ui.TileMode.clamp,
     ).createShader(bounds);
   }
+}
+
+class _FeedLayoutMeta {
+  const _FeedLayoutMeta({
+    required this.messages,
+    required this.indexById,
+    required this.lastFailedByGroup,
+    required this.groupFlags,
+    required this.separatorLabels,
+  });
+
+  static const int joinsPrevBit = 1 << 0;
+  static const int joinsNextBit = 1 << 1;
+
+  final List<LunaChatMessage> messages;
+  final Map<String, int> indexById;
+  final Map<String, String> lastFailedByGroup;
+  final Uint8List groupFlags;
+  final List<String?> separatorLabels;
 }
 
 class _AnimatedMessageBubble extends StatefulWidget {

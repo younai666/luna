@@ -366,24 +366,28 @@ class MainActivity : FlutterActivity() {
                         true
                     }
                 }
-                "saveApiKeySet" -> {
-                    val secret = call.argument<String>("secret")
+                "saveApiKeySet", "loadApiKeySet" -> {
                     val slot = call.argument<String>("slot") ?: "text"
-                    if (secret.isNullOrBlank()) {
-                        result.error("INVALID_ARGS", "Missing key set.", null)
+                    if (slot != "text" && slot != "image") {
+                        result.error("INVALID_ARGS", "Invalid API key slot.", null)
                         return@setMethodCallHandler
                     }
-                    runVaultOperation(result, "VAULT_WRITE_FAILED", "Failed to secure API key.") {
-                        saveSecretEncrypted(secret, slot)
-                        true
-                    }
-                }
-                "loadApiKeySet" -> {
-                    val slot = call.argument<String>("slot") ?: "text"
-                    runVaultOperation(result, "VAULT_READ_FAILED", "Failed to unlock API key.") {
-                        val entry = loadSecretDecrypted(slot)
-                        if (entry == null) emptyMap<String, Any>()
-                        else mapOf("version" to entry.first.toInt(), "value" to entry.second)
+                    if (call.method == "saveApiKeySet") {
+                        val secret = call.argument<String>("secret")
+                        if (secret.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "Missing key set.", null)
+                            return@setMethodCallHandler
+                        }
+                        runVaultOperation(result, "VAULT_WRITE_FAILED", "Failed to secure API key.") {
+                            saveSecretEncrypted(secret, slot)
+                            true
+                        }
+                    } else {
+                        runVaultOperation(result, "VAULT_READ_FAILED", "Failed to unlock API key.") {
+                            val entry = loadSecretDecrypted(slot)
+                            if (entry == null) emptyMap<String, Any>()
+                            else mapOf("version" to entry.first.toInt(), "value" to entry.second)
+                        }
                     }
                 }
                 "clearPhotoCache" -> {
@@ -421,12 +425,15 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun postSuccess(result: MethodChannel.Result, value: Any?) {
-        // MethodChannel results are thread-safe. Encode large vision replies on the worker.
-        if (!isActivityDestroyed) result.success(value)
+        runOnUiThread {
+            if (!isActivityDestroyed && !isFinishing) result.success(value)
+        }
     }
 
     private fun postError(result: MethodChannel.Result, code: String, message: String) {
-        if (!isActivityDestroyed) result.error(code, message, null)
+        runOnUiThread {
+            if (!isActivityDestroyed && !isFinishing) result.error(code, message, null)
+        }
     }
 
     private fun runVaultOperation(
@@ -753,12 +760,19 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun resolveAllowedMediaFile(rawPath: String): File {
+        val file = File(rawPath).canonicalFile
+        val roots = listOf(File(filesDir, "luna_chat_media"), File(cacheDir, PICKED_PHOTOS_DIR))
+        require(file.isFile && roots.any { file.path.startsWith(it.canonicalPath + File.separator) }) {
+            "Access denied for photo path."
+        }
+        return file
+    }
+
     private fun saveOriginalToGallery(path: String, result: MethodChannel.Result) {
         ioExecutor.execute {
             try {
-                val source = File(path).canonicalFile
-                val roots = listOf(File(filesDir, "luna_chat_media"), File(cacheDir, PICKED_PHOTOS_DIR))
-                require(source.isFile && roots.any { source.path.startsWith(it.canonicalPath + File.separator) })
+                val source = resolveAllowedMediaFile(path)
                 val extension = source.extension.lowercase(Locale.ROOT)
                 val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
                 require(extension in ALLOWED_IMAGE_EXTENSIONS && mime?.startsWith("image/") == true)
@@ -874,20 +888,15 @@ class MainActivity : FlutterActivity() {
         ioExecutor.execute {
             try {
                 val picked = copyUriToCache(uri)
-                runOnUiThread {
-                    if (isActivityDestroyed || isFinishing) return@runOnUiThread
-                    callback.success(
-                        mapOf(
-                            "path" to picked.first.absolutePath,
-                            "name" to picked.second
-                        )
+                postSuccess(
+                    callback,
+                    mapOf(
+                        "path" to picked.first.absolutePath,
+                        "name" to picked.second
                     )
-                }
+                )
             } catch (e: Exception) {
-                runOnUiThread {
-                    if (isActivityDestroyed || isFinishing) return@runOnUiThread
-                    callback.error("COPY_FAILED", e.message ?: "Failed to import photo.", null)
-                }
+                postError(callback, "COPY_FAILED", e.message ?: "Failed to import photo.")
             }
         }
     }
@@ -1023,10 +1032,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun encodePhotoForVision(rawPath: String): Pair<String, String> {
-        val file = File(rawPath)
-        if (!file.isFile) {
-            throw IllegalArgumentException("Photo file does not exist.")
-        }
+        val file = resolveAllowedMediaFile(rawPath)
         val length = file.length()
         if (length <= 0L || length > MAX_PHOTO_BYTES) {
             throw IllegalArgumentException("Photo size out of allowed range.")

@@ -1,12 +1,18 @@
-use serde_json::Value;
+use std::borrow::Cow;
+use std::fmt;
+
+use serde::de::{IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 const MAX_LINE_BYTES: usize = 256 * 1024;
 const MAX_EVENT_BYTES: usize = 512 * 1024;
+const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StreamError {
     LineTooLong,
     EventTooLong,
+    OutputTooLong,
     InvalidUtf8,
     InvalidJson,
     UpstreamError,
@@ -29,6 +35,7 @@ impl StreamError {
         match self {
             Self::LineTooLong => "上游流式单行超出大小限制",
             Self::EventTooLong => "上游流式事件超出大小限制",
+            Self::OutputTooLong => "上游流式回复超出大小限制",
             Self::InvalidUtf8 | Self::InvalidJson => "无法解析上游流式回复",
             Self::UpstreamError => "上游流式回复返回错误",
             Self::LengthLimit => "上游回复达到长度限制",
@@ -39,12 +46,153 @@ impl StreamError {
     }
 }
 
+struct NonNullField;
+
+impl<'de> Deserialize<'de> for NonNullField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
+}
+
+struct FirstChoice<'a>(Option<StreamChoice<'a>>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for FirstChoice<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChoicesVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a> Visitor<'de> for ChoicesVisitor<'a> {
+            type Value = FirstChoice<'a>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("choices array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let first = seq.next_element()?;
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(FirstChoice(first))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FirstChoice(None))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FirstChoice(None))
+            }
+        }
+
+        deserializer.deserialize_any(ChoicesVisitor(std::marker::PhantomData))
+    }
+}
+
+#[derive(Deserialize)]
+struct ContentPart<'a> {
+    #[serde(default, borrow)]
+    text: Option<Cow<'a, str>>,
+}
+
+enum DeltaContent<'a> {
+    Text(Cow<'a, str>),
+    Parts(Vec<ContentPart<'a>>),
+    Other,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for DeltaContent<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ContentVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+        impl<'de: 'a, 'a> Visitor<'de> for ContentVisitor<'a> {
+            type Value = DeltaContent<'a>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("delta content string or array")
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Text(Cow::Borrowed(v)))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Text(Cow::Owned(v.to_owned())))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Text(Cow::Owned(v)))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut parts = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(part) = seq.next_element()? {
+                    parts.push(part);
+                }
+                Ok(DeltaContent::Parts(parts))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Other)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Other)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Other)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Other)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Other)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(DeltaContent::Other)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(DeltaContent::Other)
+            }
+        }
+
+        deserializer.deserialize_any(ContentVisitor(std::marker::PhantomData))
+    }
+}
+
+#[derive(Deserialize)]
+struct StreamDelta<'a> {
+    #[serde(default, borrow)]
+    content: Option<DeltaContent<'a>>,
+}
+
+#[derive(Deserialize)]
+struct StreamChoice<'a> {
+    #[serde(default, borrow)]
+    finish_reason: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    delta: Option<StreamDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct StreamEvent<'a> {
+    #[serde(default)]
+    error: Option<NonNullField>,
+    #[serde(default, borrow)]
+    choices: Option<FirstChoice<'a>>,
+}
+
 pub(super) struct OpenAiStream {
     line: Vec<u8>,
     event: Vec<u8>,
     output: String,
     done: bool,
     finish_reason_seen: bool,
+    bom_checked: bool,
 }
 
 impl OpenAiStream {
@@ -55,7 +203,16 @@ impl OpenAiStream {
             output: String::new(),
             done: false,
             finish_reason_seen: false,
+            bom_checked: false,
         }
+    }
+
+    fn push_output(output: &mut String, text: &str) -> Result<(), StreamError> {
+        if text.len() > MAX_OUTPUT_BYTES - output.len() {
+            return Err(StreamError::OutputTooLong);
+        }
+        output.push_str(text);
+        Ok(())
     }
 
     pub(super) fn push(&mut self, bytes: &[u8]) -> Result<(), StreamError> {
@@ -97,7 +254,12 @@ impl OpenAiStream {
 
     fn read_line(&mut self) -> Result<(), StreamError> {
         let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
-        let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+        let line = if !self.bom_checked {
+            self.bom_checked = true;
+            line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)
+        } else {
+            line
+        };
         if line.is_empty() {
             return self.read_event();
         }
@@ -122,23 +284,27 @@ impl OpenAiStream {
         if data == "[DONE]" {
             self.done = true;
         } else if !data.is_empty() {
-            let event: Value = serde_json::from_str(data).map_err(|_| StreamError::InvalidJson)?;
-            if event.get("error").is_some_and(|value| !value.is_null()) {
+            let event: StreamEvent<'_> =
+                serde_json::from_str(data).map_err(|_| StreamError::InvalidJson)?;
+            if event.error.is_some() {
                 return Err(StreamError::UpstreamError);
             }
-            if let Some(choice) = event["choices"].get(0) {
-                if let Some(reason) = choice["finish_reason"].as_str().map(str::trim) {
+            if let Some(choice) = event.choices.and_then(|choices| choices.0) {
+                if let Some(reason) = choice.finish_reason.as_deref().map(str::trim) {
                     if let Some(error) = StreamError::from_finish_reason(reason) {
                         return Err(error);
                     }
                     self.finish_reason_seen |= !reason.is_empty();
                 }
-                let content = &choice["delta"]["content"];
-                if let Some(text) = content.as_str() {
-                    self.output.push_str(text);
-                } else if let Some(parts) = content.as_array() {
-                    for text in parts.iter().filter_map(|part| part["text"].as_str()) {
-                        self.output.push_str(text);
+                if let Some(content) = choice.delta.and_then(|delta| delta.content) {
+                    match content {
+                        DeltaContent::Text(text) => Self::push_output(&mut self.output, &text)?,
+                        DeltaContent::Parts(parts) => {
+                            for text in parts.iter().filter_map(|part| part.text.as_deref()) {
+                                Self::push_output(&mut self.output, text)?;
+                            }
+                        }
+                        DeltaContent::Other => {}
                     }
                 }
             }
@@ -244,5 +410,29 @@ mod tests {
             stream.push(terminal.as_bytes()).unwrap();
             assert_eq!(stream.finish(), Err(StreamError::Incomplete));
         }
+    }
+
+    #[test]
+    fn enforces_output_limit_and_strips_bom_only_on_first_line() {
+        let mut stream = OpenAiStream::new();
+        let chunk = "a".repeat(32 * 1024);
+        let event = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{chunk}\"}}}}]}}\n\n");
+        for _ in 0..(MAX_OUTPUT_BYTES / chunk.len()) {
+            stream.push(event.as_bytes()).unwrap();
+        }
+        assert_eq!(
+            stream.push(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"),
+            Err(StreamError::OutputTooLong),
+        );
+
+        let mut bom_stream = OpenAiStream::new();
+        bom_stream
+            .push("\u{feff}data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n".as_bytes())
+            .unwrap();
+        bom_stream
+            .push("\u{feff}data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n\n".as_bytes())
+            .unwrap();
+        bom_stream.push(b"data: [DONE]\n\n").unwrap();
+        assert_eq!(bom_stream.finish().unwrap(), "hi");
     }
 }
