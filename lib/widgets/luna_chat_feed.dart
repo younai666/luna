@@ -713,6 +713,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }) {
     final List<LunaChatMessage> messages = widget.messages;
     final int count = messages.length;
+    final lastFailedByGroup = {
+      for (final message in messages) ?message.failedReplyGroupId: message.id,
+    };
     final double bottomPadding =
         barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
     _feedTopPadding = topPadding;
@@ -778,10 +781,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                         ? messages[index + 1]
                         : null;
                     final canRetry =
-                        message.isUser &&
-                        message.replyState == LunaReplyState.failed &&
-                        !(next?.isUser == true &&
-                            next?.replyTurnId == message.replyTurnId);
+                        lastFailedByGroup[message.failedReplyGroupId] ==
+                        message.id;
                     final bool joinsPrevious = _canGroup(previous, message);
                     final bool joinsNext = _canGroup(message, next);
                     final double topSpacing = previous == null
@@ -1323,9 +1324,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     Color bubbleColor,
     Color borderColor,
   ) {
-    final foreground = LunaBackdropStyle.ivoryOf(context)
-        ? LunaColors.ivoryForeground
-        : LunaColors.primaryText;
+    final foreground = LunaBackdropStyle.pageForegroundOf(context);
     final name = widget.characterDisplayName.trim();
     const action = '撤回了一条消息';
     final style = _bubbleTextStyle.copyWith(
@@ -1390,7 +1389,9 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           child: Text(
             outgoing.text,
             textWidthBasis: TextWidthBasis.longestLine,
-            style: _bubbleTextStyle,
+            style: _bubbleTextStyle.copyWith(
+              color: LunaColors.onFill(bubbleColor),
+            ),
           ),
         ),
       ),
@@ -1468,7 +1469,6 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   );
 
   static const TextStyle _bubbleTextStyle = TextStyle(
-    color: LunaColors.primaryText,
     fontSize: 16.0,
     height: 1.42,
     fontWeight: FontWeight.w400,
@@ -1537,17 +1537,20 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     );
   }
 
-  Widget _buildReplyExcerpt() {
+  Widget _buildReplyExcerpt(Color foreground) {
     final onTap = widget.onJumpToReplySource;
+    final fill = foreground == LunaColors.pureWhite
+        ? LunaColors.pureBlack
+        : LunaColors.pureWhite;
     final excerpt = DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0x24000000),
-        border: Border.all(color: const Color(0x14F5F5F7), width: 0.55),
+        color: fill.withAlpha(0x24),
+        border: Border.all(color: foreground.withAlpha(0x28), width: 0.55),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-        child: LunaReplyExcerpt(source: widget.replySource),
+        child: LunaReplyExcerpt(source: widget.replySource, color: foreground),
       ),
     );
     if (onTap == null) return excerpt;
@@ -1580,9 +1583,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     final Color bubbleColor = message.isUser
         ? Color(appearance.userBubbleColor)
         : Color(appearance.aiBubbleColor);
-    final Color borderColor = message.isUser
-        ? LunaColors.userBubbleBorder
-        : LunaColors.aiBubbleBorder;
+    final foreground = LunaColors.onFill(bubbleColor);
+    final textStyle = _bubbleTextStyle.copyWith(color: foreground);
+    final borderColor = LunaColors.bubbleBorder(
+      bubbleColor,
+      isUser: message.isUser,
+    );
     final double borderWidth = message.isUser ? 0.5 : 0.6;
     if (message.isRecalled) {
       return _buildRecalledBubble(maxWidth, bubbleColor, borderColor);
@@ -1596,7 +1602,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
             'sel_${message.id}_${widget.selectionSessionId}',
           ),
           text: message.text,
-          style: _bubbleTextStyle,
+          style: textStyle,
           initialSelection: widget.initialSelection,
           lockedWidth: widget.lockedTextWidth,
           maxWidth: math.max(40.0, maxWidth - 32.0),
@@ -1608,14 +1614,14 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           message.text,
           key: canSelect ? _textKey : null,
           textWidthBasis: TextWidthBasis.longestLine,
-          style: _bubbleTextStyle,
+          style: textStyle,
         );
       } else {
         textChild = null;
       }
       final quote = message.replyToMessageId == null
           ? null
-          : _buildReplyExcerpt();
+          : _buildReplyExcerpt(foreground);
 
       final Widget capsule = TweenAnimationBuilder<BorderRadius?>(
         tween: BorderRadiusTween(end: widget.borderRadius),
@@ -1750,7 +1756,9 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                       tooltip: '重试回复',
                       onPressed: onRetry,
                       iconSize: 18,
-                      color: LunaBackdropStyle.ivoryOf(context)
+                      color:
+                          LunaBackdropStyle.glassToneOf(context) ==
+                              LunaGlassTone.light
                           ? const Color(0xFFAA3549)
                           : Theme.of(context).colorScheme.error,
                       icon: const Icon(Icons.error_outline_rounded),

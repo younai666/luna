@@ -370,6 +370,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     final String safeName = widget.displayName.trim().isEmpty
         ? 'Luna'
         : widget.displayName.trim();
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     final LunaTopPillStatus activeStatus = widget.effectiveStatus;
     final activityIndicator = LunaTypingIndicator(
       active: activeStatus == LunaTopPillStatus.typing,
@@ -473,7 +474,9 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
                                   maxLines: 1,
                                   softWrap: false,
                                   overflow: TextOverflow.ellipsis,
-                                  style: _nameTextStyle,
+                                  style: _nameTextStyle.copyWith(
+                                    color: foreground,
+                                  ),
                                 ),
                               ),
                             ),
@@ -505,7 +508,9 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
                                             LunaTopStatusLiquidPill.typingLabel,
                                             maxLines: 1,
                                             softWrap: false,
-                                            style: _statusTextStyle,
+                                            style: _statusTextStyle.copyWith(
+                                              color: foreground,
+                                            ),
                                           ),
                                         ),
                                       ),

@@ -74,7 +74,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1839078233;
+  int get rustContentHash => -2051241913;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -144,6 +144,14 @@ abstract class RustLibApi extends BaseApi {
   Future<CharacterMemoryVaultDto> crateApiCharacterMemoryDeleteMemoryEntry({
     required String cardId,
     required String entryId,
+    required String today,
+  });
+
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemoryDeleteRecentMemoryBackground({
+    required String cardId,
+    required String conversationId,
+    required String backgroundId,
     required String today,
   });
 
@@ -238,12 +246,6 @@ abstract class RustLibApi extends BaseApi {
 
   Future<PersonaConfigDto> crateApiProviderConfigPersonaConfigDtoDefault();
 
-  Future<ReplyTypingRhythm> crateApiChatCompletionPlanReplyTyping({
-    required String recentDialogue,
-    required String cardId,
-    int? requestId,
-  });
-
   Future<MemoryCheckpointDto> crateApiCharacterMemoryReadMemoryCheckpoint({
     required String conversationId,
     required String cardId,
@@ -272,8 +274,6 @@ abstract class RustLibApi extends BaseApi {
   Future<ProviderConfigDto> crateApiProviderConfigRemoveCatalogModel({
     required String modelId,
   });
-
-  Future<ReplyTypingRhythm> crateApiChatCompletionReplyTypingRhythmDefault();
 
   Future<AppSettingsDto> crateApiProviderConfigSaveAppSettings({
     required AppSettingsDto settings,
@@ -322,8 +322,17 @@ abstract class RustLibApi extends BaseApi {
     String? apiKeyOverride,
     String? cardId,
     int? requestId,
-    RecallHistoryDto? recallHistory,
+    required ChatInteractionContextDto interactionContext,
     String? localTime,
+    ChatTimeContextDto? timeContext,
+  });
+
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemorySetMemoryEntryArchived({
+    required String cardId,
+    required String entryId,
+    required bool archived,
+    required String today,
   });
 
   void crateApiProviderConfigSetRuntimeApiKey({required String apiKey});
@@ -861,6 +870,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemoryDeleteRecentMemoryBackground({
+    required String cardId,
+    required String conversationId,
+    required String backgroundId,
+    required String today,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(cardId, serializer);
+          sse_encode_String(conversationId, serializer);
+          sse_encode_String(backgroundId, serializer);
+          sse_encode_String(today, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 16,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_character_memory_vault_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiCharacterMemoryDeleteRecentMemoryBackgroundConstMeta,
+        argValues: [cardId, conversationId, backgroundId, today],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiCharacterMemoryDeleteRecentMemoryBackgroundConstMeta =>
+      const TaskConstMeta(
+        debugName: "delete_recent_memory_background",
+        argNames: ["cardId", "conversationId", "backgroundId", "today"],
+      );
+
+  @override
   Future<LunaDownloadStatus> crateApiAppUpdateDownloadLunaUpdate({
     required LunaRelease release,
     required String cacheDir,
@@ -874,7 +925,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 17,
             port: port_,
           );
         },
@@ -901,7 +952,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -933,7 +984,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -970,7 +1021,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -1012,7 +1063,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -1042,7 +1093,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1072,7 +1123,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1100,7 +1151,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1132,7 +1183,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1162,7 +1213,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1186,7 +1237,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_settings_dto,
@@ -1208,7 +1259,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_appearance_config_dto,
@@ -1238,7 +1289,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1265,7 +1316,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_image_provider_config_dto,
@@ -1290,7 +1341,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_immersive_mode_config_dto,
@@ -1315,7 +1366,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(cardId, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -1342,7 +1393,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_persona_config_dto,
@@ -1364,7 +1415,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_persona_library_dto,
@@ -1386,7 +1437,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_provider_config_dto,
@@ -1412,7 +1463,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1444,7 +1495,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1477,7 +1528,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_endpoint_validation_dto,
@@ -1509,7 +1560,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_image_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_endpoint_validation_dto,
@@ -1549,7 +1600,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1578,7 +1629,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(paused, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1606,7 +1657,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1625,43 +1676,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "persona_config_dto_default",
         argNames: [],
-      );
-
-  @override
-  Future<ReplyTypingRhythm> crateApiChatCompletionPlanReplyTyping({
-    required String recentDialogue,
-    required String cardId,
-    int? requestId,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(recentDialogue, serializer);
-          sse_encode_String(cardId, serializer);
-          sse_encode_opt_box_autoadd_u_32(requestId, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 42,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_reply_typing_rhythm,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiChatCompletionPlanReplyTypingConstMeta,
-        argValues: [recentDialogue, cardId, requestId],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiChatCompletionPlanReplyTypingConstMeta =>
-      const TaskConstMeta(
-        debugName: "plan_reply_typing",
-        argNames: ["recentDialogue", "cardId", "requestId"],
       );
 
   @override
@@ -1872,36 +1886,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<ReplyTypingRhythm> crateApiChatCompletionReplyTypingRhythmDefault() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 49,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_reply_typing_rhythm,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiChatCompletionReplyTypingRhythmDefaultConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiChatCompletionReplyTypingRhythmDefaultConstMeta =>
-      const TaskConstMeta(
-        debugName: "reply_typing_rhythm_default",
-        argNames: [],
-      );
-
-  @override
   Future<AppSettingsDto> crateApiProviderConfigSaveAppSettings({
     required AppSettingsDto settings,
   }) {
@@ -1913,7 +1897,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 49,
             port: port_,
           );
         },
@@ -1946,7 +1930,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 50,
             port: port_,
           );
         },
@@ -1981,7 +1965,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 51,
             port: port_,
           );
         },
@@ -2022,7 +2006,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 52,
             port: port_,
           );
         },
@@ -2055,7 +2039,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 53,
             port: port_,
           );
         },
@@ -2100,7 +2084,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 55,
+            funcId: 54,
             port: port_,
           );
         },
@@ -2149,7 +2133,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 55,
             port: port_,
           );
         },
@@ -2179,8 +2163,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     String? apiKeyOverride,
     String? cardId,
     int? requestId,
-    RecallHistoryDto? recallHistory,
+    required ChatInteractionContextDto interactionContext,
     String? localTime,
+    ChatTimeContextDto? timeContext,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2193,15 +2178,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_String(apiKeyOverride, serializer);
           sse_encode_opt_String(cardId, serializer);
           sse_encode_opt_box_autoadd_u_32(requestId, serializer);
-          sse_encode_opt_box_autoadd_recall_history_dto(
-            recallHistory,
+          sse_encode_box_autoadd_chat_interaction_context_dto(
+            interactionContext,
             serializer,
           );
           sse_encode_opt_String(localTime, serializer);
+          sse_encode_opt_box_autoadd_chat_time_context_dto(
+            timeContext,
+            serializer,
+          );
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 56,
             port: port_,
           );
         },
@@ -2218,8 +2207,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           apiKeyOverride,
           cardId,
           requestId,
-          recallHistory,
+          interactionContext,
           localTime,
+          timeContext,
         ],
         apiImpl: this,
       ),
@@ -2237,9 +2227,50 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "apiKeyOverride",
           "cardId",
           "requestId",
-          "recallHistory",
+          "interactionContext",
           "localTime",
+          "timeContext",
         ],
+      );
+
+  @override
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemorySetMemoryEntryArchived({
+    required String cardId,
+    required String entryId,
+    required bool archived,
+    required String today,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(cardId, serializer);
+          sse_encode_String(entryId, serializer);
+          sse_encode_bool(archived, serializer);
+          sse_encode_String(today, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 57,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_character_memory_vault_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiCharacterMemorySetMemoryEntryArchivedConstMeta,
+        argValues: [cardId, entryId, archived, today],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiCharacterMemorySetMemoryEntryArchivedConstMeta =>
+      const TaskConstMeta(
+        debugName: "set_memory_entry_archived",
+        argNames: ["cardId", "entryId", "archived", "today"],
       );
 
   @override
@@ -2615,6 +2646,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInteractionContextDto dco_decode_box_autoadd_chat_interaction_context_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_chat_interaction_context_dto(raw);
+  }
+
+  @protected
+  ChatTimeContextDto dco_decode_box_autoadd_chat_time_context_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_chat_time_context_dto(raw);
+  }
+
+  @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_i_64(raw);
+  }
+
+  @protected
   ImageGenDirectiveDto dco_decode_box_autoadd_image_gen_directive_dto(
     dynamic raw,
   ) {
@@ -2659,12 +2710,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  RecallHistoryDto dco_decode_box_autoadd_recall_history_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_recall_history_dto(raw);
-  }
-
-  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -2694,15 +2739,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CharacterMemoryVaultDto dco_decode_character_memory_vault_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return CharacterMemoryVaultDto(
       cardId: dco_decode_String(arr[0]),
       cardName: dco_decode_String(arr[1]),
       summary: dco_decode_String(arr[2]),
-      entries: dco_decode_list_memory_entry_dto(arr[3]),
-      updatedAtMs: dco_decode_i_64(arr[4]),
-      totalTurnsIngested: dco_decode_u_32(arr[5]),
+      impressionLimit: dco_decode_u_32(arr[3]),
+      entries: dco_decode_list_memory_entry_dto(arr[4]),
+      recentBackground: dco_decode_list_recent_memory_background_dto(arr[5]),
+      updatedAtMs: dco_decode_i_64(arr[6]),
+      totalTurnsIngested: dco_decode_u_32(arr[7]),
     );
   }
 
@@ -2719,11 +2766,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInteractionContextDto dco_decode_chat_interaction_context_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ChatInteractionContextDto(
+      singleUserMessageId: dco_decode_opt_String(arr[0]),
+      consecutiveReactions: dco_decode_u_32(arr[1]),
+      lastRecallAtMs: dco_decode_opt_box_autoadd_i_64(arr[2]),
+      userTurnsSinceRecall: dco_decode_opt_box_autoadd_u_32(arr[3]),
+    );
+  }
+
+  @protected
+  ChatMessageTimeInput dco_decode_chat_message_time_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ChatMessageTimeInput(
+      afterBytes: dco_decode_u_32(arr[0]),
+      sentAt: dco_decode_opt_String(arr[1]),
+    );
+  }
+
+  @protected
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 14)
-      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return ChatReplyResultDto(
       ok: dco_decode_bool(arr[0]),
       statusCode: dco_decode_u_16(arr[1]),
@@ -2732,15 +2807,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       segments: dco_decode_list_String(arr[4]),
       postImageSegments: dco_decode_list_String(arr[5]),
       reactionEmoji: dco_decode_opt_String(arr[6]),
+      silentCompletion: dco_decode_bool(arr[7]),
       imageGenRequest: dco_decode_opt_box_autoadd_image_gen_directive_dto(
-        arr[7],
+        arr[8],
       ),
-      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[8]),
-      replyToMessageId: dco_decode_opt_String(arr[9]),
-      memoryUnavailable: dco_decode_bool(arr[10]),
-      errorMessage: dco_decode_String(arr[11]),
-      usedModel: dco_decode_String(arr[12]),
-      reasoningEffort: dco_decode_reasoning_effort(arr[13]),
+      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[9]),
+      replyToMessageId: dco_decode_opt_String(arr[10]),
+      typingRhythm: dco_decode_reply_typing_rhythm(arr[11]),
+      memoryUnavailable: dco_decode_bool(arr[12]),
+      errorMessage: dco_decode_String(arr[13]),
+      usedModel: dco_decode_String(arr[14]),
+      reasoningEffort: dco_decode_reasoning_effort(arr[15]),
+    );
+  }
+
+  @protected
+  ChatTimeContextDto dco_decode_chat_time_context_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ChatTimeContextDto(
+      isFirstTurn: dco_decode_bool(arr[0]),
+      currentMessageAt: dco_decode_opt_String(arr[1]),
+      previousMessageAt: dco_decode_opt_String(arr[2]),
+      currentUserText: dco_decode_String(arr[3]),
     );
   }
 
@@ -2748,14 +2839,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatTurnInput dco_decode_chat_turn_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return ChatTurnInput(
       role: dco_decode_String(arr[0]),
       content: dco_decode_String(arr[1]),
       images: dco_decode_list_chat_image_input(arr[2]),
       replyQuotes: dco_decode_opt_list_reply_quote_input(arr[3]),
       replyTargets: dco_decode_opt_list_reply_target_input(arr[4]),
+      messageTimes: dco_decode_opt_list_chat_message_time_input(arr[5]),
     );
   }
 
@@ -2918,6 +3010,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ChatMessageTimeInput> dco_decode_list_chat_message_time_input(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_chat_message_time_input)
+        .toList();
+  }
+
+  @protected
   List<ChatTurnInput> dco_decode_list_chat_turn_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_chat_turn_input).toList();
@@ -2949,6 +3051,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
+  }
+
+  @protected
+  List<RecentMemoryBackgroundDto> dco_decode_list_recent_memory_background_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_recent_memory_background_dto)
+        .toList();
   }
 
   @protected
@@ -2997,6 +3109,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MemoryActivation dco_decode_memory_activation(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return MemoryActivation.values[raw as int];
+  }
+
+  @protected
   MemoryCheckpointDto dco_decode_memory_checkpoint_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -3016,16 +3134,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MemoryEntryDto dco_decode_memory_entry_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return MemoryEntryDto(
       id: dco_decode_String(arr[0]),
       content: dco_decode_String(arr[1]),
       importance: dco_decode_u_8(arr[2]),
       pinned: dco_decode_bool(arr[3]),
       active: dco_decode_bool(arr[4]),
-      createdAtMs: dco_decode_i_64(arr[5]),
-      updatedAtMs: dco_decode_i_64(arr[6]),
+      activation: dco_decode_memory_activation(arr[5]),
+      createdAtMs: dco_decode_i_64(arr[6]),
+      updatedAtMs: dco_decode_i_64(arr[7]),
     );
   }
 
@@ -3103,6 +3222,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatTimeContextDto? dco_decode_opt_box_autoadd_chat_time_context_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_chat_time_context_dto(raw);
+  }
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_i_64(raw);
+  }
+
+  @protected
   ImageGenDirectiveDto? dco_decode_opt_box_autoadd_image_gen_directive_dto(
     dynamic raw,
   ) {
@@ -3149,15 +3284,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  RecallHistoryDto? dco_decode_opt_box_autoadd_recall_history_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null ? null : dco_decode_box_autoadd_recall_history_dto(raw);
-  }
-
-  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  List<ChatMessageTimeInput>? dco_decode_opt_list_chat_message_time_input(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_chat_message_time_input(raw);
   }
 
   @protected
@@ -3234,15 +3371,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  RecallHistoryDto dco_decode_recall_history_dto(dynamic raw) {
+  RecentMemoryBackgroundDto dco_decode_recent_memory_background_dto(
+    dynamic raw,
+  ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
     if (arr.length != 3)
       throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
-    return RecallHistoryDto(
-      userTurnsSinceRecall: dco_decode_u_32(arr[0]),
-      secondsSinceRecall: dco_decode_opt_box_autoadd_u_32(arr[1]),
-      recentRecalls: dco_decode_u_32(arr[2]),
+    return RecentMemoryBackgroundDto(
+      conversationId: dco_decode_String(arr[0]),
+      id: dco_decode_String(arr[1]),
+      text: dco_decode_String(arr[2]),
     );
   }
 
@@ -3400,6 +3539,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInteractionContextDto sse_decode_box_autoadd_chat_interaction_context_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_chat_interaction_context_dto(deserializer));
+  }
+
+  @protected
+  ChatTimeContextDto sse_decode_box_autoadd_chat_time_context_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_chat_time_context_dto(deserializer));
+  }
+
+  @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_i_64(deserializer));
+  }
+
+  @protected
   ImageGenDirectiveDto sse_decode_box_autoadd_image_gen_directive_dto(
     SseDeserializer deserializer,
   ) {
@@ -3448,14 +3609,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  RecallHistoryDto sse_decode_box_autoadd_recall_history_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_recall_history_dto(deserializer));
-  }
-
-  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
@@ -3496,14 +3649,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_cardId = sse_decode_String(deserializer);
     var var_cardName = sse_decode_String(deserializer);
     var var_summary = sse_decode_String(deserializer);
+    var var_impressionLimit = sse_decode_u_32(deserializer);
     var var_entries = sse_decode_list_memory_entry_dto(deserializer);
+    var var_recentBackground = sse_decode_list_recent_memory_background_dto(
+      deserializer,
+    );
     var var_updatedAtMs = sse_decode_i_64(deserializer);
     var var_totalTurnsIngested = sse_decode_u_32(deserializer);
     return CharacterMemoryVaultDto(
       cardId: var_cardId,
       cardName: var_cardName,
       summary: var_summary,
+      impressionLimit: var_impressionLimit,
       entries: var_entries,
+      recentBackground: var_recentBackground,
       updatedAtMs: var_updatedAtMs,
       totalTurnsIngested: var_totalTurnsIngested,
     );
@@ -3518,6 +3677,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatInteractionContextDto sse_decode_chat_interaction_context_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_singleUserMessageId = sse_decode_opt_String(deserializer);
+    var var_consecutiveReactions = sse_decode_u_32(deserializer);
+    var var_lastRecallAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_userTurnsSinceRecall = sse_decode_opt_box_autoadd_u_32(
+      deserializer,
+    );
+    return ChatInteractionContextDto(
+      singleUserMessageId: var_singleUserMessageId,
+      consecutiveReactions: var_consecutiveReactions,
+      lastRecallAtMs: var_lastRecallAtMs,
+      userTurnsSinceRecall: var_userTurnsSinceRecall,
+    );
+  }
+
+  @protected
+  ChatMessageTimeInput sse_decode_chat_message_time_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_afterBytes = sse_decode_u_32(deserializer);
+    var var_sentAt = sse_decode_opt_String(deserializer);
+    return ChatMessageTimeInput(afterBytes: var_afterBytes, sentAt: var_sentAt);
+  }
+
+  @protected
   ChatReplyResultDto sse_decode_chat_reply_result_dto(
     SseDeserializer deserializer,
   ) {
@@ -3529,12 +3717,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_segments = sse_decode_list_String(deserializer);
     var var_postImageSegments = sse_decode_list_String(deserializer);
     var var_reactionEmoji = sse_decode_opt_String(deserializer);
+    var var_silentCompletion = sse_decode_bool(deserializer);
     var var_imageGenRequest =
         sse_decode_opt_box_autoadd_image_gen_directive_dto(deserializer);
     var var_recallDirective = sse_decode_opt_box_autoadd_recall_directive_dto(
       deserializer,
     );
     var var_replyToMessageId = sse_decode_opt_String(deserializer);
+    var var_typingRhythm = sse_decode_reply_typing_rhythm(deserializer);
     var var_memoryUnavailable = sse_decode_bool(deserializer);
     var var_errorMessage = sse_decode_String(deserializer);
     var var_usedModel = sse_decode_String(deserializer);
@@ -3547,13 +3737,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       segments: var_segments,
       postImageSegments: var_postImageSegments,
       reactionEmoji: var_reactionEmoji,
+      silentCompletion: var_silentCompletion,
       imageGenRequest: var_imageGenRequest,
       recallDirective: var_recallDirective,
       replyToMessageId: var_replyToMessageId,
+      typingRhythm: var_typingRhythm,
       memoryUnavailable: var_memoryUnavailable,
       errorMessage: var_errorMessage,
       usedModel: var_usedModel,
       reasoningEffort: var_reasoningEffort,
+    );
+  }
+
+  @protected
+  ChatTimeContextDto sse_decode_chat_time_context_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_isFirstTurn = sse_decode_bool(deserializer);
+    var var_currentMessageAt = sse_decode_opt_String(deserializer);
+    var var_previousMessageAt = sse_decode_opt_String(deserializer);
+    var var_currentUserText = sse_decode_String(deserializer);
+    return ChatTimeContextDto(
+      isFirstTurn: var_isFirstTurn,
+      currentMessageAt: var_currentMessageAt,
+      previousMessageAt: var_previousMessageAt,
+      currentUserText: var_currentUserText,
     );
   }
 
@@ -3565,12 +3774,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_images = sse_decode_list_chat_image_input(deserializer);
     var var_replyQuotes = sse_decode_opt_list_reply_quote_input(deserializer);
     var var_replyTargets = sse_decode_opt_list_reply_target_input(deserializer);
+    var var_messageTimes = sse_decode_opt_list_chat_message_time_input(
+      deserializer,
+    );
     return ChatTurnInput(
       role: var_role,
       content: var_content,
       images: var_images,
       replyQuotes: var_replyQuotes,
       replyTargets: var_replyTargets,
+      messageTimes: var_messageTimes,
     );
   }
 
@@ -3796,6 +4009,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ChatMessageTimeInput> sse_decode_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ChatMessageTimeInput>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_chat_message_time_input(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<ChatTurnInput> sse_decode_list_chat_turn_input(
     SseDeserializer deserializer,
   ) {
@@ -3856,6 +4083,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
     return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
+  List<RecentMemoryBackgroundDto> sse_decode_list_recent_memory_background_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <RecentMemoryBackgroundDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_recent_memory_background_dto(deserializer));
+    }
+    return ans_;
   }
 
   @protected
@@ -3921,6 +4162,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MemoryActivation sse_decode_memory_activation(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return MemoryActivation.values[inner];
+  }
+
+  @protected
   MemoryCheckpointDto sse_decode_memory_checkpoint_dto(
     SseDeserializer deserializer,
   ) {
@@ -3949,6 +4197,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_importance = sse_decode_u_8(deserializer);
     var var_pinned = sse_decode_bool(deserializer);
     var var_active = sse_decode_bool(deserializer);
+    var var_activation = sse_decode_memory_activation(deserializer);
     var var_createdAtMs = sse_decode_i_64(deserializer);
     var var_updatedAtMs = sse_decode_i_64(deserializer);
     return MemoryEntryDto(
@@ -3957,6 +4206,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       importance: var_importance,
       pinned: var_pinned,
       active: var_active,
+      activation: var_activation,
       createdAtMs: var_createdAtMs,
       updatedAtMs: var_updatedAtMs,
     );
@@ -4065,6 +4315,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ChatTimeContextDto? sse_decode_opt_box_autoadd_chat_time_context_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_chat_time_context_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_i_64(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   ImageGenDirectiveDto? sse_decode_opt_box_autoadd_image_gen_directive_dto(
     SseDeserializer deserializer,
   ) {
@@ -4130,24 +4404,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  RecallHistoryDto? sse_decode_opt_box_autoadd_recall_history_dto(
-    SseDeserializer deserializer,
-  ) {
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_recall_history_dto(deserializer));
+      return (sse_decode_box_autoadd_u_32(deserializer));
     } else {
       return null;
     }
   }
 
   @protected
-  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+  List<ChatMessageTimeInput>? sse_decode_opt_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_u_32(deserializer));
+      return (sse_decode_list_chat_message_time_input(deserializer));
     } else {
       return null;
     }
@@ -4245,15 +4519,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  RecallHistoryDto sse_decode_recall_history_dto(SseDeserializer deserializer) {
+  RecentMemoryBackgroundDto sse_decode_recent_memory_background_dto(
+    SseDeserializer deserializer,
+  ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_userTurnsSinceRecall = sse_decode_u_32(deserializer);
-    var var_secondsSinceRecall = sse_decode_opt_box_autoadd_u_32(deserializer);
-    var var_recentRecalls = sse_decode_u_32(deserializer);
-    return RecallHistoryDto(
-      userTurnsSinceRecall: var_userTurnsSinceRecall,
-      secondsSinceRecall: var_secondsSinceRecall,
-      recentRecalls: var_recentRecalls,
+    var var_conversationId = sse_decode_String(deserializer);
+    var var_id = sse_decode_String(deserializer);
+    var var_text = sse_decode_String(deserializer);
+    return RecentMemoryBackgroundDto(
+      conversationId: var_conversationId,
+      id: var_id,
+      text: var_text,
     );
   }
 
@@ -4406,6 +4682,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_chat_interaction_context_dto(
+    ChatInteractionContextDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_chat_interaction_context_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_chat_time_context_dto(
+    ChatTimeContextDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_chat_time_context_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_i_64(
+    PlatformInt64 self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_64(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto self,
     SseSerializer serializer,
@@ -4460,15 +4763,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_autoadd_recall_history_dto(
-    RecallHistoryDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_recall_history_dto(self, serializer);
-  }
-
-  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
@@ -4501,7 +4795,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.cardId, serializer);
     sse_encode_String(self.cardName, serializer);
     sse_encode_String(self.summary, serializer);
+    sse_encode_u_32(self.impressionLimit, serializer);
     sse_encode_list_memory_entry_dto(self.entries, serializer);
+    sse_encode_list_recent_memory_background_dto(
+      self.recentBackground,
+      serializer,
+    );
     sse_encode_i_64(self.updatedAtMs, serializer);
     sse_encode_u_32(self.totalTurnsIngested, serializer);
   }
@@ -4517,6 +4816,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_chat_interaction_context_dto(
+    ChatInteractionContextDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.singleUserMessageId, serializer);
+    sse_encode_u_32(self.consecutiveReactions, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.lastRecallAtMs, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.userTurnsSinceRecall, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_message_time_input(
+    ChatMessageTimeInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.afterBytes, serializer);
+    sse_encode_opt_String(self.sentAt, serializer);
+  }
+
+  @protected
   void sse_encode_chat_reply_result_dto(
     ChatReplyResultDto self,
     SseSerializer serializer,
@@ -4529,6 +4850,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_String(self.segments, serializer);
     sse_encode_list_String(self.postImageSegments, serializer);
     sse_encode_opt_String(self.reactionEmoji, serializer);
+    sse_encode_bool(self.silentCompletion, serializer);
     sse_encode_opt_box_autoadd_image_gen_directive_dto(
       self.imageGenRequest,
       serializer,
@@ -4538,10 +4860,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serializer,
     );
     sse_encode_opt_String(self.replyToMessageId, serializer);
+    sse_encode_reply_typing_rhythm(self.typingRhythm, serializer);
     sse_encode_bool(self.memoryUnavailable, serializer);
     sse_encode_String(self.errorMessage, serializer);
     sse_encode_String(self.usedModel, serializer);
     sse_encode_reasoning_effort(self.reasoningEffort, serializer);
+  }
+
+  @protected
+  void sse_encode_chat_time_context_dto(
+    ChatTimeContextDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.isFirstTurn, serializer);
+    sse_encode_opt_String(self.currentMessageAt, serializer);
+    sse_encode_opt_String(self.previousMessageAt, serializer);
+    sse_encode_String(self.currentUserText, serializer);
   }
 
   @protected
@@ -4555,6 +4890,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_chat_image_input(self.images, serializer);
     sse_encode_opt_list_reply_quote_input(self.replyQuotes, serializer);
     sse_encode_opt_list_reply_target_input(self.replyTargets, serializer);
+    sse_encode_opt_list_chat_message_time_input(self.messageTimes, serializer);
   }
 
   @protected
@@ -4720,6 +5056,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_chat_message_time_input(
+    List<ChatMessageTimeInput> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_chat_message_time_input(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_chat_turn_input(
     List<ChatTurnInput> self,
     SseSerializer serializer,
@@ -4778,6 +5126,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_recent_memory_background_dto(
+    List<RecentMemoryBackgroundDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_recent_memory_background_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_reply_quote_input(
     List<ReplyQuoteInput> self,
     SseSerializer serializer,
@@ -4831,6 +5191,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_memory_activation(
+    MemoryActivation self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_memory_checkpoint_dto(
     MemoryCheckpointDto self,
     SseSerializer serializer,
@@ -4855,6 +5224,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_8(self.importance, serializer);
     sse_encode_bool(self.pinned, serializer);
     sse_encode_bool(self.active, serializer);
+    sse_encode_memory_activation(self.activation, serializer);
     sse_encode_i_64(self.createdAtMs, serializer);
     sse_encode_i_64(self.updatedAtMs, serializer);
   }
@@ -4936,6 +5306,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_chat_time_context_dto(
+    ChatTimeContextDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_chat_time_context_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(
+    PlatformInt64? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_i_64(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto? self,
     SseSerializer serializer,
@@ -5001,25 +5397,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_recall_history_dto(
-    RecallHistoryDto? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_recall_history_dto(self, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_chat_message_time_input(
+    List<ChatMessageTimeInput>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_chat_message_time_input(self, serializer);
     }
   }
 
@@ -5106,14 +5502,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_recall_history_dto(
-    RecallHistoryDto self,
+  void sse_encode_recent_memory_background_dto(
+    RecentMemoryBackgroundDto self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_u_32(self.userTurnsSinceRecall, serializer);
-    sse_encode_opt_box_autoadd_u_32(self.secondsSinceRecall, serializer);
-    sse_encode_u_32(self.recentRecalls, serializer);
+    sse_encode_String(self.conversationId, serializer);
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.text, serializer);
   }
 
   @protected

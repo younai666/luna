@@ -1,5 +1,13 @@
 # Luna handoff
 
+## Local development checkpoint
+
+The December 1, 2026 checkout includes the revised chat delivery, free search, local memory activation, appearance controls, and versioned startup agreement. See [Conversation timeline](DEV_SUMMARY.md#conversation-timeline) for how the model and recall path use the recorded bubble times. Use `lib/widgets/luna_chat_feed.dart` as the reference for the 20-minute and local-day separator boundaries. Keep the generated Rust and Dart bindings in sync when editing `ChatTurnInput`.
+
+The public Beta 4 builds are documented below. See [local verification](DEV_SUMMARY.md#verification) for the development checkpoint checks.
+
+The Pixel 9 real-provider check on December 1 covered timing boundaries, merged sends, request-prefix stability, time-aware recall, and a timeline-marker echo that reached the app from the provider. Two HTTP 200 responses needed a manual retry. See [Pixel 9 real-provider acceptance](DEV_SUMMARY.md#pixel-9-real-provider-acceptance) for measured results and the remaining wording issue. Keep synthetic timestamp fixtures and provider credentials in the isolated emulator profile when reproducing these cases.
+
 ## Current release
 
 **Beta 4** is `1.0.1-beta.4+4005`, built from `fb8f51d` and published under `v1.0.1-beta.4`. The original Beta 4 release entry now serves the new APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing `1.0.0-beta.4+4004` installations can update from **Settings → Check for updates** or the automatic launch check. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4) and [verification](DEV_SUMMARY.md#verification).

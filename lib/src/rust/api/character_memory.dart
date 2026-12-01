@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `storage`, `vault`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<CharacterMemoryVaultDto> loadCharacterMemory({
   required String cardId,
@@ -51,6 +51,30 @@ Future<CharacterMemoryVaultDto> deleteMemoryEntry({
 }) => RustLib.instance.api.crateApiCharacterMemoryDeleteMemoryEntry(
   cardId: cardId,
   entryId: entryId,
+  today: today,
+);
+
+Future<CharacterMemoryVaultDto> setMemoryEntryArchived({
+  required String cardId,
+  required String entryId,
+  required bool archived,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemorySetMemoryEntryArchived(
+  cardId: cardId,
+  entryId: entryId,
+  archived: archived,
+  today: today,
+);
+
+Future<CharacterMemoryVaultDto> deleteRecentMemoryBackground({
+  required String cardId,
+  required String conversationId,
+  required String backgroundId,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryDeleteRecentMemoryBackground(
+  cardId: cardId,
+  conversationId: conversationId,
+  backgroundId: backgroundId,
   today: today,
 );
 
@@ -138,7 +162,9 @@ class CharacterMemoryVaultDto {
   final String cardId;
   final String cardName;
   final String summary;
+  final int impressionLimit;
   final List<MemoryEntryDto> entries;
+  final List<RecentMemoryBackgroundDto> recentBackground;
   final PlatformInt64 updatedAtMs;
   final int totalTurnsIngested;
 
@@ -146,7 +172,9 @@ class CharacterMemoryVaultDto {
     required this.cardId,
     required this.cardName,
     required this.summary,
+    required this.impressionLimit,
     required this.entries,
+    required this.recentBackground,
     required this.updatedAtMs,
     required this.totalTurnsIngested,
   });
@@ -156,7 +184,9 @@ class CharacterMemoryVaultDto {
       cardId.hashCode ^
       cardName.hashCode ^
       summary.hashCode ^
+      impressionLimit.hashCode ^
       entries.hashCode ^
+      recentBackground.hashCode ^
       updatedAtMs.hashCode ^
       totalTurnsIngested.hashCode;
 
@@ -168,10 +198,14 @@ class CharacterMemoryVaultDto {
           cardId == other.cardId &&
           cardName == other.cardName &&
           summary == other.summary &&
+          impressionLimit == other.impressionLimit &&
           entries == other.entries &&
+          recentBackground == other.recentBackground &&
           updatedAtMs == other.updatedAtMs &&
           totalTurnsIngested == other.totalTurnsIngested;
 }
+
+enum MemoryActivation { active, faded, archived }
 
 class MemoryCheckpointDto {
   final int indexedCount;
@@ -221,6 +255,7 @@ class MemoryEntryDto {
   final int importance;
   final bool pinned;
   final bool active;
+  final MemoryActivation activation;
   final PlatformInt64 createdAtMs;
   final PlatformInt64 updatedAtMs;
 
@@ -230,6 +265,7 @@ class MemoryEntryDto {
     required this.importance,
     required this.pinned,
     required this.active,
+    required this.activation,
     required this.createdAtMs,
     required this.updatedAtMs,
   });
@@ -241,6 +277,7 @@ class MemoryEntryDto {
       importance.hashCode ^
       pinned.hashCode ^
       active.hashCode ^
+      activation.hashCode ^
       createdAtMs.hashCode ^
       updatedAtMs.hashCode;
 
@@ -254,6 +291,7 @@ class MemoryEntryDto {
           importance == other.importance &&
           pinned == other.pinned &&
           active == other.active &&
+          activation == other.activation &&
           createdAtMs == other.createdAtMs &&
           updatedAtMs == other.updatedAtMs;
 }
@@ -370,4 +408,28 @@ class MemoryMaintenanceDto {
           committed == other.committed &&
           hasMore == other.hasMore &&
           reflectionDue == other.reflectionDue;
+}
+
+class RecentMemoryBackgroundDto {
+  final String conversationId;
+  final String id;
+  final String text;
+
+  const RecentMemoryBackgroundDto({
+    required this.conversationId,
+    required this.id,
+    required this.text,
+  });
+
+  @override
+  int get hashCode => conversationId.hashCode ^ id.hashCode ^ text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RecentMemoryBackgroundDto &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          id == other.id &&
+          text == other.text;
 }

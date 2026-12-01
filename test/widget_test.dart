@@ -15,10 +15,12 @@ import 'package:luna/screens/image_model_screen.dart';
 import 'package:luna/screens/immersive_mode_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
+import 'package:luna/screens/startup_agreement.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -122,6 +124,20 @@ const List<int> _kOnePixelPng = <int>[
 ];
 
 void main() {
+  final messenger =
+      TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+  const vault = MethodChannel('com.luna.luna/vault');
+  setUp(() {
+    // These tests exercise the main interface after the user has agreed.
+    messenger.setMockMethodCallHandler(vault, (call) async {
+      if (call.method == 'loadAgreementVersion') {
+        return LunaStartupAgreement.version;
+      }
+      throw MissingPluginException();
+    });
+  });
+  tearDown(() => messenger.setMockMethodCallHandler(vault, null));
+
   testWidgets(
     'LunaApp renders pure-black canvas, top Liquid Glass controls, zero clutter, and settles cleanly at rest',
     (WidgetTester tester) async {
@@ -581,7 +597,7 @@ void main() {
   );
 
   testWidgets(
-    'Chat feed renders the default garnet user and blue-slate AI capsules',
+    'Chat feed renders the default purple user and dark gray AI capsules',
     (WidgetTester tester) async {
       await tester.pumpWidget(const LunaApp());
       await tester.pumpAndSettle();
@@ -605,7 +621,7 @@ void main() {
       );
       final BoxDecoration userDecoration =
           userContainer.decoration! as BoxDecoration;
-      expect(userDecoration.color, const Color(0xFF652553));
+      expect(userDecoration.color, const Color(0xFF57388B));
       expect(userDecoration.boxShadow, isNull);
       expect(userDecoration.borderRadius, BorderRadius.circular(22.0));
 
@@ -619,7 +635,7 @@ void main() {
       final Text userText = tester.widget<Text>(
         find.descendant(of: _findUserBubbles(), matching: find.text('你好 Luna')),
       );
-      expect(userText.style?.color, LunaColors.primaryText);
+      expect(userText.style?.color, LunaColors.pureWhite);
 
       // Before 520ms, AI reply has not appeared yet.
       await tester.pump(const Duration(milliseconds: 250));
@@ -635,7 +651,7 @@ void main() {
       final Container aiContainer = tester.widget<Container>(_findAiBubbles());
       final BoxDecoration aiDecoration =
           aiContainer.decoration! as BoxDecoration;
-      expect(aiDecoration.color, const Color(0xFF353F54));
+      expect(aiDecoration.color, const Color(0xFF2C2C30));
       expect(aiDecoration.boxShadow, isNull);
       expect(aiDecoration.borderRadius, BorderRadius.circular(22.0));
       final Border aiBorder = aiDecoration.border! as Border;
@@ -651,7 +667,7 @@ void main() {
         find.descendant(of: _findAiBubbles(), matching: find.byType(Text)),
       );
       expect(aiText.data, '在的呀，今天想聊点什么？');
-      expect(aiText.style?.color, LunaColors.primaryText);
+      expect(aiText.style?.color, LunaColors.pureWhite);
       expect(aiText.textWidthBasis, TextWidthBasis.longestLine);
     },
   );
@@ -1099,20 +1115,69 @@ void main() {
     },
   );
 
+  testWidgets('Text model selection check follows the accent color', (
+    WidgetTester tester,
+  ) async {
+    final previousProvider = LunaRustBridge.providerConfig.value;
+    final previousAppearance = LunaRustBridge.appearanceConfig.value;
+    addTearDown(() {
+      LunaRustBridge.providerConfig.value = previousProvider;
+      LunaRustBridge.appearanceConfig.value = previousAppearance;
+    });
+    LunaRustBridge.providerConfig.value = const ProviderConfigDto(
+      protocol: ApiProtocol.openAiCompatible,
+      baseUrl: 'https://api.example.com/v1',
+      primaryModel: 'fixture-model',
+      models: [
+        ModelCatalogEntry(
+          id: 'fixture-model',
+          displayName: 'Fixture model',
+          ownedBy: '',
+          isManual: true,
+        ),
+      ],
+      hasApiKey: false,
+      apiKeyPreview: '',
+      contextLength: 262144,
+      contextThreshold: 209715,
+      reasoningEffort: ReasoningEffort.off,
+    );
+    LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance;
+
+    await tester.pumpWidget(
+      MaterialApp(theme: buildLunaTheme(), home: const CustomizeScreen()),
+    );
+    await tester.tap(find.byKey(CustomizeScreen.textModelEntryKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(CustomizeScreen.primaryModelRowKey));
+    await tester.pumpAndSettle();
+
+    final check = find.descendant(
+      of: find.byKey(CustomizeScreen.dropletCapsuleKey),
+      matching: find.byType(LunaCheckGlyph),
+    );
+    expect(tester.widget<LunaCheckGlyph>(check).color, LunaColors.sakuraPink);
+
+    LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
+      presetId: lunaDefaultAppearance.presetId,
+      accentColor: 0xFF5BB8FF,
+      chatBgColor: lunaDefaultAppearance.chatBgColor,
+      chatBgImagePath: '',
+      settingsBgColor: lunaDefaultAppearance.settingsBgColor,
+      settingsBgImagePath: '',
+      userBubbleColor: lunaDefaultAppearance.userBubbleColor,
+      aiBubbleColor: lunaDefaultAppearance.aiBubbleColor,
+    );
+    await tester.pump();
+
+    expect(tester.widget<LunaCheckGlyph>(check).color, const Color(0xFF5BB8FF));
+  });
+
   testWidgets(
     'Settings fullscreen screen renders Customize+Persona shared island, Appearance bar, pure-white icons, and pushes Persona & Appearance smoothly',
     (WidgetTester tester) async {
       addTearDown(() {
-        LunaRustBridge.appearanceConfig.value = const AppearanceConfigDto(
-          presetId: 'oled_sakura',
-          accentColor: 0xFFF973A8,
-          chatBgColor: 0xFF000000,
-          chatBgImagePath: '',
-          settingsBgColor: 0xFF000000,
-          settingsBgImagePath: '',
-          userBubbleColor: LunaColors.defaultUserBubbleArgb,
-          aiBubbleColor: LunaColors.defaultAiBubbleArgb,
-        );
+        LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance;
       });
 
       await tester.pumpWidget(
@@ -1172,16 +1237,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已开启'), findsOneWidget);
 
-      // Open Appearance screen and switch global palette preset.
+      // Open Appearance screen and change the independent accent.
       await tester.tap(find.byKey(SettingsScreen.appearanceEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(AppearanceScreen.screenKey), findsOneWidget);
-      expect(find.text('全局配色'), findsOneWidget);
+      expect(find.text('全局配色'), findsNothing);
       expect(find.text('强调色'), findsOneWidget);
       expect(find.text('聊天背景'), findsOneWidget);
       expect(find.text('设置背景'), findsOneWidget);
 
-      await tester.tap(find.text('极夜海雾'));
+      await tester.tap(find.byKey(const ValueKey('accent_${0xFF5BB8FF}')));
       await tester.pumpAndSettle();
       expect(LunaRustBridge.appearanceConfig.value.accentColor, 0xFF5BB8FF);
 

@@ -19,6 +19,49 @@ void main() {
     );
   });
 
+  group('LunaDirectiveSanitizer.stripRequestContext', () {
+    test('returns ordinary prose with directive-like words intact', () {
+      for (final original in [
+        '你好。',
+        'Pace yourself [pace notes].',
+        'React is a library; U: is a drive label.',
+        'This paragraph mentions LOCAL_TIME, CHAT_TIME, QREF and LUNA_CONTEXT.',
+        '  我记得 [Friday] 的事情。\r\n继续。 ',
+      ]) {
+        expect(
+          identical(
+            LunaDirectiveSanitizer.stripRequestContext(original),
+            original,
+          ),
+          isTrue,
+        );
+      }
+    });
+
+    test('preserves cleanup precedence and text after each hidden tag', () {
+      for (final (raw, expected) in [
+        (
+          r'`［［LUNA_CONTEXT：{"background":{"notes":["literal ]] and \"text\""]}} ］］`REACT:🌙]]接着说',
+          '接着说',
+        ),
+        ('前文`[[REPLY_QUOTE:{"text":"[今晚] [[PACE:B]]"}]]`后文', '前文后文'),
+        (
+          '前文[[PACE:\r\nＢ ］ ］接着说\n  `qref_2]]旧话\n[[LOCAL_TI]]日常\n[u：7p2]正文',
+          '前文接着说\n旧话\n日常\n正文',
+        ),
+        ('　［［　qref ： ２ ］ ］［［ REACT ： 🌙 ］ ］[[PACE:B]]正文', '　正文'),
+        ('前文\n[[LUNA_CONTEXT:{"background":{"notes":["勿回显', '前文\n'),
+        ('前文\nLOCAL_TIME：12:30\n\tU: 4p2\n[[REA\n后文', '前文\n\n\n\n后文'),
+      ]) {
+        expect(
+          LunaDirectiveSanitizer.stripRequestContext(raw),
+          expected,
+          reason: raw,
+        );
+      }
+    });
+  });
+
   group('LunaDirectiveSanitizer.sanitizeAssistantVisibleText', () {
     test('strips single-bracket, double-bracket, and malformed directives', () {
       const String raw =
@@ -54,6 +97,21 @@ void main() {
       );
     });
 
+    test('strips historical time anchors and echoed gap metadata', () {
+      const raw =
+          '早上好 `［［chat_time：2026-12-01 08:15］］`\n'
+          'CHAT_TIME:2026-12-01 08:15\n'
+          '［CHAT_TIME：2026-12-01 08:35\n'
+          '[[CHAT_TI\n'
+          '[[LUNA_CONTEXT:{"time_gap":{"previous_at":"2026-12-01 08:15",'
+          '"current_at":"2026-12-01 08:35","elapsed":"20分钟"}}]]\n'
+          '现在是早上 8:35。';
+      expect(
+        LunaDirectiveSanitizer.assistantContextText(raw),
+        '早上好\n现在是早上 8:35。',
+      );
+    });
+
     test('hides quote notes, including bracketed text and partial echoes', () {
       const raw =
           '这周末怎么样 `[[REPLY_QUOTE:{"text":"去海边[约定]"}]]`\n'
@@ -86,6 +144,64 @@ void main() {
           LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw),
           '那句吗\n是这个 [QR code]\nU: 我平时这么写',
         );
+      },
+    );
+
+    test('removes adjacent or reordered pace, quote and reaction headers', () {
+      const text = '那句我想认真说。\nPace yourself [pace notes].';
+      for (final headers in [
+        '[[PACE:B]][[QREF:2]][[REACT:🌙]]',
+        '［［ react ： 🌙 ］］\r\n`【pace：ｃ】`\r\n[[QREF:2]]\r\n',
+        '　［［　qref ： ２ ］ ］ ［［ REACT ： 🌙 ］ ］[[PACE:B]]',
+      ]) {
+        final upstream = '$headers$text';
+        expect(
+          LunaDirectiveSanitizer.sanitizeAssistantVisibleText(upstream),
+          text,
+        );
+        expect(
+          LunaDirectiveSanitizer.buildHistoryTurnBody(
+            isUser: false,
+            rawText: upstream,
+            hasPhotos: false,
+            hasEncodedImages: false,
+            previousTurnIsSameRole: false,
+          ),
+          text,
+        );
+      }
+    });
+
+    test('hides a fullwidth recall echo from a stored assistant bubble', () {
+      expect(
+        LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
+          '补救正文\n　［［　recall ： TYPO ］ ］  ',
+        ),
+        '补救正文',
+      );
+    });
+
+    test(
+      'removes partial and malformed pace echoes without eating later prose',
+      () {
+        const text = '还是接着说。';
+        for (final upstream in [
+          '[[PACE:BC]]$text',
+          '[[PACE C]]\n$text',
+          '[[PACE:B]\n$text',
+          '[[PACE:B ] ]\n$text',
+          '[[PACE:B\n$text',
+          '[[PACE:\r\nB]]$text',
+          '[[PAC\n$text',
+          'pace:c]]$text',
+          '[[PACE:B[[REACT:🌙]]$text\n[[PA',
+          '$text\n[[PACE:C]] [[REA',
+        ]) {
+          expect(
+            LunaDirectiveSanitizer.sanitizeAssistantVisibleText(upstream),
+            text,
+          );
+        }
       },
     );
   });

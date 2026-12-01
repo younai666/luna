@@ -5,6 +5,7 @@ import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 
 CharacterCardDto _role(String id, String name) => CharacterCardDto(
@@ -30,6 +31,90 @@ Future<void> _selectRole(WidgetTester tester, String name) async {
   await tester.ensureVisible(option);
   await tester.tap(option);
   await tester.pumpAndSettle();
+}
+
+class _MemoryApi extends RustLibApi {
+  _MemoryApi(this.vault);
+
+  CharacterMemoryVaultDto vault;
+  final removedBackgrounds = <(String, String, String)>[];
+
+  void _update({
+    List<MemoryEntryDto>? entries,
+    List<RecentMemoryBackgroundDto>? background,
+  }) {
+    vault = CharacterMemoryVaultDto(
+      cardId: vault.cardId,
+      cardName: vault.cardName,
+      summary: vault.summary,
+      impressionLimit: vault.impressionLimit,
+      entries: entries ?? vault.entries,
+      recentBackground: background ?? vault.recentBackground,
+      updatedAtMs: vault.updatedAtMs + 1,
+      totalTurnsIngested: vault.totalTurnsIngested,
+    );
+  }
+
+  @override
+  Future<CharacterMemoryVaultDto> crateApiCharacterMemoryLoadCharacterMemory({
+    required String cardId,
+    required String today,
+  }) async => vault;
+
+  @override
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemorySetMemoryEntryArchived({
+    required String cardId,
+    required String entryId,
+    required bool archived,
+    required String today,
+  }) async {
+    expect(cardId, vault.cardId);
+    _update(
+      entries: [
+        for (final entry in vault.entries)
+          if (entry.id != entryId)
+            entry
+          else
+            MemoryEntryDto(
+              id: entry.id,
+              content: entry.content,
+              importance: entry.importance,
+              pinned: entry.pinned && !archived,
+              active: entry.active,
+              activation: archived
+                  ? MemoryActivation.archived
+                  : MemoryActivation.active,
+              createdAtMs: entry.createdAtMs,
+              updatedAtMs: entry.updatedAtMs + 1,
+            ),
+      ],
+    );
+    return vault;
+  }
+
+  @override
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemoryDeleteRecentMemoryBackground({
+    required String cardId,
+    required String conversationId,
+    required String backgroundId,
+    required String today,
+  }) async {
+    removedBackgrounds.add((cardId, conversationId, backgroundId));
+    _update(
+      background: [
+        for (final paragraph in vault.recentBackground)
+          if (paragraph.conversationId != conversationId ||
+              paragraph.id != backgroundId)
+            paragraph,
+      ],
+    );
+    return vault;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -86,6 +171,7 @@ void main() {
       cardId: first.id,
       cardName: first.name,
       summary: '更新后的星河印象。',
+      impressionLimit: firstVault.impressionLimit,
       entries: [
         ...firstVault.entries,
         const MemoryEntryDto(
@@ -96,8 +182,10 @@ void main() {
           importance: 3,
           pinned: false,
           active: false,
+          activation: MemoryActivation.active,
         ),
       ],
+      recentBackground: firstVault.recentBackground,
       updatedAtMs: firstVault.updatedAtMs + 1,
       totalTurnsIngested: firstVault.totalTurnsIngested,
     );
@@ -118,6 +206,9 @@ void main() {
     expect(find.text('更新后的星河印象。'), findsNothing);
     expect(find.text('周末练习烘焙'), findsOneWidget);
 
+    expect(find.byKey(CharacterMemoryScreen.clearAllKey), findsNothing);
+    await tester.tap(find.byKey(CharacterMemoryScreen.moreMenuKey));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(CharacterMemoryScreen.clearAllKey));
     await tester.pumpAndSettle();
     expect(find.text('清空「山茶」的记忆？'), findsOneWidget);
@@ -127,6 +218,108 @@ void main() {
     await _selectRole(tester, first.name);
     expect(pinned, findsOneWidget);
   });
+
+  testWidgets(
+    'core impression stays editable and counts Unicode code points at the limit',
+    (tester) async {
+      final role = _role('mem_screen_impression', '流萤');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('0 / 560 字'), findsOneWidget);
+      await tester.tap(find.byKey(CharacterMemoryScreen.editSummaryKey));
+      await tester.pumpAndSettle();
+
+      final field = find.byType(TextField);
+      final save = find.widgetWithText(TextButton, '保存');
+      final exact = '${List.filled(556, '月').join()}。末尾🪐';
+      await tester.enterText(field, '$exact🪐');
+      await tester.pump();
+      expect(find.text('561 / 560 字'), findsOneWidget);
+      expect(tester.widget<TextButton>(save).onPressed, isNull);
+      await tester.enterText(field, exact);
+      await tester.pump();
+      expect(find.text('560 / 560 字'), findsOneWidget);
+      expect(tester.widget<TextButton>(save).onPressed, isNotNull);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final vault = await LunaRustBridge.loadMemoryVault(cardId: role.id);
+      expect(vault.summary, exact);
+      expect(find.text('560 / 560 字'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'faded entries can archive or activate and background deletes one paragraph',
+    (tester) async {
+      final role = _role('mem_screen_states', '残月');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [
+            MemoryEntryDto(
+              id: 'faded-note',
+              content: '她在学竹编。',
+              importance: 3,
+              pinned: false,
+              active: true,
+              activation: MemoryActivation.faded,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+            ),
+          ],
+          recentBackground: const [
+            RecentMemoryBackgroundDto(
+              conversationId: 'chat-1',
+              id: 'part-1',
+              text: '第一段语境。',
+            ),
+            RecentMemoryBackgroundDto(
+              conversationId: 'chat-1',
+              id: 'part-2',
+              text: '第二段语境。',
+            ),
+          ],
+          updatedAtMs: 2,
+          totalTurnsIngested: 4,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('已淡化'), findsOneWidget);
+      expect(find.byTooltip('激活记忆'), findsOneWidget);
+      await tester.tap(find.byTooltip('归档记忆'));
+      await tester.pumpAndSettle();
+      expect(find.text('已归档'), findsOneWidget);
+      expect(find.text('已淡化'), findsNothing);
+      await tester.tap(find.byTooltip('激活记忆'));
+      await tester.pumpAndSettle();
+      expect(find.text('活跃'), findsOneWidget);
+      expect(find.text('已归档'), findsNothing);
+
+      final recent = find.text('近期语境');
+      expect(find.text('第一段语境。'), findsNothing);
+      await tester.tap(recent);
+      await tester.pumpAndSettle();
+      expect(find.text('第二段语境。'), findsOneWidget);
+      await tester.tap(find.byTooltip('删除这段语境').first);
+      await tester.pumpAndSettle();
+      expect(find.text('删除这段语境？'), findsOneWidget);
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(api.removedBackgrounds, [(role.id, 'chat-1', 'part-1')]);
+      expect(find.text('第一段语境。'), findsNothing);
+      expect(find.text('第二段语境。'), findsOneWidget);
+      await tester.tap(recent);
+      await tester.pumpAndSettle();
+      expect(find.text('第二段语境。'), findsNothing);
+    },
+  );
 
   testWidgets('editor scrolls to save with the keyboard open', (tester) async {
     final role = _role('mem_screen_editor', '纸月');

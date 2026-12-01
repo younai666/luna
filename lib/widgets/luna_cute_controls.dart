@@ -20,67 +20,76 @@ class LunaPageBackdrop extends StatelessWidget {
   const LunaPageBackdrop({
     super.key,
     required this.isChat,
+    this.adaptiveGlass = false,
+    this.preview,
     required this.child,
   });
 
   final bool isChat;
+  final bool adaptiveGlass;
+  final AppearanceConfigDto? preview;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
+    final draft = preview;
+    if (draft != null) return _buildBackdrop(draft, child);
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
-      builder: (BuildContext context, AppearanceConfigDto cfg, Widget? body) {
-        final int baseColor = isChat ? cfg.chatBgColor : cfg.settingsBgColor;
-        final String imagePath = isChat
-            ? cfg.chatBgImagePath
-            : cfg.settingsBgImagePath;
-        final bool hasImage =
-            imagePath.isNotEmpty && File(imagePath).existsSync();
-
-        final ivory = !hasImage && baseColor == LunaColors.warmIvoryArgb;
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: ivory ? lunaIvoryUiOverlayStyle : lunaDarkUiOverlayStyle,
-          child: LunaBackdropStyle(
-            solidColor: hasImage ? null : Color(baseColor),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 320),
-              curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-              color: Color(baseColor),
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 340),
-                    switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                    switchOutCurve: Curves.easeOutCubic,
-                    child: hasImage
-                        ? Stack(
-                            key: ValueKey<String>(imagePath),
-                            fit: StackFit.expand,
-                            children: <Widget>[
-                              LunaCoverFileImage(
-                                path: imagePath,
-                                errorBuilder: (_, _, _) =>
-                                    const SizedBox.shrink(),
-                              ),
-                              const IgnorePointer(
-                                child: ColoredBox(color: Color(0x88000000)),
-                              ),
-                            ],
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey<String>('no_bg_img'),
-                          ),
-                  ),
-                  body!,
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+      builder: (_, config, body) => _buildBackdrop(config, body!),
       child: child,
+    );
+  }
+
+  Widget _buildBackdrop(AppearanceConfigDto config, Widget body) {
+    final baseColor = Color(
+      isChat ? config.chatBgColor : config.settingsBgColor,
+    );
+    final imagePath = isChat
+        ? config.chatBgImagePath
+        : config.settingsBgImagePath;
+    final hasImage = imagePath.isNotEmpty && File(imagePath).existsSync();
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: !hasImage && LunaColors.isLight(baseColor)
+          ? lunaLightUiOverlayStyle
+          : lunaDarkUiOverlayStyle,
+      child: LunaBackdropStyle(
+        solidColor: hasImage ? null : baseColor,
+        adaptiveGlass: isChat || adaptiveGlass,
+        child: AnimatedContainer(
+          duration: preview == null
+              ? const Duration(milliseconds: 320)
+              : Duration.zero,
+          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+          color: baseColor,
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 340),
+                switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                switchOutCurve: Curves.easeOutCubic,
+                child: hasImage
+                    ? Stack(
+                        key: ValueKey<String>(imagePath),
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          LunaCoverFileImage(
+                            path: imagePath,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                          const IgnorePointer(
+                            child: ColoredBox(color: Color(0x88000000)),
+                          ),
+                        ],
+                      )
+                    : const SizedBox.shrink(key: ValueKey<String>('no_bg_img')),
+              ),
+              body,
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -143,7 +152,11 @@ class _LunaToastSurface extends StatelessWidget {
           rimAngleRad: 0.20,
         ),
         child: ColoredBox(
-          color: emphasized ? const Color(0x881D1716) : const Color(0x88141416),
+          color: LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light
+              ? (emphasized ? const Color(0x33F6D8CE) : const Color(0x26FFFFFF))
+              : (emphasized
+                    ? const Color(0x881D1716)
+                    : const Color(0x88141416)),
           child: child,
         ),
       ),
@@ -431,19 +444,17 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (BuildContext context, AppearanceConfigDto cfg, _) {
-        final ivory = LunaBackdropStyle.ivoryOf(context);
-        final titleStyle = ivory
-            ? _titleStyle.copyWith(
-                color: LunaColors.ivoryForeground,
-                shadows: const <Shadow>[],
-              )
-            : _titleStyle;
+        final pageForeground = LunaBackdropStyle.pageForegroundOf(context);
+        final glassForeground = LunaBackdropStyle.glassForegroundOf(context);
+        final titleStyle = LunaColors.isLight(pageForeground)
+            ? _titleStyle
+            : _titleStyle.copyWith(color: pageForeground, shadows: const []);
         final Color veilBase =
             LunaBackdropStyle.solidColorOf(context) ??
-            (cfg.settingsBgImagePath.isNotEmpty ||
-                    cfg.settingsBgColor == LunaColors.warmIvoryArgb
-                ? LunaColors.pureBlack
-                : Color(cfg.settingsBgColor));
+            (cfg.settingsBgImagePath.isEmpty &&
+                    !LunaColors.isLight(Color(cfg.settingsBgColor))
+                ? Color(cfg.settingsBgColor)
+                : LunaColors.pureBlack);
 
         return Stack(
           clipBehavior: Clip.none,
@@ -493,7 +504,10 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                         motion: LiquidButtonMotion.dropletSquish,
                         semanticsLabel: '返回',
                         onTap: widget.onBack,
-                        child: const LunaBackArrowGlyph(size: 20.0),
+                        child: LunaBackArrowGlyph(
+                          size: 20.0,
+                          color: glassForeground,
+                        ),
                       ),
                     ),
                     // Center title that fluidly liquid-morphs in-place into a
@@ -570,7 +584,9 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                                                 maxLines: 2,
                                                 overflow: TextOverflow.ellipsis,
                                                 textAlign: TextAlign.center,
-                                                style: _toastTextStyle,
+                                                style: _toastTextStyle.copyWith(
+                                                  color: glassForeground,
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -790,9 +806,13 @@ class LunaGlassCardDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(horizontal: 18.0),
-      child: Divider(height: 1.0, thickness: 0.7, color: Color(0x16FFFFFF)),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18.0),
+      child: Divider(
+        height: 1.0,
+        thickness: 0.7,
+        color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x16),
+      ),
     );
   }
 }
@@ -984,6 +1004,7 @@ class _LunaCurrentPersonaDropletBarState
         final CharacterCardDto active = _optimisticCard ?? realActive;
         final double targetH = _targetDropletHeight(library.cards.length);
 
+        final foreground = LunaBackdropStyle.glassForegroundOf(context);
         // Pre-build static bar & list subtrees OUTSIDE AnimatedBuilder so
         // every frame of the 120Hz droplet spring does 0 widget rebuilds.
         final Widget barHeader = Positioned(
@@ -1001,27 +1022,27 @@ class _LunaCurrentPersonaDropletBarState
                       widget.barKey ??
                       LunaCurrentPersonaDropletBar.defaultBarKey,
                   onTap: _toggle,
-                  splashColor: const Color(0x14FFFFFF),
-                  highlightColor: const Color(0x0BFFFFFF),
+                  splashColor: foreground.withAlpha(0x14),
+                  highlightColor: foreground.withAlpha(0x0B),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 18.0),
                     child: Row(
                       children: <Widget>[
-                        const SizedBox(
+                        SizedBox(
                           width: 22.0,
                           child: Center(
                             child: LunaSparkleStarGlyph(
                               size: 19.5,
-                              color: LunaColors.pureWhite,
+                              color: foreground,
                               filled: true,
                             ),
                           ),
                         ),
                         const SizedBox(width: 14.0),
-                        const Text(
+                        Text(
                           '当前人设',
                           style: TextStyle(
-                            color: LunaColors.pureWhite,
+                            color: foreground,
                             fontSize: 15.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -1055,8 +1076,8 @@ class _LunaCurrentPersonaDropletBarState
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 textAlign: TextAlign.end,
-                                style: const TextStyle(
-                                  color: LunaColors.primaryText,
+                                style: TextStyle(
+                                  color: foreground,
                                   fontSize: 14.0,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1069,7 +1090,10 @@ class _LunaCurrentPersonaDropletBarState
                           turns: _isOpen ? 0.25 : 0.0,
                           duration: const Duration(milliseconds: 240),
                           curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                          child: const LunaChevronRightGlyph(size: 15.5),
+                          child: LunaChevronRightGlyph(
+                            size: 15.5,
+                            color: foreground.withAlpha(0xAA),
+                          ),
                         ),
                       ],
                     ),
@@ -1092,8 +1116,8 @@ class _LunaCurrentPersonaDropletBarState
               color: Colors.transparent,
               child: InkWell(
                 onTap: () => _pickCard(card),
-                splashColor: const Color(0x16FFFFFF),
-                highlightColor: const Color(0x0CFFFFFF),
+                splashColor: foreground.withAlpha(0x16),
+                highlightColor: foreground.withAlpha(0x0C),
                 child: SizedBox(
                   height: _rowHeight,
                   child: Padding(
@@ -1103,8 +1127,8 @@ class _LunaCurrentPersonaDropletBarState
                         LunaSparkleStarGlyph(
                           size: 15.0,
                           color: selected
-                              ? LunaColors.pureWhite
-                              : const Color(0x45FFFFFF),
+                              ? foreground
+                              : foreground.withAlpha(0x75),
                           filled: selected,
                         ),
                         const SizedBox(width: 11.0),
@@ -1114,9 +1138,7 @@ class _LunaCurrentPersonaDropletBarState
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: selected
-                                  ? LunaColors.pureWhite
-                                  : LunaColors.primaryText,
+                              color: foreground,
                               fontSize: 14.2,
                               fontWeight: selected
                                   ? FontWeight.w700
@@ -1125,10 +1147,7 @@ class _LunaCurrentPersonaDropletBarState
                           ),
                         ),
                         if (selected)
-                          const LunaCheckGlyph(
-                            size: 16.0,
-                            color: LunaColors.pureWhite,
-                          ),
+                          LunaCheckGlyph(size: 16.0, color: foreground),
                       ],
                     ),
                   ),
@@ -1146,20 +1165,20 @@ class _LunaCurrentPersonaDropletBarState
               color: Colors.transparent,
               child: InkWell(
                 onTap: _handleCreateNew,
-                splashColor: const Color(0x16FFFFFF),
-                highlightColor: const Color(0x0CFFFFFF),
-                child: const SizedBox(
+                splashColor: foreground.withAlpha(0x16),
+                highlightColor: foreground.withAlpha(0x0C),
+                child: SizedBox(
                   height: _rowHeight,
                   child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 18.0),
+                    padding: const EdgeInsets.symmetric(horizontal: 18.0),
                     child: Row(
                       children: <Widget>[
-                        LunaPlusGlyph(size: 15.0, color: LunaColors.pureWhite),
-                        SizedBox(width: 11.0),
+                        LunaPlusGlyph(size: 15.0, color: foreground),
+                        const SizedBox(width: 11.0),
                         Text(
                           '新建角色卡',
                           style: TextStyle(
-                            color: LunaColors.pureWhite,
+                            color: foreground,
                             fontSize: 14.0,
                             fontWeight: FontWeight.w600,
                           ),

@@ -120,6 +120,7 @@ void main() {
           sender: LunaMessageSender.ai,
           text: 'Resumed',
           sentAtMs: 91000,
+          sentAtOffsetMinutes: -210,
         ),
         LunaChatMessage(
           id: 'msg_8',
@@ -153,11 +154,15 @@ void main() {
         'msg_1',
         'msg_1',
         null,
-        null,
+        'msg_9',
         'msg_9',
       ]);
+      expect(restored[1].sentAtOffsetMinutes, isNull);
       expect(restored[2].sentAtMs, 91000);
+      expect(restored[2].sentAtOffsetMinutes, -210);
       expect(restored[2].replyTurnId, isNull);
+      expect(restored[4].replyTurnId, isNull);
+      expect(restored[4].failedReplyGroupId, 'msg_9');
       expect(restored.last.replyDeferred, isTrue);
     },
   );
@@ -378,6 +383,25 @@ void main() {
     expect(await queued, isTrue);
     expect(await history.readAsString(), contains('newest'));
     expect(await backup.exists(), isFalse);
+  });
+
+  test('media paths sanitize both directory ids and photo basenames', () async {
+    final source = await File('${storage.path}/猫 photo.1.png')
+        .writeAsBytes([1, 2]);
+    final mediaRoot = '${storage.path}${Platform.pathSeparator}luna_chat_media';
+    for (final (id, folder) in [(r'chat/春\夜', 'chat____'), ('..', 'conv')]) {
+      final saved = (await LunaChatStorage.persistConversationPhotos(
+        conversationId: id,
+        photos: [LunaPickedPhoto(path: source.path, name: '猫 photo.1.png')],
+      )).single;
+      expect(
+        File(saved.path).parent.path,
+        '$mediaRoot${Platform.pathSeparator}$folder',
+      );
+      expect(saved.path, endsWith('__photo.1.png'));
+      expect(await File(saved.path).readAsBytes(), [1, 2]);
+      expect(saved.name, '猫 photo.1.png');
+    }
   });
 
   test(

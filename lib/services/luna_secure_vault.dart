@@ -29,6 +29,18 @@ class LunaSecureVault {
     isValid: (path) => path?.trim().isNotEmpty == true,
   );
 
+  static Future<int> loadAgreementVersion() => _invoke<int>(
+    'loadAgreementVersion',
+    missingPluginValue: 0,
+    isValid: (version) => version >= 0,
+  );
+
+  static Future<bool> saveAgreementVersion(int version) => _invoke<bool>(
+    'saveAgreementVersion',
+    arguments: version,
+    missingPluginValue: false,
+  );
+
   static Future<({int version, String value})?> loadApiKeySet({
     required bool image,
   }) async {

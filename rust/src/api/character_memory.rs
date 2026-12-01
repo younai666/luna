@@ -1,6 +1,13 @@
 use crate::api::provider_config::{character_reply_context, storage_dir_clone};
 use crate::memory::{now_ms, observe, reflect, Store};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryActivation {
+    Active,
+    Faded,
+    Archived,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryEntryDto {
     pub id: String,
@@ -8,8 +15,16 @@ pub struct MemoryEntryDto {
     pub importance: u8,
     pub pinned: bool,
     pub active: bool,
+    pub activation: MemoryActivation,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentMemoryBackgroundDto {
+    pub conversation_id: String,
+    pub id: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +32,9 @@ pub struct CharacterMemoryVaultDto {
     pub card_id: String,
     pub card_name: String,
     pub summary: String,
+    pub impression_limit: u32,
     pub entries: Vec<MemoryEntryDto>,
+    pub recent_background: Vec<RecentMemoryBackgroundDto>,
     pub updated_at_ms: i64,
     pub total_turns_ingested: u32,
 }
@@ -102,6 +119,7 @@ pub fn add_or_update_memory_entry(
             &content,
             importance,
             pinned,
+            &today,
             now_ms(),
         )
         .map_err(|error| error.to_string())?;
@@ -116,7 +134,7 @@ pub fn toggle_memory_entry_pin(
     card_name(&card_id)?;
     let store = storage()?;
     store
-        .pin(&card_id, &entry_id, now_ms())
+        .pin(&card_id, &entry_id, &today, now_ms())
         .map_err(|error| error.to_string())?;
     vault(&store, &card_id, &today)
 }
@@ -130,6 +148,34 @@ pub fn delete_memory_entry(
     let store = storage()?;
     store
         .remove_note(&card_id, &entry_id, now_ms())
+        .map_err(|error| error.to_string())?;
+    vault(&store, &card_id, &today)
+}
+
+pub fn set_memory_entry_archived(
+    card_id: String,
+    entry_id: String,
+    archived: bool,
+    today: String,
+) -> Result<CharacterMemoryVaultDto, String> {
+    card_name(&card_id)?;
+    let store = storage()?;
+    store
+        .set_note_archived(&card_id, &entry_id, archived, &today, now_ms())
+        .map_err(|error| error.to_string())?;
+    vault(&store, &card_id, &today)
+}
+
+pub fn delete_recent_memory_background(
+    card_id: String,
+    conversation_id: String,
+    background_id: String,
+    today: String,
+) -> Result<CharacterMemoryVaultDto, String> {
+    card_name(&card_id)?;
+    let store = storage()?;
+    store
+        .remove_background(&card_id, &conversation_id, &background_id, now_ms())
         .map_err(|error| error.to_string())?;
     vault(&store, &card_id, &today)
 }

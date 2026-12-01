@@ -9,18 +9,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `clean_fallback_search_query`, `complete_chat`, `complete_memory_json`, `contains_four_digit_year`, `contains_semver_like_token`, `err_reply`, `is_bare_followup_search_command`, `is_explicit_search_command`, `looks_like_high_confidence_realtime_query`, `maybe_proactive_realtime_search_query`, `maybe_rescue_ungrounded_realtime_reply`, `normalize_image_mime`, `parse_model_reply`, `reply_cites_stale_year_without_current`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `search_async`, `stable_chat_system`, `strip_ascii_phrase_ci`, `trim_edge_punctuation_preserve_semver`, `within_image_budget`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
-
-Future<ReplyTypingRhythm> planReplyTyping({
-  required String recentDialogue,
-  required String cardId,
-  int? requestId,
-}) => RustLib.instance.api.crateApiChatCompletionPlanReplyTyping(
-  recentDialogue: recentDialogue,
-  cardId: cardId,
-  requestId: requestId,
-);
+// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat`, `complete_lookup`, `complete_memory_json`, `err_reply`, `keep_reaction`, `normalize_image_mime`, `parse_model_reply`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `stable_chat_system`, `within_image_budget`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
@@ -34,8 +24,9 @@ Future<ChatReplyResultDto> sendChatCompletion({
   String? apiKeyOverride,
   String? cardId,
   int? requestId,
-  RecallHistoryDto? recallHistory,
+  required ChatInteractionContextDto interactionContext,
   String? localTime,
+  ChatTimeContextDto? timeContext,
 }) => RustLib.instance.api.crateApiChatCompletionSendChatCompletion(
   messages: messages,
   conversationId: conversationId,
@@ -44,8 +35,9 @@ Future<ChatReplyResultDto> sendChatCompletion({
   apiKeyOverride: apiKeyOverride,
   cardId: cardId,
   requestId: requestId,
-  recallHistory: recallHistory,
+  interactionContext: interactionContext,
   localTime: localTime,
+  timeContext: timeContext,
 );
 
 /// Single base64-encoded image attachment forwarded into multimodal LLM chat.
@@ -70,6 +62,61 @@ class ChatImageInput {
           base64Data == other.base64Data;
 }
 
+class ChatInteractionContextDto {
+  /// The sole bubble of the current send, when it contains just one bubble.
+  final String? singleUserMessageId;
+  final int consecutiveReactions;
+  final PlatformInt64? lastRecallAtMs;
+
+  /// Includes the current turn. Absent when the current turn contains photos.
+  final int? userTurnsSinceRecall;
+
+  const ChatInteractionContextDto({
+    this.singleUserMessageId,
+    required this.consecutiveReactions,
+    this.lastRecallAtMs,
+    this.userTurnsSinceRecall,
+  });
+
+  @override
+  int get hashCode =>
+      singleUserMessageId.hashCode ^
+      consecutiveReactions.hashCode ^
+      lastRecallAtMs.hashCode ^
+      userTurnsSinceRecall.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatInteractionContextDto &&
+          runtimeType == other.runtimeType &&
+          singleUserMessageId == other.singleUserMessageId &&
+          consecutiveReactions == other.consecutiveReactions &&
+          lastRecallAtMs == other.lastRecallAtMs &&
+          userTurnsSinceRecall == other.userTurnsSinceRecall;
+}
+
+class ChatMessageTimeInput {
+  /// UTF-8 byte offset after this bubble's text in the coalesced turn.
+  final int afterBytes;
+
+  /// RFC 3339 local send time. Legacy bubbles can be undated.
+  final String? sentAt;
+
+  const ChatMessageTimeInput({required this.afterBytes, this.sentAt});
+
+  @override
+  int get hashCode => afterBytes.hashCode ^ sentAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatMessageTimeInput &&
+          runtimeType == other.runtimeType &&
+          afterBytes == other.afterBytes &&
+          sentAt == other.sentAt;
+}
+
 /// Live chat completion result returned to Flutter UI.
 class ChatReplyResultDto {
   final bool ok;
@@ -83,13 +130,17 @@ class ChatReplyResultDto {
   /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
   final List<String> postImageSegments;
 
-  /// Optional single Unicode emoji reaction for the user's latest key message.
+  /// Optional single Unicode emoji reaction for the current user bubble.
   final String? reactionEmoji;
+
+  /// The model sent only a reaction that the local policy chose to suppress.
+  final bool silentCompletion;
 
   /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
   final ImageGenDirectiveDto? imageGenRequest;
   final RecallDirectiveDto? recallDirective;
   final String? replyToMessageId;
+  final ReplyTypingRhythm typingRhythm;
   final bool memoryUnavailable;
   final String errorMessage;
   final String usedModel;
@@ -103,9 +154,11 @@ class ChatReplyResultDto {
     required this.segments,
     required this.postImageSegments,
     this.reactionEmoji,
+    required this.silentCompletion,
     this.imageGenRequest,
     this.recallDirective,
     this.replyToMessageId,
+    required this.typingRhythm,
     required this.memoryUnavailable,
     required this.errorMessage,
     required this.usedModel,
@@ -121,9 +174,11 @@ class ChatReplyResultDto {
       segments.hashCode ^
       postImageSegments.hashCode ^
       reactionEmoji.hashCode ^
+      silentCompletion.hashCode ^
       imageGenRequest.hashCode ^
       recallDirective.hashCode ^
       replyToMessageId.hashCode ^
+      typingRhythm.hashCode ^
       memoryUnavailable.hashCode ^
       errorMessage.hashCode ^
       usedModel.hashCode ^
@@ -141,13 +196,52 @@ class ChatReplyResultDto {
           segments == other.segments &&
           postImageSegments == other.postImageSegments &&
           reactionEmoji == other.reactionEmoji &&
+          silentCompletion == other.silentCompletion &&
           imageGenRequest == other.imageGenRequest &&
           recallDirective == other.recallDirective &&
           replyToMessageId == other.replyToMessageId &&
+          typingRhythm == other.typingRhythm &&
           memoryUnavailable == other.memoryUnavailable &&
           errorMessage == other.errorMessage &&
           usedModel == other.usedModel &&
           reasoningEffort == other.reasoningEffort;
+}
+
+/// The current send batch and the message immediately before it, taken from
+/// the conversation before request history is coalesced or truncated.
+class ChatTimeContextDto {
+  final bool isFirstTurn;
+
+  /// RFC 3339 local time of the first bubble in the current send batch.
+  final String? currentMessageAt;
+
+  /// RFC 3339 local time of the preceding visible bubble, if dated.
+  final String? previousMessageAt;
+  final String currentUserText;
+
+  const ChatTimeContextDto({
+    required this.isFirstTurn,
+    this.currentMessageAt,
+    this.previousMessageAt,
+    required this.currentUserText,
+  });
+
+  @override
+  int get hashCode =>
+      isFirstTurn.hashCode ^
+      currentMessageAt.hashCode ^
+      previousMessageAt.hashCode ^
+      currentUserText.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatTimeContextDto &&
+          runtimeType == other.runtimeType &&
+          isFirstTurn == other.isFirstTurn &&
+          currentMessageAt == other.currentMessageAt &&
+          previousMessageAt == other.previousMessageAt &&
+          currentUserText == other.currentUserText;
 }
 
 /// Single dialogue turn forwarded into live LLM completion.
@@ -158,12 +252,16 @@ class ChatTurnInput {
   final List<ReplyQuoteInput>? replyQuotes;
   final List<ReplyTargetInput>? replyTargets;
 
+  /// Bubble times in conversation order, including the first and last coalesced bubbles.
+  final List<ChatMessageTimeInput>? messageTimes;
+
   const ChatTurnInput({
     required this.role,
     required this.content,
     required this.images,
     this.replyQuotes,
     this.replyTargets,
+    this.messageTimes,
   });
 
   @override
@@ -172,7 +270,8 @@ class ChatTurnInput {
       content.hashCode ^
       images.hashCode ^
       replyQuotes.hashCode ^
-      replyTargets.hashCode;
+      replyTargets.hashCode ^
+      messageTimes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -183,7 +282,8 @@ class ChatTurnInput {
           content == other.content &&
           images == other.images &&
           replyQuotes == other.replyQuotes &&
-          replyTargets == other.replyTargets;
+          replyTargets == other.replyTargets &&
+          messageTimes == other.messageTimes;
 }
 
 /// Silent autonomous image / img2img / animated GIF directive extracted from
@@ -231,33 +331,6 @@ class RecallDirectiveDto {
           runtimeType == other.runtimeType &&
           draft == other.draft &&
           precedingSegments == other.precedingSegments;
-}
-
-class RecallHistoryDto {
-  final int userTurnsSinceRecall;
-  final int? secondsSinceRecall;
-  final int recentRecalls;
-
-  const RecallHistoryDto({
-    required this.userTurnsSinceRecall,
-    this.secondsSinceRecall,
-    required this.recentRecalls,
-  });
-
-  @override
-  int get hashCode =>
-      userTurnsSinceRecall.hashCode ^
-      secondsSinceRecall.hashCode ^
-      recentRecalls.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is RecallHistoryDto &&
-          runtimeType == other.runtimeType &&
-          userTurnsSinceRecall == other.userTurnsSinceRecall &&
-          secondsSinceRecall == other.secondsSinceRecall &&
-          recentRecalls == other.recentRecalls;
 }
 
 class ReplyQuoteInput {
@@ -324,11 +397,4 @@ class ReplyTargetInput {
 }
 
 /// Private timing choice for the pending chat reply indicator.
-enum ReplyTypingRhythm {
-  steady,
-  singlePause,
-  doublePause;
-
-  static Future<ReplyTypingRhythm> default_() =>
-      RustLib.instance.api.crateApiChatCompletionReplyTypingRhythmDefault();
-}
+enum ReplyTypingRhythm { steady, singlePause, doublePause }

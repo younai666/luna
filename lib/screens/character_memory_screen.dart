@@ -25,6 +25,24 @@ const _memoryStyle = TextStyle(
   height: 1.55,
 );
 
+enum _MemoryGroup {
+  pinned('置顶'),
+  active('活跃'),
+  faded('已淡化'),
+  archived('已归档');
+
+  const _MemoryGroup(this.label);
+  final String label;
+
+  static _MemoryGroup of(MemoryEntryDto entry) => entry.pinned
+      ? pinned
+      : switch (entry.activation) {
+          MemoryActivation.active => active,
+          MemoryActivation.faded => faded,
+          MemoryActivation.archived => archived,
+        };
+}
+
 class CharacterMemoryScreen extends StatefulWidget {
   const CharacterMemoryScreen({super.key});
 
@@ -34,6 +52,7 @@ class CharacterMemoryScreen extends StatefulWidget {
   static const Key refreshSummaryKey = Key('luna_memory_refresh_summary');
   static const Key editSummaryKey = Key('luna_memory_edit_summary');
   static const Key summaryCardKey = Key('luna_memory_summary_card');
+  static const Key moreMenuKey = Key('luna_memory_more');
   static const Key clearAllKey = Key('luna_memory_clear_all');
 
   @override
@@ -49,6 +68,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
   int _view = 0;
   bool _loadFailed = false;
   bool _refreshing = false;
+  bool _recentExpanded = false;
 
   @override
   void initState() {
@@ -84,6 +104,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       _vault = null;
       _refreshing = false;
       _loadFailed = false;
+      _recentExpanded = false;
     });
     unawaited(_loadVault());
   }
@@ -159,7 +180,11 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
   Future<void> _editImpression(CharacterMemoryVaultDto vault) async {
     final int view = _view;
     final draft = await _showEditor(
-      _MemoryEditor(title: '编辑核心印象', content: vault.summary, isSummary: true),
+      _MemoryEditor(
+        title: '编辑核心印象',
+        content: vault.summary,
+        impressionLimit: vault.impressionLimit,
+      ),
     );
     if (draft == null || !mounted || _view != view) return;
     await _changeVault(
@@ -233,10 +258,84 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     );
   }
 
+  Future<void> _openMoreMenu(
+    BuildContext anchor,
+    CharacterMemoryVaultDto vault,
+    bool canClear,
+  ) async {
+    final view = _view;
+    final overlay = Overlay.of(anchor, rootOverlay: true);
+    final overlayBox = overlay.context.findRenderObject()! as RenderBox;
+    final anchorBox = anchor.findRenderObject()! as RenderBox;
+    final origin = anchorBox.localToGlobal(
+      Offset(0, anchorBox.size.height + 6),
+      ancestor: overlayBox,
+    );
+    final clear = await showMenu<bool>(
+      context: anchor,
+      useRootNavigator: true,
+      position: RelativeRect.fromRect(
+        origin & Size(anchorBox.size.width, 0),
+        Offset.zero & overlayBox.size,
+      ),
+      elevation: 0,
+      color: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      menuPadding: EdgeInsets.zero,
+      items: [
+        PopupMenuItem<bool>(
+          key: CharacterMemoryScreen.clearAllKey,
+          value: true,
+          enabled: canClear,
+          padding: EdgeInsets.zero,
+          child: LiquidGlassCard(
+            borderRadius: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Row(
+              children: [
+                const LunaTrashGlyph(size: 17, color: _muted),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    '清空此角色记忆',
+                    style: canClear
+                        ? _memoryStyle
+                        : _memoryStyle.copyWith(color: _muted),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+    if (clear == true && mounted && _view == view) await _clearVault(vault);
+  }
+
+  Future<void> _removeBackground(
+    CharacterMemoryVaultDto vault,
+    RecentMemoryBackgroundDto background,
+  ) async {
+    final view = _view;
+    final confirmed = await showLunaDestructiveConfirmation(
+      context,
+      title: '删除这段语境？',
+      confirmLabel: '删除',
+    );
+    if (!confirmed || !mounted || _view != view) return;
+    await _changeVault(
+      vault.cardId,
+      () => LunaRustBridge.removeRecentMemoryBackground(
+        cardId: vault.cardId,
+        background: background,
+      ),
+      failure: '无法删除这段语境',
+    );
+  }
+
   List<MemoryEntryDto> _visibleEntries(CharacterMemoryVaultDto? vault) {
     if (vault == null) return const [];
     return vault.entries.where((entry) => entry.active).toList()..sort((a, b) {
-      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       final int byTime = b.createdAtMs.compareTo(a.createdAtMs);
       return byTime != 0 ? byTime : a.id.compareTo(b.id);
     });
@@ -334,6 +433,14 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                       style: _memoryStyle,
                     ),
             ),
+          if (vault != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 7),
+              child: Text(
+                _impressionCount(summary, vault.impressionLimit),
+                style: const TextStyle(color: _muted, fontSize: 12),
+              ),
+            ),
         ],
       ),
     );
@@ -354,6 +461,20 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         child: Row(
           children: [
             Expanded(child: Text(entry.content, style: _memoryStyle)),
+            if (entry.activation != MemoryActivation.active)
+              IconButton(
+                tooltip: '激活记忆',
+                onPressed: busy
+                    ? null
+                    : () => _setArchived(vault, entry, false),
+                icon: const LunaPulseBoltGlyph(size: 17, color: _muted),
+              ),
+            if (entry.activation != MemoryActivation.archived)
+              IconButton(
+                tooltip: '归档记忆',
+                onPressed: busy ? null : () => _setArchived(vault, entry, true),
+                icon: const LunaArchiveGlyph(size: 17, color: _muted),
+              ),
             IconButton(
               tooltip: entry.pinned ? '取消置顶' : '星标置顶',
               onPressed: busy
@@ -383,16 +504,82 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     );
   }
 
+  void _setArchived(
+    CharacterMemoryVaultDto vault,
+    MemoryEntryDto entry,
+    bool archived,
+  ) {
+    HapticFeedback.selectionClick();
+    unawaited(
+      _changeVault(
+        vault.cardId,
+        () => LunaRustBridge.setMemoryArchived(
+          cardId: vault.cardId,
+          entryId: entry.id,
+          archived: archived,
+        ),
+        failure: archived ? '无法归档记忆' : '无法激活记忆',
+      ),
+    );
+  }
+
+  Widget _buildRecentHeader() => LiquidGlassCard(
+    interactive: true,
+    onTap: () => setState(() => _recentExpanded = !_recentExpanded),
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+    child: Semantics(
+      expanded: _recentExpanded,
+      child: Row(
+        children: [
+          const Expanded(child: Text('近期语境', style: _sectionStyle)),
+          Icon(
+            _recentExpanded ? Icons.expand_less : Icons.expand_more,
+            color: _muted,
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildBackground(
+    CharacterMemoryVaultDto vault,
+    RecentMemoryBackgroundDto background,
+    bool busy,
+  ) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 6, 0, 6),
+    child: Row(
+      children: [
+        Expanded(
+          child: SelectableText(
+            background.text,
+            style: _memoryStyle,
+            contextMenuBuilder: buildLunaTextMenu,
+          ),
+        ),
+        IconButton(
+          tooltip: '删除这段语境',
+          onPressed: busy ? null : () => _removeBackground(vault, background),
+          icon: const LunaTrashGlyph(size: 17, color: _muted),
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final EdgeInsets safe = MediaQuery.paddingOf(context);
     final vault = _vault;
     final entries = _visibleEntries(vault);
+    final groups = <_MemoryGroup, List<MemoryEntryDto>>{};
+    for (final entry in entries) {
+      (groups[_MemoryGroup.of(entry)] ??= []).add(entry);
+    }
     final bool busy = _pendingChanges.containsKey(_cardId);
     final bool canClear =
         vault != null &&
         (vault.summary.trim().isNotEmpty ||
             vault.entries.isNotEmpty ||
+            vault.recentBackground.isNotEmpty ||
             vault.totalTurnsIngested > 0);
 
     return Scaffold(
@@ -434,72 +621,88 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                                   busy: busy,
                                   canRefresh: entries.isNotEmpty,
                                 ),
-                                if (vault != null)
-                                  Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      22,
-                                      12,
-                                      7,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        const Text('记忆流', style: _sectionStyle),
-                                        if (entries.isEmpty)
-                                          const Padding(
-                                            padding: EdgeInsets.only(top: 10),
-                                            child: Text(
-                                              '暂无记忆',
-                                              style: TextStyle(color: _muted),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
+                                if (vault != null) ...[
+                                  const SizedBox(height: 14),
+                                  _buildRecentHeader(),
+                                ],
                               ],
                             ),
                           ),
-                          if (vault != null && entries.isNotEmpty)
-                            SliverList.separated(
-                              itemCount: entries.length,
-                              itemBuilder: (_, index) =>
-                                  _buildEntry(vault, entries[index], busy),
-                              separatorBuilder: (_, _) =>
-                                  const LunaGlassCardDivider(),
-                            ),
-                          if (canClear)
+                          if (vault != null && _recentExpanded)
+                            if (vault.recentBackground.isEmpty)
+                              const SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
+                                  child: Text(
+                                    '暂无近期语境',
+                                    style: TextStyle(color: _muted),
+                                  ),
+                                ),
+                              )
+                            else
+                              SliverList.separated(
+                                itemCount: vault.recentBackground.length,
+                                itemBuilder: (_, index) => _buildBackground(
+                                  vault,
+                                  vault.recentBackground[index],
+                                  busy,
+                                ),
+                                separatorBuilder: (_, _) =>
+                                    const LunaGlassCardDivider(),
+                              ),
+                          if (vault != null) ...[
                             SliverToBoxAdapter(
                               child: Padding(
-                                padding: const EdgeInsets.only(top: 18),
-                                child: LiquidGlassCard(
-                                  key: CharacterMemoryScreen.clearAllKey,
-                                  borderRadius: 24,
-                                  rimIntensity: 0.54,
-                                  frostStrength: 0.36,
-                                  interactive: !busy,
-                                  onTap: busy ? null : () => _clearVault(vault),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 14,
-                                  ),
-                                  child: const Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      LunaTrashGlyph(size: 17, color: _muted),
-                                      SizedBox(width: 8),
-                                      Flexible(
+                                padding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  22,
+                                  12,
+                                  4,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('记忆流', style: _sectionStyle),
+                                    if (entries.isEmpty)
+                                      const Padding(
+                                        padding: EdgeInsets.only(top: 10),
                                         child: Text(
-                                          '清空此角色记忆',
-                                          style: _memoryStyle,
+                                          '暂无记忆',
+                                          style: TextStyle(color: _muted),
                                         ),
                                       ),
-                                    ],
-                                  ),
+                                  ],
                                 ),
                               ),
                             ),
+                            for (final group in _MemoryGroup.values)
+                              if (groups[group] case final members?) ...[
+                                SliverToBoxAdapter(
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      12,
+                                      12,
+                                      0,
+                                    ),
+                                    child: Text(
+                                      group.label,
+                                      style: const TextStyle(
+                                        color: _muted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                SliverList.separated(
+                                  itemCount: members.length,
+                                  itemBuilder: (_, index) =>
+                                      _buildEntry(vault, members[index], busy),
+                                  separatorBuilder: (_, _) =>
+                                      const LunaGlassCardDivider(),
+                                ),
+                              ],
+                          ],
                         ],
                       ),
                     ),
@@ -520,16 +723,35 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                     ? null
                     : IgnorePointer(
                         ignoring: busy,
-                        child: LiquidGlassCircleButton(
-                          key: CharacterMemoryScreen.addButtonKey,
-                          rimAngleRad: 0.52,
-                          motion: LiquidButtonMotion.composeJelly,
-                          semanticsLabel: '新增记忆',
-                          onTap: () => _editEntry(vault),
-                          child: LunaPlusGlyph(
-                            size: 19,
-                            color: busy ? _muted : LunaColors.pureWhite,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            LiquidGlassCircleButton(
+                              key: CharacterMemoryScreen.addButtonKey,
+                              rimAngleRad: 0.52,
+                              motion: LiquidButtonMotion.composeJelly,
+                              semanticsLabel: '新增记忆',
+                              onTap: () => _editEntry(vault),
+                              child: LunaPlusGlyph(
+                                size: 19,
+                                color: busy ? _muted : LunaColors.pureWhite,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Builder(
+                              builder: (context) => LiquidGlassCircleButton(
+                                key: CharacterMemoryScreen.moreMenuKey,
+                                semanticsLabel: '更多记忆操作',
+                                onTap: () =>
+                                    _openMoreMenu(context, vault, canClear),
+                                child: Icon(
+                                  Icons.more_horiz,
+                                  color: busy ? _muted : LunaColors.pureWhite,
+                                  size: 21,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
               ),
@@ -670,18 +892,21 @@ class _MemoryRolePickerState extends State<_MemoryRolePicker> {
 
 typedef _MemoryEdit = ({String content, bool pinned, bool remove});
 
+String _impressionCount(String text, int limit) =>
+    '${text.trim().runes.length} / $limit 字';
+
 class _MemoryEditor extends StatefulWidget {
   const _MemoryEditor({
     required this.title,
     required this.content,
-    this.isSummary = false,
+    this.impressionLimit,
     this.pinned = false,
     this.canRemove = false,
   });
 
   final String title;
   final String content;
-  final bool isSummary;
+  final int? impressionLimit;
   final bool pinned;
   final bool canRemove;
 
@@ -752,7 +977,24 @@ class _MemoryEditorState extends State<_MemoryEditor> {
                     ),
                   ),
                 ),
-                if (!widget.isSummary)
+                if (widget.impressionLimit case final limit?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 7),
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _controller,
+                      builder: (context, value, _) => Text(
+                        _impressionCount(value.text, limit),
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                          color: value.text.trim().runes.length > limit
+                              ? const Color(0xFFFFA0A8)
+                              : _muted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  )
+                else
                   Align(
                     alignment: Alignment.centerLeft,
                     child: Semantics(
@@ -791,10 +1033,13 @@ class _MemoryEditorState extends State<_MemoryEditor> {
                         style: TextButton.styleFrom(
                           backgroundColor: const Color(0x24FFFFFF),
                         ),
-                        onPressed:
-                            widget.isSummary || value.text.trim().isNotEmpty
-                            ? _finish
-                            : null,
+                        onPressed: switch (widget.impressionLimit) {
+                          final limit?
+                              when value.text.trim().runes.length <= limit =>
+                            _finish,
+                          null when value.text.trim().isNotEmpty => _finish,
+                          _ => null,
+                        },
                         child: const Text('保存'),
                       ),
                     ),

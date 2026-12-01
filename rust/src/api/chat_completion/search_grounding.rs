@@ -1,8 +1,9 @@
 use super::{ChatTurnInput, ReplyQuoteSource};
-use crate::memory::asks_about_chat;
 use crate::api::web_search::{
-    current_date_ymd, sanitize_search_query, SearchQuery, SocialPlatform,
+    current_date_ymd, is_international_news, is_weather_query, sanitize_search_query, SearchQuery,
+    SocialPlatform,
 };
+use crate::memory::asks_about_chat;
 
 pub(super) enum Lookup {
     Search(SearchQuery),
@@ -89,6 +90,10 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
     let mut user_turns = turns.iter().rev().filter(|turn| turn.role == "user");
     let latest = user_turns.next()?;
     let user = latest.content.trim();
+    let command = search_command(user);
+    if matches!(command, SearchCommand::Suppressed) {
+        return None;
+    }
     if asks_about_chat(user) {
         return clauses(user).rev().find_map(|clause| {
             let platform = find_platform(clause);
@@ -100,18 +105,18 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
             if !explicitly_online || asks_about_chat(clause) {
                 return None;
             }
-            let target = subject(search_command(clause)?)?;
+            let target = subject(search_command(clause).target()?)?;
             make_query(&target, platform, platform.is_some(), false).map(Lookup::Search)
         });
     }
-    let command = search_command(user);
+    let command = command.target();
     let meme = is_meme_question(user);
     let correction = corrected_subject(user);
     let prior: Vec<_> = user_turns.take(6).collect();
     let correcting_search = correction.is_some()
-        && prior
-            .iter()
-            .any(|turn| search_command(&turn.content).is_some() || is_meme_question(&turn.content));
+        && prior.iter().any(|turn| {
+            search_command(&turn.content).target().is_some() || is_meme_question(&turn.content)
+        });
     let realtime = looks_like_high_confidence_realtime_query(user);
     if command.is_none() && !meme && !correcting_search && (!realtime || !latest.images.is_empty())
     {
@@ -125,7 +130,9 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
         .or_else(|| {
             clauses(user)
                 .rev()
-                .filter(|clause| is_meme_question(clause) && search_command(clause).is_none())
+                .filter(|clause| {
+                    is_meme_question(clause) && search_command(clause).target().is_none()
+                })
                 .find_map(subject)
         });
     let quoted = latest
@@ -147,9 +154,9 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
             let text = turn.content.trim();
             corrected_subject(text)
                 .or_else(|| match search_command(text) {
-                    Some(target) => subject(target),
-                    None if leading_topic(text) => subject(text),
-                    None => None,
+                    SearchCommand::Request(target) => subject(target),
+                    SearchCommand::Absent if leading_topic(text) => subject(text),
+                    _ => None,
                 })
                 .map(|target| (target, text))
         })
@@ -204,6 +211,14 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
     Some(Lookup::Search(lookup))
 }
 
+#[cfg(test)]
+pub(crate) fn query_for_live_test(turns: &[ChatTurnInput]) -> Option<SearchQuery> {
+    match plan(turns)? {
+        Lookup::Search(query) => Some(query),
+        Lookup::MissingSubject => None,
+    }
+}
+
 pub(super) fn from_directive(raw: &str) -> Option<Lookup> {
     let platform = find_platform(raw);
     let target = subject(raw)?;
@@ -217,6 +232,7 @@ fn make_query(
     strict: bool,
     refresh: bool,
 ) -> Option<SearchQuery> {
+    let strict = strict && !is_weather_query(target) && !is_international_news(target);
     let keywords = if strict {
         sanitize_search_query(target)
     } else {
@@ -246,22 +262,62 @@ fn clauses(text: &str) -> impl DoubleEndedIterator<Item = &str> {
         .filter(|part| !part.is_empty())
 }
 
-fn search_command(text: &str) -> Option<&str> {
-    clauses(text).rev().find_map(|clause| {
+enum SearchCommand<'a> {
+    Request(&'a str),
+    Suppressed,
+    Absent,
+}
+
+impl<'a> SearchCommand<'a> {
+    fn target(self) -> Option<&'a str> {
+        match self {
+            Self::Request(target) => Some(target),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn lookup_suppressed(turns: &[ChatTurnInput]) -> bool {
+    turns
+        .iter()
+        .rev()
+        .find(|turn| turn.role == "user")
+        .is_some_and(|turn| matches!(search_command(&turn.content), SearchCommand::Suppressed))
+}
+
+fn search_command(text: &str) -> SearchCommand<'_> {
+    for clause in clauses(text).rev() {
         let lower = clause.to_ascii_lowercase();
+        let request = ["请你", "请", "先", "你", "please "]
+            .into_iter()
+            .find_map(|prefix| lower.strip_prefix(prefix))
+            .unwrap_or(&lower)
+            .trim_start();
         if [
             "别搜",
+            "别再搜",
+            "不要再搜",
+            "不必搜",
             "不用搜",
             "不需要搜",
             "不要搜",
             "禁止搜索",
+            "别查",
+            "不用查",
+            "不要查",
+            "别联网",
+            "不要联网",
+            "不用上网",
             "didn't search",
             "don't search",
+            "do not search",
+            "don't look it up",
+            "no web search",
         ]
         .iter()
-        .any(|prefix| lower.starts_with(prefix))
+        .any(|prefix| request.starts_with(prefix))
         {
-            return None;
+            return SearchCommand::Suppressed;
         }
         // Exclude sentences merely mentioning a search feature. Imperatives start
         // a clause, or the verb follows a request wrapper or a platform name.
@@ -299,10 +355,10 @@ fn search_command(text: &str) -> Option<&str> {
             {
                 continue;
             }
-            return Some(clause[index + verb.len()..].trim());
+            return SearchCommand::Request(clause[index + verb.len()..].trim());
         }
-        None
-    })
+    }
+    SearchCommand::Absent
 }
 
 fn is_meme_question(text: &str) -> bool {
@@ -317,7 +373,8 @@ fn is_meme_question(text: &str) -> bool {
     ]
     .iter()
     .any(|part| text.contains(part))
-        || (search_command(text).is_some() && (text.contains("这个梗") || text.contains("那个梗")))
+        || (search_command(text).target().is_some()
+            && (text.contains("这个梗") || text.contains("那个梗")))
         || lower.contains("this meme")
         || lower.contains("meme origin")
 }
@@ -476,6 +533,9 @@ pub(super) fn no_evidence_text(lookup: &Lookup) -> String {
 }
 
 fn strip_ascii_phrase_ci(input: &str, phrase_lower: &str) -> String {
+    if phrase_lower.is_empty() {
+        return input.to_owned();
+    }
     let mut out = String::with_capacity(input.len());
     let lower = input.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
@@ -696,15 +756,7 @@ fn looks_like_high_confidence_realtime_query(text: &str) -> bool {
     let low = trimmed.to_ascii_lowercase();
 
     // 1. Live weather / temperature queries.
-    let asks_weather = trimmed.contains("天气")
-        || trimmed.contains("气温")
-        || (trimmed.contains("温度")
-            && (trimmed.contains("今天") || trimmed.contains("现在") || trimmed.contains("实时")))
-        || low.contains("weather")
-        || low.contains("forecast")
-        || (low.contains("temperature")
-            && (low.contains("now") || low.contains("today") || low.contains("current")));
-    if asks_weather {
+    if is_weather_query(trimmed) {
         return true;
     }
 
@@ -714,6 +766,11 @@ fn looks_like_high_confidence_realtime_query(text: &str) -> bool {
         || trimmed.contains("当前")
         || trimmed.contains("现在")
         || trimmed.contains("近期")
+        || trimmed.contains("最近")
+        || trimmed.contains("今日")
+        || trimmed.contains("今天")
+        || trimmed.contains("近一周")
+        || trimmed.contains("本周")
         || trimmed.contains("刚刚")
         || low.contains("latest")
         || low.contains("newest")
@@ -731,7 +788,7 @@ fn looks_like_high_confidence_realtime_query(text: &str) -> bool {
         || low.contains("stable")
         || low.contains("changelog")
         || low.contains("patch");
-    if has_freshness && has_release_entity {
+    if has_freshness && (has_release_entity || is_international_news(trimmed)) {
         return true;
     }
     let asks_version_fix = contains_semver_like_token(trimmed)
@@ -774,6 +831,7 @@ mod tests {
             content: text.into(),
             images: vec![],
             reply_targets: None,
+            message_times: None,
             reply_quotes: None,
         }
     }
@@ -856,6 +914,30 @@ mod tests {
     }
 
     #[test]
+    fn a_later_negation_stops_earlier_searches_and_realtime_fallback() {
+        for text in [
+            "搜一下六花什么梗，别搜了",
+            "今天北京天气，不用搜",
+            "Search for AI news, please don't search after all",
+        ] {
+            let turns = [turn("user", text)];
+            assert!(plan(&turns).is_none(), "{text}");
+            assert!(lookup_suppressed(&turns), "{text}");
+        }
+        let resumed = [turn("user", "别搜旧消息，搜八股鱼")];
+        assert_eq!(query(&resumed).keywords, "八股鱼");
+        assert!(!lookup_suppressed(&resumed));
+    }
+
+    #[test]
+    fn stripping_an_empty_ascii_phrase_leaves_all_bytes_untouched() {
+        assert_eq!(
+            strip_ascii_phrase_ci("中 word - MIXED", ""),
+            "中 word - MIXED"
+        );
+    }
+
+    #[test]
     fn private_recall_does_not_send_a_lookup_without_an_explicit_public_subject() {
         for text in [
             "我之前跟你说过，谁拿走了那张绿色公交票？",
@@ -868,6 +950,17 @@ mod tests {
         let search = query(&[mixed]);
         assert_eq!(search.platform, Some(SocialPlatform::Bilibili));
         assert_eq!(search.keywords, "八股鱼");
+    }
+
+    #[test]
+    fn recent_international_news_is_routed_even_without_a_search_imperative() {
+        let planned = query(&[turn("user", "近期外网 Anthropic AI 热点新闻")]);
+        assert!(planned.keywords.contains("Anthropic"));
+        assert!(planned.exact_subject.is_none());
+        let Some(Lookup::Search(planned)) = from_directive("最近AI新闻") else {
+            panic!("expected news query")
+        };
+        assert!(planned.exact_subject.is_none());
     }
 
     #[test]

@@ -655,7 +655,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
       ),
     );
 
-    return AnimatedBuilder(
+    final overlay = AnimatedBuilder(
       animation: _overlayAnimation,
       child: cachedSidebarContent,
       builder: (BuildContext context, Widget? child) {
@@ -808,6 +808,11 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
           ],
         );
       },
+    );
+    return LunaBackdropStyle(
+      solidColor: LunaBackdropStyle.solidColorOf(context),
+      adaptiveGlass: false,
+      child: overlay,
     );
   }
 

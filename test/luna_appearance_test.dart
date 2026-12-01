@@ -1,20 +1,29 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/appearance_screen.dart';
+import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
-import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_input_bar.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
+import 'package:luna/widgets/luna_top_status_pill.dart';
 
-const _migrated = AppearanceConfigDto(
-  presetId: 'custom',
+const _retired = AppearanceConfigDto(
+  presetId: 'midnight_ocean',
   accentColor: 0xFFF973A8,
   chatBgColor: 0xFF070F1E,
   chatBgImagePath: '',
@@ -24,44 +33,60 @@ const _migrated = AppearanceConfigDto(
   aiBubbleColor: 0xFF254452,
 );
 
-Finder _swatchRow(String title) => find.descendant(
-  of: find.ancestor(of: find.text(title), matching: find.byType(Column)).first,
-  matching: find.byType(AnimatedScale),
-);
+const _plane = Key('luna_color_palette_plane');
+const _apply = Key('luna_color_palette_apply');
+const _preview = Key('luna_appearance_chat_preview');
 
-List<Color> _expectSwatchRow(
+class _AppearanceApi extends Fake implements RustLibApi {
+  _AppearanceApi(this.persisted);
+
+  AppearanceConfigDto persisted;
+  final writes = <AppearanceConfigDto>[];
+
+  @override
+  AppearanceConfigDto crateApiProviderConfigLoadAppearanceConfig() => persisted;
+
+  @override
+  Future<AppearanceConfigDto> crateApiProviderConfigSaveAppearanceConfig({
+    required AppearanceConfigDto config,
+  }) async {
+    writes.add(config);
+    return persisted = config;
+  }
+}
+
+Future<_AppearanceApi> _setup(
   WidgetTester tester,
-  String title,
-  int slot,
-  int argb,
-) {
-  final dots = _swatchRow(title);
-  expect(dots, findsNWidgets(6));
-  expect(tester.widgetList<AnimatedScale>(dots).map((dot) => dot.scale > 1), [
-    for (var i = 1; i <= 6; i++) i == slot,
-  ], reason: title);
-  final colors = tester
-      .widgetList<DecoratedBox>(
-        find.descendant(
-          of: dots,
-          matching: find.byWidgetPredicate((widget) {
-            final decoration = widget is DecoratedBox
-                ? widget.decoration
-                : null;
-            return decoration is BoxDecoration &&
-                decoration.shape == BoxShape.circle &&
-                decoration.color != null;
-          }),
-        ),
-      )
-      .map((box) => (box.decoration as BoxDecoration).color!)
-      .toList();
-  expect(colors[slot - 1], Color(argb), reason: title);
-  return colors;
+  AppearanceConfigDto initial,
+) async {
+  final api = _AppearanceApi(initial);
+  addTearDown(LunaRustBridge.useMockMemoryApi(api));
+  final notifier = LunaRustBridge.appearanceConfig;
+  final original = notifier.value;
+  notifier.value = initial;
+  addTearDown(() => notifier.value = original);
+  await tester.binding.setSurfaceSize(const Size(420, 930));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  return api;
+}
+
+Future<void> _pump(WidgetTester tester, Widget home) async {
+  await tester.pumpWidget(MaterialApp(theme: buildLunaTheme(), home: home));
+  await tester.pumpAndSettle();
+}
+
+Finder _choice(String field, [int? color]) =>
+    find.byKey(ValueKey('${field}_${color ?? 'custom'}'));
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
 }
 
 Color _pageBackground(WidgetTester tester) {
-  final backdrop = tester.widget<AnimatedContainer>(
+  final backing = tester.widget<AnimatedContainer>(
     find
         .descendant(
           of: find.byType(LunaPageBackdrop),
@@ -69,8 +94,25 @@ Color _pageBackground(WidgetTester tester) {
         )
         .first,
   );
-  return (backdrop.decoration as BoxDecoration).color!;
+  return (backing.decoration as BoxDecoration).color!;
 }
+
+Brightness _systemIcons(WidgetTester tester) => tester
+    .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+      find.byType(AnnotatedRegion<SystemUiOverlayStyle>).last,
+    )
+    .value
+    .statusBarIconBrightness!;
+
+Color _fill(WidgetTester tester, Finder finder) =>
+    (tester.widget<Container>(finder).decoration as BoxDecoration).color!;
+
+bool _selected(WidgetTester tester, Finder finder) => tester
+    .widget<Semantics>(
+      find.descendant(of: finder, matching: find.byType(Semantics)).first,
+    )
+    .properties
+    .selected!;
 
 double _contrast(Color foreground, Color background) {
   final a = Color.alphaBlend(foreground, background).computeLuminance();
@@ -79,115 +121,327 @@ double _contrast(Color foreground, Color background) {
 }
 
 void main() {
-  testWidgets('background rows select warm ivory independently', (
-    tester,
-  ) async {
-    const ivory = 0xFFF4EBDD;
-    final appearance = LunaRustBridge.appearanceConfig;
-    final original = appearance.value;
-    addTearDown(() => appearance.value = original);
-    await tester.binding.setSurfaceSize(const Size(420, 920));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    Brightness? statusIcons() => tester
-        .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
-          find.byType(AnnotatedRegion<SystemUiOverlayStyle>).last,
-        )
-        .value
-        .statusBarIconBrightness;
-
-    appearance.value = _migrated;
-    await tester.pumpWidget(const MaterialApp(home: AppearanceScreen()));
-    await tester.pumpAndSettle();
-
-    Future<void> select(String row, int slot) async {
-      final swatch = _swatchRow(row).at(slot - 1);
-      await tester.ensureVisible(swatch);
-      await tester.pumpAndSettle();
-      await tester.tap(swatch);
-      await tester.pumpAndSettle();
+  test('opaque custom fills choose at least 4.5:1 text contrast', () {
+    for (var gray = 0; gray < 256; gray++) {
+      final fill = Color.fromARGB(255, gray, gray, gray);
+      expect(
+        _contrast(LunaColors.onFill(fill), fill),
+        greaterThanOrEqualTo(4.5),
+      );
     }
-
-    await select('聊天背景', 2);
-    _expectSwatchRow(tester, '聊天背景', 2, ivory);
-    expect(appearance.value.chatBgColor, ivory);
-    expect(_pageBackground(tester), Color(_migrated.settingsBgColor));
-    expect(statusIcons(), Brightness.light);
-
-    await select('设置背景', 2);
-    _expectSwatchRow(tester, '设置背景', 2, ivory);
-    expect(appearance.value.chatBgColor, ivory);
-    expect(_pageBackground(tester), const Color(ivory));
-    expect(statusIcons(), Brightness.dark);
-    expect(
-      tester.widget<Text>(find.text('外观')).style?.color,
-      LunaColors.ivoryForeground,
-    );
-
-    await select('设置背景', 1);
-    expect(_pageBackground(tester), Colors.black);
-    expect(statusIcons(), Brightness.light);
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: LunaPageBackdrop(isChat: true, child: SizedBox.expand()),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(_pageBackground(tester), const Color(ivory));
-    expect(statusIcons(), Brightness.dark);
-
-    appearance.value = const AppearanceConfigDto(
-      presetId: 'custom',
-      accentColor: 0xFFF973A8,
-      chatBgColor: ivory,
-      chatBgImagePath: 'assets/icon/luna_icon.png',
-      settingsBgColor: 0xFF000000,
-      settingsBgImagePath: '',
-      userBubbleColor: LunaColors.defaultUserBubbleArgb,
-      aiBubbleColor: LunaColors.defaultAiBubbleArgb,
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(LunaCoverFileImage), findsOneWidget);
-    expect(statusIcons(), Brightness.light);
+    expect(lunaDefaultAppearance.chatBgColor, 0xFF0D0C0B);
+    expect(lunaDefaultAppearance.settingsBgColor, 0xFF0D0C0B);
   });
 
-  testWidgets('restored swatches stay selected and recolor the open chat', (
+  testWidgets(
+    'presets, custom preview and gallery persist through the same appearance session',
+    (tester) async {
+      final api = await _setup(tester, lunaDefaultAppearance);
+      await _pump(tester, const AppearanceScreen());
+
+      expect(find.text('全局配色'), findsNothing);
+      for (final (field, count) in [
+        ('accent', 7),
+        ('chatBackground', 2),
+        ('settingsBackground', 2),
+        ('userBubble', 3),
+        ('aiBubble', 3),
+      ]) {
+        expect(
+          find.byWidgetPredicate((widget) {
+            final key = widget.key;
+            return key is ValueKey<String> &&
+                key.value.startsWith('${field}_') &&
+                !key.value.endsWith('_custom');
+          }),
+          findsNWidgets(count),
+        );
+      }
+      final dark = LunaColors.defaultBackgroundArgb;
+      final ivory = LunaColors.warmIvoryArgb;
+      expect(_selected(tester, _choice('chatBackground', dark)), isTrue);
+      expect(_pageBackground(tester), Color(dark));
+      expect(_systemIcons(tester), Brightness.light);
+
+      await _tap(tester, _choice('chatBackground', ivory));
+      expect(api.persisted.chatBgColor, ivory);
+      expect(_pageBackground(tester), Color(dark));
+      await _tap(tester, _choice('settingsBackground', ivory));
+      expect(_pageBackground(tester), Color(ivory));
+      expect(_systemIcons(tester), Brightness.dark);
+      expect(
+        tester.widget<Text>(find.text('外观')).style!.color,
+        LunaColors.ivoryForeground,
+      );
+      expect(_selected(tester, _choice('settingsBackground', ivory)), isTrue);
+      expect(api.writes.length, 2);
+      expect(api.persisted.chatBgColor, ivory);
+
+      // Simulate restoring a palette from the previous version.
+      final notifier = LunaRustBridge.appearanceConfig;
+      api.persisted = _retired;
+      api.writes.clear();
+      notifier.value = _retired;
+      await tester.pumpAndSettle();
+
+      for (final field in [
+        'chatBackground',
+        'settingsBackground',
+        'userBubble',
+        'aiBubble',
+      ]) {
+        expect(_selected(tester, _choice(field)), isTrue, reason: field);
+        await _tap(tester, _choice(field));
+        expect(find.byKey(_plane), findsOneWidget);
+        await tester.tapAt(
+          tester.getTopLeft(find.byKey(_plane)) + const Offset(9, 6),
+        );
+        await tester.pumpAndSettle();
+        if (field == 'chatBackground') {
+          final draft = tester.widget<ColoredBox>(find.byKey(_preview)).color;
+          expect(draft, isNot(Color(_retired.chatBgColor)));
+        } else if (field == 'settingsBackground') {
+          expect(
+            find.byKey(const Key('luna_appearance_settings_preview')),
+            findsOneWidget,
+          );
+          expect(
+            _pageBackground(tester),
+            isNot(Color(_retired.settingsBgColor)),
+          );
+          expect(_systemIcons(tester), Brightness.dark);
+        } else {
+          final preview = _fill(
+            tester,
+            find.byKey(
+              Key(
+                'luna_appearance_${field == 'userBubble' ? 'user' : 'ai'}_preview',
+              ),
+            ),
+          );
+          expect(LunaColors.isLight(preview), isTrue);
+        }
+        expect(api.writes, isEmpty);
+        expect(notifier.value, _retired);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(api.writes, isEmpty);
+        expect(_pageBackground(tester), Color(_retired.settingsBgColor));
+        expect(find.byKey(_plane), findsNothing);
+      }
+
+      await _tap(tester, _choice('aiBubble'));
+      final plane = find.byKey(_plane);
+      await tester.dragFrom(
+        tester.getTopLeft(plane) + const Offset(20, 25),
+        const Offset(37, -18),
+      );
+      await tester.pumpAndSettle();
+      final draft = _fill(
+        tester,
+        find.byKey(const Key('luna_appearance_ai_preview')),
+      );
+      expect(draft.toARGB32(), isNot(_retired.aiBubbleColor));
+      await _tap(tester, find.byKey(_apply));
+      expect(api.writes, hasLength(1));
+      expect(api.persisted.aiBubbleColor, draft.toARGB32());
+      expect(api.persisted.chatBgColor, _retired.chatBgColor);
+      expect(api.persisted.userBubbleColor, _retired.userBubbleColor);
+      expect(_selected(tester, _choice('aiBubble')), isTrue);
+
+      final path = File('assets/icon/luna_icon.png').absolute.path;
+      final prior = AppearanceConfigDto(
+        presetId: _retired.presetId,
+        accentColor: _retired.accentColor,
+        chatBgColor: LunaColors.warmIvoryArgb,
+        chatBgImagePath: path,
+        settingsBgColor: LunaColors.warmIvoryArgb,
+        settingsBgImagePath: path,
+        userBubbleColor: _retired.userBubbleColor,
+        aiBubbleColor: _retired.aiBubbleColor,
+      );
+      api.persisted = prior;
+      api.writes.clear();
+      notifier.value = prior;
+      await tester.pumpAndSettle();
+      expect(find.byType(LunaCoverFileImage), findsNWidgets(2));
+      expect(find.text('更换图片'), findsNWidgets(2));
+      expect(_systemIcons(tester), Brightness.light);
+
+      await _tap(tester, _choice('chatBackground'));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(api.writes, isEmpty);
+      expect(find.byType(LunaCoverFileImage), findsNWidgets(2));
+
+      await _tap(tester, _choice('accent', 0xFF4FD1C5));
+      expect(api.persisted.chatBgImagePath, path);
+      expect(api.persisted.settingsBgImagePath, path);
+      await _tap(
+        tester,
+        _choice('settingsBackground', LunaColors.warmIvoryArgb),
+      );
+      expect(api.persisted.chatBgImagePath, path);
+      expect(api.persisted.settingsBgImagePath, isEmpty);
+      expect(find.byType(LunaCoverFileImage), findsOneWidget);
+      expect(_systemIcons(tester), Brightness.dark);
+
+      // Exercise the actual photo picker and vault calls using a valid image.
+      const media = MethodChannel('com.luna.luna/media');
+      const vault = MethodChannel('com.luna.luna/vault');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(media, (call) async {
+        expect(call.method, 'pickPhoto');
+        return {'path': path, 'name': 'luna_icon.png'};
+      });
+      messenger.setMockMethodCallHandler(vault, (call) async {
+        expect(call.method, 'persistBackgroundImage');
+        expect(call.arguments, {'sourcePath': path, 'slot': 'settings'});
+        return path;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(media, null);
+        messenger.setMockMethodCallHandler(vault, null);
+      });
+      await _tap(tester, find.byKey(AppearanceScreen.settingsBgImageButtonKey));
+      expect(api.persisted.settingsBgImagePath, path);
+      expect(api.persisted.chatBgImagePath, path);
+      expect(find.byType(LunaCoverFileImage), findsNWidgets(2));
+      expect(_systemIcons(tester), Brightness.light);
+    },
+  );
+
+  testWidgets(
+    'settings rows, chat status and composer use foregrounds for any light solid',
+    (tester) async {
+      const paleMint = 0xFFD9F2E2;
+      final api = await _setup(tester, lunaDefaultAppearance);
+      await _pump(tester, const SettingsScreen());
+      expect(
+        tester.widget<Text>(find.text('外观')).style!.color,
+        LunaColors.pureWhite,
+      );
+
+      final notifier = LunaRustBridge.appearanceConfig;
+      for (final light in [LunaColors.warmIvoryArgb, paleMint]) {
+        notifier.value = AppearanceConfigDto(
+          presetId: api.persisted.presetId,
+          accentColor: api.persisted.accentColor,
+          chatBgColor: light,
+          chatBgImagePath: '',
+          settingsBgColor: light,
+          settingsBgImagePath: '',
+          userBubbleColor: api.persisted.userBubbleColor,
+          aiBubbleColor: api.persisted.aiBubbleColor,
+        );
+        await _pump(tester, const SettingsScreen());
+        final settingsText = find.text('外观');
+        expect(
+          tester.widget<Text>(settingsText).style!.color,
+          LunaColors.ivoryForeground,
+        );
+        expect(
+          LunaBackdropStyle.glassToneOf(tester.element(settingsText)),
+          LunaGlassTone.light,
+        );
+        expect(_systemIcons(tester), Brightness.dark);
+        await _pump(
+          tester,
+          const Scaffold(
+            body: LunaPageBackdrop(
+              isChat: true,
+              child: Column(
+                children: [
+                  LunaTopStatusLiquidPill(
+                    displayName: '白榆',
+                    isTyping: false,
+                    accentColor: LunaColors.sakuraPink,
+                  ),
+                  LiquidGlassInputBar(),
+                ],
+              ),
+            ),
+          ),
+        );
+        expect(
+          tester.widget<Text>(find.text('白榆')).style!.color,
+          LunaColors.ivoryForeground,
+        );
+        expect(
+          tester.widget<TextField>(find.byType(TextField)).style!.color,
+          LunaColors.ivoryForeground,
+        );
+        expect(_systemIcons(tester), Brightness.dark);
+      }
+    },
+  );
+
+  testWidgets(
+    'light fallback glass is pale and still samples the backing color',
+    (tester) async {
+      const boundary = Key('light_glass_test_boundary');
+      Future<Color> sample(Color backing) async {
+        await _pump(
+          tester,
+          Scaffold(
+            body: RepaintBoundary(
+              key: boundary,
+              child: LunaBackdropStyle(
+                solidColor: backing,
+                child: ColoredBox(
+                  color: backing,
+                  child: const Center(
+                    child: LiquidGlassCard(
+                      child: SizedBox(width: 140, height: 75),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final render = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(boundary),
+        );
+        return (await tester.runAsync(() async {
+          final image = await render.toImage();
+          final data = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          final index =
+              (image.width * (image.height ~/ 2) + image.width ~/ 2) * 4;
+          final color = Color.fromARGB(
+            data.getUint8(index + 3),
+            data.getUint8(index),
+            data.getUint8(index + 1),
+            data.getUint8(index + 2),
+          );
+          image.dispose();
+          return color;
+        }))!;
+      }
+
+      final ivoryBacking = Color(LunaColors.warmIvoryArgb);
+      const mintBacking = Color(0xFFD9F2E2);
+      final ivoryGlass = await sample(ivoryBacking);
+      final mintGlass = await sample(mintBacking);
+      expect(
+        ivoryGlass.computeLuminance(),
+        greaterThan(ivoryBacking.computeLuminance()),
+      );
+      expect(
+        mintGlass.computeLuminance(),
+        greaterThan(mintBacking.computeLuminance()),
+      );
+      expect(ivoryGlass, isNot(mintGlass));
+      expect(_contrast(LunaColors.ivoryForeground, ivoryGlass), greaterThan(7));
+    },
+  );
+
+  testWidgets('chat message and quote text follow their actual bubble fill', (
     tester,
   ) async {
-    final appearance = LunaRustBridge.appearanceConfig;
-    final original = appearance.value;
-    addTearDown(() => appearance.value = original);
-    await tester.binding.setSurfaceSize(const Size(420, 920));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    appearance.value = _migrated;
-    await tester.pumpWidget(const MaterialApp(home: AppearanceScreen()));
-    await tester.pumpAndSettle();
-    final backgrounds = _expectSwatchRow(
-      tester,
-      '聊天背景',
-      3,
-      _migrated.chatBgColor,
-    );
-    expect(
-      _expectSwatchRow(tester, '设置背景', 6, _migrated.settingsBgColor),
-      backgrounds,
-    );
-    expect(backgrounds.first, Colors.black);
-    final userColors = _expectSwatchRow(
-      tester,
-      '我的气泡',
-      3,
-      _migrated.userBubbleColor,
-    );
-    final aiColors = _expectSwatchRow(
-      tester,
-      'AI 气泡',
-      1,
-      _migrated.aiBubbleColor,
-    );
-    expect(_pageBackground(tester), Color(_migrated.settingsBgColor));
-
+    await _setup(tester, _retired);
     const userMessage = LunaChatMessage(
       id: 'user',
       sender: LunaMessageSender.user,
@@ -199,58 +453,81 @@ void main() {
       text: '好呀，我在。',
       replyToMessageId: 'user',
     );
-    appearance.value = original;
-    await tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(
-          body: LunaPageBackdrop(
-            isChat: true,
-            child: LunaChatFeed(
-              conversationId: 'chat',
-              messages: [userMessage, aiMessage],
-            ),
+    await _pump(
+      tester,
+      const Scaffold(
+        body: LunaPageBackdrop(
+          isChat: true,
+          child: LunaChatFeed(
+            conversationId: 'chat',
+            messages: [userMessage, aiMessage],
           ),
         ),
       ),
     );
-    await tester.pumpAndSettle();
 
-    Color bubbleColor(Key key) =>
-        (tester.widget<Container>(find.byKey(key)).decoration as BoxDecoration)
-            .color!;
-    final userKey = LunaChatFeed.userBubbleKey(userMessage.id);
-    final aiKey = LunaChatFeed.aiBubbleKey(aiMessage.id);
-    expect(bubbleColor(aiKey), Color(original.aiBubbleColor));
-    appearance.value = _migrated;
-    await tester.pumpAndSettle();
-    expect(_pageBackground(tester), Color(_migrated.chatBgColor));
-    expect(bubbleColor(userKey), Color(_migrated.userBubbleColor));
-    expect(bubbleColor(aiKey), Color(_migrated.aiBubbleColor));
-
-    final bodyColor = tester
-        .widget<Text>(find.text(aiMessage.text))
-        .style!
-        .color!;
-    final quote = find.byType(LunaReplyExcerpt);
-    final quoteColor = tester
-        .widget<Text>(find.descendant(of: quote, matching: find.byType(Text)))
-        .style!
-        .color!;
-    final quoteFrame = tester.widget<DecoratedBox>(
-      find.ancestor(of: quote, matching: find.byType(DecoratedBox)).first,
+    final user = find.byKey(LunaChatFeed.userBubbleKey(userMessage.id));
+    final ai = find.byKey(LunaChatFeed.aiBubbleKey(aiMessage.id));
+    final userText = find.descendant(
+      of: user,
+      matching: find.text(userMessage.text),
     );
-    final quoteFill = (quoteFrame.decoration as BoxDecoration).color!;
-    for (final bubble in aiColors) {
-      for (final background in backgrounds) {
-        expect(_contrast(bubble, background), greaterThan(1.5));
-      }
-    }
-    for (final bubble in [...userColors, ...aiColors]) {
-      expect(_contrast(bodyColor, bubble), greaterThan(7));
+    final aiText = find.text(aiMessage.text);
+    final quote = find.byType(LunaReplyExcerpt);
+    void checkContrast() {
       expect(
-        _contrast(quoteColor, Color.alphaBlend(quoteFill, bubble)),
-        greaterThan(5),
+        _contrast(
+          tester.widget<Text>(userText).style!.color!,
+          _fill(tester, user),
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrast(tester.widget<Text>(aiText).style!.color!, _fill(tester, ai)),
+        greaterThanOrEqualTo(4.5),
+      );
+      final quoteText = tester
+          .widget<Text>(find.descendant(of: quote, matching: find.byType(Text)))
+          .style!
+          .color!;
+      final quoteDecoration =
+          tester
+                  .widget<DecoratedBox>(
+                    find
+                        .ancestor(
+                          of: quote,
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as BoxDecoration;
+      expect(
+        _contrast(
+          quoteText,
+          Color.alphaBlend(quoteDecoration.color!, _fill(tester, ai)),
+        ),
+        greaterThanOrEqualTo(4.5),
       );
     }
+
+    checkContrast();
+    const userFill = 0xFFFFE9ED;
+    const aiFill = 0xFF777777;
+    LunaRustBridge.appearanceConfig.value = const AppearanceConfigDto(
+      presetId: 'custom_colors',
+      accentColor: 0xFFF973A8,
+      chatBgColor: 0xFF070F1E,
+      chatBgImagePath: '',
+      settingsBgColor: 0xFF071714,
+      settingsBgImagePath: '',
+      userBubbleColor: userFill,
+      aiBubbleColor: aiFill,
+    );
+    await tester.pumpAndSettle();
+    expect(_fill(tester, user), const Color(userFill));
+    expect(_fill(tester, ai), const Color(aiFill));
+    expect(tester.widget<Text>(userText).style!.color, LunaColors.pureBlack);
+    checkContrast();
   });
 }

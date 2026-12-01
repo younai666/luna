@@ -167,16 +167,18 @@ class _PlumpPhotoIconPainter extends CustomPainter {
 /// Two-line asymmetric sidebar menu glyph (top bar longer, bottom bar shorter),
 /// drawn with plump rounded cute white strokes.
 class LunaMenuBarsGlyph extends StatelessWidget {
-  const LunaMenuBarsGlyph({super.key, this.size = 20.0, this.color = LunaColors.pureWhite});
+  const LunaMenuBarsGlyph({super.key, this.size = 20.0, this.color});
 
   final double size;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
       size: Size.square(size),
-      painter: _PlumpMenuBarsPainter(color: color),
+      painter: _PlumpMenuBarsPainter(
+        color: color ?? LunaBackdropStyle.glassForegroundOf(context),
+      ),
     );
   }
 }
@@ -212,16 +214,18 @@ class _PlumpMenuBarsPainter extends CustomPainter {
 
 /// Plump rounded compose / new-chat glyph (rounded square + cute rounded pencil).
 class LunaNewChatGlyph extends StatelessWidget {
-  const LunaNewChatGlyph({super.key, this.size = 20.0, this.color = LunaColors.pureWhite});
+  const LunaNewChatGlyph({super.key, this.size = 20.0, this.color});
 
   final double size;
-  final Color color;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
       size: Size.square(size),
-      painter: _PlumpNewChatPainter(color: color),
+      painter: _PlumpNewChatPainter(
+        color: color ?? LunaBackdropStyle.glassForegroundOf(context),
+      ),
     );
   }
 }

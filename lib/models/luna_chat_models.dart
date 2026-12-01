@@ -17,10 +17,12 @@ class LunaChatMessage {
     this.photos = const <LunaPickedPhoto>[],
     this.reactionEmoji,
     this.sentAtMs,
+    this.sentAtOffsetMinutes,
     this.localDate,
     this.recall,
     this.replyToMessageId,
     this.replyGroupId,
+    this.interjectedDuringReplyId,
     this.replyTurnId,
     this.replyState,
     this.replyDeferred = false,
@@ -38,15 +40,20 @@ class LunaChatMessage {
   /// When the bubble entered the conversation, as Unix milliseconds.
   /// Older messages and undelivered bubbles may have no timestamp.
   final int? sentAtMs;
+
+  /// Local offset at send time, retained when the device changes time zone.
+  final int? sentAtOffsetMinutes;
   final String? localDate;
   final ({String text, int atMs})? recall;
   final String? replyToMessageId;
 
-  /// The user turn that produced this assistant segment, even after delivery.
+  /// The durable group shared by the messages of a reply turn.
   final String? replyGroupId;
 
-  /// The first user message ID of an unfinished reply. Shared by the merged
-  /// user messages and any validated assistant segments awaiting delivery.
+  /// The visible reply still being delivered when this pending send arrived.
+  final String? interjectedDuringReplyId;
+
+  /// The attempt shared by pending user messages and their staged reply.
   final String? replyTurnId;
   final LunaReplyState? replyState;
   final bool replyDeferred;
@@ -57,6 +64,16 @@ class LunaChatMessage {
   bool get isRecalled => recall != null;
   bool get hasReaction =>
       reactionEmoji != null && reactionEmoji!.trim().isNotEmpty;
+  String? get failedReplyGroupId =>
+      isUser && replyState == LunaReplyState.failed
+      ? replyGroupId ?? replyTurnId
+      : null;
+
+  LunaChatMessage markReplyFailed() => copyWith(
+    replyState: LunaReplyState.failed,
+    replyGroupId: replyTurnId,
+    completeReply: true,
+  );
 
   LunaChatMessage copyWith({
     String? text,
@@ -65,21 +82,30 @@ class LunaChatMessage {
     ({String text, int atMs})? recall,
     bool clearReaction = false,
     int? sentAtMs,
+    int? sentAtOffsetMinutes,
+    String? replyGroupId,
+    String? replyTurnId,
     LunaReplyState? replyState,
     bool? replyDeferred,
     bool completeReply = false,
   }) {
+    final nextReplyState =
+        replyState ?? (completeReply ? null : this.replyState);
     return LunaChatMessage(
       id: id,
       sender: sender,
       text: text ?? this.text,
       photos: photos ?? this.photos,
       sentAtMs: sentAtMs ?? this.sentAtMs,
+      sentAtOffsetMinutes: sentAtOffsetMinutes ?? this.sentAtOffsetMinutes,
       localDate: localDate,
       replyToMessageId: replyToMessageId,
-      replyGroupId: replyGroupId,
-      replyTurnId: completeReply ? null : replyTurnId,
-      replyState: completeReply ? null : replyState ?? this.replyState,
+      replyGroupId: replyGroupId ?? this.replyGroupId,
+      interjectedDuringReplyId: nextReplyState == null
+          ? null
+          : interjectedDuringReplyId,
+      replyTurnId: completeReply ? null : replyTurnId ?? this.replyTurnId,
+      replyState: nextReplyState,
       replyDeferred: completeReply
           ? false
           : replyDeferred ?? this.replyDeferred,

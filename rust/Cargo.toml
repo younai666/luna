@@ -8,8 +8,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
+emojis = "0.9.1"
 flutter_rust_bridge = "=2.13.0"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "system-proxy"] }
 ring = "0.17"
 rusqlite = { version = "0.37.0", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

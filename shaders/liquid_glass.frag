@@ -47,7 +47,8 @@ uniform float uRipple;
 uniform vec2 uLightSpec;
 // Subtle Sakura-pink glass edge tint [0..1] for emphasized cards/buttons.
 uniform float uAccentTint;
-uniform float uIvoryBackdrop;
+// Ambient (0), light glass (1), or dark glass over a light canvas (-1).
+uniform float uGlassTone;
 
 // Engine-populated live backdrop texture behind this glass surface.
 uniform sampler2D uBackdrop;
@@ -270,7 +271,15 @@ void main() {
     float glassTintAlpha = mix(0.18, 0.28, frostStrength)
         + 0.020 * uFocus * rimStrength;
     vec3 glassColor = mix(vibrantRefract, targetGlassTint, clamp(glassTintAlpha, 0.0, 0.82));
-    glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), uIvoryBackdrop * 0.87);
+    if (uGlassTone > 0.5) {
+        // Preserve the refracted backdrop. Lift dark details underneath enough
+        // for dark controls to stay readable as a bubble crosses the glass.
+        float tint = mix(0.64, 0.20 + 0.15 * frostStrength,
+                         smoothstep(0.08, 0.72, envLuma));
+        glassColor = mix(vibrantRefract, vec3(1.0), tint);
+    } else if (uGlassTone < -0.5) {
+        glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), 0.87);
+    }
 
     // Single, razor-clean optical Fresnel edge — strictly NO parallel double/triple
     // borders, NO dark molded-plastic trench, and NO chalky inner caustic ring.
@@ -358,6 +367,10 @@ void main() {
         0.48 * envWeight
     );
     glassColor += rimLightTint * specScalar * (0.88 + 0.14 * uFocus);
+    if (uGlassTone > 0.5) {
+        // A soft shadow at the unlit edge keeps the rim visible on pale solids.
+        glassColor *= 1.0 - 0.09 * outerLip * (1.0 - keyAlign) * rimScale;
+    }
 
     // Subtle internal caustic bloom strictly inside the stretching liquid neck.
     if (neckBand > 0.001) {

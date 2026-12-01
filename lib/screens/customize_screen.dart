@@ -1863,7 +1863,8 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
                         ),
                       ),
                     ),
-                    if (selected) const LunaCheckGlyph(size: 16.0),
+                    if (selected)
+                      LunaCheckGlyph(size: 16.0, color: widget.accent),
                     if (showDelete)
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,

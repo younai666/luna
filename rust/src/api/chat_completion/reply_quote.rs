@@ -10,19 +10,17 @@ const MAX_QUOTE_CHARS: usize = 800;
 
 pub(super) fn annotate(
     turn: &ChatTurnInput,
-    indices: impl Iterator<Item = (usize, String)>,
+    annotations: impl Iterator<Item = (usize, String)>,
 ) -> Cow<'_, str> {
     let content = &turn.content;
-    if turn.role != "user" {
-        return Cow::Borrowed(content);
-    }
-    let mut notes: Vec<_> = indices
-        .chain(
-            turn.reply_quotes
-                .iter()
-                .flatten()
-                .map(|quote| (quote.after_bytes as usize, note(quote))),
-        )
+    let mut notes: Vec<_> = turn
+        .reply_quotes
+        .iter()
+        .flatten()
+        .filter(|_| turn.role == "user")
+        .map(|quote| (quote.after_bytes as usize, note(quote)))
+        // A quote at a bubble's end belongs before the next bubble's time note.
+        .chain(annotations)
         .collect();
     notes.sort_by_key(|(end, _)| *end);
     let mut last_end = 0;

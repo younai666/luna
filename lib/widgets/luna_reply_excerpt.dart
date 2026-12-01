@@ -9,10 +9,12 @@ class LunaReplyExcerpt extends StatelessWidget {
     super.key,
     required this.source,
     this.inComposer = false,
+    this.color,
   });
 
   final LunaChatMessage? source;
   final bool inComposer;
+  final Color? color;
 
   static final _whitespace = RegExp(r'\s+');
 
@@ -28,6 +30,9 @@ class LunaReplyExcerpt extends StatelessWidget {
         message.text.replaceAll(_whitespace, ' ').trim(),
       _ => '图片',
     };
+    final foreground =
+        color ??
+        LunaColors.primaryText.withValues(alpha: inComposer ? 0.80 : 0.73);
     final double photoSize = inComposer ? 26 : 22;
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -42,9 +47,11 @@ class LunaReplyExcerpt extends StatelessWidget {
                 borderRadius: BorderRadius.circular(7),
                 child: LunaCoverFileImage(
                   path: photo.path,
-                  errorBuilder: (_, _, _) => const ColoredBox(
-                    color: Color(0x1CF5F5F7),
-                    child: Center(child: LunaPhotoGlyph(size: 14)),
+                  errorBuilder: (_, _, _) => ColoredBox(
+                    color: foreground.withAlpha(0x1C),
+                    child: Center(
+                      child: LunaPhotoGlyph(size: 14, color: foreground),
+                    ),
                   ),
                 ),
               ),
@@ -58,9 +65,7 @@ class LunaReplyExcerpt extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: LunaColors.primaryText.withValues(
-                alpha: inComposer ? 0.80 : 0.73,
-              ),
+              color: foreground,
               fontSize: inComposer ? 14 : 13,
               height: 1.28,
             ),

@@ -128,7 +128,15 @@ class LunaDiagnostics {
           '无法解析 API 域名，请检查网络和代理 DNS' ||
           '代理返回了虚拟地址，备用解析失败' => LunaEvent.chatNetworkFailed,
           '读取响应失败' => LunaEvent.chatReadFailed,
-          '上游流式回复不完整或无法解析' => LunaEvent.chatStreamFailed,
+          '上游流式回复不完整或无法解析' ||
+          '上游流式单行超出大小限制' ||
+          '上游流式事件超出大小限制' ||
+          '无法解析上游流式回复' ||
+          '上游流式回复返回错误' ||
+          '上游回复达到长度限制' ||
+          '上游回复被内容过滤' ||
+          '上游流式回复不完整' ||
+          '上游流式回复为空' => LunaEvent.chatStreamFailed,
           '模型返回内容为空' ||
           '未能从上游响应解析回复文本' ||
           '非有效 JSON 响应' ||

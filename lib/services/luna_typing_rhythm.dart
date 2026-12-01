@@ -6,6 +6,9 @@ import 'package:luna/src/rust/api/chat_completion.dart';
 enum _Phase { idle, reply, media, delivery }
 
 class LunaTypingRhythm {
+  static const _linearTypingMs = 1800;
+  static const _longBubbleTailMs = 4200;
+
   LunaTypingRhythm(
     this.onTypingChanged, {
     math.Random? random,
@@ -21,19 +24,27 @@ class LunaTypingRhythm {
   _Phase _phase = _Phase.idle;
   bool _visible = false;
   int? _changedAtMs;
-  int _waitingTypedMs = 0;
-  int _bursts = 0;
+  ReplyTypingRhythm? _rhythm;
   int _hesitations = 0;
+  bool _longWaitPauseUsed = false;
 
   void begin({required int readCharacters}) {
-    stop();
+    final continuing = _phase == _Phase.idle && _visible;
+    stop(keepVisible: continuing);
     _phase = _Phase.reply;
+    if (continuing) {
+      // The indicator carried through the merge window, but only this
+      // request's own wait counts toward its first bubble.
+      _changedAtMs = _nowMs();
+      return;
+    }
     final reading = math.min(readCharacters * 5, 360);
-    _schedule(reading + _vary(175, 350), _startWaitingBurst);
+    _schedule(reading + _vary(175, 350), _showWaiting);
   }
 
   void apply(ReplyTypingRhythm choice) {
-    if (_phase == _Phase.idle) return;
+    if (_phase != _Phase.reply || _rhythm != null) return;
+    _rhythm = choice;
     _hesitations = switch (choice) {
       ReplyTypingRhythm.steady => 0,
       ReplyTypingRhythm.singlePause => 1,
@@ -42,59 +53,70 @@ class LunaTypingRhythm {
   }
 
   void waitForMedia() {
-    _setVisible(false);
     _phase = _Phase.media;
-    _bursts = 0;
-    _schedule(_vary(540, 980), _startWaitingBurst);
+    if (_visible) {
+      _showWaiting();
+    } else {
+      _schedule(_vary(540, 980), _showWaiting);
+    }
   }
 
-  /// A bubble spends its full typing time. Only typing during this same text
-  /// request can count toward the first bubble. Quiet time has its own timers.
+  /// Credit visible typing during this request toward the first bubble.
+  /// Longer bubbles add progressively less time to the visible typing budget.
   Future<void> waitForBubble({
     required int typingMs,
+    required int characters,
     bool reuseWaiting = false,
   }) {
     assert(_bubble == null);
     _cancelTimer();
-    final continuing = reuseWaiting && _phase == _Phase.reply && _visible;
-    if (!continuing) _setVisible(false);
-    final credited = reuseWaiting
-        ? _waitingTypedMs + (continuing ? _timeSinceChange : 0)
+    final credited = reuseWaiting && _phase == _Phase.reply && _visible
+        ? _timeSinceChange
         : 0;
     _phase = _Phase.delivery;
-    final remaining = typingMs - credited;
+    final pauses = characters <= 5 || typingMs <= 0
+        ? 0
+        : math.min(_hesitations, typingMs >= 1800 ? 2 : 1);
+    // Reserve visible typing on both sides of a chosen pause, even if the
+    // provider wait already covered this bubble's typing budget.
+    final minimum = pauses == 0 ? 0 : (pauses + 1) * 320;
+    final extra = typingMs - _linearTypingMs;
+    // Keep the configured speed for short bubbles, then approach six seconds
+    // smoothly so a slower setting still matters for long messages.
+    final budget = extra <= 0
+        ? typingMs
+        : _linearTypingMs +
+              _longBubbleTailMs * extra ~/ (_longBubbleTailMs + extra);
+    final remaining = math.max(minimum, budget - credited);
     if (remaining <= 0) return Future<void>.value();
 
     final bubble = _bubble = Completer<void>();
-    if (_visible || _changedAtMs == null) {
-      _compose(remaining);
+    if (!_visible && pauses == 0 && remaining < 420) {
+      // Avoid flashing the pill for a very short, fast delivery.
+      _schedule(remaining, _completeBubble);
+    } else if (_visible || _changedAtMs == null) {
+      _compose(remaining, pauses);
     } else {
       final pause = math.max(0, _vary(390, 760) - _timeSinceChange);
-      _schedule(pause, () => _compose(remaining));
+      _schedule(pause, () => _compose(remaining, pauses));
     }
     return bubble.future;
   }
 
-  void _compose(int remaining) {
-    // Keep a very short remainder quiet so it cannot flash the pill.
-    if (!_visible && remaining < 420) {
-      _schedule(remaining, _completeBubble);
-      return;
-    }
+  void _compose(int remaining, int pauses) {
     _setVisible(true);
-    final hesitating = _hesitations > 0;
-    final limit = hesitating ? _vary(2300, 3900) : _vary(4900, 7100);
-    final slice = math.max(900, limit - _timeSinceChange);
-    if (remaining < slice + 1300) {
+    if (pauses == 0) {
       _schedule(remaining, _completeBubble);
       return;
     }
-    if (hesitating) _hesitations--;
+
+    final slice = (remaining * _vary(84, 116) / (100 * (pauses + 1))).round();
     _schedule(slice, () {
+      _hesitations--;
       _setVisible(false);
       _schedule(
-        hesitating ? _vary(770, 1420) : _vary(440, 940),
-        () => _compose(remaining - slice),
+        _vary(1800, 3500),
+        () => _compose(remaining - slice, pauses - 1),
       );
     });
   }
@@ -104,39 +126,32 @@ class LunaTypingRhythm {
     _setVisible(false);
   }
 
-  void stop({bool notify = true}) {
+  void stop({bool keepVisible = false}) {
     _cancelTimer();
     _completeBubble();
     _phase = _Phase.idle;
-    _bursts = 0;
+    _rhythm = null;
     _hesitations = 0;
-    _waitingTypedMs = 0;
-    if (notify) _setVisible(false);
-    _visible = false;
+    _longWaitPauseUsed = false;
+    if (!keepVisible) _setVisible(false);
     _changedAtMs = null;
   }
 
-  void _startWaitingBurst() {
-    _bursts++;
+  void _showWaiting() {
+    _cancelTimer();
     _setVisible(true);
-    final duration = _phase == _Phase.media || _hesitations > 0
-        ? _vary(760, 1360)
-        : _vary(1180, 2150);
-    _schedule(duration, _endWaitingBurst);
-  }
-
-  void _endWaitingBurst() {
-    _setVisible(false);
-    final media = _phase == _Phase.media;
-    final hesitating = !media && _hesitations > 0;
-    if (hesitating) _hesitations--;
-    final quiet = media
-        ? _vary(2700, 4900)
-        : (hesitating ? _vary(1020, 1780) : _vary(740, 1260));
-    final backoff = media
-        ? math.min((_bursts - 1) * 1000, 5800)
-        : math.min((_bursts - 1) * 520, 4200);
-    _schedule(quiet + backoff, _startWaitingBurst);
+    // The model's rhythm is unknown during the text request. A long media
+    // wait can pause once after the model has confirmed a steady reply.
+    if (_phase != _Phase.media ||
+        _rhythm != ReplyTypingRhythm.steady ||
+        _longWaitPauseUsed) {
+      return;
+    }
+    _schedule(_vary(25000, 38000), () {
+      _longWaitPauseUsed = true;
+      _setVisible(false);
+      _schedule(_vary(1800, 3500), _showWaiting);
+    });
   }
 
   int get _timeSinceChange => _nowMs() - _changedAtMs!;
@@ -162,9 +177,6 @@ class LunaTypingRhythm {
   void _setVisible(bool value) {
     if (_visible == value) return;
     final now = _nowMs();
-    if (_visible && _phase == _Phase.reply) {
-      _waitingTypedMs += now - _changedAtMs!;
-    }
     _visible = value;
     _changedAtMs = now;
     onTypingChanged(value);

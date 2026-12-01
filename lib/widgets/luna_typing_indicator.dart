@@ -69,6 +69,7 @@ class _LunaTypingIndicatorState extends State<LunaTypingIndicator>
         painter: _TypingHighlightPainter(
           phase: _reduceMotion ? null : _phase,
           textDirection: Directionality.of(context),
+          color: LunaBackdropStyle.glassForegroundOf(context),
         ),
       ),
     );
@@ -76,11 +77,15 @@ class _LunaTypingIndicatorState extends State<LunaTypingIndicator>
 }
 
 class _TypingHighlightPainter extends CustomPainter {
-  _TypingHighlightPainter({required this.phase, required this.textDirection})
-    : super(repaint: phase);
+  _TypingHighlightPainter({
+    required this.phase,
+    required this.textDirection,
+    required this.color,
+  }) : super(repaint: phase);
 
   final Animation<double>? phase;
   final TextDirection textDirection;
+  final Color color;
   final Paint _paint = Paint();
 
   @override
@@ -106,14 +111,14 @@ class _TypingHighlightPainter extends CustomPainter {
         Rect.fromCenter(center: center, width: 2.8 + 1.4 * glow, height: 2.4),
         const Radius.circular(1.2),
       );
-      _paint.color = LunaColors.primaryText.withValues(
-        alpha: 0.30 + 0.42 * glow,
-      );
+      _paint.color = color.withValues(alpha: 0.30 + 0.42 * glow);
       canvas.drawRRect(shape, _paint);
     }
   }
 
   @override
   bool shouldRepaint(covariant _TypingHighlightPainter oldDelegate) =>
-      oldDelegate.phase != phase || oldDelegate.textDirection != textDirection;
+      oldDelegate.phase != phase ||
+      oldDelegate.textDirection != textDirection ||
+      oldDelegate.color != color;
 }

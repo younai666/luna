@@ -4,14 +4,28 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::{redirect, Client};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::task::JoinSet;
 use url::{form_urlencoded, Url};
 
 use crate::provider_endpoint::{loopback_or_public, ProviderDns};
 
-/// Maximum bytes read from a single free search response (512 KiB cap; accommodates YahooJP/360 HTML).
+#[cfg(test)]
+mod live;
+mod parsers;
+mod weather;
+use parsers::{
+    article_excerpt, extract_attr, parse_arxiv, parse_baidu_html, parse_bing_html,
+    parse_ddg_lite_html, parse_hacker_news, parse_wikipedia_json, unwrap_search_link,
+};
+pub(crate) use weather::is_weather_query;
+
+/// Bounded response reads; Baidu places some result cards after large inline assets.
 const MAX_SEARCH_BODY_BYTES: usize = 512 * 1024;
+const MAX_BAIDU_BODY_BYTES: usize = 1536 * 1024;
+const CONNECT_BUDGET: Duration = Duration::from_millis(3800);
+const ARTICLE_BUDGET: Duration = Duration::from_millis(2500);
+const MAX_ARTICLE_CHARS: usize = 1_400;
 /// Maximum formatted context characters injected silently back into the LLM (token-budgeted).
 const MAX_CONTEXT_CHARS: usize = 2_800;
 
@@ -21,15 +35,15 @@ const MAX_CONTEXT_CHARS: usize = 2_800;
 /// - Silent empties bench primary SERP engines after 3 consecutive empties.
 const SOFT_FAILURE_THRESHOLD: u8 = 2;
 const SILENT_EMPTY_THRESHOLD: u8 = 3;
-const BASE_COOLDOWN_SECS: u64 = 120;
-const MAX_COOLDOWN_SECS: u64 = 1_800;
+const BASE_COOLDOWN_SECS: u64 = 45;
+const MAX_COOLDOWN_SECS: u64 = 300;
 
 /// Short-TTL in-memory query cache to avoid redundant network hits on follow-up turns.
-const CACHE_TTL: Duration = Duration::from_secs(300);
+const CACHE_TTL: Duration = Duration::from_secs(240);
 const CACHE_MAX_ENTRIES: usize = 64;
-const SEARCH_BUDGET: Duration = Duration::from_millis(4800);
-const SEARCH_REQUEST_BUDGET: Duration = Duration::from_millis(3000);
-const EVIDENCE_GRACE: Duration = Duration::from_millis(260);
+const SEARCH_BUDGET: Duration = Duration::from_secs(8);
+const SEARCH_REQUEST_BUDGET: Duration = Duration::from_millis(4100);
+const EVIDENCE_GRACE: Duration = Duration::from_millis(650);
 const PARALLEL_SOURCES: usize = 3;
 const CANDIDATES_PER_SOURCE: usize = 18;
 const MAX_RESULTS: usize = 6;
@@ -43,12 +57,14 @@ const WEIGHT_SECONDARY_SERP: f64 = 1.0;
 
 const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const APP_UA: &str = "LunaCompanionApp/1.0 (Android; zero-key silent web lookup)";
+const APP_UA: &str = "Luna/1.0 (https://github.com/younai666/luna; public search)";
 
 /// Wall/CAPTCHA gate markers — any matching response immediately trips HardWall failover.
 const GATE_MARKERS: &[&str] = &[
     "请输入验证码",
     "访问异常页面",
+    "百度安全验证",
+    "Dejavu Release Version",
     "unusual traffic from your computer",
     "detected unusual traffic",
     "verify you are human",
@@ -84,19 +100,23 @@ pub(crate) enum FailureKind {
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SearchEngine {
-    YahooJpHtml = 0,
-    DuckDuckGoLite = 1,
-    GoogleNewsRss = 2,
-    So360Html = 3,
-    BingCnRss = 4,
-    DuckDuckGoInstant = 5,
-    WikipediaApi = 6,
-    BilibiliHtml = 7,
-    OpenMeteo = 8,
+    BingCn,
+    Baidu,
+    BingNews,
+    GoogleNewsRss,
+    HackerNews,
+    DuckDuckGoLite,
+    ChineseReference,
+    WikipediaApi,
+    Arxiv,
+    BilibiliHtml,
+    So360Html,
+    YahooJpHtml,
+    OpenMeteo,
+    Wttr,
 }
 
-const ENGINE_COUNT: usize = 9;
-const GENERAL_ENGINE_COUNT: usize = 7;
+const ENGINE_COUNT: usize = SearchEngine::Wttr as usize + 1;
 
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Debug, Default, Clone, Copy)]
@@ -128,7 +148,7 @@ impl EngineHealth {
         };
         self.strikes = self.strikes.saturating_add(1);
         if self.strikes >= threshold {
-            // Exponential backoff: 120s -> 240s -> 480s -> 960s -> 1800s cap.
+            // Exponential backoff: 45s, 90s, 180s, up to 300s.
             let shift = self.trips.min(4);
             let secs = (BASE_COOLDOWN_SECS << shift).min(MAX_COOLDOWN_SECS);
             self.trips = self.trips.saturating_add(1);
@@ -143,6 +163,7 @@ impl EngineHealth {
 struct CacheEntry {
     hits: Vec<WebSearchHit>,
     inserted_at: Instant,
+    last_used: Instant,
 }
 
 static ENGINE_HEALTH: OnceLock<Mutex<[EngineHealth; ENGINE_COUNT]>> = OnceLock::new();
@@ -178,42 +199,54 @@ pub(crate) fn mark_engine_outcome(
 }
 
 #[cfg(test)]
-pub(crate) fn reset_search_state_for_test() {
+pub(crate) fn reset_engine_health_for_test() {
     let mut h = health_table()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *h = [EngineHealth::default(); ENGINE_COUNT];
-    let mut c = cache_table()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    c.clear();
 }
 
-fn search_client() -> Result<&'static Client, FailureKind> {
-    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .no_proxy()
-                .dns_resolver(Arc::new(ProviderDns))
-                .connect_timeout(Duration::from_secs(2))
-                .redirect(redirect::Policy::custom(|attempt| {
-                    let url = attempt.url();
-                    if attempt.previous().len() <= 3
-                        && url.scheme() == "https"
-                        && url.host().and_then(loopback_or_public) == Some(false)
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                    {
-                        attempt.follow()
-                    } else {
-                        attempt.stop()
-                    }
-                }))
-                .build()
-        })
-        .as_ref()
-        .map_err(|_| FailureKind::SoftError)
+fn search_client(articles: bool) -> Result<&'static Client, FailureKind> {
+    static ENGINES: OnceLock<Client> = OnceLock::new();
+    static ARTICLES: OnceLock<Client> = OnceLock::new();
+    let slot = if articles { &ARTICLES } else { &ENGINES };
+    if let Some(client) = slot.get() {
+        return Ok(client);
+    }
+    let mut builder = Client::builder()
+        .dns_resolver(Arc::new(ProviderDns))
+        .connect_timeout(CONNECT_BUDGET)
+        .redirect(redirect::Policy::custom(move |attempt| {
+            let url = attempt.url();
+            if attempt.previous().len() <= 3
+                && is_public_https(url)
+                && (articles
+                    || attempt.previous().first().is_some_and(|origin| {
+                        origin.host() == url.host()
+                            || (origin.host_str() == Some("cn.bing.com")
+                                && url.host_str() == Some("www.bing.com"))
+                    }))
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }));
+    if articles {
+        // On a CONNECT proxy the proxy resolves the hostname. Use the guarded
+        // connector for links chosen by the web, and proxies for fixed engines.
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|_| FailureKind::SoftError)?;
+    Ok(slot.get_or_init(|| client))
+}
+
+fn is_public_https(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.host().and_then(loopback_or_public) == Some(false)
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 /// Returns today's calendar date as `YYYY-MM-DD` (UTC+8 civil date)
@@ -241,53 +274,52 @@ pub fn current_date_ymd() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Selects the optimal ordered engine pool based on query script (CJK vs Latin)
-/// and intent (news/fresh vs general), ensuring zero-decoy full-query engines
-/// from distinct upstream vendors lead the initial parallel 2-engine race.
-pub(crate) fn select_engine_plan(query: &str) -> [SearchEngine; GENERAL_ENGINE_COUNT] {
-    let is_cjk = contains_cjk(query);
-    let is_news = looks_like_fresh_news(query);
-    if is_news {
-        if is_cjk {
-            [
-                SearchEngine::GoogleNewsRss,
-                SearchEngine::YahooJpHtml,
-                SearchEngine::So360Html,
-                SearchEngine::DuckDuckGoLite,
-                SearchEngine::BingCnRss,
-                SearchEngine::DuckDuckGoInstant,
-                SearchEngine::WikipediaApi,
+/// Each slice is a wave. Start secondary sources when the previous wave has
+/// no real excerpt, and leave 360/Yahoo out of common cross-language traffic.
+fn select_engine_plan(query: &SearchQuery) -> &'static [&'static [SearchEngine]] {
+    use SearchEngine::*;
+    let keywords = &query.keywords;
+    let japanese = keywords
+        .chars()
+        .any(|c| matches!(c, '\u{3041}'..='\u{30fa}'));
+    if query.platform == Some(SocialPlatform::Bilibili) {
+        &[
+            &[BilibiliHtml, BingCn, Baidu],
+            &[DuckDuckGoLite],
+            &[So360Html],
+        ]
+    } else if query.platform.is_some() {
+        &[&[BingCn, Baidu, DuckDuckGoLite], &[So360Html]]
+    } else if is_international_news(keywords) && query.exact_subject.is_none() {
+        &[
+            &[BingNews, GoogleNewsRss, HackerNews],
+            &[DuckDuckGoLite, WikipediaApi, Arxiv],
+        ]
+    } else if japanese {
+        &[&[DuckDuckGoLite, WikipediaApi], &[YahooJpHtml]]
+    } else if contains_cjk(keywords) {
+        if wants_paper(keywords) {
+            &[
+                &[BingCn, Baidu, Arxiv],
+                &[DuckDuckGoLite, WikipediaApi],
+                &[So360Html],
             ]
         } else {
-            [
-                SearchEngine::DuckDuckGoLite,
-                SearchEngine::YahooJpHtml,
-                SearchEngine::GoogleNewsRss,
-                SearchEngine::So360Html,
-                SearchEngine::DuckDuckGoInstant,
-                SearchEngine::BingCnRss,
-                SearchEngine::WikipediaApi,
+            &[
+                &[BingCn, Baidu],
+                &[DuckDuckGoLite, ChineseReference, WikipediaApi],
+                &[So360Html],
             ]
         }
-    } else if is_cjk {
-        [
-            SearchEngine::YahooJpHtml,
-            SearchEngine::So360Html,
-            SearchEngine::DuckDuckGoLite,
-            SearchEngine::GoogleNewsRss,
-            SearchEngine::BingCnRss,
-            SearchEngine::DuckDuckGoInstant,
-            SearchEngine::WikipediaApi,
+    } else if wants_paper(keywords) {
+        &[
+            &[Arxiv, DuckDuckGoLite, WikipediaApi],
+            &[BingNews, HackerNews],
         ]
     } else {
-        [
-            SearchEngine::YahooJpHtml,
-            SearchEngine::DuckDuckGoLite,
-            SearchEngine::GoogleNewsRss,
-            SearchEngine::DuckDuckGoInstant,
-            SearchEngine::So360Html,
-            SearchEngine::BingCnRss,
-            SearchEngine::WikipediaApi,
+        &[
+            &[DuckDuckGoLite, WikipediaApi],
+            &[BingNews, HackerNews, Arxiv],
         ]
     }
 }
@@ -318,33 +350,6 @@ pub(crate) struct SearchQuery {
 }
 
 impl SearchQuery {
-    fn is_social(&self) -> bool {
-        self.exact_subject.is_some() || self.platform.is_some()
-    }
-
-    fn sources(&self) -> Vec<SearchEngine> {
-        use SearchEngine::*;
-        if self.is_social() {
-            return match self.platform {
-                Some(SocialPlatform::X | SocialPlatform::Douyin) => {
-                    vec![YahooJpHtml, So360Html, DuckDuckGoLite, BingCnRss]
-                }
-                _ => vec![
-                    BilibiliHtml,
-                    YahooJpHtml,
-                    So360Html,
-                    DuckDuckGoLite,
-                    BingCnRss,
-                ],
-            };
-        }
-        let mut sources = select_engine_plan(&self.keywords).to_vec();
-        if extract_weather_city(&self.keywords).is_some() {
-            sources.insert(0, OpenMeteo);
-        }
-        sources
-    }
-
     fn for_engine(&self, engine: SearchEngine) -> String {
         if engine == SearchEngine::BilibiliHtml {
             return self
@@ -353,9 +358,24 @@ impl SearchQuery {
                 .unwrap_or(&self.keywords)
                 .to_owned();
         }
-        match self.platform {
-            Some(platform) => format!("{} site:{}", self.keywords, platform.domain()),
-            None => self.keywords.clone(),
+        if let Some(platform) = self.platform {
+            return format!("{} site:{}", self.keywords, platform.domain());
+        }
+        match engine {
+            SearchEngine::ChineseReference => {
+                let domain = if self.keywords.contains("百科") {
+                    "baike.baidu.com"
+                } else {
+                    "zhihu.com"
+                };
+                format!("{} site:{domain}", self.keywords)
+            }
+            SearchEngine::BingNews | SearchEngine::GoogleNewsRss | SearchEngine::HackerNews
+                if is_international_news(&self.keywords) =>
+            {
+                news_terms(&self.keywords)
+            }
+            _ => self.keywords.clone(),
         }
     }
 }
@@ -374,23 +394,116 @@ pub(crate) async fn search_web_silently(query: &SearchQuery) -> Vec<WebSearchHit
             return cached;
         }
     }
-    let candidates = query
-        .sources()
-        .into_iter()
-        .filter(|&engine| is_engine_ready(engine, started));
-    let hits = race_sources(candidates, |engine| {
-        let query = query.clone();
-        async move { run_single_engine(engine, &query, started + SEARCH_BUDGET).await }
-    })
-    .await;
+    let hits = if query.platform.is_none()
+        && is_weather_query(&query.keywords)
+        && !wants_paper(&query.keywords)
+    {
+        weather::search(&query.keywords, started + SEARCH_BUDGET)
+            .await
+            .into_iter()
+            .collect()
+    } else {
+        let deadline = started + SEARCH_BUDGET;
+        let mut hits = Vec::new();
+        for wave in select_engine_plan(query) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let candidates = wave
+                .iter()
+                .copied()
+                .filter(|&engine| is_engine_ready(engine, Instant::now()));
+            let next = race_sources(candidates, deadline, |engine| {
+                let query = query.clone();
+                async move { run_single_engine(engine, &query, deadline).await }
+            })
+            .await;
+            hits = fuse_and_dedup_rrf(vec![(1.0, hits), (1.0, next)], MAX_RESULTS);
+            if has_detail(&hits) {
+                break;
+            }
+        }
+        enrich_top_articles(query, &mut hits).await;
+        hits
+    };
     if !hits.is_empty() {
-        store_cache(cache_key, hits.clone(), started);
+        store_cache(cache_key, hits.clone(), Instant::now());
     }
     hits
 }
 
+async fn enrich_top_articles(query: &SearchQuery, hits: &mut [WebSearchHit]) {
+    let deadline = Instant::now() + ARTICLE_BUDGET;
+    let mut pending = JoinSet::new();
+    for (index, hit) in hits.iter().take(3).enumerate() {
+        let Some(mut url) = public_result_url(&hit.url) else {
+            continue;
+        };
+        if url.host_str() == Some("news.google.com")
+            || (url.host_str() == Some("www.baidu.com") && url.path() == "/link")
+        {
+            continue;
+        }
+        if url.scheme() == "http" && url.set_scheme("https").is_err() {
+            continue;
+        }
+        if !is_public_https(&url) {
+            continue;
+        }
+        let anchors = extract_subject_tokens(&hit.title);
+        pending.spawn(async move {
+            let body = fetch_text(url.as_str(), APP_UA, deadline, MAX_SEARCH_BODY_BYTES, true)
+                .await
+                .ok()?;
+            let excerpt = article_excerpt(&body)?;
+            // A consent page or a generic wrapper may have paragraphs too.
+            let text = excerpt.to_ascii_lowercase();
+            anchors
+                .iter()
+                .any(|token| text.contains(token))
+                .then_some((index, excerpt))
+        });
+        if pending.len() == 2 {
+            break;
+        }
+    }
+    while let Ok(Some(result)) = tokio::time::timeout_at(deadline.into(), pending.join_next()).await
+    {
+        if let Ok(Some((index, excerpt))) = result {
+            add_article_excerpt(&mut hits[index], query.exact_subject.as_deref(), excerpt);
+        }
+    }
+}
+
+fn add_article_excerpt(hit: &mut WebSearchHit, exact_subject: Option<&str>, excerpt: String) {
+    let snippet_chars = hit.snippet.chars().count();
+    if excerpt.chars().count() <= snippet_chars
+        || exact_subject.is_some_and(|subject| !contains_subject(&excerpt, subject))
+    {
+        return;
+    }
+    if hit.snippet.is_empty() || excerpt.contains(&hit.snippet) {
+        hit.snippet = excerpt;
+    } else {
+        // A paragraph can qualify for the same topic without retaining the
+        // specific fact supplied by the original indexed excerpt.
+        hit.snippet.push('\n');
+        hit.snippet.extend(
+            excerpt
+                .chars()
+                .take(MAX_ARTICLE_CHARS.saturating_sub(snippet_chars + 1)),
+        );
+    }
+}
+
+fn has_detail(hits: &[WebSearchHit]) -> bool {
+    hits.iter()
+        .any(|hit| hit.snippet.chars().count() >= 40 && !hit.title.contains(&hit.snippet))
+}
+
 async fn race_sources<Fut>(
     mut sources: impl Iterator<Item = SearchEngine>,
+    cutoff: Instant,
     mut run: impl FnMut(SearchEngine) -> Fut,
 ) -> Vec<WebSearchHit>
 where
@@ -398,15 +511,13 @@ where
         + Send
         + 'static,
 {
-    let initial_deadline = tokio::time::Instant::now() + SEARCH_BUDGET;
+    let initial_deadline = tokio::time::Instant::from_std(cutoff);
     let mut deadline = initial_deadline;
     let mut pending = JoinSet::new();
     let mut batches = Vec::new();
-    let mut weather_pending = false;
     loop {
         while deadline == initial_deadline && pending.len() < PARALLEL_SOURCES {
             let Some(engine) = sources.next() else { break };
-            weather_pending |= engine == SearchEngine::OpenMeteo;
             let job = run(engine);
             pending.spawn(async move { (engine, job.await) });
         }
@@ -416,15 +527,11 @@ where
         let Ok((engine, outcome)) = result else {
             continue;
         };
-        if engine == SearchEngine::OpenMeteo {
-            weather_pending = false;
-        }
         let health = match outcome {
             Ok((parsed_any, hits)) => {
                 if !hits.is_empty() {
-                    if engine == SearchEngine::OpenMeteo {
-                        mark_engine_outcome(engine, Ok(()), Instant::now());
-                        return hits;
+                    if has_detail(&hits) {
+                        deadline = deadline.min(tokio::time::Instant::now() + EVIDENCE_GRACE);
                     }
                     batches.push((engine, hits));
                 }
@@ -437,9 +544,6 @@ where
             Err(error) => Err(error),
         };
         mark_engine_outcome(engine, health, Instant::now());
-        if !weather_pending && !batches.is_empty() {
-            deadline = deadline.min(tokio::time::Instant::now() + EVIDENCE_GRACE);
-        }
     }
     batches.sort_by_key(|(engine, _)| *engine as usize);
     let ranked = batches
@@ -452,9 +556,13 @@ where
 fn engine_weight(engine: SearchEngine) -> f64 {
     match engine {
         SearchEngine::BilibiliHtml => 2.0,
-        SearchEngine::YahooJpHtml | SearchEngine::DuckDuckGoLite | SearchEngine::GoogleNewsRss => {
-            WEIGHT_PRIMARY_SERP
-        }
+        SearchEngine::Arxiv => 1.6,
+        SearchEngine::BingCn
+        | SearchEngine::Baidu
+        | SearchEngine::BingNews
+        | SearchEngine::GoogleNewsRss
+        | SearchEngine::HackerNews
+        | SearchEngine::DuckDuckGoLite => WEIGHT_PRIMARY_SERP,
         _ => WEIGHT_SECONDARY_SERP,
     }
 }
@@ -465,31 +573,33 @@ fn should_penalize_empty(engine: SearchEngine) -> bool {
         SearchEngine::YahooJpHtml
             | SearchEngine::DuckDuckGoLite
             | SearchEngine::So360Html
-            | SearchEngine::BingCnRss
+            | SearchEngine::BingCn
+            | SearchEngine::Baidu
     )
 }
 
 fn lookup_cache(key: &str, now: Instant) -> Option<Vec<WebSearchHit>> {
-    let guard = cache_table()
+    let mut guard = cache_table()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = guard.get(key)?;
-    if now.duration_since(entry.inserted_at) <= CACHE_TTL {
-        Some(entry.hits.clone())
-    } else {
-        None
+    let entry = guard.get_mut(key)?;
+    if now.saturating_duration_since(entry.inserted_at) > CACHE_TTL {
+        guard.remove(key);
+        return None;
     }
+    entry.last_used = entry.last_used.max(now);
+    Some(entry.hits.clone())
 }
 
 fn store_cache(key: String, hits: Vec<WebSearchHit>, now: Instant) {
     let mut guard = cache_table()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.retain(|_, v| now.duration_since(v.inserted_at) <= CACHE_TTL);
-    if guard.len() >= CACHE_MAX_ENTRIES {
+    guard.retain(|_, v| now.saturating_duration_since(v.inserted_at) <= CACHE_TTL);
+    if !guard.contains_key(&key) && guard.len() >= CACHE_MAX_ENTRIES {
         if let Some(oldest_key) = guard
             .iter()
-            .min_by_key(|(_, v)| v.inserted_at)
+            .min_by_key(|(_, v)| v.last_used)
             .map(|(k, _)| k.clone())
         {
             guard.remove(&oldest_key);
@@ -500,6 +610,7 @@ fn store_cache(key: String, hits: Vec<WebSearchHit>, now: Instant) {
         CacheEntry {
             hits,
             inserted_at: now,
+            last_used: now,
         },
     );
 }
@@ -513,91 +624,87 @@ async fn run_single_engine(
     let encoded_query: String = form_urlencoded::byte_serialize(engine_query.as_bytes()).collect();
     let limit = CANDIDATES_PER_SOURCE;
     let raw_hits = match engine {
-        SearchEngine::OpenMeteo => {
-            let Some(city) = extract_weather_city(&query.keywords) else {
-                return Ok((false, Vec::new()));
-            };
-            let weather = fetch_open_meteo_weather(&city, deadline).await;
-            return Ok((weather.is_some(), weather.into_iter().collect()));
-        }
         SearchEngine::BilibiliHtml => {
             let url = format!("https://search.bilibili.com/all?keyword={encoded_query}");
             let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
-            if contains_gate_wall(&body) {
-                return Err(FailureKind::HardWall);
-            }
             parse_bilibili_html(&body, limit)
         }
         SearchEngine::YahooJpHtml => {
-            // Google's organic index served keylessly via Yahoo! JAPAN (`free-search-mcp/yahoojp.rs`).
             let url = format!("https://search.yahoo.co.jp/search?p={encoded_query}&ei=UTF-8");
             let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
-            if contains_gate_wall(&body) {
-                return Err(FailureKind::HardWall);
-            }
             parse_yahoojp_html(&body, limit)
         }
         SearchEngine::DuckDuckGoLite => {
-            // Ultra-lightweight 23KB zero-JS DuckDuckGo Lite HTML SERP.
-            let url = format!("https://lite.duckduckgo.com/lite/?q={encoded_query}");
-            let (status, body) = fetch_bounded_text_with_status(&url, BROWSER_UA, deadline).await?;
-            if status == 202 || contains_gate_wall(&body) {
-                return Err(FailureKind::HardWall);
-            }
+            let market = if contains_cjk(&query.keywords) {
+                "cn-zh"
+            } else {
+                "us-en"
+            };
+            let url = format!("https://lite.duckduckgo.com/lite/?q={encoded_query}&kl={market}");
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             parse_ddg_lite_html(&body, limit)
         }
+        SearchEngine::BingCn | SearchEngine::ChineseReference => {
+            let url = format!("https://cn.bing.com/search?q={encoded_query}&mkt=zh-CN&setlang=zh-hans&cc=CN&ensearch=0");
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
+            let mut hits = parse_bing_html(&body, limit);
+            if engine == SearchEngine::ChineseReference {
+                hits.retain(|hit| {
+                    Url::parse(&hit.url).ok().is_some_and(|url| {
+                        url.host_str().is_some_and(|host| {
+                            is_domain(host, "zhihu.com") || is_domain(host, "baike.baidu.com")
+                        })
+                    })
+                });
+                for hit in &mut hits {
+                    hit.source = "bing_cn_reference";
+                }
+            }
+            hits
+        }
+        SearchEngine::Baidu => {
+            let url = format!("https://www.baidu.com/s?wd={encoded_query}&rn=10&ie=utf-8");
+            let body = fetch_text(&url, BROWSER_UA, deadline, MAX_BAIDU_BODY_BYTES, false).await?;
+            parse_baidu_html(&body, limit)
+        }
+        SearchEngine::BingNews => {
+            let url = format!("https://www.bing.com/news/search?q={encoded_query}&format=rss&mkt=en-US&setlang=en-US");
+            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
+            parse_rss_items(&body, "bing_news", limit)
+        }
         SearchEngine::GoogleNewsRss => {
-            let (hl, gl, ceid) = if contains_cjk(&query.keywords) {
-                ("zh-CN", "CN", "CN:zh-Hans")
-            } else {
-                ("en-US", "US", "US:en")
-            };
-            let url = format!(
-                "https://news.google.com/rss/search?q={encoded_query}&hl={hl}&gl={gl}&ceid={ceid}"
-            );
+            let url = format!("https://news.google.com/rss/search?q={encoded_query}+when%3A14d&hl=en-US&gl=US&ceid=US:en");
             let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             parse_rss_items(&body, "google_news", limit)
+        }
+        SearchEngine::HackerNews => {
+            let since = unix_now().saturating_sub(21 * 86400);
+            let url = format!("https://hn.algolia.com/api/v1/search?query={encoded_query}&tags=story&hitsPerPage={limit}&numericFilters=created_at_i%3E{since}%2Cpoints%3E4");
+            let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
+            parse_hacker_news(&body, limit)
         }
         SearchEngine::So360Html => {
             let url = format!("https://www.so.com/s?q={encoded_query}&rn=10");
             let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
-            if contains_gate_wall(&body) {
-                return Err(FailureKind::HardWall);
-            }
             parse_so360_html(&body, limit)
         }
-        SearchEngine::BingCnRss => {
-            let url = format!("https://cn.bing.com/search?format=rss&q={encoded_query}");
-            let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
-            parse_rss_items(&body, "bing_cn_rss", limit)
-        }
-        SearchEngine::DuckDuckGoInstant => {
-            let url = format!(
-                "https://api.duckduckgo.com/?q={encoded_query}&format=json&no_html=1&skip_disambig=1"
-            );
-            let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
-            parse_ddg_instant_json(&body)
-        }
         SearchEngine::WikipediaApi => {
-            let primary_host = if contains_cjk(&query.keywords) {
+            let host = if contains_cjk(&query.keywords) {
                 "zh.wikipedia.org"
             } else {
                 "en.wikipedia.org"
             };
-            let url = format!(
-                "https://{primary_host}/w/api.php?action=query&list=search&srsearch={encoded_query}&format=json&utf8=1&srlimit={limit}"
-            );
+            let url = format!("https://{host}/w/api.php?action=query&list=search&srsearch={encoded_query}&format=json&utf8=1&srlimit={limit}");
             let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
-            let mut hits = parse_wikipedia_json(&body, primary_host);
-            if hits.is_empty() && primary_host == "zh.wikipedia.org" {
-                let en_url = format!(
-                    "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={encoded_query}&format=json&utf8=1&srlimit={limit}"
-                );
-                if let Ok(en_body) = fetch_bounded_text(&en_url, APP_UA, deadline).await {
-                    hits = parse_wikipedia_json(&en_body, "en.wikipedia.org");
-                }
-            }
-            hits
+            parse_wikipedia_json(&body, host, limit)
+        }
+        SearchEngine::Arxiv => {
+            let url = format!("https://export.arxiv.org/api/query?search_query=all%3A{encoded_query}&max_results=6");
+            let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
+            parse_arxiv(&body, limit)
+        }
+        SearchEngine::OpenMeteo | SearchEngine::Wttr => {
+            unreachable!("weather uses a separate route")
         }
     };
 
@@ -610,6 +717,9 @@ fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchH
         .into_iter()
         .filter_map(|mut hit| {
             let url = public_result_url(&hit.url)?;
+            if is_listing(&url, &hit.title) {
+                return None;
+            }
             if query.platform.is_some_and(|platform| {
                 social_content_key(&url).is_none_or(|(source, _)| source != platform)
             }) {
@@ -629,7 +739,11 @@ fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchH
         qualified.sort_by_key(|hit| !contains_subject(&hit.title, subject));
         qualified
     } else {
-        filter_coherent_hits(&query.keywords, hits)
+        if is_international_news(&query.keywords) {
+            filter_coherent_hits(&news_terms(&query.keywords), hits)
+        } else {
+            filter_coherent_hits(&query.keywords, hits)
+        }
     }
 }
 
@@ -662,12 +776,30 @@ pub(crate) fn filter_coherent_hits(query: &str, hits: Vec<WebSearchHit>) -> Vec<
     if anchors.is_empty() {
         return hits;
     }
-    hits.into_iter()
-        .filter(|hit| {
-            let hay = format!("{} {}", hit.title, hit.snippet).to_ascii_lowercase();
-            anchors.iter().any(|tok| hay.contains(tok))
+    let mut qualified: Vec<_> = hits
+        .into_iter()
+        .filter_map(|hit| {
+            let title = hit.title.to_ascii_lowercase();
+            let snippet = hit.snippet.to_ascii_lowercase();
+            let score: usize = anchors
+                .iter()
+                .map(|token| {
+                    let contains = |text: &str| {
+                        if token.is_ascii() && token.len() <= 3 {
+                            text.split(|ch: char| !ch.is_ascii_alphanumeric())
+                                .any(|word| word == token)
+                        } else {
+                            text.contains(token)
+                        }
+                    };
+                    2 * usize::from(contains(&title)) + usize::from(contains(&snippet))
+                })
+                .sum();
+            (score > 0).then_some((score, hit))
         })
-        .collect()
+        .collect();
+    qualified.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    qualified.into_iter().map(|(_, hit)| hit).collect()
 }
 
 fn extract_subject_tokens(query: &str) -> Vec<String> {
@@ -704,7 +836,14 @@ fn extract_subject_tokens(query: &str) -> Vec<String> {
         "into",
         "best",
         "top",
+        "paper",
+        "papers",
+        "preprint",
         "info",
+        "international",
+        "global",
+        "breaking",
+        "headlines",
         "check",
         "find",
     ];
@@ -865,6 +1004,30 @@ fn public_result_url(raw: &str) -> Option<Url> {
     Some(url)
 }
 
+fn is_listing(url: &Url, title: &str) -> bool {
+    let path = url.path().trim_end_matches('/');
+    let host = url.host_str().unwrap_or_default();
+    let first = path.split('/').nth(1).unwrap_or_default();
+    let title = title.trim();
+    let homepage = matches!(path, "" | "/index.html" | "/index.htm" | "/home")
+        && !url
+            .query_pairs()
+            .any(|(key, _)| matches!(key.as_ref(), "id" | "p" | "page_id" | "article"));
+    homepage
+        || matches!(
+            first,
+            "search" | "searchresults" | "tags" | "topics" | "categories" | "sitemap"
+        )
+        || (matches!(first, "tag" | "category" | "channel") && !is_domain(host, "wikipedia.org"))
+        || (is_domain(host, "so.com") && path == "/ns")
+        || (is_domain(host, "baidu.com") && host != "baijiahao.baidu.com" && path == "/s")
+        || (is_domain(host, "zhihu.com") && matches!(first, "topic" | "people"))
+        || matches!(
+            title,
+            "首页" | "主页" | "Home" | "Homepage" | "百度一下，你就知道"
+        )
+}
+
 fn social_content_key(url: &Url) -> Option<(SocialPlatform, &str)> {
     let host = url.host_str()?;
     let parts = url.path_segments()?;
@@ -905,7 +1068,7 @@ fn canonicalize_url(raw: &str) -> String {
             !key.starts_with("utm_")
                 && !matches!(
                     key.as_ref(),
-                    "fbclid" | "gclid" | "spm" | "spm_id_from" | "from"
+                    "fbclid" | "gclid" | "msclkid" | "spm" | "spm_id_from" | "from" | "ocid"
                 )
         })
         .collect();
@@ -972,192 +1135,99 @@ fn title_similarity(a: &str, b: &str) -> f64 {
 }
 
 fn contains_gate_wall(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
+    let head = &body[..body.floor_char_boundary(body.len().min(32 * 1024))];
+    let lower = head.to_ascii_lowercase();
     GATE_MARKERS
         .iter()
-        .any(|marker| body.contains(marker) || lower.contains(marker))
+        .any(|marker| head.contains(marker) || lower.contains(marker))
 }
 
-fn looks_like_fresh_news(query: &str) -> bool {
+pub(crate) fn is_international_news(query: &str) -> bool {
     let lower = query.to_ascii_lowercase();
-    query.contains("新闻")
-        || query.contains("最新")
-        || query.contains("今天")
-        || query.contains("刚刚")
-        || query.contains("热搜")
-        || query.contains("发布")
-        || query.contains("上映")
-        || query.contains("价格")
-        || query.contains("汇率")
-        || query.contains("股价")
-        || lower.contains("news")
-        || lower.contains("latest")
-        || lower.contains("today")
-        || lower.contains("release")
-        || lower.contains("price")
+    let chinese = ["新闻", "资讯", "头条", "热点"]
+        .iter()
+        .any(|word| query.contains(word));
+    let international = ["外网", "海外", "国际", "全球", "人工智能"]
+        .iter()
+        .any(|word| query.contains(word));
+    let ai = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "ai" | "openai" | "anthropic" | "claude" | "gemini"));
+    let english = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "news" | "headlines" | "breaking"));
+    english || (chinese && (international || ai))
 }
 
-/// Extracts a clean city token when a search query is asking about live weather.
-pub(crate) fn extract_weather_city(query: &str) -> Option<String> {
+fn wants_paper(query: &str) -> bool {
     let lower = query.to_ascii_lowercase();
-    let is_weather = query.contains("天气")
-        || query.contains("气温")
-        || query.contains("温度")
-        || lower.contains("weather")
-        || lower.contains("forecast");
-    if !is_weather {
-        return None;
-    }
-    let mut stripped = query.to_string();
-    for zh_word in [
-        "交叉验证核实",
-        "交叉验证",
-        "核实",
+    query.contains("论文")
+        || query.contains("预印本")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "arxiv" | "paper" | "papers" | "preprint"))
+}
+
+fn news_terms(query: &str) -> String {
+    let cleaned = [
+        "国际",
+        "外网",
+        "海外",
+        "全球",
+        "人工智能",
+        "今日",
         "今天",
-        "明天",
-        "现在",
-        "实时",
-        "当前",
-        "天气",
-        "预报",
-        "气温",
-        "温度",
-        "怎么样",
-        "多少度",
-        "的",
-    ] {
-        stripped = stripped.replace(zh_word, " ");
-    }
-    const EN_WEATHER_STOPWORDS: &[&str] = &[
-        "weather",
-        "forecast",
-        "temperature",
-        "temp",
-        "today",
-        "tomorrow",
-        "now",
-        "right",
-        "current",
-        "currently",
-        "in",
-        "at",
-        "of",
-        "for",
-        "the",
-        "and",
-        "is",
-        "what",
-        "whats",
-        "how",
-        "please",
-        "check",
-        "verify",
-        "cross",
-    ];
-    let city = stripped
-        .split(|c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '?' | '？' | ',' | '，' | '.' | '。' | '!' | '！' | ':' | '：'
-                )
-        })
-        .map(str::trim)
-        .find(|tok| {
-            !tok.is_empty() && !EN_WEATHER_STOPWORDS.contains(&tok.to_ascii_lowercase().as_str())
-        })?;
-    if city.chars().count() >= 2 && city.chars().count() <= 24 {
-        Some(city.to_string())
+        "近期",
+        "最近",
+        "最新",
+        "新闻",
+        "资讯",
+        "热点",
+        "头条",
+    ]
+    .iter()
+    .fold(query.to_owned(), |text, phrase| {
+        text.replace(
+            phrase,
+            if *phrase == "人工智能" {
+                " AI "
+            } else {
+                " "
+            },
+        )
+    });
+    // Preserve authored Chinese phrases as a whole. CJK bigrams are relevance anchors.
+    let terms = if contains_cjk(&cleaned) {
+        cleaned
+            .split_whitespace()
+            .filter(|word| !is_current_year(word))
+            .collect::<Vec<_>>()
+            .join(" ")
     } else {
-        None
+        extract_subject_tokens(&cleaned)
+            .into_iter()
+            .filter(|word| !is_current_year(word))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if terms.is_empty() {
+        "world".into()
+    } else {
+        terms
     }
 }
 
-async fn fetch_open_meteo_weather(city: &str, deadline: Instant) -> Option<WebSearchHit> {
-    let encoded_city: String = form_urlencoded::byte_serialize(city.as_bytes()).collect();
-    let lang = if contains_cjk(city) { "zh" } else { "en" };
-    let geo_url = format!(
-        "https://geocoding-api.open-meteo.com/v1/search?name={encoded_city}&count=1&language={lang}&format=json"
-    );
-    let geo_body = fetch_bounded_text(&geo_url, APP_UA, deadline).await.ok()?;
-    let geo_root: Value = serde_json::from_str(&geo_body).ok()?;
-    let first = geo_root.get("results")?.as_array()?.first()?;
-    let lat = first.get("latitude")?.as_f64()?;
-    let lon = first.get("longitude")?.as_f64()?;
-    let name = first.get("name").and_then(Value::as_str).unwrap_or(city);
-    let country = first.get("country").and_then(Value::as_str).unwrap_or("");
-
-    let forecast_url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2"
-    );
-    let wx_body = fetch_bounded_text(&forecast_url, APP_UA, deadline)
-        .await
-        .ok()?;
-    let wx_root: Value = serde_json::from_str(&wx_body).ok()?;
-    let cur = wx_root.get("current")?;
-    let temp = cur.get("temperature_2m").and_then(Value::as_f64)?;
-    let feels = cur
-        .get("apparent_temperature")
-        .and_then(Value::as_f64)
-        .unwrap_or(temp);
-    let humidity = cur
-        .get("relative_humidity_2m")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let wind = cur
-        .get("wind_speed_10m")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let code = cur.get("weather_code").and_then(Value::as_u64).unwrap_or(0);
-    let cond = wmo_weather_desc(code);
-
-    let hi = wx_root
-        .get("daily")
-        .and_then(|d| d.get("temperature_2m_max"))
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_f64);
-    let lo = wx_root
-        .get("daily")
-        .and_then(|d| d.get("temperature_2m_min"))
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_f64);
-
-    let range = match (lo, hi) {
-        (Some(l), Some(h)) => format!("，今日区间 {l:.1}℃ ~ {h:.1}℃"),
-        _ => String::new(),
-    };
-    let place = if country.is_empty() {
-        name.to_string()
-    } else {
-        format!("{name}（{country}）")
-    };
-    Some(WebSearchHit {
-        title: format!("{place}实时天气"),
-        snippet: format!(
-            "当前 {cond}，气温 {temp:.1}℃（体感 {feels:.1}℃），湿度 {humidity:.0}%，风速 {wind:.1} km/h{range}"
-        ),
-        url: "https://open-meteo.com".to_string(),
-        pub_date: Some(current_date_ymd()),
-        source: "open_meteo",
-    })
+fn is_current_year(word: &str) -> bool {
+    word.len() == 4
+        && word.bytes().all(|b| b.is_ascii_digit())
+        && current_date_ymd().starts_with(word)
 }
 
-fn wmo_weather_desc(code: u64) -> &'static str {
-    match code {
-        0 => "晴朗",
-        1 => "大部晴朗",
-        2 => "局部多云",
-        3 => "阴天",
-        45 | 48 => "有雾",
-        51 | 53 | 55 => "毛毛雨",
-        61 | 63 | 65 => "降雨",
-        71 | 73 | 75 => "降雪",
-        80 | 81 | 82 => "阵雨",
-        95 | 96 | 99 => "雷阵雨",
-        _ => "多云",
-    }
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn extract_host_label(raw_url: &str) -> Option<String> {
@@ -1177,13 +1247,17 @@ fn extract_host_label(raw_url: &str) -> Option<String> {
 pub(crate) fn format_silent_search_context(query: &str, hits: &[WebSearchHit]) -> String {
     let clean = |value: &str| value.replace('[', "［").replace(']', "］");
     let mut out = format!("查询：{}\n", clean(query));
-    for hit in hits {
+    for (index, hit) in hits.iter().enumerate() {
         let host = extract_host_label(&hit.url).unwrap_or_default();
+        let reserved = (hits.len() - index - 1) * 215;
+        let overhead = out.chars().count() + host.len() + hit.title.chars().count() + 95 + reserved;
+        let max_excerpt = MAX_CONTEXT_CHARS.saturating_sub(overhead);
+        let excerpt: String = hit.snippet.chars().take(max_excerpt).collect();
         let entry = json!({
             "source": clean(&host),
             "date": hit.pub_date.as_deref().map(clean),
             "title": clean(&hit.title),
-            "excerpt": clean(&hit.snippet),
+            "excerpt": clean(&excerpt),
         })
         .to_string();
         if out.chars().count() + entry.chars().count() + 1 > MAX_CONTEXT_CHARS {
@@ -1219,52 +1293,117 @@ async fn fetch_bounded_text(
     user_agent: &str,
     deadline: Instant,
 ) -> Result<String, FailureKind> {
-    fetch_bounded_text_with_status(url, user_agent, deadline)
-        .await
-        .map(|(_, body)| body)
+    fetch_text(url, user_agent, deadline, MAX_SEARCH_BODY_BYTES, false).await
 }
 
-async fn fetch_bounded_text_with_status(
-    url: &str,
+async fn fetch_text(
+    raw_url: &str,
     user_agent: &str,
     deadline: Instant,
-) -> Result<(u16, String), FailureKind> {
+    limit: usize,
+    articles: bool,
+) -> Result<String, FailureKind> {
+    let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
+    const ENGINE_HOSTS: &[&str] = &[
+        "search.bilibili.com",
+        "search.yahoo.co.jp",
+        "lite.duckduckgo.com",
+        "cn.bing.com",
+        "www.bing.com",
+        "www.baidu.com",
+        "news.google.com",
+        "hn.algolia.com",
+        "www.so.com",
+        "zh.wikipedia.org",
+        "en.wikipedia.org",
+        "export.arxiv.org",
+        "geocoding-api.open-meteo.com",
+        "api.open-meteo.com",
+        "wttr.in",
+    ];
+    if !is_public_https(&url)
+        || (!articles
+            && !url
+                .host_str()
+                .is_some_and(|host| ENGINE_HOSTS.contains(&host)))
+    {
+        return Err(FailureKind::SoftError);
+    }
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(FailureKind::SoftError);
     }
-    let mut response = search_client()?
+    let language = if url.host_str().is_some_and(|host| {
+        matches!(
+            host,
+            "www.bing.com"
+                | "news.google.com"
+                | "hn.algolia.com"
+                | "en.wikipedia.org"
+                | "export.arxiv.org"
+        )
+    }) {
+        "en-US,en;q=0.9"
+    } else {
+        "zh-CN,zh;q=0.9,en;q=0.8"
+    };
+    let mut response = search_client(articles)?
         .get(url)
         .timeout(remaining.min(SEARCH_REQUEST_BUDGET))
         .header("User-Agent", user_agent)
-        .header(
-            "Accept",
-            "application/rss+xml, application/xml, application/json, text/html;q=0.9, */*;q=0.8",
-        )
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("Accept", if articles { "text/html, application/xhtml+xml;q=0.9" } else {
+            "application/rss+xml, application/atom+xml, application/xml, application/json, text/html;q=0.9, */*;q=0.8"
+        })
+        .header("Accept-Language", language)
         .header("Accept-Encoding", "identity")
         .send()
         .await
         .map_err(|_| FailureKind::SoftError)?;
-    let status = response.status().as_u16();
-    match status {
-        401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
+    match response.status().as_u16() {
+        202 | 401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
         200..=299 => (),
+        300..=399
+            if response
+                .headers()
+                .get("Location")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|location| location.contains("wappass.baidu.com")) =>
+        {
+            return Err(FailureKind::HardWall)
+        }
         _ => return Err(FailureKind::SoftError),
     }
-    let mut bytes = Vec::with_capacity(8192);
+    if articles
+        && response
+            .headers()
+            .get("Content-Type")
+            .and_then(|value| value.to_str().ok())
+            .is_none_or(|value| {
+                !value.starts_with("text/html") && !value.starts_with("application/xhtml+xml")
+            })
+    {
+        return Err(FailureKind::SoftError);
+    }
+    let mut bytes = Vec::with_capacity(limit.min(8192));
     while let Some(chunk) = response.chunk().await.map_err(|_| FailureKind::SoftError)? {
-        let keep = chunk.len().min(MAX_SEARCH_BODY_BYTES - bytes.len());
+        let keep = chunk.len().min(limit - bytes.len());
         bytes.extend_from_slice(&chunk[..keep]);
-        if bytes.len() == MAX_SEARCH_BODY_BYTES {
+        if bytes.len() == limit {
             break;
         }
     }
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    if contains_gate_wall(&body) {
+        return Err(FailureKind::HardWall);
+    }
+    Ok(body)
 }
 
 /// Parses RSS 2.0 `<item>` entries cleanly (supports both Bing RSS and Google News RSS).
 pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> Vec<WebSearchHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut results = Vec::new();
     let mut cursor = 0usize;
 
@@ -1280,10 +1419,12 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
             .map(|s| clean_snippet(&s, 140))
             .unwrap_or_default();
         let raw_desc = extract_xml_tag(block, "description")
-            .map(|s| clean_snippet(&s, 280))
+            .map(|s| clean_snippet(&decode_xml_entities(s), 300))
             .unwrap_or_default();
-        // Google News RSS descriptions often just echo the title + publisher; drop redundant duplicates.
-        let snippet = if !title.is_empty() && raw_desc == title {
+        // Google's single-article description is the linked headline and publisher.
+        let repeated_title =
+            !title.is_empty() && normalize_title_key(&raw_desc) == normalize_title_key(&title);
+        let snippet = if repeated_title {
             String::new()
         } else {
             raw_desc
@@ -1297,7 +1438,7 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
             results.push(WebSearchHit {
                 title,
                 snippet,
-                url,
+                url: unwrap_search_link(&url),
                 pub_date,
                 source,
             });
@@ -1309,41 +1450,17 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
     results
 }
 
-/// Extracts a compact `YYYY-MM-DD` or short date token from RFC 2822 `<pubDate>`.
 fn compact_rss_date(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // RFC 2822 example: "Sat, 28 Nov 2026 14:30:00 GMT"
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    if parts.len() >= 4 {
-        let day: u32 = parts[1].parse().ok()?;
-        let month = match parts[2] {
-            "Jan" => 1,
-            "Feb" => 2,
-            "Mar" => 3,
-            "Apr" => 4,
-            "May" => 5,
-            "Jun" => 6,
-            "Jul" => 7,
-            "Aug" => 8,
-            "Sep" => 9,
-            "Oct" => 10,
-            "Nov" => 11,
-            "Dec" => 12,
-            _ => return None,
-        };
-        let year: u32 = parts[3].parse().ok()?;
-        if (2000..=2100).contains(&year) && (1..=31).contains(&day) {
-            return Some(format!("{year:04}-{month:02}-{day:02}"));
-        }
-    }
-    None
+    chrono::DateTime::parse_from_rfc2822(raw.trim())
+        .ok()
+        .map(|date| date.date_naive().to_string())
 }
 
 /// Parses 360 Search HTML (`li class="res-list"`) distilled from `free-search-mcp/so360.rs`.
 pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut results = Vec::new();
     let mut cursor = 0usize;
 
@@ -1367,8 +1484,15 @@ pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
             .or_else(|| extract_tag_inner_between(block, "class=\"res-rich", "</div>"))
             .map(|s| clean_snippet(s, 280))
             .unwrap_or_default();
-        let url = extract_attr(block, "data-mdurl")
-            .or_else(|| extract_attr(block, "href"))
+        let url = extract_tag_inner_between(block, "<h3", "</h3>")
+            .and_then(|head| {
+                head.find("<a ")
+                    .and_then(|start| head[start..].split_once('>'))
+            })
+            .and_then(|(tag, _)| {
+                extract_attr(tag, "data-mdurl").or_else(|| extract_attr(tag, "href"))
+            })
+            .map(|url| unwrap_search_link(&url))
             .unwrap_or_default();
 
         results.push(WebSearchHit {
@@ -1387,6 +1511,9 @@ pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
 
 /// Search result cards are server-rendered on Bilibili's public search page.
 fn parse_bilibili_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut hits = Vec::new();
     for (start, _) in html.match_indices("<h3 class=\"bili-video-card__info--tit\"") {
         let before = &html[..start];
@@ -1396,7 +1523,7 @@ fn parse_bilibili_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
         let Some(url) = extract_attr(&html[anchor..start], "href") else {
             continue;
         };
-        let Some(url) = public_result_url(&url) else {
+        let Some(url) = public_result_url(&unwrap_search_link(&url)) else {
             continue;
         };
         if !matches!(
@@ -1427,6 +1554,9 @@ fn parse_bilibili_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
 
 /// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, with `sw-CardBase` fallback).
 pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut results = Vec::new();
     let marker = if html.contains("sw-Card Algo") {
         "sw-Card Algo"
@@ -1465,9 +1595,15 @@ pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> 
                 let end = block[idx..].find('>')? + idx;
                 extract_attr(&block[open..end], "href")
             })
-            .or_else(|| extract_attr(block, "href"))
+            .or_else(|| {
+                block.match_indices("<a ").find_map(|(i, _)| {
+                    let (tag, _) = block[i..].split_once('>')?;
+                    extract_attr(tag, "href").filter(|url| public_result_url(url).is_some())
+                })
+            })
+            .map(|url| unwrap_search_link(&url))
             .unwrap_or_default();
-        if url.contains("search.yahoo.co.jp") || url.contains("rdsig.yahoo.co.jp") {
+        if public_result_url(&url).is_none() {
             continue;
         }
 
@@ -1485,58 +1621,6 @@ pub(crate) fn parse_yahoojp_html(html: &str, limit: usize) -> Vec<WebSearchHit> 
     results
 }
 
-/// Parses DuckDuckGo Lite HTML (`result-link` + `result-snippet` + `link-text`).
-pub(crate) fn parse_ddg_lite_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
-    let mut results = Vec::new();
-    let mut cursor = 0usize;
-
-    while let Some(rel_start) = html[cursor..].find("result-link") {
-        let marker = cursor + rel_start;
-        let next_marker = html[marker + 11..]
-            .find("result-link")
-            .map(|n| marker + 11 + n)
-            .unwrap_or_else(|| html.floor_char_boundary(marker + 3072));
-        let block = &html[marker..next_marker];
-        cursor = next_marker;
-
-        let title = block
-            .find('>')
-            .and_then(|gt| {
-                let end = block[gt + 1..].find("</a>")? + gt + 1;
-                Some(clean_snippet(&block[gt + 1..end], 140))
-            })
-            .unwrap_or_default();
-        if title.is_empty() {
-            continue;
-        }
-        let snippet = extract_tag_inner_between(block, "result-snippet", "</td>")
-            .map(|s| clean_snippet(s, 280))
-            .unwrap_or_default();
-        let display_url = extract_tag_inner_between(block, "link-text", "</span>")
-            .map(|s| clean_snippet(s, 180))
-            .unwrap_or_default();
-        let url = if display_url.is_empty() {
-            String::new()
-        } else if display_url.starts_with("http") {
-            display_url
-        } else {
-            format!("https://{display_url}")
-        };
-
-        results.push(WebSearchHit {
-            title,
-            snippet,
-            url,
-            pub_date: None,
-            source: "ddg_lite",
-        });
-        if results.len() >= limit {
-            break;
-        }
-    }
-    results
-}
-
 fn extract_tag_inner_between<'a>(
     block: &'a str,
     open_prefix: &str,
@@ -1546,128 +1630,6 @@ fn extract_tag_inner_between<'a>(
     let content_start = block[start_tag..].find('>')? + start_tag + 1;
     let content_end = block[content_start..].find(close_tag)? + content_start;
     Some(&block[content_start..content_end])
-}
-
-fn extract_attr(block: &str, attr_name: &str) -> Option<String> {
-    let pattern = format!("{attr_name}=\"");
-    let idx = block.find(&pattern)?;
-    let start = idx + pattern.len();
-    let end = block[start..].find('"')? + start;
-    let raw = decode_xml_entities(block[start..end].trim());
-    if raw.starts_with("//") {
-        Some(format!("https:{raw}"))
-    } else if raw.starts_with("http://") || raw.starts_with("https://") {
-        Some(raw)
-    } else {
-        None
-    }
-}
-
-pub(crate) fn parse_wikipedia_json(body: &str, host: &str) -> Vec<WebSearchHit> {
-    let Ok(root) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
-    let Some(items) = root
-        .get("query")
-        .and_then(|q| q.get("search"))
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-
-    let mut out = Vec::new();
-    for item in items {
-        let title = item
-            .get("title")
-            .and_then(Value::as_str)
-            .map(|s| clean_snippet(s, 120))
-            .unwrap_or_default();
-        let snippet = item
-            .get("snippet")
-            .and_then(Value::as_str)
-            .map(|s| clean_snippet(s, 280))
-            .unwrap_or_default();
-        if title.is_empty() && snippet.is_empty() {
-            continue;
-        }
-        let encoded_title: String = form_urlencoded::byte_serialize(title.as_bytes()).collect();
-        out.push(WebSearchHit {
-            title,
-            snippet,
-            url: format!("https://{host}/wiki/{encoded_title}"),
-            pub_date: None,
-            source: "wikipedia",
-        });
-    }
-    out
-}
-
-pub(crate) fn parse_ddg_instant_json(body: &str) -> Vec<WebSearchHit> {
-    let Ok(root) = serde_json::from_str::<Value>(body) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-
-    if let Some(ans) = root.get("Answer").and_then(Value::as_str) {
-        let clean = clean_snippet(ans, 280);
-        if !clean.is_empty() {
-            out.push(WebSearchHit {
-                title: "Instant Answer".to_string(),
-                snippet: clean,
-                url: String::new(),
-                pub_date: None,
-                source: "ddg",
-            });
-        }
-    }
-
-    let heading = root
-        .get("Heading")
-        .and_then(Value::as_str)
-        .map(|s| clean_snippet(s, 120))
-        .unwrap_or_default();
-    if let Some(abs) = root.get("AbstractText").and_then(Value::as_str) {
-        let clean = clean_snippet(abs, 300);
-        if !clean.is_empty() {
-            out.push(WebSearchHit {
-                title: if heading.is_empty() {
-                    "Summary".to_string()
-                } else {
-                    heading
-                },
-                snippet: clean,
-                url: root
-                    .get("AbstractURL")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                pub_date: None,
-                source: "ddg",
-            });
-        }
-    }
-
-    if let Some(topics) = root.get("RelatedTopics").and_then(Value::as_array) {
-        for topic in topics.iter().take(4) {
-            if let Some(text) = topic.get("Text").and_then(Value::as_str) {
-                let clean = clean_snippet(text, 240);
-                if !clean.is_empty() {
-                    out.push(WebSearchHit {
-                        title: clean.chars().take(48).collect(),
-                        snippet: clean,
-                        url: topic
-                            .get("FirstURL")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        pub_date: None,
-                        source: "ddg",
-                    });
-                }
-            }
-        }
-    }
-    out
 }
 
 fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
@@ -1713,13 +1675,13 @@ fn strip_html_tags(input: &str) -> String {
     out
 }
 
-fn decode_xml_entities(input: &str) -> String {
+pub(super) fn decode_xml_entities(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'&' {
-            if let Some(semi_rel) = input[i..].find(';') {
+            if let Some(semi_rel) = bytes[i..].iter().take(11).position(|&byte| byte == b';') {
                 if semi_rel <= 10 {
                     let entity = &input[i + 1..i + semi_rel];
                     let decoded = match entity {
@@ -1728,7 +1690,7 @@ fn decode_xml_entities(input: &str) -> String {
                         "gt" => Some('>'),
                         "quot" => Some('"'),
                         "apos" => Some('\''),
-                        "nbsp" => Some(' '),
+                        "nbsp" | "ensp" | "emsp" | "thinsp" => Some(' '),
                         _ if entity.starts_with("#x") || entity.starts_with("#X") => {
                             u32::from_str_radix(&entity[2..], 16)
                                 .ok()
@@ -1763,7 +1725,7 @@ mod tests {
 
     #[test]
     fn fixed_html_windows_respect_utf8_boundaries() {
-        let prefix = "result-link>中文搜索</a> result-snippet>结果</td>";
+        let prefix = "<a href='https://example.org/article' class='result-link'>中文搜索</a> <td class='result-snippet'>结果</td>";
         let html = format!(
             "{}{}{}",
             prefix,
@@ -1845,8 +1807,39 @@ mod tests {
     }
 
     #[test]
+    fn article_enrichment_keeps_the_exact_subject_and_the_indexed_explanation() {
+        let mut hit = sample_hit("网络用语参考", "https://example.org/reference");
+        let original = "爱你老己源自游戏中的腕豪台词。";
+        hit.snippet = original.into();
+        add_article_excerpt(
+            &mut hit,
+            Some("爱你老己"),
+            "这是一个网络用语总览，不涉及所查询的具体概念。".repeat(20),
+        );
+        assert_eq!(hit.snippet, original);
+        let addition = "人们用爱你老己表达自我关照，也会举出日常照顾自己的例子。";
+        add_article_excerpt(&mut hit, Some("爱你老己"), addition.repeat(100));
+        assert!(hit.snippet.starts_with(original));
+        assert!(hit.snippet.contains(addition));
+        assert_eq!(hit.snippet.chars().count(), MAX_ARTICLE_CHARS);
+    }
+
+    #[test]
+    fn short_news_anchors_only_match_whole_words_and_specific_titles_rank_first() {
+        let hits = filter_coherent_hits(
+            "Anthropic AI",
+            vec![
+                sample_hit("New mail system", "https://example.org/mail"),
+                sample_hit("AI investments", "https://example.org/investing"),
+                sample_hit("Anthropic delays new AI model", "https://example.org/model"),
+            ],
+        );
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].title.starts_with("Anthropic"));
+    }
+
+    #[test]
     fn exponential_circuit_breaker_handles_hard_walls_soft_errors_and_recovery() {
-        reset_search_state_for_test();
         let t0 = Instant::now();
 
         // Hard wall (CAPTCHA/403/429) benches immediately on strike 1!
@@ -1860,7 +1853,7 @@ mod tests {
             t0 + Duration::from_secs(BASE_COOLDOWN_SECS + 1)
         ));
 
-        // Second trip doubles cooldown (exponential backoff: 120s -> 240s).
+        // A second failure within the next recovery cycle doubles cooldown.
         let t1 = t0 + Duration::from_secs(BASE_COOLDOWN_SECS + 2);
         mark_engine_outcome(SearchEngine::So360Html, Err(FailureKind::HardWall), t1);
         assert!(!is_engine_ready(
@@ -1923,56 +1916,91 @@ mod tests {
         assert_eq!(fused[1].pub_date.as_deref(), Some("2026-11-27"));
     }
 
+    fn unscoped(keywords: &str) -> SearchQuery {
+        SearchQuery {
+            keywords: keywords.into(),
+            exact_subject: None,
+            platform: None,
+            refresh: false,
+        }
+    }
+
     #[test]
-    fn locale_and_intent_planner_and_weather_city_work_cleanly() {
-        assert_eq!(
-            select_engine_plan("今天最新AI新闻")[0],
-            SearchEngine::GoogleNewsRss
-        );
-        assert_eq!(
-            select_engine_plan("今天最新AI新闻")[1],
-            SearchEngine::YahooJpHtml
-        );
-        assert_eq!(
-            select_engine_plan("latest AI news")[0],
-            SearchEngine::DuckDuckGoLite
-        );
-        assert_eq!(
-            select_engine_plan("京都红叶攻略")[1],
-            SearchEngine::So360Html
-        );
+    fn only_the_appropriate_locale_gets_a_regional_fallback() {
+        use SearchEngine::*;
+        let chinese = select_engine_plan(&unscoped("安阳甲骨文简介"));
+        assert_eq!(chinese[0], &[BingCn, Baidu]);
+        assert_eq!(chinese.last().copied(), Some(&[So360Html][..]));
+        assert!(!chinese.iter().any(|wave| wave.contains(&YahooJpHtml)));
+        for query in ["今天最新AI新闻", "latest AI news", "近期外网上的热点新闻"] {
+            let waves = select_engine_plan(&unscoped(query));
+            assert_eq!(waves[0], &[BingNews, GoogleNewsRss, HackerNews], "{query}");
+            assert!(!waves
+                .iter()
+                .any(|wave| wave.contains(&YahooJpHtml) || wave.contains(&So360Html)));
+        }
+        let japanese = select_engine_plan(&unscoped("京都の紅葉"));
+        assert_eq!(japanese.last().copied(), Some(&[YahooJpHtml][..]));
+        let scientific = select_engine_plan(&unscoped("Raft distributed consensus paper"));
+        assert_eq!(scientific[0][0], Arxiv);
+    }
 
-        assert_eq!(
-            extract_weather_city("东京今天天气怎么样").as_deref(),
-            Some("东京")
-        );
-        assert_eq!(
-            extract_weather_city("Tokyo weather today").as_deref(),
-            Some("Tokyo")
-        );
-        assert_eq!(
-            extract_weather_city("current weather in Beijing").as_deref(),
-            Some("Beijing")
-        );
-        assert_eq!(
-            extract_weather_city("Berlin forecast now").as_deref(),
-            Some("Berlin")
-        );
-        assert_eq!(extract_weather_city("你今天开心吗"), None);
-        assert!(contains_gate_wall("系统检测到异常，请输入验证码继续"));
+    #[test]
+    fn lru_access_protects_an_entry_without_sliding_its_expiry() {
+        let now = Instant::now();
+        for n in 0..CACHE_MAX_ENTRIES {
+            store_cache(
+                format!("lru-{n}"),
+                vec![sample_hit("evidence", "https://example.com/evidence")],
+                now + Duration::from_secs(n as u64),
+            );
+        }
+        let used = now + Duration::from_secs(CACHE_MAX_ENTRIES as u64);
+        assert!(lookup_cache("lru-0", used).is_some());
+        store_cache("lru-new".into(), Vec::new(), used);
+        assert!(lookup_cache("lru-0", used).is_some());
+        assert!(lookup_cache("lru-1", used).is_none());
+        assert!(lookup_cache("lru-0", now + CACHE_TTL + Duration::from_secs(1)).is_none());
+    }
 
-        let ctx = format_silent_search_context(
-            "Rust latest",
-            &[WebSearchHit {
-                title: "Rust 1.100.1".to_string(),
-                snippet: "Fixes Iterator inference regression.".to_string(),
-                url: "https://www.rust-lang.org/blog/2026/11/27/Rust-1.100.1.html".to_string(),
-                pub_date: Some("2026-11-27".to_string()),
-                source: "yahoo_jp",
-            }],
-        );
-        assert!(ctx.contains("rust-lang.org"));
-        assert!(ctx.contains("Fixes Iterator inference regression."));
+    #[test]
+    fn drops_homepages_and_listings_and_keeps_document_links() {
+        let input = [
+            "https://example.com/",
+            "https://example.com/?utm_campaign=cats",
+            "https://example.com/index.html",
+            "https://example.com/search?q=cat",
+            "https://www.zhihu.com/topic/123",
+            "https://example.com/tags/cats",
+            "https://www.baidu.com/s?wd=cat",
+            "https://example.com/articles/cat",
+            "https://baijiahao.baidu.com/s?id=123",
+        ]
+        .into_iter()
+        .map(|url| sample_hit("cat", url))
+        .collect();
+        let hits = relevant_hits(&unscoped("cat"), input);
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].url.contains("articles/cat"));
+        assert!(hits[1].url.contains("id=123"));
+        for url in [
+            "https://localhost/",
+            "https://127.0.0.1/",
+            "https://192.168.0.1/",
+            "https://example.org:8443/",
+            "https://user@example.org/",
+        ] {
+            assert!(!is_public_https(&Url::parse(url).unwrap()));
+        }
+    }
+
+    #[test]
+    fn legacy_parsers_honor_a_zero_limit() {
+        let rss = "<item><title>title</title><link>https://example.org/a</link></item>";
+        assert!(parse_rss_items(rss, "test", 0).is_empty());
+        assert!(parse_so360_html("<li class=\"res-list\"><h3>abc</h3></li>", 0).is_empty());
+        assert!(parse_yahoojp_html("sw-Card Algo><h3>abc</h3>", 0).is_empty());
+        assert!(parse_bilibili_html(r#"<a href="https://bilibili.com/video/BV12345"><h3 class="bili-video-card__info--tit">video</h3></a>"#, 0).is_empty());
     }
 
     #[test]
@@ -2077,18 +2105,21 @@ mod tests {
         ];
         let hits = tokio::time::timeout(
             Duration::from_secs(2),
-            race_sources(candidates.into_iter(), |engine| async move {
-                if engine != SearchEngine::BilibiliHtml {
-                    return std::future::pending().await;
-                }
-                Ok((
-                    true,
-                    vec![sample_hit(
-                        "八股鱼",
-                        "https://www.bilibili.com/video/BV14MWC6FEr9/",
-                    )],
-                ))
-            }),
+            race_sources(
+                candidates.into_iter(),
+                Instant::now() + SEARCH_BUDGET,
+                |engine| async move {
+                    if engine != SearchEngine::BilibiliHtml {
+                        return std::future::pending().await;
+                    }
+                    let mut evidence =
+                        sample_hit("八股鱼", "https://www.bilibili.com/video/BV14MWC6FEr9/");
+                    evidence.snippet =
+                        "A long enough body of useful evidence from this source to end the race."
+                            .into();
+                    Ok((true, vec![evidence]))
+                },
+            ),
         )
         .await
         .expect("stalled engines must be cancelled after evidence grace");
@@ -2098,6 +2129,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Makes public search requests; availability depends on the network and index"]
     async fn live_public_platform_lookup() {
+        let mut missing = Vec::new();
         for (platform, subject) in [
             (SocialPlatform::Bilibili, "八股鱼"),
             (SocialPlatform::Bilibili, "冷崩冷崩一冷崩"),
@@ -2117,10 +2149,10 @@ mod tests {
                 hits.len(),
                 start.elapsed().as_millis()
             );
-            assert!(
-                !hits.is_empty(),
-                "public index did not return {subject} on {platform:?}"
-            );
+            if hits.is_empty() {
+                missing.push((platform, subject));
+                continue;
+            }
             assert!(hits
                 .iter()
                 .all(|hit| Url::parse(&hit.url).ok().is_some_and(|url| {
@@ -2129,5 +2161,9 @@ mod tests {
                             || contains_subject(&hit.snippet, subject))
                 })));
         }
+        assert!(
+            missing.is_empty(),
+            "public index returned no matching posts: {missing:?}"
+        );
     }
 }

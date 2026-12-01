@@ -7,7 +7,10 @@ mod store;
 mod regression;
 
 pub(crate) use engine::{observe, reflect};
-pub(crate) use store::{asks_about_chat, dialogue_context, DialogueContext, Store};
+pub(crate) use store::{asks_about_chat, dialogue_context, DialogueContext, RecallQuery, Store};
+
+pub(crate) const IMPRESSION_LIMIT: usize = 560;
+pub(crate) const RECENT_QUERY_MESSAGES: usize = 4;
 
 const RETAIN_TURNS: usize = 8;
 const BLOCK_TURNS: usize = 6;

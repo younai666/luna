@@ -10,6 +10,7 @@ use serde_json::Value;
 use url::Url;
 use zeroize::Zeroizing;
 
+use super::web_search::decode_xml_entities;
 use crate::{atomic_file, provider_endpoint};
 
 const STATE_FILE_NAME: &str = "luna_state_v1.json";
@@ -318,7 +319,8 @@ fn default_character_card_id() -> String {
 const LEGACY_IMMERSIVE_PROMPT: &str = "你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。";
 const PREVIOUS_IMMERSIVE_PROMPT: &str = "用角色的口吻发消息，只写对话，不写动作、神态或心理旁白。";
 const BETA_4_IMMERSIVE_PROMPT: &str = "你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。";
-const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户进行日常即时消息通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的消息回复，遇到情绪、细节或需要解释的事，就顺着说完整。只写文本对话，不用星号或括号描写动作、神态或心理。";
+const BETA_4_REFRESH_IMMERSIVE_PROMPT: &str = "你正在和用户进行日常即时消息通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的消息回复，遇到情绪、细节或需要解释的事，就顺着说完整。只写文本对话，不用星号或括号描写动作、神态或心理。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户用即时消息日常聊天。完全沉浸在角色中，像真人发消息一样自然回复，长短和条数随当下对话决定。只写纯文本口语对话，不用星号或括号描写动作、神态或心理。";
 
 fn default_immersive_prompt() -> String {
     DEFAULT_IMMERSIVE_PROMPT.to_string()
@@ -439,18 +441,20 @@ impl Default for ImmersiveModeConfigDto {
     }
 }
 
-/// Persisted global appearance configuration (palette, accent, backgrounds, bubbles).
+const APPEARANCE_COLOR_CONFIG_ID: &str = "custom_colors";
+
+/// Persisted accent, background and bubble colors, plus wallpaper paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceConfigDto {
     #[serde(default = "default_preset_id")]
     pub preset_id: String,
     #[serde(default = "default_accent_color")]
     pub accent_color: u32,
-    #[serde(default = "default_pure_black")]
+    #[serde(default = "default_background_color")]
     pub chat_bg_color: u32,
     #[serde(default)]
     pub chat_bg_image_path: String,
-    #[serde(default = "default_pure_black")]
+    #[serde(default = "default_background_color")]
     pub settings_bg_color: u32,
     #[serde(default)]
     pub settings_bg_image_path: String,
@@ -461,23 +465,23 @@ pub struct AppearanceConfigDto {
 }
 
 fn default_preset_id() -> String {
-    "oled_sakura".to_string()
+    APPEARANCE_COLOR_CONFIG_ID.to_string()
 }
 
 fn default_accent_color() -> u32 {
     0xFFF973A8
 }
 
-fn default_pure_black() -> u32 {
-    0xFF000000
+fn default_background_color() -> u32 {
+    0xFF0D0C0B
 }
 
 fn default_user_bubble_color() -> u32 {
-    0xFF652553
+    0xFF57388B
 }
 
 fn default_ai_bubble_color() -> u32 {
-    0xFF353F54
+    0xFF2C2C30
 }
 
 impl Default for AppearanceConfigDto {
@@ -485,9 +489,9 @@ impl Default for AppearanceConfigDto {
         Self {
             preset_id: default_preset_id(),
             accent_color: default_accent_color(),
-            chat_bg_color: default_pure_black(),
+            chat_bg_color: default_background_color(),
             chat_bg_image_path: String::new(),
-            settings_bg_color: default_pure_black(),
+            settings_bg_color: default_background_color(),
             settings_bg_image_path: String::new(),
             user_bubble_color: default_user_bubble_color(),
             ai_bubble_color: default_ai_bubble_color(),
@@ -1605,7 +1609,7 @@ pub fn load_appearance_config() -> AppearanceConfigDto {
 /// Atomically persists global appearance configuration (colors & background paths).
 pub fn save_appearance_config(config: AppearanceConfigDto) -> Result<AppearanceConfigDto, String> {
     let sanitized = AppearanceConfigDto {
-        preset_id: truncate_chars(config.preset_id.trim(), 40),
+        preset_id: default_preset_id(),
         accent_color: config.accent_color | 0xFF000000,
         chat_bg_color: config.chat_bg_color | 0xFF000000,
         chat_bg_image_path: truncate_chars(config.chat_bg_image_path.trim(), 512),
@@ -2207,6 +2211,7 @@ fn merge_and_persist_fetched_models(
 pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, String, String) {
     match err {
         ureq::Error::Status(code, resp) => {
+            let html = is_html_content_type(resp.header("Content-Type"));
             let mut body = Vec::new();
             let body_read = resp
                 .into_reader()
@@ -2215,7 +2220,7 @@ pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, Strin
                 .ok()
                 .is_some_and(|size| size as u64 <= MAX_ERROR_RESPONSE_BYTES);
             let raw = if body_read { String::from_utf8_lossy(&body) } else { "".into() };
-            let (summary, detail) = upstream_status_message(code, &raw, secret);
+            let (summary, detail) = upstream_status_message(code, &raw, secret, html);
             (code, summary, detail)
         }
         ureq::Error::Transport(transport) => {
@@ -2238,49 +2243,103 @@ pub(crate) fn classify_ureq_error(err: ureq::Error, secret: &str) -> (u16, Strin
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn upstream_status_message(code: u16, body_snippet: &str, secret: &str) -> (String, String) {
-    let safe_snippet = truncate_chars(&redact_secret(&extract_upstream_error_message(body_snippet), secret), 180);
-            let summary = match code {
-                301 | 302 | 307 | 308 => format!("拒绝重定向 (HTTP {code})"),
-                400 => format!("请求参数或协议不匹配 (HTTP {code})"),
-                401 => "鉴权失败：API 密钥无效 (HTTP 401)".to_string(),
-                403 => "拒绝访问：权限不足或地区受限 (HTTP 403)".to_string(),
-                404 => "接口或模型不存在 (HTTP 404)".to_string(),
-                429 => "触发限流或配额不足 (HTTP 429)".to_string(),
-                500..=599 => format!("上游服务暂时异常 (HTTP {code})"),
-                _ => format!("请求失败 (HTTP {code})"),
-            };
-            let detail = if safe_snippet.is_empty() {
-                match code {
-                    301 | 302 | 307 | 308 => {
-                        "出于密钥安全未自动跟随重定向，请核对最终的 HTTPS 地址".to_string()
-                    }
-                    401 => "请检查 API 密钥是否粘贴完整或已过期".to_string(),
-                    404 => "请检查 API 地址路径（如是否需要 /v1）或所选主模型 ID".to_string(),
-                    _ => format!("上游返回状态码 HTTP {code}"),
-                }
-            } else {
-                safe_snippet
-            };
+pub(crate) fn upstream_status_message(
+    code: u16,
+    body_snippet: &str,
+    secret: &str,
+    html: bool,
+) -> (String, String) {
+    let message = extract_upstream_error_message(body_snippet, html);
+    let safe_snippet = truncate_chars(&redact_secret(&message, secret), 180);
+    let summary = match code {
+        301 | 302 | 307 | 308 => format!("拒绝重定向 (HTTP {code})"),
+        400 => format!("请求参数或协议不匹配 (HTTP {code})"),
+        401 => "鉴权失败：API 密钥无效 (HTTP 401)".to_string(),
+        403 => "拒绝访问：权限不足或地区受限 (HTTP 403)".to_string(),
+        404 => "接口或模型不存在 (HTTP 404)".to_string(),
+        429 => "触发限流或配额不足 (HTTP 429)".to_string(),
+        500..=599 => format!("上游服务暂时异常 (HTTP {code})"),
+        _ => format!("请求失败 (HTTP {code})"),
+    };
+    let detail = if safe_snippet.is_empty() {
+        match code {
+            301 | 302 | 307 | 308 => {
+                "出于密钥安全未自动跟随重定向，请核对最终的 HTTPS 地址".to_string()
+            }
+            401 => "请检查 API 密钥是否粘贴完整或已过期".to_string(),
+            404 => "请检查 API 地址路径（如是否需要 /v1）或所选主模型 ID".to_string(),
+            _ => format!("上游返回状态码 HTTP {code}"),
+        }
+    } else {
+        safe_snippet
+    };
     (summary, detail)
 }
 
-fn extract_upstream_error_message(raw: &str) -> std::borrow::Cow<'_, str> {
-    let trimmed = raw.trim();
-    if let Ok(json) = serde_json::from_str::<Value>(trimmed) {
-        if let Some(msg) = json
-            .get("error")
-            .and_then(|e| e.get("message").or(Some(e)))
-            .and_then(Value::as_str)
-            .or_else(|| json.get("message").and_then(Value::as_str))
-        {
-            let clean = msg.trim();
-            if !clean.is_empty() {
-                return clean.to_owned().into();
-            }
+pub(crate) fn is_html_content_type(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| {
+            let mime = mime.trim();
+            mime.eq_ignore_ascii_case("text/html")
+                || mime.eq_ignore_ascii_case("application/xhtml+xml")
+        })
+}
+
+fn extract_upstream_error_message(raw: &str, html: bool) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim_start();
+    let structured = serde_json::from_str::<Value>(trimmed).ok();
+    let message = structured
+        .as_ref()
+        .and_then(|json| {
+            json.get("error")
+                .and_then(|error| error.get("message").or(Some(error)))
+                .and_then(Value::as_str)
+                .or_else(|| json.get("message").and_then(Value::as_str))
+                .or_else(|| json.get("detail").and_then(Value::as_str))
+                .or_else(|| json.as_str())
+        })
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let candidate = message.unwrap_or(trimmed);
+    if candidate.contains('<') {
+        let lower = candidate.to_ascii_lowercase();
+        let html_tags = lower.split('<').skip(1).any(|suffix| {
+            let suffix = suffix.strip_prefix('/').unwrap_or(suffix);
+            let end = suffix.find(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '>' | '/'));
+            matches!(
+                &suffix[..end.unwrap_or(suffix.len())],
+                "!doctype" | "html" | "head" | "body" | "title" | "meta" | "script"
+                    | "style" | "h1" | "h2" | "p" | "div" | "pre" | "span" | "a" | "br"
+            ) || suffix.starts_with("!--")
+        });
+        if html || html_tags {
+            return html_error_heading(candidate, &lower, "<title", "</title>")
+                .or_else(|| html_error_heading(candidate, &lower, "<h1", "</h1>"))
+                .unwrap_or_default()
+                .into();
         }
     }
-    trimmed.into()
+    match message {
+        Some(content) => content.to_owned().into(),
+        None => trimmed.into(),
+    }
+}
+
+fn html_error_heading(raw: &str, lower: &str, open: &str, close: &str) -> Option<String> {
+    let after_tag_name = lower.match_indices(open).find_map(|(index, tag)| {
+        let after = index + tag.len();
+        let next = *lower.as_bytes().get(after)?;
+        (next == b'>' || next.is_ascii_whitespace()).then_some(after)
+    })?;
+    let start = after_tag_name + lower[after_tag_name..].find('>')? + 1;
+    let end = start + lower[start..].find(close)?;
+    let heading = decode_xml_entities(&raw[start..end]);
+    if heading.contains(['<', '>']) {
+        return None;
+    }
+    let heading = heading.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!heading.is_empty()).then_some(heading)
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -2353,6 +2412,12 @@ fn normalize_catalog_entries(models: Vec<ModelCatalogEntry>) -> Vec<ModelCatalog
 }
 
 fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) {
+    // Only legacy configurations used aliases for particular swatches. New
+    // custom colors may exactly equal one of the retired ARGB values.
+    if appearance.preset_id == APPEARANCE_COLOR_CONFIG_ID {
+        return;
+    }
+
     fn background(color: u32) -> u32 {
         match color {
             0xFF12141A | 0xFF0C1018 => 0xFFF4EBDD,
@@ -2368,7 +2433,7 @@ fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) {
     appearance.chat_bg_color = background(appearance.chat_bg_color);
     appearance.settings_bg_color = background(appearance.settings_bg_color);
     appearance.user_bubble_color = match appearance.user_bubble_color {
-        0xFF470125 => default_user_bubble_color(),
+        0xFF470125 => 0xFF652553,
         0xFF8E2058 => 0xFF793043,
         0xFF1D5696 => 0xFF22518D,
         0xFF553294 => 0xFF57388B,
@@ -2378,15 +2443,16 @@ fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) {
     };
     appearance.ai_bubble_color = match appearance.ai_bubble_color {
         // Beta 1 used Cocoa both for OLED Sakura and for the first swatch.
-        0xFF381D1A if appearance.preset_id == "oled_sakura" => default_ai_bubble_color(),
+        0xFF381D1A if appearance.preset_id == "oled_sakura" => 0xFF353F54,
         0xFF381D1A => 0xFF254452,
-        0xFF23262E => default_ai_bubble_color(),
+        0xFF23262E => 0xFF353F54,
         0xFF1A2B42 => 0xFF263B5A,
         0xFF28203B => 0xFF3A3058,
         0xFF1A2F2C => 0xFF264239,
         0xFF332724 => 0xFF49324D,
         color => color,
     };
+    appearance.preset_id = default_preset_id();
 }
 
 fn sanitize_persisted_state(state: &mut PersistedState) {
@@ -2394,7 +2460,10 @@ fn sanitize_persisted_state(state: &mut PersistedState) {
     for immersive in state.immersive_by_card.values_mut() {
         if matches!(
             immersive.custom_prompt.as_str(),
-            LEGACY_IMMERSIVE_PROMPT | PREVIOUS_IMMERSIVE_PROMPT | BETA_4_IMMERSIVE_PROMPT
+            LEGACY_IMMERSIVE_PROMPT
+                | PREVIOUS_IMMERSIVE_PROMPT
+                | BETA_4_IMMERSIVE_PROMPT
+                | BETA_4_REFRESH_IMMERSIVE_PROMPT
         ) {
             immersive.custom_prompt = default_immersive_prompt();
         }
@@ -2451,11 +2520,11 @@ mod tests {
     fn appearance_swatches_migrate_from_saved_colors() {
         let fresh: PersistedState = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
         assert_eq!(fresh.appearance, AppearanceConfigDto::default());
-        assert_eq!(fresh.appearance.preset_id, "oled_sakura");
-        assert_eq!(fresh.appearance.chat_bg_color, 0xFF000000);
-        assert_eq!(fresh.appearance.settings_bg_color, 0xFF000000);
-        assert_eq!(fresh.appearance.user_bubble_color, 0xFF652553);
-        assert_eq!(fresh.appearance.ai_bubble_color, 0xFF353F54);
+        assert_eq!(fresh.appearance.preset_id, APPEARANCE_COLOR_CONFIG_ID);
+        assert_eq!(fresh.appearance.chat_bg_color, 0xFF0D0C0B);
+        assert_eq!(fresh.appearance.settings_bg_color, 0xFF0D0C0B);
+        assert_eq!(fresh.appearance.user_bubble_color, 0xFF57388B);
+        assert_eq!(fresh.appearance.ai_bubble_color, 0xFF2C2C30);
 
         let cases: &[(&str, [u32; 4], [u32; 4])] = &[
             (
@@ -2508,6 +2577,16 @@ mod tests {
                 [0x800C182B, 0xFF081523, 0xFF381D1A, 0xFF23262F],
                 [0x800C182B, 0xFF081523, 0xFF381D1A, 0xFF23262F],
             ),
+            (
+                "midnight_ocean",
+                [0xFF070F1E, 0xFF071714, 0xFF22518D, 0xFF263B5A],
+                [0xFF070F1E, 0xFF071714, 0xFF22518D, 0xFF263B5A],
+            ),
+            (
+                APPEARANCE_COLOR_CONFIG_ID,
+                [0xFF12141A, 0xFF0D1F1D, 0xFF553294, 0xFF28203B],
+                [0xFF12141A, 0xFF0D1F1D, 0xFF553294, 0xFF28203B],
+            ),
         ];
         for &(preset_id, [chat, settings, user, ai], expected) in cases {
             let mut state: PersistedState = serde_json::from_value(serde_json::json!({
@@ -2524,6 +2603,7 @@ mod tests {
             }))
             .unwrap();
             let expected = AppearanceConfigDto {
+                preset_id: default_preset_id(),
                 chat_bg_color: expected[0],
                 settings_bg_color: expected[1],
                 user_bubble_color: expected[2],
@@ -2579,6 +2659,8 @@ mod tests {
             (LEGACY_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
             (PREVIOUS_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
             (BETA_4_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
+            (BETA_4_REFRESH_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
+            (DEFAULT_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
             ("收尾时不写旁白", "收尾时不写旁白"),
             ("", ""),
         ] {
@@ -2812,11 +2894,58 @@ mod tests {
         assert!(redacted.contains("[REDACTED]"));
         let key = "synthetic-token-with-long-suffix-12345";
         let raw = serde_json::json!({"error":{"message":format!("{}{key}", "界".repeat(164))}}).to_string();
-        let (_, safe) = upstream_status_message(401, &raw, key);
+        let (_, safe) = upstream_status_message(401, &raw, key, false);
         assert!(safe.ends_with("[REDACTED]"));
         let response = ureq::Response::new(401, "Unauthorized", &raw).unwrap();
         let (_, _, native_detail) = classify_ureq_error(ureq::Error::Status(401, response), key);
         assert_eq!(native_detail, safe);
+    }
+
+    #[test]
+    fn formats_html_errors_as_safe_headings_or_status_advice() {
+        let (summary, detail) = upstream_status_message(
+            404,
+            "\u{feff}<!DOCTYPE HTML><HTML><HEAD><TITLE data-kind='error'>Missing &amp; \n  unavailable fake-key</TITLE><meta",
+            "fake-key",
+            false,
+        );
+        assert!(summary.contains("HTTP 404"));
+        assert_eq!(detail, "Missing & unavailable [REDACTED]");
+
+        let (_, detail) = upstream_status_message(404, "<body><title>unfinished", "", false);
+        assert!(detail.contains("API 地址"));
+        let (_, detail) = upstream_status_message(
+            502,
+            "<script>privateMarkup()</script><h1 class='error'>Bad gateway</h1>",
+            "",
+            true,
+        );
+        assert_eq!(detail, "Bad gateway");
+        assert_eq!(
+            upstream_status_message(502, "<frag", "", true).1,
+            "上游返回状态码 HTTP 502"
+        );
+    }
+
+    #[test]
+    fn formats_structured_and_plain_provider_errors() {
+        assert_eq!(
+            upstream_status_message(
+                400,
+                r#"{"error":{"message":"unsupported reasoning_effort"}}"#,
+                "",
+                false,
+            ).1,
+            "unsupported reasoning_effort"
+        );
+        assert_eq!(
+            upstream_status_message(422, r#"{"detail":"Model unavailable"}"#, "", false).1,
+            "Model unavailable"
+        );
+        assert_eq!(
+            upstream_status_message(429, "  Rate limited.  ", "", false).1,
+            "Rate limited."
+        );
     }
 
     #[test]
@@ -2956,6 +3085,7 @@ mod tests {
             ai_bubble_color: 0xFF1E242D,
         })
         .unwrap();
+        assert_eq!(saved_appearance.preset_id, APPEARANCE_COLOR_CONFIG_ID);
         assert_eq!(saved_appearance.accent_color, 0xFF5BB8FF);
         assert_eq!(load_appearance_config().user_bubble_color, 0xFF143552);
 

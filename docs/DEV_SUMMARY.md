@@ -1,6 +1,6 @@
 # Luna developer summary
 
-## Beta 4 refresh
+## Public Beta 4 refresh
 
 `1.0.1-beta.4+4005` is the public Beta 4 refresh. `rust/src/api/provider_config.rs` contains the new immersive prompt and migrates prior factory values by exact match. The prompt asks for natural short text messages and gives the character room to finish a thought when emotion, detail, or explanation calls for it. Custom prompts and typing speed carry over. See the [release procedure](HANDOFF.md#github-release-channel).
 
@@ -8,20 +8,45 @@
 
 | Area | Entry points and contracts |
 | --- | --- |
-| Chat and persistence | `lib/main.dart`, `lib/models/luna_chat_models.dart`, `lib/services/luna_chat_storage.dart`. The chat snapshot owns visible history, quote IDs, and media. Snapshot writes coalesce and retain a failed write for retry. Recovery preserves malformed files and refuses to overwrite an unknown schema. |
+| Chat and persistence | `lib/main.dart`, `lib/models/luna_chat_models.dart`, `lib/services/luna_chat_storage.dart`. The chat snapshot owns visible history, send times, quote IDs, and media. Before the first assistant bubble, an interjection can cancel and merge the pending send. After delivery begins, it queues behind the current reply. Snapshot writes coalesce and retain a failed write for retry. Recovery preserves malformed files and refuses to overwrite an unknown schema. |
 | Drafts and retry | `lib/services/luna_composer_drafts.dart` saves text, quote IDs, and retained photos per conversation and flushes on lifecycle and role switches. Saved send revisions prevent stale drafts from reappearing. Retry reuses the original user turn and rolls back provisional assistant delivery before replay. |
-| Chat rendering | `lib/widgets/luna_chat_feed.dart` groups neighboring text and inserts local-date separators. Quote previews jump to their source and fall back when it has been recalled. Images open at full size with gallery save. `lib/theme/`, `lib/widgets/`, and `shaders/` own appearance and Liquid Glass. |
+| Chat rendering | `lib/widgets/luna_chat_feed.dart` groups neighboring text and inserts time separators after a 20-minute gap or a local day change. Quote previews jump to their source and fall back when it has been recalled. Images open at full size with gallery save. `lib/theme/`, `lib/widgets/`, and `shaders/` own appearance and Liquid Glass. |
+| Startup and appearance | `lib/screens/startup_agreement.dart` gates entry on the locally accepted agreement version. `lib/screens/appearance_screen.dart` and `lib/widgets/luna_color_palette.dart` provide presets and custom colors for backgrounds and bubbles. The selected text model check uses the current accent. |
 | Model requests | `rust/src/api/chat_completion/` assembles the role-bound prompt, streams and cancels replies, and strips internal directives before display and history. It enforces a 16 MiB combined Base64 budget. Text and media share the typing indicator. Image generation lives in `rust/src/api/image_generation.rs`. |
 | Providers and secrets | `rust/src/api/provider_config.rs` scopes credential reuse to the same origin, rejects stale catalog responses, and redacts provider errors. Runtime keys use `Zeroizing` in Rust. Flutter uses `lib/services/luna_secure_vault.dart`. Android Keystore binds v3 ciphertext to its slot, reads v1/v2, and writes atomically off the UI thread. `ProviderVpnObserver.kt` reports the active VPN transport for Fake-IP DNS routing. |
 | Updates and diagnostics | `rust/src/api/app_update.rs` caches release metadata with ETags and rate-limit backoff, selects ABI-matched APKs, resumes transfer, and checks SHA-256. `MainActivity.kt` verifies package, version and signing identity before opening the system installer through `FileProvider`. Global logs retain up to 240 predefined events for seven days and export without keys, payloads, or chat text. |
 
 ## Memory and search
 
-`rust/src/memory/schema.sql` defines `role_memory`, conversation checkpoints, indexed `chat_messages`, and `observations`. SQLite FTS5 indexes archived text and observations. Notes record evidence, timestamp, importance, pin, and `active` or `superseded` state. The memory screen shows a role's core impression and note stream, with editing, pinning, refresh, and clear actions.
+`rust/src/memory/schema.sql` and `schema_v2.sql` define `role_memory`, conversation checkpoints, indexed `chat_messages`, `observations`, and role activity days. SQLite FTS5 indexes archived text and observations. Non-pinned notes can fade by active chat days and warm again on a precise recall hit. The memory screen shows the 560-character core impression, pinned and activation states, and removable recent background passages.
 
-The debounced Observer normally leaves eight recent user turns and handles early history in six-turn blocks. A single background model call produces a summary and notes. Evidence gates note admission. Legacy migration keeps valid observations and filters obvious noise. Relative dates use the source's local calendar date when available. The Reflector consolidates notes, soft-retires stale facts, and synthesizes the impression. Conversation versions and role revisions prevent stale commits.
+The debounced Observer normally leaves eight recent user turns and handles early history in six-turn blocks. Short blocks wait for more content or context pressure. A single background model call produces a summary and notes. Evidence gates note admission. Legacy migration keeps valid observations and filters obvious noise. Relative dates use the source's local calendar date when available. The Reflector consolidates notes, soft-retires stale facts, and synthesizes the impression. Conversation versions and role revisions prevent stale commits.
 
-The reply path waits up to 120 ms for local recall and retrieves up to five relevant observations or excerpts. Explicit recall can use nearby messages in the same conversation. Local recall, device time and quote metadata are attached near the current turn to keep the character prefix reusable. Public search uses `search_grounding.rs` and `web_search.rs`, races up to three sources within 4.8 s, and deduplicates by document or post. X and Douyin queries use public indexes, and Bilibili also uses its public search page.
+The reply path waits up to 120 ms for local recall and retrieves up to five relevant observations or excerpts. When the recent user text yields FTS terms, two of the five slots are reserved for dynamic matches. Explicit recall can use nearby messages in the same conversation. Public search uses `search_grounding.rs` and `web_search.rs`. It races up to three sources per wave under an eight-second search budget, then allows up to 2.5 seconds to enrich two article excerpts. Chinese queries start with Bing China and Baidu. International news uses Bing News RSS, Google News RSS, and Hacker News. Weather normalizes the locality before asking Open-Meteo for hourly data, with native three-hour `wttr.in` samples as a deadline-bounded fallback. X and Douyin queries use public indexes, and Bilibili also uses its public search page.
+
+Run the opt-in public search acceptance and per-engine timing checks with `cargo test --locked --manifest-path rust/Cargo.toml live_free_search -- --ignored --nocapture --test-threads=1`.
+
+## Conversation timeline
+
+`LunaChatMessage` preserves Unix milliseconds and the local UTC offset captured at send time. Existing dated bubbles without a saved offset use the device's local zone. Undated bubbles supply no gap evidence. During request assembly `ChatTurnInput.message_times` carries each bubble's timestamp and ending UTF-8 byte offset, including the first and last bubbles of a coalesced turn.
+
+`chat_completion/protocol.rs` adds absolute local-minute anchors to the retained provider messages after a forward gap of at least 20 minutes or a local date change. It applies the same rule to the current turn so its anchors stay stable when promoted to history. Request-time notes remain after the last user turn's text and images. `LUNA_CONTEXT.time_gap` records the preceding visible bubble time, the first user bubble time of the current send, and elapsed minutes, hours, or days. It is omitted for uninterrupted exchanges, a new conversation, missing times, and clock rollback. The existing `LOCAL_TIME` eligibility still governs the device-time snapshot. Both output sanitizers remove echoed timeline markers before delivery or saved chat text.
+
+`rust/src/memory/store/recall.rs` builds the weighted FTS query from up to four recent user bubbles and stops at a local day change or a gap of at least three hours between adjacent user messages. A fresh explicit recall can still find older evidence by its own terms. Timeline and recall checks run during the existing request and add zero model calls.
+
+### Pixel 9 real-provider acceptance
+
+On December 1, 2026, the running Pixel 9 emulator in `Asia/Tokyo` used the isolated Android Debug build with `deepseek-v4.1-flash` at Low reasoning on Beichen. Timestamp fixtures set up clock boundaries in local history, and messages and retries were submitted through the app UI. The 14 scenarios produced 21 chat HTTP requests and 19 replies. Successful provider calls took 0.917–8.292 seconds with a median of 2.882 seconds. An additional request came from the existing Reflector after adding a memory note.
+
+| Probe | Observed result |
+| --- | --- |
+| First turn and dense chat | The first turn received the existing `LOCAL_TIME` snapshot without a gap field. The immediate follow-up omitted both. |
+| 20 minutes, one millisecond below, midnight, and rollback | Exactly 20 minutes created a gap and a minute anchor. At 19 minutes 59.999 seconds both were absent. A 20-second local-midnight crossing yielded `不到1分钟`. The backwards-clock fixture produced no gap or anchor. |
+| Merged send and prefix reuse | Two UI sends sharing the merge window produced one request. In the separate minute-boundary fixture, the first bubble set the gap and the final bubble fell in a different minute. Stable serialized turn hashes matched on the next request. Provider cache-hit metrics were unavailable. |
+| Time-aware recall | A nearby pronoun and a later explicit topic reference each found the active note. An overnight break inside a coalesced turn and a same-day gap over three hours each returned zero dynamic notes. Local recall took 1–4 ms in the controlled retest. The first pass also showed that the independently supplied core impression can retain the same fact after an FTS cutoff. |
+| Marker echo | The raw provider reply contained a deliberately assembled synthetic time marker. The visible and persisted assistant text contained only the requested chat line. |
+
+The model initially assigned the correct 20-minute value to the wrong pair of bubbles. After the stable guidance named both endpoints, it returned the correct interval on replay and still speculated about how long opening the letter took. A JSON reply and an SSE reply each returned HTTP 200 without a usable response. Both succeeded after manual retry. Their underlying response bodies were unavailable for diagnosis. Flutter now classifies the specific Rust stream errors as stream failures.
 
 ## Composer-only soft edge refinement
 
@@ -43,6 +68,8 @@ These are historical measurements. See [performance notes](PERFORMANCE.md) for p
 
 ## Verification
 
+- The December 1, 2026 local checkpoint passed Flutter static analysis, all 131 Flutter tests, and 141 Rust tests. The five opt-in Rust network tests were skipped. The isolated Android x86_64 Release APK compiled with the regenerated Rust bridge. Regression coverage includes the 20-minute and midnight boundaries, clock rollback, merged-send timing, stable provider prefixes, FTS cutoff, and timeline echo removal.
+- Earlier December 1 long-chat runs recorded 60 chat requests and six memory-maintenance requests on the real provider. Four maintenance calls were Observer compaction and two were Reflector synthesis. Those runs exercised the existing maintenance schedule before the focused timeline acceptance.
 - Beta 4 refresh passed Flutter analysis, 95 Flutter tests, and 87 Rust tests. Two opt-in network tests were skipped. The three official APKs passed package, ABI, signature, alignment, and SHA-256 checks. Public release metadata and all three download URLs were verified.
 - On Android 15 x86_64, the old Beta 4 (`4004`) found the refresh both at startup and through **Settings → Check for updates**. The in-app download opened Android's install-permission screen and system confirmation. After the in-place update to `4005`, the same two sample conversations and selected text model were present, and the immersive prompt matched the requested text exactly.
 - The original Beta 4 also passed live English text and image replies, a photo quote with a reaction, and draft restoration after process restart. The current refresh smoke test covers the update and prompt migration. The default 50-turn mock memory regression covers evidence admission, time anchoring, supersession, repeated compaction, and stable prefix hashes. See [privacy notes](PRIVACY.md) before sharing diagnostics.

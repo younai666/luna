@@ -12,6 +12,20 @@ class _DeviceTime extends Fake implements DateTime {
 }
 
 void main() {
+  test('message time keeps the recorded offset and fractional seconds', () {
+    final sentAt = DateTime.utc(2026, 12, 1, 16, 30, 0, 789).toLocal();
+    final result = LunaRustBridge.formatDeviceLocalTime(
+      sentAt,
+      recordedOffsetMinutes: 9 * Duration.minutesPerHour,
+      includeFractionalSeconds: true,
+    );
+    expect(result, '2026-12-02T01:30:00.789+09:00');
+    expect(
+      DateTime.parse(result).millisecondsSinceEpoch,
+      sentAt.millisecondsSinceEpoch,
+    );
+  });
+
   test('device local time keeps the wall clock and signed UTC offset', () {
     for (final (offset, suffix) in [
       (const Duration(hours: 5, minutes: 45), '+05:45'),

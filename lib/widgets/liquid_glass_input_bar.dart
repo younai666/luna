@@ -602,6 +602,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   }
 
   Widget _buildTextField({required EdgeInsets contentPadding}) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return TextField(
       contextMenuBuilder: (context, editable) => buildLunaTextMenu(
         context,
@@ -620,13 +621,15 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       minLines: 1,
       maxLines: 4,
       keyboardType: TextInputType.multiline,
-      keyboardAppearance: Brightness.dark,
+      keyboardAppearance: LunaColors.isLight(foreground)
+          ? Brightness.dark
+          : Brightness.light,
       textInputAction: TextInputAction.newline,
       cursorColor: Color(LunaRustBridge.appearanceConfig.value.accentColor),
       cursorWidth: 2.0,
       cursorRadius: const Radius.circular(1.2),
-      style: const TextStyle(
-        color: LunaColors.primaryText,
+      style: TextStyle(
+        color: foreground,
         fontSize: 16,
         height: 1.38,
         fontWeight: FontWeight.w400,
@@ -873,8 +876,11 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                                             _ghostSendText!,
                                             maxLines: 4,
                                             overflow: TextOverflow.fade,
-                                            style: const TextStyle(
-                                              color: LunaColors.primaryText,
+                                            style: TextStyle(
+                                              color:
+                                                  LunaBackdropStyle.glassForegroundOf(
+                                                    context,
+                                                  ),
                                               fontSize: 16,
                                               height: 1.38,
                                               fontWeight: FontWeight.w400,
@@ -961,6 +967,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   }
 
   Widget _buildReplyPreview() {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     final source = widget.replySource;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     return AnimatedSwitcher(
@@ -1000,9 +1007,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                 padding: const EdgeInsets.fromLTRB(10, 7, 10, 0),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: const Color(0x12F5F5F7),
+                    color: foreground.withAlpha(0x12),
                     border: Border.all(
-                      color: const Color(0x16F5F5F7),
+                      color: foreground.withAlpha(0x16),
                       width: 0.6,
                     ),
                     borderRadius: BorderRadius.circular(16),
@@ -1015,6 +1022,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                           child: LunaReplyExcerpt(
                             source: source,
                             inComposer: true,
+                            color: foreground,
                           ),
                         ),
                         Semantics(
@@ -1024,13 +1032,13 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                             key: LiquidGlassInputBar.cancelReplyKey,
                             behavior: HitTestBehavior.opaque,
                             onTap: widget.onCancelReply,
-                            child: const SizedBox(
+                            child: SizedBox(
                               width: 44,
                               height: 40,
                               child: Icon(
                                 Icons.close_rounded,
                                 size: 16,
-                                color: Color(0xAFF5F5F7),
+                                color: foreground.withAlpha(0xC0),
                               ),
                             ),
                           ),
@@ -1293,6 +1301,7 @@ class _LiquidPlusButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return Semantics(
       button: true,
       label: '打开更多功能',
@@ -1301,8 +1310,8 @@ class _LiquidPlusButton extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           customBorder: const CircleBorder(),
-          splashColor: const Color(0x1FFFFFFF),
-          highlightColor: const Color(0x14FFFFFF),
+          splashColor: foreground.withAlpha(0x1F),
+          highlightColor: foreground.withAlpha(0x14),
           child: SizedBox(
             width: size,
             height: size,
@@ -1314,7 +1323,7 @@ class _LiquidPlusButton extends StatelessWidget {
                       animation.value.clamp(0.0, 1.06) * (math.pi / 4.0);
                   return Transform.rotate(angle: angle, child: child);
                 },
-                child: const LunaPlusGlyph(size: 18.0),
+                child: LunaPlusGlyph(size: 18.0, color: foreground),
               ),
             ),
           ),
@@ -1471,6 +1480,7 @@ class _PhotoActionCapsuleContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return Semantics(
       button: true,
       label: '照片',
@@ -1479,20 +1489,20 @@ class _PhotoActionCapsuleContent extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(23.0),
-          splashColor: const Color(0x22FFFFFF),
-          highlightColor: const Color(0x16FFFFFF),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 18.0),
+          splashColor: foreground.withAlpha(0x22),
+          highlightColor: foreground.withAlpha(0x16),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18.0),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               mainAxisSize: MainAxisSize.max,
               children: <Widget>[
-                LunaPhotoGlyph(size: 19.0),
-                SizedBox(width: 9.0),
+                LunaPhotoGlyph(size: 19.0, color: foreground),
+                const SizedBox(width: 9.0),
                 Text(
                   '照片',
                   style: TextStyle(
-                    color: LunaColors.pureWhite,
+                    color: foreground,
                     fontSize: 15.0,
                     fontWeight: FontWeight.w500,
                     height: 1.1,

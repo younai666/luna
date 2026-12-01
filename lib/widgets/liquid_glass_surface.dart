@@ -224,7 +224,7 @@ class LiquidGlassTransformScope extends InheritedWidget {
 /// Computes exact physical screen-space coordinates via `getTransformTo(null)`
 /// on every paint frame (zero post-frame callback lag, automatically tracks
 /// keyboard insets, `AnimatedSize`, scroll, and ancestor `Transform`s).
-/// Gracefully falls back to a dark crystal vector surface when Impeller
+/// Gracefully falls back to a translucent vector surface when Impeller
 /// shader image filters are unavailable (such as headless Skia widget tests).
 class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
   const LiquidGlassBackdrop({
@@ -248,7 +248,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       dpr: dpr,
       geometryBuilder: geometryBuilder,
       repaint: repaint,
-      onIvory: LunaBackdropStyle.ivoryOf(context),
+      tone: LunaBackdropStyle.glassToneOf(context),
       ancestorRepaints: LiquidGlassTransformScope.allOf(context),
       fastPredicates: LiquidGlassTransformScope.fastPredicatesOf(context),
     );
@@ -264,7 +264,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       ..dpr = dpr
       ..geometryBuilder = geometryBuilder
       ..repaint = repaint
-      ..onIvory = LunaBackdropStyle.ivoryOf(context)
+      ..tone = LunaBackdropStyle.glassToneOf(context)
       ..ancestorRepaints = LiquidGlassTransformScope.allOf(context)
       ..fastPredicates = LiquidGlassTransformScope.fastPredicatesOf(context);
   }
@@ -278,7 +278,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     required double dpr,
     required LiquidGlassGeometryBuilder geometryBuilder,
     required Listenable? repaint,
-    bool onIvory = false,
+    LunaGlassTone tone = LunaGlassTone.ambient,
     List<Listenable> ancestorRepaints = const <Listenable>[],
     List<bool Function()> fastPredicates = const <bool Function()>[],
   }) {
@@ -286,15 +286,21 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     _dpr = dpr;
     _geometryBuilder = geometryBuilder;
     _repaint = repaint;
-    _onIvory = onIvory;
+    _tone = tone;
     _ancestorRepaints = ancestorRepaints;
     _fastPredicates = fastPredicates;
   }
 
   static final Paint _fallbackFillPaint = Paint()
     ..color = const Color(0x40121216);
-  static final Paint _ivoryFallbackFillPaint = Paint()
+  static final Paint _lightFallbackFillPaint = Paint()
+    ..color = const Color(0xA3FFFFFF);
+  static final Paint _darkOverLightFallbackFillPaint = Paint()
     ..color = const Color(0xDE171920);
+  static final Paint _lightFallbackRimPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.85
+    ..color = const Color(0x261C1610);
   static final Paint _fallbackRimPaint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 0.85
@@ -312,10 +318,10 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     markNeedsPaint();
   }
 
-  late bool _onIvory;
-  set onIvory(bool value) {
-    if (_onIvory == value) return;
-    _onIvory = value;
+  late LunaGlassTone _tone;
+  set tone(LunaGlassTone value) {
+    if (_tone == value) return;
+    _tone = value;
     markNeedsPaint();
   }
 
@@ -473,7 +479,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         ..setFloat(23, g.rimAngleRad)
         ..setFloat(24, g.rimSpread)
         ..setFloat(25, g.accentTint)
-        ..setFloat(26, _onIvory ? 1.0 : 0.0);
+        ..setFloat(26, _tone.shaderValue);
 
       final ui.ImageFilter filter = ui.ImageFilter.shader(activeShader);
       final BackdropFilterLayer backdropLayer =
@@ -495,7 +501,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
       return;
     }
 
-    // Headless / Skia test fallback: clean dark crystal vector capsule.
+    // Use a translucent vector capsule when shader filters are unavailable.
     _clipLayerHandle.layer = null;
     _backdropLayerHandle.layer = null;
     final Canvas canvas = context.canvas;
@@ -504,11 +510,18 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         rect.shift(offset).deflate(0.8),
         Radius.circular(r),
       );
+      final fill = switch (_tone) {
+        LunaGlassTone.ambient => _fallbackFillPaint,
+        LunaGlassTone.light => _lightFallbackFillPaint,
+        LunaGlassTone.darkOverLight => _darkOverLightFallbackFillPaint,
+      };
+      canvas.drawRRect(rrect, fill);
       canvas.drawRRect(
         rrect,
-        _onIvory ? _ivoryFallbackFillPaint : _fallbackFillPaint,
+        _tone == LunaGlassTone.light
+            ? _lightFallbackRimPaint
+            : _fallbackRimPaint,
       );
-      canvas.drawRRect(rrect, _fallbackRimPaint);
     }
 
     drawFallbackCapsule(g.barRect, g.barRadius);

@@ -1,3 +1,4 @@
+mod activation;
 mod history;
 mod maintenance;
 mod recall;
@@ -12,16 +13,17 @@ use rusqlite::{
 };
 use serde::Deserialize;
 
-use crate::api::character_memory::{CharacterMemoryVaultDto, MemoryEntryDto};
+use crate::api::character_memory::{CharacterMemoryVaultDto, MemoryActivation, MemoryEntryDto};
 use crate::api::provider_config::storage_dir_clone;
 use crate::request_tasks;
 
 use super::evidence::{
     absolute_dates, date, is_commitment, is_noise, normalize, search_terms, unresolved_time,
 };
-use super::now_ms;
+use super::{now_ms, IMPRESSION_LIMIT};
+use activation::{utc_day, ActivityClock};
 
-pub(crate) use recall::{asks_about_chat, dialogue_context, DialogueContext};
+pub(crate) use recall::{asks_about_chat, dialogue_context, DialogueContext, RecallQuery};
 
 pub(super) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -77,19 +79,35 @@ impl Store {
     }
 
     fn initialize(&self, root: &Path) -> DbResult<()> {
-        const SCHEMA_VERSION: i64 = 1;
+        const SCHEMA_VERSION: i64 = 2;
         fs::create_dir_all(root)?;
         let mut connection = Self::configure(Connection::open(&self.path)?)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == SCHEMA_VERSION {
             return Ok(());
         }
-        if version != 0 {
+        if !(0..SCHEMA_VERSION).contains(&version) {
             return Err("记忆数据库版本不受支持".into());
         }
-        connection.pragma_update(None, "journal_mode", "WAL")?;
+        if version == 0 {
+            connection.pragma_update(None, "journal_mode", "WAL")?;
+        }
         let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        migration.execute_batch(include_str!("schema.sql"))?;
+        let version: i64 = migration.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match version {
+            SCHEMA_VERSION => return Ok(()),
+            0 => migration.execute_batch(include_str!("schema.sql"))?,
+            1 => (),
+            _ => return Err("记忆数据库版本不受支持".into()),
+        }
+        migration.execute_batch(include_str!("schema_v2.sql"))?;
+        let today = utc_day(now_ms()).ok_or("无法读取当前日期")?;
+        // Start existing observations at the latest indexed day, without aging them at upgrade.
+        migration.execute(
+            "UPDATE observations SET engaged_on=coalesce(
+               (SELECT max(local_date) FROM memory_activity_days d WHERE d.card_id=observations.card_id AND local_date<=?1),?1)",
+            [today],
+        )?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
         Ok(())
@@ -176,6 +194,7 @@ impl Store {
                 return if deleted { Err("该角色已删除".into()) } else { Ok(()) };
             }
             let mut seen = std::collections::HashSet::new();
+            let today = utc_day(now_ms()).ok_or("无法读取当前日期")?;
             for entry in legacy.into_iter().rev() {
                 let text = entry.content.trim();
                 let normalized = normalize(text);
@@ -183,9 +202,9 @@ impl Store {
                     || unresolved_time(text) || !seen.insert(normalized.clone()) || entry.id.is_empty()
                 { continue; }
                 tx.execute(
-                    "INSERT OR IGNORE INTO observations(card_id, note_id, topic, content, normalized, terms, importance, pinned, created_at_ms, updated_at_ms, source_at_ms, expires_on)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",
-                    params![card_id, entry.id, format!("legacy:{normalized}"), text, normalized, index_terms(text), entry.importance.unwrap_or(3).clamp(1,5), entry.pinned, entry.created_at_ms, entry.updated_at_ms, is_commitment(text).then(|| absolute_dates(text).last().cloned()).flatten()],
+                    "INSERT OR IGNORE INTO observations(card_id, note_id, topic, content, normalized, terms, importance, pinned, created_at_ms, updated_at_ms, source_at_ms, expires_on, engaged_on)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12)",
+                    params![card_id, entry.id, format!("legacy:{normalized}"), text, normalized, index_terms(text), entry.importance.unwrap_or(3).clamp(1,5), entry.pinned, entry.created_at_ms, entry.updated_at_ms, is_commitment(text).then(|| absolute_dates(text).last().cloned()).flatten(),today],
                 )?;
             }
             if !seen.is_empty() { dirty_role(tx, card_id, now_ms(), seen.len() as u32, false)?; }
@@ -199,6 +218,7 @@ impl Store {
         name: &str,
         today: &str,
     ) -> DbResult<CharacterMemoryVaultDto> {
+        valid_day(today)?;
         self.ensure_role(card_id)?;
         let mut connection = self.connect()?;
         let snapshot = connection.transaction()?;
@@ -207,22 +227,28 @@ impl Store {
             [card_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        let activity = ActivityClock::read(&snapshot, card_id, today)?;
         let entries = {
             let mut statement = snapshot.prepare(
                 "SELECT note_id, content, importance, pinned, created_at_ms, updated_at_ms,
-                        state='active' AND (expires_on IS NULL OR expires_on>=?2) AS current
+                        state='active' AND (expires_on IS NULL OR expires_on>=?2) AS current,
+                        engaged_on,recall_days,manually_archived
                  FROM observations WHERE card_id=?1 ORDER BY current DESC, pinned DESC, created_at_ms DESC, row_id DESC",
             )?;
             let entries = statement
                 .query_map(params![card_id, today], |row| {
+                    let pinned = row.get(3)?;
+                    let strength =
+                        activity.strength(pinned, row.get_ref(7)?.as_str()?, row.get(8)?);
                     Ok(MemoryEntryDto {
                         id: row.get(0)?,
                         content: row.get(1)?,
                         importance: row.get(2)?,
-                        pinned: row.get(3)?,
+                        pinned,
                         created_at_ms: row.get(4)?,
                         updated_at_ms: row.get(5)?,
                         active: row.get(6)?,
+                        activation: MemoryActivation::from_strength(strength, row.get(9)?),
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -238,12 +264,15 @@ impl Store {
             card_id: card_id.to_owned(),
             card_name: name.to_owned(),
             summary,
+            impression_limit: IMPRESSION_LIMIT as u32,
             entries,
+            recent_background: history::recent_background(&snapshot, card_id, today)?,
             updated_at_ms,
             total_turns_ingested: count,
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn save_note(
         &self,
         card_id: &str,
@@ -251,33 +280,36 @@ impl Store {
         text: &str,
         importance: u8,
         pin: bool,
+        today: &str,
         at: i64,
     ) -> DbResult<()> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 180 || !(1..=5).contains(&importance) {
             return Err("记忆内容或重要度无效".into());
         }
+        valid_day(today)?;
         self.ensure_role(card_id)?;
         self.write(None, |tx| {
             let normalized = normalize(text);
             if let Some(id) = entry_id {
                 // Preserve the note's topic but veto its old evidence in rolling and FTS recall.
-                let old: (String, i64) = tx.query_row(
-                    "SELECT topic, created_at_ms FROM observations WHERE card_id=?1 AND note_id=?2 AND state='active'",
-                    params![card_id, id], |row| Ok((row.get(0)?, row.get(1)?)),
+                let (topic, created, archived): (String, i64, bool) = tx.query_row(
+                    "SELECT topic, created_at_ms,manually_archived FROM observations
+                     WHERE card_id=?1 AND note_id=?2 AND state='active' AND (expires_on IS NULL OR expires_on>=?3)",
+                    params![card_id, id, today], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 ).optional()?.ok_or("这条记忆已变更")?;
                 let next = next_note_id(tx, card_id)?;
                 retire_note(tx, card_id, id, Some(&next), at)?;
-                tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_at_ms)
-                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
-                    params![card_id,next,old.0,text,normalized,index_terms(text),importance,pin,old.1,at])?;
+                tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_at_ms,engaged_on,manually_archived)
+                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11,?12)",
+                    params![card_id,next,topic,text,normalized,index_terms(text),importance,pin,created,at,today,archived && !pin])?;
             } else {
                 let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM observations WHERE card_id=?1 AND normalized=?2 AND state='active')", params![card_id,normalized], |r| r.get(0))?;
                 if duplicate { return Ok(()); }
                 let id = next_note_id(tx, card_id)?;
-                tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_at_ms)
-                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?9)",
-                    params![card_id,id,format!("manual:{id}"),text,normalized,index_terms(text),importance,pin,at])?;
+                tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_at_ms,engaged_on)
+                            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9,?9,?10)",
+                    params![card_id,id,format!("manual:{id}"),text,normalized,index_terms(text),importance,pin,at,today])?;
             }
             dirty_role(tx, card_id, at, 1, entry_id.is_some())
         })
@@ -285,8 +317,8 @@ impl Store {
 
     pub(crate) fn set_impression(&self, card_id: &str, summary: &str, at: i64) -> DbResult<()> {
         let summary = summary.trim();
-        if summary.chars().count() > 360 {
-            return Err("核心印象最多 360 字".into());
+        if summary.chars().count() > IMPRESSION_LIMIT {
+            return Err(format!("核心印象最多 {IMPRESSION_LIMIT} 字").into());
         }
         self.ensure_role(card_id)?;
         self.write(None, |tx| {
@@ -296,12 +328,35 @@ impl Store {
         })
     }
 
-    pub(crate) fn pin(&self, card_id: &str, id: &str, at: i64) -> DbResult<()> {
+    pub(crate) fn pin(&self, card_id: &str, id: &str, today: &str, at: i64) -> DbResult<()> {
+        valid_day(today)?;
         self.write(None, |tx| {
-            if tx.execute("UPDATE observations SET pinned=NOT pinned, updated_at_ms=?3 WHERE card_id=?1 AND note_id=?2 AND state='active'", params![card_id,id,at])? != 1 {
+            if tx.execute("UPDATE observations SET pinned=NOT pinned, updated_at_ms=?3,engaged_on=?4,manually_archived=0
+                          WHERE card_id=?1 AND note_id=?2 AND state='active' AND (expires_on IS NULL OR expires_on>=?4)",
+                          params![card_id,id,at,today])? != 1 {
                 return Err("这条记忆已变更".into());
             }
             dirty_role(tx, card_id, at, 1, false)
+        })
+    }
+
+    pub(crate) fn set_note_archived(
+        &self,
+        card_id: &str,
+        id: &str,
+        archived: bool,
+        today: &str,
+        at: i64,
+    ) -> DbResult<()> {
+        valid_day(today)?;
+        self.write(None, |tx| {
+            if tx.execute("UPDATE observations SET manually_archived=?3,pinned=pinned AND NOT ?3,
+                            engaged_on=?4,updated_at_ms=?5
+                           WHERE card_id=?1 AND note_id=?2 AND state='active' AND (expires_on IS NULL OR expires_on>=?4)",
+                          params![card_id,id,archived,today,at])? != 1 {
+                return Err("这条记忆已变更".into());
+            }
+            dirty_role(tx, card_id, at, 0, false)
         })
     }
 
@@ -318,6 +373,7 @@ impl Store {
         self.ensure_role(card_id)?;
         self.write(None, |tx| {
             tx.execute("DELETE FROM observations WHERE card_id=?1", [card_id])?;
+            tx.execute("DELETE FROM memory_activity_days WHERE card_id=?1", [card_id])?;
             tx.execute("UPDATE role_memory SET impression='', manual_impression=0, epoch=epoch+1,
                 cleared_at_ms=?2, dirty=0, revision=revision+1, updated_at_ms=max(updated_at_ms+1, ?2) WHERE card_id=?1 AND deleted=0", params![card_id, at])?;
             tx.execute("UPDATE conversations SET rolling_summary='[]' WHERE card_id=?1", [card_id])?;
@@ -330,6 +386,10 @@ impl Store {
         self.write(None, |tx| {
             tx.execute("DELETE FROM conversations WHERE card_id=?1", [card_id])?;
             tx.execute("DELETE FROM observations WHERE card_id=?1", [card_id])?;
+            tx.execute(
+                "DELETE FROM memory_activity_days WHERE card_id=?1",
+                [card_id],
+            )?;
             tx.execute(
                 "INSERT INTO role_memory(card_id,migrated,deleted) VALUES(?1,1,1)
                 ON CONFLICT(card_id) DO UPDATE SET deleted=1, impression='', epoch=epoch+1",
@@ -347,6 +407,12 @@ impl Store {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+fn touch_vault(tx: &Connection, card_id: &str, at: i64) -> DbResult<()> {
+    tx.execute("UPDATE role_memory SET updated_at_ms=max(updated_at_ms+1,?2) WHERE card_id=?1 AND deleted=0",
+        params![card_id, at])?;
+    Ok(())
 }
 
 fn dirty_role(
@@ -419,29 +485,52 @@ mod tests {
     #[test]
     fn schema_upgrade_preserves_notes_and_rejects_future_versions() {
         let root = std::env::temp_dir().join(next_test_root());
-        let store = Store::at(&root).unwrap();
-        store
-            .save_note("fixture", None, "I prefer mint tea.", 3, false, 10)
-            .unwrap();
-        let connection = store.connect().unwrap();
+        fs::create_dir(&root).unwrap();
+        let connection = Connection::open(root.join("memory.sqlite3")).unwrap();
         connection
-            .execute_batch("DROP INDEX observations_active_normalized; PRAGMA user_version=0")
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        connection
+            .execute_batch(include_str!("schema.sql"))
+            .unwrap();
+        connection
+            .execute_batch("INSERT INTO role_memory(card_id,migrated) VALUES('fixture',1);
+                INSERT INTO conversations(conversation_id,card_id) VALUES('chat','fixture');
+                INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms)
+                VALUES('fixture','note','tea','I prefer mint tea.','ipreferminttea','mint tea',3,1,10,10);
+                INSERT INTO chat_messages(conversation_id,position,message_id,is_user,starts_turn,content,image_count,recalled,sent_at_ms,local_date,searchable,terms)
+                VALUES('chat',0,'u1',1,1,'mint tea',0,0,1,'2026-10-01','',''),
+                      ('chat',1,'u2',1,0,'another tea',0,0,2,'2026-10-01','',''),
+                      ('chat',2,'a3',0,0,'reply',0,0,3,'2026-10-02','',''),
+                      ('chat',3,'u4',1,0,'recalled',0,1,4,'2026-10-03','','');
+                PRAGMA user_version=1")
             .unwrap();
         drop(connection);
 
         let store = Store::at(&root).unwrap();
         let connection = store.connect().unwrap();
-        let (version, count): (i64, i64) = connection.query_row(
-            "SELECT (SELECT user_version FROM pragma_user_version), count(*) FROM observations WHERE card_id='fixture'", [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+        let (version, activity_count, pinned, archived): (i64, i64, bool, bool) = connection.query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version), (SELECT count(*) FROM memory_activity_days),pinned,manually_archived
+             FROM observations WHERE card_id='fixture' AND note_id='note'", [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).unwrap();
-        assert_eq!((version, count), (1, 1));
+        assert_eq!(
+            (version, activity_count, pinned, archived),
+            (2, 1, true, false)
+        );
         let plan: String = connection.query_row(
-            "EXPLAIN QUERY PLAN SELECT row_id FROM observations WHERE card_id='fixture' AND state='active' AND normalized='i prefer mint tea' LIMIT 1",
+            "EXPLAIN QUERY PLAN SELECT row_id FROM observations WHERE card_id='fixture' AND state='active' AND normalized='ipreferminttea' LIMIT 1",
             [], |row| row.get(3),
         ).unwrap();
         assert!(plan.contains("observations_active_normalized"));
-        connection.pragma_update(None, "user_version", 2).unwrap();
+        assert_eq!(
+            store
+                .context("fixture", None, 0, "2026-12-01", "mint tea")
+                .unwrap()
+                .observations,
+            ["I prefer mint tea."]
+        );
+        connection.pragma_update(None, "user_version", 3).unwrap();
         assert!(Store::at(&root).is_err());
         drop(connection);
         fs::remove_dir_all(root).unwrap();

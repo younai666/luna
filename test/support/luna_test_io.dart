@@ -14,14 +14,15 @@ Future<void> pumpUntilIo(WidgetTester tester, bool Function() ready) async {
   expect(ready(), isTrue, reason: 'Timed out waiting for local fixture I/O');
 }
 
-Future<void> waitForComposer(WidgetTester tester) => pumpUntilIo(
-  tester,
-  () =>
-      tester
-          .widget<LiquidGlassInputBar>(find.byType(LiquidGlassInputBar))
-          .onSubmit !=
-      null,
-);
+Future<void> waitForComposer(WidgetTester tester) {
+  final composer = find.byType(LiquidGlassInputBar);
+  return pumpUntilIo(
+    tester,
+    () =>
+        composer.evaluate().isNotEmpty &&
+        tester.widget<LiquidGlassInputBar>(composer).onSubmit != null,
+  );
+}
 
 Future<LunaComposerDrafts> readDurableDrafts(WidgetTester tester) async {
   LunaComposerDrafts? restored;

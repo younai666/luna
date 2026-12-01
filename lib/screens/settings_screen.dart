@@ -192,6 +192,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   backgroundColor: LunaColors.pureBlack,
                   body: LunaPageBackdrop(
                     isChat: false,
+                    adaptiveGlass: true,
                     child: Stack(
                       children: <Widget>[
                         Positioned.fill(
@@ -221,9 +222,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       _SettingsRow(
                                         rowKey:
                                             SettingsScreen.customizeEntryKey,
-                                        icon: const LunaCustomizeGlyph(
+                                        icon: (color) => LunaCustomizeGlyph(
                                           size: 20.0,
-                                          color: LunaColors.pureWhite,
+                                          color: color,
                                         ),
                                         title: '自定义',
                                         trailingText: provider.primaryModel,
@@ -234,9 +235,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       const LunaGlassCardDivider(indent: 52.0),
                                       _SettingsRow(
                                         rowKey: SettingsScreen.personaEntryKey,
-                                        icon: const LunaPersonaGlyph(
+                                        icon: (color) => LunaPersonaGlyph(
                                           size: 20.0,
-                                          color: LunaColors.pureWhite,
+                                          color: color,
                                         ),
                                         title: '人设',
                                         trailingText: persona.name,
@@ -247,10 +248,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       _SettingsRow(
                                         rowKey:
                                             SettingsScreen.immersiveEntryKey,
-                                        icon: const LunaImmersiveHeartGlyph(
-                                          size: 20.0,
-                                          color: LunaColors.pureWhite,
-                                        ),
+                                        icon: (color) =>
+                                            LunaImmersiveHeartGlyph(
+                                              size: 20.0,
+                                              color: color,
+                                            ),
                                         title: '沉浸模式',
                                         trailingText: imm.enabled ? '已开启' : '',
                                         onTap: () => _pushScreen(
@@ -274,10 +276,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                               return _SettingsRow(
                                                 rowKey: SettingsScreen
                                                     .memoryEntryKey,
-                                                icon: const LunaMemoryGlyph(
-                                                  size: 19.5,
-                                                  color: LunaColors.pureWhite,
-                                                ),
+                                                icon: (color) =>
+                                                    LunaMemoryGlyph(
+                                                      size: 19.5,
+                                                      color: color,
+                                                    ),
                                                 title: '记忆摘要',
                                                 trailingText: n > 0
                                                     ? '$n 条'
@@ -311,9 +314,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   rimSpread: 0.04,
                                   child: _SettingsRow(
                                     rowKey: SettingsScreen.appearanceEntryKey,
-                                    icon: const LunaAppearanceGlyph(
+                                    icon: (color) => LunaAppearanceGlyph(
                                       size: 20.0,
-                                      color: LunaColors.pureWhite,
+                                      color: color,
                                     ),
                                     title: '外观',
                                     onTap: () =>
@@ -335,28 +338,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         rowKey: const Key(
                                           'luna_settings_update',
                                         ),
-                                        icon: const Icon(
+                                        icon: (color) => Icon(
                                           Icons.system_update_alt_rounded,
-                                          color: Colors.white,
+                                          color: color,
                                           size: 20,
                                         ),
                                         title: '检查更新',
                                         trailingText: _checking ? '检查中…' : null,
                                         onTap: _checkUpdate,
                                       ),
-                                      const Divider(
-                                        height: 1,
-                                        indent: 52,
-                                        endIndent: 16,
-                                        color: Colors.white12,
-                                      ),
+                                      const LunaGlassCardDivider(),
                                       _SettingsRow(
                                         rowKey: const Key(
                                           'luna_settings_diagnostics',
                                         ),
-                                        icon: const Icon(
+                                        icon: (color) => Icon(
                                           Icons.receipt_long_outlined,
-                                          color: Colors.white,
+                                          color: color,
                                           size: 20,
                                         ),
                                         title: '全局日志',
@@ -364,19 +362,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                           const LunaDiagnosticsScreen(),
                                         ),
                                       ),
-                                      const Divider(
-                                        height: 1,
-                                        indent: 52,
-                                        endIndent: 16,
-                                        color: Colors.white12,
-                                      ),
+                                      const LunaGlassCardDivider(),
                                       FutureBuilder<LunaAppInfo?>(
                                         future: _appInfo,
                                         builder: (_, snapshot) => _SettingsRow(
                                           rowKey: SettingsScreen.aboutRowKey,
-                                          icon: const LunaInfoGlyph(
+                                          icon: (color) => LunaInfoGlyph(
                                             size: 20,
-                                            color: LunaColors.pureWhite,
+                                            color: color,
                                           ),
                                           title: '关于 Luna',
                                           trailingText: snapshot.data == null
@@ -427,7 +420,7 @@ class _SettingsRow extends StatelessWidget {
   });
 
   final Key? rowKey;
-  final Widget icon;
+  final Widget Function(Color) icon;
   final String title;
   final String? trailingText;
   final VoidCallback onTap;
@@ -438,23 +431,24 @@ class _SettingsRow extends StatelessWidget {
         (trailingText != null && trailingText!.trim().isNotEmpty)
         ? trailingText!.trim()
         : null;
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         key: rowKey,
         onTap: onTap,
-        splashColor: const Color(0x14FFFFFF),
-        highlightColor: const Color(0x0BFFFFFF),
+        splashColor: foreground.withAlpha(0x14),
+        highlightColor: foreground.withAlpha(0x0B),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18.0, vertical: 17.0),
           child: Row(
             children: <Widget>[
-              SizedBox(width: 22.0, child: Center(child: icon)),
+              SizedBox(width: 22.0, child: Center(child: icon(foreground))),
               const SizedBox(width: 14.0),
               Text(
                 title,
-                style: const TextStyle(
-                  color: LunaColors.pureWhite,
+                style: TextStyle(
+                  color: foreground,
                   fontSize: 15.5,
                   fontWeight: FontWeight.w600,
                 ),
@@ -468,14 +462,17 @@ class _SettingsRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,
-                        style: const TextStyle(
-                          color: Color(0x78FFFFFF),
+                        style: TextStyle(
+                          color: foreground.withAlpha(0xB8),
                           fontSize: 13.5,
                         ),
                       ),
               ),
               const SizedBox(width: 6.0),
-              const LunaChevronRightGlyph(size: 15.5),
+              LunaChevronRightGlyph(
+                size: 15.5,
+                color: foreground.withAlpha(0xA0),
+              ),
             ],
           ),
         ),

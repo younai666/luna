@@ -1,10 +1,13 @@
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::api::character_memory::{MemoryCheckpointDto, MemoryHistoryMessageDto};
+use crate::api::character_memory::{
+    MemoryCheckpointDto, MemoryHistoryMessageDto, RecentMemoryBackgroundDto,
+};
 
-use super::{dirty_role, index_terms, valid_day, DbResult, Store};
+use super::{dirty_role, index_terms, touch_vault, utc_day, valid_day, DbResult, Store};
 use crate::memory::evidence::{ambiguous_referent, proofs};
 use crate::memory::model::{Message, Thread};
 
@@ -107,17 +110,26 @@ impl Store {
                 "SELECT is_user FROM chat_messages WHERE conversation_id=?1 AND position=?2",
                 params![conversation,old.indexed.saturating_sub(1)], |row| row.get::<_, bool>(0),
             )?;
+            let cutoff: i64 = tx.query_row("SELECT cleared_at_ms FROM role_memory WHERE card_id=?1", [card], |row| row.get(0))?;
+            let mut days = BTreeSet::new();
             {
                 let mut insert = tx.prepare_cached(
                     "INSERT INTO chat_messages(conversation_id,position,message_id,is_user,starts_turn,content,
                         image_count,recalled,sent_at_ms,local_date,searchable,terms,expires_on)
                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 )?;
-                for row in rows {
+                for row in &rows {
                     let message = &row.message;
                     insert.execute(params![conversation,old.indexed,message.id,message.is_user,
                         message.is_user && !preceding_user,message.content,message.images,message.recalled,message.sent_at_ms,
                         message.local_date,row.searchable,row.terms,row.expiration])?;
+                    if message.is_user && !message.recalled && (cutoff == 0 || message.sent_at_ms > cutoff) {
+                        if message.local_date.is_empty() {
+                            days.extend(utc_day(message.sent_at_ms).map(Cow::Owned));
+                        } else {
+                            days.insert(Cow::Borrowed(message.local_date.as_str()));
+                        }
+                    }
                     old.indexed += 1;
                     if !message.is_user && !message.recalled { old.ready = old.indexed; }
                     old.last_id.clone_from(&message.id);
@@ -125,6 +137,14 @@ impl Store {
                     old.last_is_user = message.is_user;
                     preceding_user = message.is_user;
                 }
+            }
+            if !days.is_empty() {
+                let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO memory_activity_days(card_id,local_date) VALUES(?1,?2)")?;
+                let mut changed = 0;
+                for day in days {
+                    changed += insert.execute(params![card,day.as_ref()])?;
+                }
+                if changed != 0 { touch_vault(tx, card, at)?; }
             }
             if reset || old.indexed != expected_count {
                 tx.execute("UPDATE conversations SET indexed_count=?2,last_message_id=?3,ready_count=?4,
@@ -158,6 +178,28 @@ impl Store {
                 }
             }
             Ok(())
+        })
+    }
+
+    pub(crate) fn remove_background(
+        &self,
+        card: &str,
+        conversation: &str,
+        id: &str,
+        at: i64,
+    ) -> DbResult<()> {
+        self.write(None, |tx| {
+            let Some(old) = history(tx, conversation)?.filter(|old| old.card_id == card && !old.deleted) else {
+                return Err("这段语境已变更".into());
+            };
+            let mut threads: Vec<Thread> = serde_json::from_str(&old.rolling)?;
+            let index = threads.iter().position(|thread| background_id(thread) == id)
+                .ok_or("这段语境已变更")?;
+            threads.remove(index);
+            // Invalidate a pending Observer or history reset using the removed paragraph.
+            tx.execute("UPDATE conversations SET rolling_summary=?2,history_version=history_version+1 WHERE conversation_id=?1",
+                       params![conversation,serde_json::to_string(&threads)?])?;
+            touch_vault(tx, card, at)
         })
     }
 }
@@ -251,9 +293,9 @@ pub(super) fn usable_threads(
     let mut threads: Vec<Thread> = serde_json::from_str(serialized)?;
     let mut statements = conn.prepare_cached(
         "SELECT m.position, EXISTS(SELECT 1 FROM observations o WHERE o.card_id=?2
-             AND o.source_conversation=?1 AND o.source_message=m.message_id AND o.state='superseded')
+             AND o.source_conversation=?1 AND o.source_message=m.message_id AND (o.state='superseded' OR o.manually_archived=1))
          OR EXISTS(SELECT 1 FROM repeated_evidence e JOIN observations o USING(card_id,note_id)
-             WHERE e.card_id=?2 AND e.conversation_id=?1 AND e.message_id=m.message_id AND o.state='superseded')
+             WHERE e.card_id=?2 AND e.conversation_id=?1 AND e.message_id=m.message_id AND (o.state='superseded' OR o.manually_archived=1))
          FROM chat_messages m WHERE m.conversation_id=?1 AND m.message_id=?3 AND m.recalled=0",
     )?;
     let mut known = BTreeMap::new();
@@ -293,4 +335,52 @@ pub(super) fn usable_threads(
         }
     }
     Ok(usable)
+}
+
+fn background_id(thread: &Thread) -> String {
+    use ring::digest::{Context, SHA256};
+    let mut hash = Context::new(&SHA256);
+    for field in std::iter::once(thread.text.as_str())
+        .chain(std::iter::once(
+            thread.expires_on.as_deref().unwrap_or_default(),
+        ))
+        .chain(thread.message_ids.iter().map(String::as_str))
+    {
+        hash.update(&(field.len() as u64).to_le_bytes());
+        hash.update(field.as_bytes());
+    }
+    hash.finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(super) fn recent_background(
+    conn: &Connection,
+    card: &str,
+    today: &str,
+) -> DbResult<Vec<RecentMemoryBackgroundDto>> {
+    let mut query = conn.prepare("SELECT conversation_id,rolling_summary,retained_start FROM conversations
+        WHERE card_id=?1 AND deleted=0 AND rolling_summary<>'[]' ORDER BY changed_at_ms DESC,conversation_id")?;
+    let mut rows = query.query([card])?;
+    let mut background = Vec::new();
+    while let Some(row) = rows.next()? {
+        let conversation = row.get_ref(0)?.as_str()?;
+        for thread in usable_threads(
+            conn,
+            conversation,
+            card,
+            row.get_ref(1)?.as_str()?,
+            today,
+            row.get(2)?,
+        )? {
+            background.push(RecentMemoryBackgroundDto {
+                conversation_id: conversation.to_owned(),
+                id: background_id(&thread),
+                text: thread.text,
+            });
+        }
+    }
+    Ok(background)
 }

@@ -11,7 +11,7 @@ import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/luna_core.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
-import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/theme/luna_appearance.dart';
 
 /// Bridges Flutter UI interactions with Luna's Rust core (`rust_lib_luna`)
 /// over `flutter_rust_bridge` and coordinates Android Keystore
@@ -33,6 +33,7 @@ class LunaRustBridge {
   );
 
   static const int defaultImmersiveCharDelayMs = 500;
+  static const int _fallbackImpressionLimit = 560;
 
   static const ImmersiveModeConfigDto _defaultImmersive =
       ImmersiveModeConfigDto(
@@ -43,7 +44,7 @@ class LunaRustBridge {
         mergeSendDelayMs: 5000,
         charDelayMs: defaultImmersiveCharDelayMs,
         removePunctuation: false,
-        customPrompt: '你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。',
+        customPrompt: '你正在和用户用即时消息日常聊天。完全沉浸在角色中，像真人发消息一样自然回复，长短和条数随当下对话决定。只写纯文本口语对话，不用星号或括号描写动作、神态或心理。',
       );
 
   static bool _initialized = false;
@@ -96,18 +97,7 @@ class LunaRustBridge {
       ValueNotifier<ImmersiveModeConfigDto>(_defaultImmersive);
 
   static final ValueNotifier<AppearanceConfigDto> appearanceConfig =
-      ValueNotifier<AppearanceConfigDto>(
-        const AppearanceConfigDto(
-          presetId: 'oled_sakura',
-          accentColor: 0xFFF973A8,
-          chatBgColor: 0xFF000000,
-          chatBgImagePath: '',
-          settingsBgColor: 0xFF000000,
-          settingsBgImagePath: '',
-          userBubbleColor: LunaColors.defaultUserBubbleArgb,
-          aiBubbleColor: LunaColors.defaultAiBubbleArgb,
-        ),
-      );
+      ValueNotifier<AppearanceConfigDto>(lunaDefaultAppearance);
 
   static final ValueNotifier<ConnectionTestResultDto?> lastConnectionTest =
       ValueNotifier<ConnectionTestResultDto?>(null);
@@ -135,7 +125,9 @@ class LunaRustBridge {
           cardId: 'luna_default',
           cardName: 'Luna',
           summary: '',
+          impressionLimit: _fallbackImpressionLimit,
           entries: <MemoryEntryDto>[],
+          recentBackground: <RecentMemoryBackgroundDto>[],
           updatedAtMs: 0,
           totalTurnsIngested: 0,
         ),
@@ -308,6 +300,18 @@ class LunaRustBridge {
     );
     if (!check.isValid) return false;
     return cfg.hasApiKey || check.isLoopback;
+  }
+
+  @visibleForTesting
+  static VoidCallback useMockMemoryApi(RustLibApi api) {
+    RustLib.initMock(api: api);
+    _initialized = true;
+    _memoryStorageReady = true;
+    return () {
+      _memoryStorageReady = false;
+      _initialized = false;
+      RustLib.dispose();
+    };
   }
 
   static Future<void> ensureInitialized() {
@@ -1033,7 +1037,9 @@ class LunaRustBridge {
     required int retainedStart,
     required String cardId,
     required int? requestId,
-    RecallHistoryDto? recallHistory,
+    required ChatInteractionContextDto interactionContext,
+    ChatTimeContextDto? timeContext,
+    String? systemPromptOverride,
   }) async {
     await ensureInitialized();
     if (!_initialized || !isLiveProviderReady) {
@@ -1043,12 +1049,13 @@ class LunaRustBridge {
       messages: messages,
       conversationId: conversationId,
       retainedStart: retainedStart,
-      recallHistory: recallHistory,
+      interactionContext: interactionContext,
       cardId: cardId,
       requestId: requestId,
-      systemPromptOverride: null,
+      systemPromptOverride: systemPromptOverride,
       apiKeyOverride: null,
       localTime: formatDeviceLocalTime(DateTime.now()),
+      timeContext: timeContext,
     );
     if (result.memoryUnavailable) {
       LunaDiagnostics.record(LunaEvent.memoryFailed);
@@ -1056,9 +1063,14 @@ class LunaRustBridge {
     return result;
   }
 
-  @visibleForTesting
-  static String formatDeviceLocalTime(DateTime localTime) {
-    final offset = localTime.timeZoneOffset;
+  static String formatDeviceLocalTime(
+    DateTime localTime, {
+    int? recordedOffsetMinutes,
+    bool includeFractionalSeconds = false,
+  }) {
+    final offset = recordedOffsetMinutes == null
+        ? localTime.timeZoneOffset
+        : Duration(minutes: recordedOffsetMinutes);
     final sign = offset.isNegative ? '-' : '+';
     final offsetMinutes = offset.inMinutes.abs();
     final hours = (offsetMinutes ~/ Duration.minutesPerHour).toString().padLeft(
@@ -1068,22 +1080,15 @@ class LunaRustBridge {
     final minutes = (offsetMinutes % Duration.minutesPerHour)
         .toString()
         .padLeft(2, '0');
-    final wallTime = localTime.toIso8601String().split('.').first;
+    final displayTime = recordedOffsetMinutes == null
+        ? localTime
+        : localTime.toUtc().add(offset);
+    final iso = displayTime.toIso8601String();
+    final localIso = iso.endsWith('Z') ? iso.substring(0, iso.length - 1) : iso;
+    final wallTime = includeFractionalSeconds
+        ? localIso
+        : localIso.split('.').first;
     return '$wallTime$sign$hours:$minutes';
-  }
-
-  static Future<ReplyTypingRhythm> planTypingRhythm({
-    required String recentDialogue,
-    required String cardId,
-    required int? requestId,
-  }) async {
-    await ensureInitialized();
-    if (!_initialized || !isLiveProviderReady) return ReplyTypingRhythm.steady;
-    return planReplyTyping(
-      recentDialogue: recentDialogue,
-      cardId: cardId,
-      requestId: requestId,
-    );
   }
 
   /// Turns deliberately separated lines into Immersive Mode chat bubbles.
@@ -1217,7 +1222,9 @@ class LunaRustBridge {
           cardId: id,
           cardName: name,
           summary: '',
+          impressionLimit: _fallbackImpressionLimit,
           entries: const [],
+          recentBackground: const [],
           updatedAtMs: 0,
           totalTurnsIngested: 0,
         ),
@@ -1249,6 +1256,7 @@ class LunaRustBridge {
     String cardId, {
     String? summary,
     List<MemoryEntryDto>? entries,
+    List<RecentMemoryBackgroundDto>? recentBackground,
   }) {
     final card = characterCard(cardId);
     if (card == null) throw StateError('该角色卡已删除');
@@ -1257,7 +1265,11 @@ class LunaRustBridge {
       cardId: cardId,
       cardName: card.name,
       summary: summary ?? before.summary,
+      impressionLimit: before.impressionLimit,
       entries: List.unmodifiable(entries ?? before.entries),
+      recentBackground: List.unmodifiable(
+        recentBackground ?? before.recentBackground,
+      ),
       updatedAtMs: before.updatedAtMs + 1,
       totalTurnsIngested: before.totalTurnsIngested,
     );
@@ -1303,6 +1315,9 @@ class LunaRustBridge {
           importance: importance,
           pinned: pinned,
           active: true,
+          activation: pinned
+              ? MemoryActivation.active
+              : existing?.activation ?? MemoryActivation.active,
           createdAtMs: existing?.createdAtMs ?? now,
           updatedAtMs: now,
         ),
@@ -1324,24 +1339,77 @@ class LunaRustBridge {
         ),
       );
     }
-    final previous = await loadMemoryVault(cardId: cardId);
-    return _saveFallbackMemory(
+    return _setFallbackMemoryState(
       cardId,
-      entries: [
-        for (final entry in previous.entries)
-          if (entry.id != entryId)
-            entry
-          else
-            MemoryEntryDto(
-              id: entry.id,
-              content: entry.content,
-              importance: entry.importance,
-              pinned: !entry.pinned,
-              active: entry.active,
-              createdAtMs: entry.createdAtMs,
-              updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-            ),
-      ],
+      entryId,
+      (entry) => !entry.pinned,
+      MemoryActivation.active,
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> setMemoryArchived({
+    required String cardId,
+    required String entryId,
+    required bool archived,
+  }) async {
+    await ensureInitialized();
+    if (hasMemoryStorage) {
+      return _publishMemory(
+        await setMemoryEntryArchived(
+          cardId: cardId,
+          entryId: entryId,
+          archived: archived,
+          today: _today,
+        ),
+      );
+    }
+    return _setFallbackMemoryState(
+      cardId,
+      entryId,
+      (entry) => !archived && entry.pinned,
+      archived ? MemoryActivation.archived : MemoryActivation.active,
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> _setFallbackMemoryState(
+    String cardId,
+    String entryId,
+    bool Function(MemoryEntryDto) pinned,
+    MemoryActivation activation,
+  ) async {
+    final previous = await loadMemoryVault(cardId: cardId);
+    final entries = previous.entries.toList();
+    final index = entries.indexWhere(
+      (entry) => entry.id == entryId && entry.active,
+    );
+    if (index < 0) throw StateError('这条记忆已变更');
+    final entry = entries[index];
+    entries[index] = MemoryEntryDto(
+      id: entry.id,
+      content: entry.content,
+      importance: entry.importance,
+      pinned: pinned(entry),
+      active: true,
+      activation: activation,
+      createdAtMs: entry.createdAtMs,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    return _saveFallbackMemory(cardId, entries: entries);
+  }
+
+  static Future<CharacterMemoryVaultDto> removeRecentMemoryBackground({
+    required String cardId,
+    required RecentMemoryBackgroundDto background,
+  }) async {
+    await ensureInitialized();
+    if (!hasMemoryStorage) throw StateError('这段语境已变更');
+    return _publishMemory(
+      await deleteRecentMemoryBackground(
+        cardId: cardId,
+        conversationId: background.conversationId,
+        backgroundId: background.id,
+        today: _today,
+      ),
     );
   }
 
@@ -1380,7 +1448,11 @@ class LunaRustBridge {
         ),
       );
     }
-    return _saveFallbackMemory(cardId, summary: summary.trim());
+    final text = summary.trim();
+    if (text.runes.length > _fallbackImpressionLimit) {
+      throw StateError('核心印象最多 $_fallbackImpressionLimit 字');
+    }
+    return _saveFallbackMemory(cardId, summary: text);
   }
 
   static Future<CharacterMemoryVaultDto> wipeCharacterMemory({
@@ -1392,7 +1464,12 @@ class LunaRustBridge {
         await clearCharacterMemory(cardId: cardId, today: _today),
       );
     }
-    return _saveFallbackMemory(cardId, summary: '', entries: const []);
+    return _saveFallbackMemory(
+      cardId,
+      summary: '',
+      entries: const [],
+      recentBackground: const [],
+    );
   }
 
   static Future<CharacterMemoryVaultDto> regenerateMemorySummary({

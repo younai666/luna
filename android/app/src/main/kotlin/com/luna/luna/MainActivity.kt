@@ -80,6 +80,7 @@ class MainActivity : FlutterActivity() {
         private const val GIF_MAX_SPRITE_SIDE_PX = 1536
 
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val AGREEMENT_VERSION_FILE = "luna_agreement_version"
         private const val VAULT_KEY_ALIAS = "luna_api_key_master_v1"
         private const val VAULT_CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val VAULT_GCM_TAG_BITS = 128
@@ -348,6 +349,23 @@ class MainActivity : FlutterActivity() {
                     result, "STORAGE_DIR_FAILED", "Failed to resolve storage directory."
                 ) { filesDir.absolutePath }
 
+                "loadAgreementVersion" -> runVaultOperation(
+                    result, "AGREEMENT_READ_FAILED", "Failed to read agreement version."
+                ) {
+                    val file = File(vaultDirectory(), AGREEMENT_VERSION_FILE)
+                    if (file.isFile) file.readText().toIntOrNull()?.coerceAtLeast(0) ?: 0 else 0
+                }
+                "saveAgreementVersion" -> {
+                    val version = call.arguments as? Int
+                    if (version == null || version <= 0) {
+                        result.error("INVALID_ARGS", "Invalid agreement version.", null)
+                        return@setMethodCallHandler
+                    }
+                    runVaultOperation(result, "AGREEMENT_WRITE_FAILED", "Failed to save agreement version.") {
+                        saveAgreementVersion(version)
+                        true
+                    }
+                }
                 "saveApiKeySet" -> {
                     val secret = call.argument<String>("secret")
                     val slot = call.argument<String>("slot") ?: "text"
@@ -437,6 +455,21 @@ class MainActivity : FlutterActivity() {
 
     private fun vaultDirectory(): File =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) noBackupFilesDir else filesDir
+
+    private fun saveAgreementVersion(version: Int) {
+        val directory = vaultDirectory()
+        val target = File(directory, AGREEMENT_VERSION_FILE)
+        val temporary = File.createTempFile(AGREEMENT_VERSION_FILE, ".tmp", directory)
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(version.toString().toByteArray(StandardCharsets.UTF_8))
+                output.fd.sync()
+            }
+            Os.rename(temporary.path, target.path)
+        } finally {
+            temporary.delete()
+        }
+    }
 
     private fun vaultFile(slot: String): File = File(
         vaultDirectory(),

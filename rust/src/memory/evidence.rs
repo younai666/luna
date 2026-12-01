@@ -104,6 +104,72 @@ pub(super) fn has_overlap(first: &str, second: &str) -> bool {
     search_terms(second).iter().any(|term| first.contains(term))
 }
 
+pub(super) struct ContextEvidence(Vec<(String, BTreeSet<String>)>);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct RecallMatch {
+    pub score: f64,
+    pub exact: bool,
+}
+
+impl ContextEvidence {
+    pub(super) fn new(messages: impl IntoIterator<Item = String>) -> Self {
+        Self(
+            messages
+                .into_iter()
+                .map(|text| (normalize(&text), search_terms(&text)))
+                .collect(),
+        )
+    }
+
+    pub(super) fn fts_query(&self) -> String {
+        let mut seen = BTreeSet::new();
+        self.0
+            .iter()
+            .zip([24, 12, 8, 6])
+            .flat_map(|((_, words), quota)| {
+                words
+                    .iter()
+                    .filter(|word| seen.insert(*word))
+                    .take(quota)
+                    .map(|word| format!("\"{word}\""))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    }
+
+    pub(super) fn matches(&self, text: &str, explicit: bool) -> RecallMatch {
+        let candidate = search_terms(text);
+        let mut best: f64 = 0.0;
+        let mut total = 0.0;
+        let mut exact = false;
+        for ((phrase, words), weight) in self.0.iter().zip([1.0, 0.62, 0.40, 0.28]) {
+            let mut shared = words.intersection(&candidate);
+            let Some(first) = shared.next() else { continue };
+            let count = 1 + shared.count();
+            // Give an isolated Han bigram in a long question less authority.
+            if count == 1
+                && words.len() != 1
+                && !(first.len() >= 4 && (!explicit || first.is_ascii()))
+            {
+                continue;
+            }
+            let coverage = count as f64 / words.len() as f64;
+            let score = weight * (count as f64).sqrt() * (0.65 + 0.8 * coverage);
+            best = best.max(score);
+            total += score;
+            exact |= (count >= 3 && (coverage >= 0.5 || count * 2 >= candidate.len()))
+                || (phrase.chars().nth(3).is_some() && normalize(text).contains(phrase));
+        }
+        // Repeated mentions provide a bounded boost so older chatter cannot drown out a new topic.
+        RecallMatch {
+            score: best + ((total - best) * 0.30).min(best * 0.35),
+            exact,
+        }
+    }
+}
+
 fn starts_any(text: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| text.starts_with(prefix))
 }
@@ -711,7 +777,12 @@ pub(super) fn recall_statements(text: &str, local_date: &str, today: &str) -> St
         .map(str::trim)
         .filter(|line| !is_noise(line))
         .filter_map(|line| anchor(line, local_date))
-        .filter(|proof| proof.expires_on.as_deref().is_none_or(|expiry| expiry >= today))
+        .filter(|proof| {
+            proof
+                .expires_on
+                .as_deref()
+                .is_none_or(|expiry| expiry >= today)
+        })
         .map(|proof| proof.text)
         .collect::<Vec<_>>()
         .join(" ")

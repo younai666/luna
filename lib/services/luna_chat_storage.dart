@@ -52,6 +52,8 @@ class LunaChatStorage {
   static const String _coreSubdir = 'luna_core';
   static const String _mediaSubdir = 'luna_chat_media';
   static const String _historyFileName = 'chat_history.json';
+  static final RegExp _unsafePathCharacter = RegExp(r'[^a-zA-Z0-9._-]');
+  static final RegExp _pathSeparator = RegExp(r'[/\\]');
 
   static String? _cachedStorageDir;
   static Future<LunaChatHistorySnapshot?>? _reader;
@@ -94,7 +96,7 @@ class LunaChatStorage {
   }
 
   static String _sanitizeSegment(String raw) {
-    final String cleaned = raw.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final String cleaned = raw.replaceAll(_unsafePathCharacter, '_');
     return cleaned.isEmpty || cleaned == '.' || cleaned == '..'
         ? 'conv'
         : cleaned;
@@ -171,7 +173,7 @@ class LunaChatStorage {
       try {
         final File src = File(photo.path);
         final String leaf = _sanitizeSegment(
-          photo.path.split(RegExp(r'[/\\]')).last,
+          photo.path.split(_pathSeparator).last,
         );
         final String uniqueName =
             '${DateTime.now().microsecondsSinceEpoch}_${i}_$leaf';
@@ -449,10 +451,14 @@ class LunaChatStorage {
               'sender': m.isUser ? 'user' : 'ai',
               'text': m.text,
               if (m.sentAtMs != null) 'sentAtMs': m.sentAtMs,
+              if (m.sentAtOffsetMinutes != null)
+                'sentAtOffsetMinutes': m.sentAtOffsetMinutes,
               if (m.localDate != null) 'localDate': m.localDate,
               if (m.replyToMessageId != null)
                 'replyToMessageId': m.replyToMessageId,
               if (m.replyGroupId != null) 'replyGroupId': m.replyGroupId,
+              if (m.interjectedDuringReplyId != null)
+                'interjectedDuringReplyId': m.interjectedDuringReplyId,
               if (m.replyTurnId != null) 'replyTurnId': m.replyTurnId,
               if (m.replyState != null) 'replyState': m.replyState!.name,
               if (m.replyDeferred) 'replyDeferred': true,
@@ -583,18 +589,33 @@ class LunaChatStorage {
                   rawSentAt <= 8_640_000_000_000_000
               ? rawSentAt
               : null;
+          final offset = entry['sentAtOffsetMinutes'];
           final localDate = entry['localDate'];
           final replyTo = entry['replyToMessageId'];
           final rawTurnId = entry['replyTurnId'];
           final turnId = rawTurnId is String && rawTurnId.isNotEmpty
               ? rawTurnId
               : null;
-          String? replyGroupId;
+          final rawGroupId = entry['replyGroupId'];
+          final interjectedDuringReplyId = entry['interjectedDuringReplyId'];
+          final groupId = rawGroupId is String && rawGroupId.isNotEmpty
+              ? rawGroupId
+              : null;
+          // No user attempt is in flight after a restart. Keep its durable
+          // retry group, including snapshots that only stored replyTurnId.
+          final replyState =
+              sender == LunaMessageSender.user &&
+                  (groupId != null || turnId != null)
+              ? switch (entry['replyState']) {
+                  'pending' || 'failed' => LunaReplyState.failed,
+                  _ => null,
+                }
+              : null;
+          String? replyGroupId = replyState == LunaReplyState.failed
+              ? turnId ?? groupId
+              : groupId;
           if (sender == LunaMessageSender.ai) {
-            final rawGroupId = entry['replyGroupId'];
-            replyGroupId = rawGroupId is String && rawGroupId.isNotEmpty
-                ? rawGroupId
-                : turnId;
+            replyGroupId = groupId ?? turnId;
             // Older snapshots lose the turn ID on completion. Recover the run
             // only when consecutive message IDs trace back to its user bubble.
             if (replyGroupId == null &&
@@ -609,13 +630,6 @@ class LunaChatStorage {
               }
             }
           }
-          // A persisted attempt has no live request after process restart.
-          final replyState = sender == LunaMessageSender.user && turnId != null
-              ? switch (entry['replyState']) {
-                  'pending' || 'failed' => LunaReplyState.failed,
-                  _ => null,
-                }
-              : null;
           ({String text, int atMs})? recall;
           if (sender == LunaMessageSender.ai && photos.isEmpty) {
             if (entry['recall']
@@ -635,6 +649,12 @@ class LunaChatStorage {
               sender: sender,
               text: recall == null ? text : '',
               sentAtMs: sentAtMs,
+              sentAtOffsetMinutes:
+                  offset is int &&
+                      offset > -Duration.minutesPerDay &&
+                      offset < Duration.minutesPerDay
+                  ? offset
+                  : null,
               localDate: localDate is String ? localDate : null,
               recall: recall,
               replyToMessageId:
@@ -644,7 +664,13 @@ class LunaChatStorage {
               photos: List<LunaPickedPhoto>.unmodifiable(photos),
               reactionEmoji: reaction,
               replyGroupId: replyGroupId,
-              replyTurnId: turnId,
+              interjectedDuringReplyId:
+                  replyState != null &&
+                      interjectedDuringReplyId is String &&
+                      interjectedDuringReplyId.isNotEmpty
+                  ? interjectedDuringReplyId
+                  : null,
+              replyTurnId: sender == LunaMessageSender.ai ? turnId : null,
               replyState: replyState,
               replyDeferred:
                   sender == LunaMessageSender.ai &&

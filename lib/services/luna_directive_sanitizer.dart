@@ -1,7 +1,7 @@
 /// Client-side defense-in-depth sanitizer for hidden Luna directives and
 /// legacy fake media placeholders.
 ///
-/// Rust already parses and strips silent directives (`[[REACT:...]]`,
+/// Rust already parses and strips silent directives (`[[PACE:...]]`, `[[REACT:...]]`,
 /// `[[STATUS:...]]`, `[[WEB_SEARCH:...]]`, `[[GEN_IMAGE:...]]`,
 /// `[[GEN_GIF:...]]`) with broad format tolerance. This utility guarantees
 /// that:
@@ -13,7 +13,7 @@ class LunaDirectiveSanitizer {
   const LunaDirectiveSanitizer._();
 
   static final RegExp _closedDirectiveRegex = RegExp(
-    r'`?[\[【]{1,2}\s*(?:GEN[_ ]IMAGE|GEN[_ ]GIF|WEB[_ ]SEARCH|STATUS|REACT)\s*(?:[:：]|(?=\{))[\s\S]*?[\]】]{1,2}`?',
+    r'`?[\[【]{1,2}\s*(?:GEN[_ ]IMAGE|GEN[_ ]GIF|WEB[_ ]SEARCH|STATUS)\s*(?:[:：]|(?=\{))[\s\S]*?[\]】]{1,2}`?',
     caseSensitive: false,
   );
 
@@ -23,12 +23,12 @@ class LunaDirectiveSanitizer {
   );
 
   static final RegExp _unclosedSingleLineDirectiveRegex = RegExp(
-    r'`?[\[【]{1,2}\s*(?:WEB[_ ]SEARCH|STATUS|REACT)\s*[:：][^\n]*',
+    r'`?[\[【]{1,2}\s*(?:WEB[_ ]SEARCH|STATUS)\s*[:：][^\n]*',
     caseSensitive: false,
   );
 
-  static final RegExp _localTimeDirectiveRegex = RegExp(
-    r'`?[\[【［]+[ \t]*LOCAL_TIME[ \t]*[:：][^\r\n\[\]【】［］]*[\]】］]{0,2}`?',
+  static final RegExp _timeDirectiveRegex = RegExp(
+    r'`?[\[【［]+[ \t]*(?:LOCAL_TIME|CHAT_TIME)[ \t]*[:：][^\r\n\[\]【】［］]*[\]】］]{0,2}`?',
     caseSensitive: false,
   );
 
@@ -43,15 +43,17 @@ class LunaDirectiveSanitizer {
     multiLine: true,
   );
 
+  static final RegExp _runtimeContextClose = RegExp(r'[ \t]*[\]】］]+\x60?');
+
   static String _stripRuntimeContext(String raw) {
-    final clean = StringBuffer();
+    StringBuffer? clean;
     var copied = 0;
     for (final tag in _runtimeContextStart.allMatches(raw)) {
       if (tag.start < copied) continue;
-      clean.write(raw.substring(copied, tag.start));
+      (clean ??= StringBuffer()).write(raw.substring(copied, tag.start));
       copied = _runtimeContextEnd(raw, tag.end);
     }
-    if (copied == 0) return raw;
+    if (clean == null) return raw;
     clean.write(raw.substring(copied));
     return clean.toString();
   }
@@ -81,46 +83,84 @@ class LunaDirectiveSanitizer {
       }
     }
     if (i >= raw.length) return raw.length;
-    final closing = RegExp(r'[ \t]*[\]】］]+\x60?').matchAsPrefix(raw, i);
+    final closing = _runtimeContextClose.matchAsPrefix(raw, i);
     return closing?.end ?? i;
   }
 
   static final RegExp _partialRequestContextRegex = RegExp(
-    r'`?[\[【［]{2}[ \t]*(?:LOCAL_TI(?:M(?:E)?)?|REPLY_QU(?:O(?:T(?:E)?)?)?|LUNA_(?:C(?:O(?:N(?:T(?:E(?:X(?:T)?)?)?)?)?)?)?|U)[ \t]*(?:[\]】］]{1,2}`?|(?=\r?$))',
+    r'`?[\[【［]{2}[ \t]*(?:LOCAL_TI(?:M(?:E)?)?|CHAT_TI(?:M(?:E)?)?|REPLY_QU(?:O(?:T(?:E)?)?)?|LUNA_(?:C(?:O(?:N(?:T(?:E(?:X(?:T)?)?)?)?)?)?)?|U)[ \t]*(?:[\]】］]{1,2}`?|(?=\r?$))',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _bareRequestContextRegex = RegExp(
-    r'^[ \t`]*(?:(?:LOCAL_TIME|REPLY_QUOTE|LUNA_CONTEXT)[ \t]*[:：][^\r\n]*|U[ \t]*[:：][ \t]*[0-9]+(?:P[0-9]*)?[\]】］`]*[ \t]*(?=\r?$))',
+    r'^[ \t`]*(?:(?:LOCAL_TIME|CHAT_TIME|REPLY_QUOTE|LUNA_CONTEXT)[ \t]*[:：][^\r\n]*|U[ \t]*[:：][ \t]*[0-9]+(?:P[0-9]*)?[\]】］`]*[ \t]*(?=\r?$))',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _aiQuoteDirectiveRegex = RegExp(
-    r'[`\\]?(?:[\[【［]+[ \t]*(?:QREF[0-9_]*(?![A-Z0-9_])|U[ \t]*(?=[:：]))[^\r\n\]】］]*|[\[【［]{2,}[ \t]*Q(?:RE?)?[ \t]*(?:[:：][^\r\n\]】］]*|(?=[\]】］`]|\r?$)))[\]】］]*`?',
+    r'[`\\]?(?:[\[【［]+[^\S\r\n]*(?:QREF[0-9_]*(?![A-Z0-9_])|U[^\S\r\n]*(?=[:：]))[^\r\n\[【［\]】］]*|[\[【［]{2,}[^\S\r\n]*Q(?:RE?)?[^\S\r\n]*(?:[:：][^\r\n\[【［\]】］]*|(?=[\]】］`]|\r?$)))(?:[^\S\r\n]*[\]】］])*`?',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _bareAiQuoteDirectiveRegex = RegExp(
-    r'^[ \t`]*QREF[0-9_]*[ \t]*(?:[:：][^\r\n\]】］]*[\]】］]*`?|[\]】］]+`?|`?(?=\r?$))',
+    r'^[ \t`]*QREF[0-9_]*[^\S\r\n]*(?:[:：][^\r\n\]】］]*[\]】］]*`?|[\]】］]+`?|`?(?=\r?$))',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static final RegExp _paceOrReactionDirectiveRegex = RegExp(
+    r'[`\\]?(?:[\[【［]{2,}[^\S\r\n]*(?:PACE|REACT)(?![A-Z0-9_])'
+    r'|[\[【［]+[^\S\r\n]*(?:PACE|REACT)[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
+    r'|[\[【［]{2,}[^\S\r\n]*(?:P(?:AC?)?|REAC?)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
+    r'[^\r\n\[【［\]】］]*(?:[^\S\r\n]*[\]】］])*`?',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static final RegExp _wrappedPaceDirectiveRegex = RegExp(
+    r'`?[\[【［]+[ \t]*PACE[ \t]*[:：][ \t]*\r?\n[ \t]*[ABCＡＢＣａｂｃ][ \t]*(?:[ \t]*[\]】］])+`?',
+    caseSensitive: false,
+  );
+
+  static final RegExp _barePaceOrReactionDirectiveRegex = RegExp(
+    r'^[ \t`]*(?:PACE|REACT)[ \t]*(?:[:：][^\r\n\]】］]*|(?=[\]】］]))[\]】］]*`?',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _possibleContext = RegExp(
-    r'LOCAL_TI|REPLY_QU|LUNA_|QREF|[\[【［]{2,}[ \t]*(?:Q|U)|\bU[ \t]*[:：]',
+    r'LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|PACE|REACT|[\[【［]{2,}[ \t]*(?:Q|U|P|REA)|\bU[ \t]*[:：]',
     caseSensitive: false,
   );
 
+  // The cheap word check handles ordinary messages first. For ambiguous words
+  // such as "pace" and "React", require a bracketed tag or a bare line prefix.
+  static final RegExp _contextSyntax = RegExp(
+    r'[\[【［]+[^\S\r\n]*(?:LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|U[^\S\r\n]*[:：]'
+    r'|(?:PACE|REACT)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
+    r'|[\[【［]{2,}[^\S\r\n]*(?:Q|U|P|REA)'
+    r'|^[ \t`]*(?:(?:LOCAL_TIME|CHAT_TIME|REPLY_QUOTE|LUNA_CONTEXT|U)[ \t]*[:：]'
+    r'|QREF[0-9_]*[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
+    r'|(?:PACE|REACT)[ \t]*(?=[:：\]】］]))',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
   static String stripRequestContext(String raw) {
-    if (!_possibleContext.hasMatch(raw)) return raw;
+    if (!_possibleContext.hasMatch(raw) || !_contextSyntax.hasMatch(raw)) {
+      return raw;
+    }
     return _stripRuntimeContext(raw)
         .replaceAll(_replyQuoteDirectiveRegex, '')
-        .replaceAll(_localTimeDirectiveRegex, '')
+        .replaceAll(_timeDirectiveRegex, '')
         .replaceAll(_aiQuoteDirectiveRegex, '')
+        .replaceAll(_wrappedPaceDirectiveRegex, '')
+        .replaceAll(_paceOrReactionDirectiveRegex, '')
         .replaceAll(_bareAiQuoteDirectiveRegex, '')
+        .replaceAll(_barePaceOrReactionDirectiveRegex, '')
         .replaceAll(_partialRequestContextRegex, '')
         .replaceAll(_bareRequestContextRegex, '');
   }
@@ -128,18 +168,18 @@ class LunaDirectiveSanitizer {
   static const String _recallHistoryNote = '【角色已撤回｜仅供续聊】';
 
   static final RegExp _bracketedRecall = RegExp(
-    r'`?[\[【［]+[ \t]*(?:RECALL\b|RECAL\b|RECA\b|REC\b|RE?(?=[ \t]*$))[^\n\[\]【】［］]*[\]】］]*`?',
+    r'`?[\[【［]+[^\S\r\n]*(?:RECALL\b|RECAL\b|RECA\b|REC\b|RE?(?=[^\S\r\n]*$))[^\r\n\[\]【】［］]*(?:[^\S\r\n]*[\]】］])*`?',
     caseSensitive: false,
     multiLine: true,
   );
   static final RegExp _bareRecall = RegExp(
-    r'`?\bRECALL[ \t]*[:：][ \t]*(?:shy|slip|typo)\b`?|^[ \t]*`?RECALL[ \t]*[:：][^\n]*',
+    r'`?\bRECALL[^\S\r\n]*[:：][^\S\r\n]*(?:shy|slip|typo)\b`?|^[^\S\r\n]*`?RECALL[^\S\r\n]*[:：][^\r\n]*',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _possibleRecall = RegExp(
-    r'RECALL|[\[【［]+[ \t]*R|【角色已撤回｜仅供续聊】',
+    r'RECALL|[\[【［]+[^\S\r\n]*R|【角色已撤回｜仅供续聊】',
     caseSensitive: false,
   );
 

@@ -54,6 +54,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatImageInput dco_decode_box_autoadd_chat_image_input(dynamic raw);
 
   @protected
+  ChatInteractionContextDto dco_decode_box_autoadd_chat_interaction_context_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ChatTimeContextDto dco_decode_box_autoadd_chat_time_context_dto(dynamic raw);
+
+  @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
+  @protected
   ImageGenDirectiveDto dco_decode_box_autoadd_image_gen_directive_dto(
     dynamic raw,
   );
@@ -78,9 +89,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
 
   @protected
-  RecallHistoryDto dco_decode_box_autoadd_recall_history_dto(dynamic raw);
-
-  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -93,7 +101,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatImageInput dco_decode_chat_image_input(dynamic raw);
 
   @protected
+  ChatInteractionContextDto dco_decode_chat_interaction_context_dto(
+    dynamic raw,
+  );
+
+  @protected
+  ChatMessageTimeInput dco_decode_chat_message_time_input(dynamic raw);
+
+  @protected
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw);
+
+  @protected
+  ChatTimeContextDto dco_decode_chat_time_context_dto(dynamic raw);
 
   @protected
   ChatTurnInput dco_decode_chat_turn_input(dynamic raw);
@@ -141,6 +160,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ChatImageInput> dco_decode_list_chat_image_input(dynamic raw);
 
   @protected
+  List<ChatMessageTimeInput> dco_decode_list_chat_message_time_input(
+    dynamic raw,
+  );
+
+  @protected
   List<ChatTurnInput> dco_decode_list_chat_turn_input(dynamic raw);
 
   @protected
@@ -158,6 +182,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<RecentMemoryBackgroundDto> dco_decode_list_recent_memory_background_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<ReplyQuoteInput> dco_decode_list_reply_quote_input(dynamic raw);
 
   @protected
@@ -171,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LunaUpdateCheck dco_decode_luna_update_check(dynamic raw);
+
+  @protected
+  MemoryActivation dco_decode_memory_activation(dynamic raw);
 
   @protected
   MemoryCheckpointDto dco_decode_memory_checkpoint_dto(dynamic raw);
@@ -197,6 +229,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatImageInput? dco_decode_opt_box_autoadd_chat_image_input(dynamic raw);
 
   @protected
+  ChatTimeContextDto? dco_decode_opt_box_autoadd_chat_time_context_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
   ImageGenDirectiveDto? dco_decode_opt_box_autoadd_image_gen_directive_dto(
     dynamic raw,
   );
@@ -220,10 +260,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RecallHistoryDto? dco_decode_opt_box_autoadd_recall_history_dto(dynamic raw);
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
-  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+  List<ChatMessageTimeInput>? dco_decode_opt_list_chat_message_time_input(
+    dynamic raw,
+  );
 
   @protected
   List<ReplyQuoteInput>? dco_decode_opt_list_reply_quote_input(dynamic raw);
@@ -247,7 +289,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecallDirectiveDto dco_decode_recall_directive_dto(dynamic raw);
 
   @protected
-  RecallHistoryDto dco_decode_recall_history_dto(dynamic raw);
+  RecentMemoryBackgroundDto dco_decode_recent_memory_background_dto(
+    dynamic raw,
+  );
 
   @protected
   ReplyQuoteInput dco_decode_reply_quote_input(dynamic raw);
@@ -311,6 +355,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChatInteractionContextDto sse_decode_box_autoadd_chat_interaction_context_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChatTimeContextDto sse_decode_box_autoadd_chat_time_context_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
   ImageGenDirectiveDto sse_decode_box_autoadd_image_gen_directive_dto(
     SseDeserializer deserializer,
   );
@@ -339,11 +396,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RecallHistoryDto sse_decode_box_autoadd_recall_history_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -358,7 +410,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatImageInput sse_decode_chat_image_input(SseDeserializer deserializer);
 
   @protected
+  ChatInteractionContextDto sse_decode_chat_interaction_context_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChatMessageTimeInput sse_decode_chat_message_time_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChatReplyResultDto sse_decode_chat_reply_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChatTimeContextDto sse_decode_chat_time_context_dto(
     SseDeserializer deserializer,
   );
 
@@ -426,6 +493,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ChatMessageTimeInput> sse_decode_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ChatTurnInput> sse_decode_list_chat_turn_input(
     SseDeserializer deserializer,
   );
@@ -449,6 +521,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<RecentMemoryBackgroundDto> sse_decode_list_recent_memory_background_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ReplyQuoteInput> sse_decode_list_reply_quote_input(
     SseDeserializer deserializer,
   );
@@ -468,6 +545,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LunaUpdateCheck sse_decode_luna_update_check(SseDeserializer deserializer);
+
+  @protected
+  MemoryActivation sse_decode_memory_activation(SseDeserializer deserializer);
 
   @protected
   MemoryCheckpointDto sse_decode_memory_checkpoint_dto(
@@ -506,6 +586,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChatTimeContextDto? sse_decode_opt_box_autoadd_chat_time_context_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
   ImageGenDirectiveDto? sse_decode_opt_box_autoadd_image_gen_directive_dto(
     SseDeserializer deserializer,
   );
@@ -531,12 +619,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RecallHistoryDto? sse_decode_opt_box_autoadd_recall_history_dto(
-    SseDeserializer deserializer,
-  );
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
-  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+  List<ChatMessageTimeInput>? sse_decode_opt_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ReplyQuoteInput>? sse_decode_opt_list_reply_quote_input(
@@ -570,7 +658,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RecallHistoryDto sse_decode_recall_history_dto(SseDeserializer deserializer);
+  RecentMemoryBackgroundDto sse_decode_recent_memory_background_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ReplyQuoteInput sse_decode_reply_quote_input(SseDeserializer deserializer);
@@ -644,6 +734,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_chat_interaction_context_dto(
+    ChatInteractionContextDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_chat_time_context_dto(
+    ChatTimeContextDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_i_64(
+    PlatformInt64 self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto self,
     SseSerializer serializer,
@@ -680,12 +788,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_recall_history_dto(
-    RecallHistoryDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -707,8 +809,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_chat_interaction_context_dto(
+    ChatInteractionContextDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_chat_message_time_input(
+    ChatMessageTimeInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_chat_reply_result_dto(
     ChatReplyResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_chat_time_context_dto(
+    ChatTimeContextDto self,
     SseSerializer serializer,
   );
 
@@ -788,6 +908,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_chat_message_time_input(
+    List<ChatMessageTimeInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_chat_turn_input(
     List<ChatTurnInput> self,
     SseSerializer serializer,
@@ -818,6 +944,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_recent_memory_background_dto(
+    List<RecentMemoryBackgroundDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_reply_quote_input(
     List<ReplyQuoteInput> self,
     SseSerializer serializer,
@@ -841,6 +973,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_luna_update_check(
     LunaUpdateCheck self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_memory_activation(
+    MemoryActivation self,
     SseSerializer serializer,
   );
 
@@ -890,6 +1028,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_chat_time_context_dto(
+    ChatTimeContextDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(
+    PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto? self,
     SseSerializer serializer,
@@ -920,13 +1070,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_recall_history_dto(
-    RecallHistoryDto? self,
-    SseSerializer serializer,
-  );
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
-  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+  void sse_encode_opt_list_chat_message_time_input(
+    List<ChatMessageTimeInput>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_reply_quote_input(
@@ -971,8 +1121,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_recall_history_dto(
-    RecallHistoryDto self,
+  void sse_encode_recent_memory_background_dto(
+    RecentMemoryBackgroundDto self,
     SseSerializer serializer,
   );
 
