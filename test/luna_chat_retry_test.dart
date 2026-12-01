@@ -383,6 +383,24 @@ void main() {
     expect(history, contains('那说说近况吧'));
   });
 
+  test(
+    'HTTP 200 upstream completion failures retain their diagnostic reason',
+    () {
+      expect(
+        LunaDiagnostics.chatFailureFor(200, '上游回复达到长度限制'),
+        LunaEvent.chatReplyTruncated,
+      );
+      expect(
+        LunaDiagnostics.chatFailureFor(200, '上游回复被内容过滤'),
+        LunaEvent.chatReplyFiltered,
+      );
+      expect(
+        LunaDiagnostics.chatFailureFor(200, '上游对话服务返回错误'),
+        LunaEvent.chatInvalidResponse,
+      );
+    },
+  );
+
   testWidgets('failure isolation, old-turn retry and duplicate tap guard', (
     tester,
   ) async {

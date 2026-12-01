@@ -8,6 +8,8 @@ The public Beta 4 builds are documented below. See [local verification](DEV_SUMM
 
 The Pixel 9 real-provider check on December 1 covered timing boundaries, merged sends, request-prefix stability, time-aware recall, and a timeline-marker echo that reached the app from the provider. Two HTTP 200 responses needed a manual retry. See [Pixel 9 real-provider acceptance](DEV_SUMMARY.md#pixel-9-real-provider-acceptance) for measured results and the remaining wording issue. Keep synthetic timestamp fixtures and provider credentials in the isolated emulator profile when reproducing these cases.
 
+The follow-up clarified which time information describes a chat gap and added terminal validation to OpenAI-compatible JSON replies. The activity-duration probes passed on the emulator. The original HTTP 200 failures did not recur in the replay. See [message gaps and reply validation](DEV_SUMMARY.md#follow-up-on-message-gaps-and-reply-validation).
+
 ## Current release
 
 **Beta 4** is `1.0.1-beta.4+4005`, built from `fb8f51d` and published under `v1.0.1-beta.4`. The original Beta 4 release entry now serves the new APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing `1.0.0-beta.4+4004` installations can update from **Settings → Check for updates** or the automatic launch check. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4) and [verification](DEV_SUMMARY.md#verification).

@@ -17,6 +17,14 @@ pub(super) enum StreamError {
 }
 
 impl StreamError {
+    pub(super) fn from_finish_reason(reason: &str) -> Option<Self> {
+        match reason.trim() {
+            "length" => Some(Self::LengthLimit),
+            "content_filter" => Some(Self::ContentFiltered),
+            _ => None,
+        }
+    }
+
     pub(super) fn message(&self) -> &'static str {
         match self {
             Self::LineTooLong => "上游流式单行超出大小限制",
@@ -120,10 +128,8 @@ impl OpenAiStream {
             }
             if let Some(choice) = event["choices"].get(0) {
                 if let Some(reason) = choice["finish_reason"].as_str().map(str::trim) {
-                    match reason {
-                        "length" => return Err(StreamError::LengthLimit),
-                        "content_filter" => return Err(StreamError::ContentFiltered),
-                        _ => (),
+                    if let Some(error) = StreamError::from_finish_reason(reason) {
+                        return Err(error);
                     }
                     self.finish_reason_seen |= !reason.is_empty();
                 }

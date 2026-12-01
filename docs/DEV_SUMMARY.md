@@ -48,6 +48,12 @@ On December 1, 2026, the running Pixel 9 emulator in `Asia/Tokyo` used the isola
 
 The model initially assigned the correct 20-minute value to the wrong pair of bubbles. After the stable guidance named both endpoints, it returned the correct interval on replay and still speculated about how long opening the letter took. A JSON reply and an SSE reply each returned HTTP 200 without a usable response. Both succeeded after manual retry. Their underlying response bodies were unavailable for diagnosis. Flutter now classifies the specific Rust stream errors as stream failures.
 
+### Follow-up on message gaps and reply validation
+
+The stable timeline prompt grounds activity duration in details stated in the conversation. The December 1 Pixel 9 follow-up replay answered `20分钟。` in the original letter case and left the opening duration unknown when asked without that detail. It distinguished the 20-minute chat gap from an explicit three-minute activity and the sub-minute midnight gap from two hours spent writing a report. Each of these four probes made one real provider request and delivered a reply.
+
+The OpenAI-compatible JSON path now rejects `length`, `content_filter`, a top-level error, and empty assistant text before delivery, including with HTTP 200. Flutter records explicit length-limit and content-filter events. The existing manual retry remains available. The original JSON and SSE scenarios passed 12 complete UI and history replays across the pre-change and updated builds. One additional successful JSON API response was replayed after the probe read the history file between its two rename operations. The original two failure causes remain unconfirmed.
+
 ## Composer-only soft edge refinement
 
 The fade starts 36 dp above the composer, and the lighter transition uses nine samples where the blur radius stays within seven texture pixels. The original 15-sample kernel returns deeper into the bar. Both filtered passes still cover the viewport. The revised overlapping-bubble appearance, expanded keyboard case, and GPU timings remain unmeasured. See [performance notes](PERFORMANCE.md).
@@ -69,6 +75,7 @@ These are historical measurements. See [performance notes](PERFORMANCE.md) for p
 ## Verification
 
 - The December 1, 2026 local checkpoint passed Flutter static analysis, all 131 Flutter tests, and 141 Rust tests. The five opt-in Rust network tests were skipped. The isolated Android x86_64 Release APK compiled with the regenerated Rust bridge. Regression coverage includes the 20-minute and midnight boundaries, clock rollback, merged-send timing, stable provider prefixes, FTS cutoff, and timeline echo removal.
+- The December 1 follow-up passed Flutter analysis, 132 Flutter tests, 142 Rust tests with five opt-in network tests skipped, and both Android x86_64 Debug and Release builds. The new Rust transport test exercises the four HTTP 200 rejection cases and verifies one request per case.
 - Earlier December 1 long-chat runs recorded 60 chat requests and six memory-maintenance requests on the real provider. Four maintenance calls were Observer compaction and two were Reflector synthesis. Those runs exercised the existing maintenance schedule before the focused timeline acceptance.
 - Beta 4 refresh passed Flutter analysis, 95 Flutter tests, and 87 Rust tests. Two opt-in network tests were skipped. The three official APKs passed package, ABI, signature, alignment, and SHA-256 checks. Public release metadata and all three download URLs were verified.
 - On Android 15 x86_64, the old Beta 4 (`4004`) found the refresh both at startup and through **Settings → Check for updates**. The in-app download opened Android's install-permission screen and system confirmation. After the in-place update to `4005`, the same two sample conversations and selected text model were present, and the immersive prompt matched the requested text exactly.

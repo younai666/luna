@@ -30,7 +30,7 @@ const REQUEST_CONTEXT_TAGS: &[&str] = &[
 ];
 // Matches the chat feed's separator for dated, forward-moving messages.
 pub(super) const CHAT_SEPARATOR_GAP: TimeDelta = TimeDelta::minutes(20);
-pub(super) const TIMELINE_GUIDANCE: &str = "CHAT_TIME 标记紧随其后的气泡的本地发送时间。time_gap 表示上一条对话气泡到本轮第一条用户气泡的间隔。按角色和语境自然接话或翻篇，不复述标记。";
+pub(super) const TIMELINE_GUIDANCE: &str = "CHAT_TIME 标记紧随其后的气泡的本地发送时间。time_gap 表示上一条气泡发出到本轮第一条用户气泡发出的间隔。事情何时发生、持续多久，以对话中提到的线索为准。按角色和语境自然接话或翻篇，不复述标记。";
 pub(super) const LOCAL_TIME_GUIDANCE: &str =
     "本轮有 [[LOCAL_TIME:…]] 时，它是设备本地时间。对话涉及时间、日期或约定时可参考。它不能说明对方的作息、所在地或天气，别主动报时或提标记。";
 

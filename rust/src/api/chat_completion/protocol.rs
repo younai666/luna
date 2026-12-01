@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use super::{
     ai_reply_quote::ReplyTargets,
     directives::{history_time_note, local_time_note, CHAT_SEPARATOR_GAP},
-    openai_stream::OpenAiStream,
+    openai_stream::{OpenAiStream, StreamError},
     reply_quote, ChatTurnInput,
 };
 use crate::api::provider_config::{
@@ -51,21 +51,15 @@ impl ChatModel<'_> {
         input: &str,
         max_tokens: u32,
     ) -> Result<String, String> {
-        let (payload, extract): (Value, fn(&Value) -> Option<String>) = match self.protocol {
-            ApiProtocol::OpenAiCompatible => (
-                json!({"model":self.model,"messages":[
+        let payload = match self.protocol {
+            ApiProtocol::OpenAiCompatible => json!({"model":self.model,"messages":[
                 {"role":"system","content":system},{"role":"user","content":input}
             ],"max_tokens":max_tokens,"stream":false}),
-                extract_openai_reply,
-            ),
-            ApiProtocol::Anthropic => (
-                anthropic_payload(
-                    self.model,
-                    system,
-                    vec![json!({"role":"user","content":input})],
-                    max_tokens,
-                ),
-                extract_anthropic_reply,
+            ApiProtocol::Anthropic => anthropic_payload(
+                self.model,
+                system,
+                vec![json!({"role":"user","content":input})],
+                max_tokens,
             ),
             ApiProtocol::Gemini => {
                 let mut payload = gemini_payload(
@@ -73,10 +67,10 @@ impl ChatModel<'_> {
                     vec![json!({"role":"user","parts":[{"text":input}]})],
                 );
                 payload["generationConfig"] = json!({"maxOutputTokens":max_tokens});
-                (payload, extract_gemini_reply)
+                payload
             }
         };
-        self.post(&payload, extract, false)
+        self.post(&payload, false)
             .await
             .map(|(_, reply)| reply)
             .map_err(|(status, _)| {
@@ -88,12 +82,7 @@ impl ChatModel<'_> {
             })
     }
 
-    async fn post(
-        &self,
-        payload: &impl serde::Serialize,
-        extract: fn(&Value) -> Option<String>,
-        stream_requested: bool,
-    ) -> Reply {
+    async fn post(&self, payload: &impl serde::Serialize, stream_requested: bool) -> Reply {
         let client = chat_client()?;
         let url = if self.protocol == ApiProtocol::Gemini {
             std::borrow::Cow::Owned(self.endpoint.replace("{model}", self.model))
@@ -206,7 +195,12 @@ impl ChatModel<'_> {
             return Err((code, format!("{summary}：{detail}")));
         }
         let root = serde_json::from_slice(&body).map_err(|_| (code, "非有效 JSON 响应".into()))?;
-        let text = extract(&root).ok_or((code, "未能从上游响应解析回复文本".into()))?;
+        let text = match self.protocol {
+            ApiProtocol::OpenAiCompatible => extract_openai_reply(&root),
+            ApiProtocol::Anthropic => extract_anthropic_reply(&root).ok_or(MISSING_REPLY_TEXT),
+            ApiProtocol::Gemini => extract_gemini_reply(&root).ok_or(MISSING_REPLY_TEXT),
+        }
+        .map_err(|error| (code, error.into()))?;
         Ok((code, text))
     }
 
@@ -244,7 +238,7 @@ impl ChatModel<'_> {
                 payload.remove("reasoning_effort");
                 payload.remove("enable_thinking");
             }
-            match self.post(&payload, extract_openai_reply, stream).await {
+            match self.post(&payload, stream).await {
                 Err((400, detail)) if attempt + 1 < attempt_values.len() => {
                     if stream {
                         rejected_efforts[attempt] = rejects_reasoning_control(&detail);
@@ -275,7 +269,7 @@ impl ChatModel<'_> {
             payload["max_tokens"] = json!(budget + 2048);
         }
 
-        self.post(&payload, extract_anthropic_reply, false).await
+        self.post(&payload, false).await
     }
 
     async fn gemini(&self, system_prompt: &str, contents: Vec<Value>) -> Reply {
@@ -285,7 +279,7 @@ impl ChatModel<'_> {
         payload["generationConfig"] =
             json!({"thinkingConfig": {"thinkingBudget": effort.gemini_thinking_budget()}});
 
-        self.post(&payload, extract_gemini_reply, false).await
+        self.post(&payload, false).await
     }
 }
 
@@ -522,12 +516,24 @@ pub(super) fn build_gemini_content(turn: &ChatTurnInput, content: &str) -> Value
     json!({"role": role, "parts": parts})
 }
 
-fn extract_openai_reply(root: &Value) -> Option<String> {
-    let msg = root.get("choices")?.as_array()?.first()?.get("message")?;
+const MISSING_REPLY_TEXT: &str = "未能从上游响应解析回复文本";
+
+fn extract_openai_reply(root: &Value) -> Result<String, &'static str> {
+    if root.get("error").is_some_and(|error| !error.is_null()) {
+        return Err("上游对话服务返回错误");
+    }
+    let choice = root["choices"].get(0).ok_or(MISSING_REPLY_TEXT)?;
+    if let Some(error) = choice["finish_reason"]
+        .as_str()
+        .and_then(StreamError::from_finish_reason)
+    {
+        return Err(error.message());
+    }
+    let msg = choice.get("message").ok_or(MISSING_REPLY_TEXT)?;
     if let Some(text) = msg.get("content").and_then(Value::as_str) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            return Ok(trimmed.to_string());
         }
     }
     if let Some(parts) = msg.get("content").and_then(Value::as_array) {
@@ -538,10 +544,10 @@ fn extract_openai_reply(root: &Value) -> Option<String> {
             .join("\n");
         let trimmed = joined.trim();
         if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+            return Ok(trimmed.to_string());
         }
     }
-    None
+    Err("模型返回内容为空")
 }
 
 fn extract_anthropic_reply(root: &Value) -> Option<String> {
@@ -717,6 +723,39 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn http_ok_does_not_deliver_failed_or_empty_openai_json() {
+        let truncated = json!({"choices":[{
+            "message":{"content":"partial reply"}, "finish_reason":"length"
+        }]});
+        let mut filtered = truncated.clone();
+        filtered["choices"][0]["finish_reason"] = json!("content_filter");
+        let mut rejected = truncated.clone();
+        rejected["choices"][0]["finish_reason"] = json!("stop");
+        rejected["error"] = json!({"message":"private provider detail"});
+        let empty = json!({"choices":[{
+            "message":{"content":null,"reasoning_content":"private scratch text"},
+            "finish_reason":"stop"
+        }]});
+        for (body, error) in [
+            (truncated, "上游回复达到长度限制"),
+            (filtered, "上游回复被内容过滤"),
+            (rejected, "上游对话服务返回错误"),
+            (empty, "模型返回内容为空"),
+        ] {
+            let body = body.to_string();
+            let (reply, requests) = provider_exchange(
+                vec![response(200, &[body.as_bytes()])],
+                ReasoningEffort::Low,
+                false,
+                "",
+            )
+            .await;
+            assert_eq!(reply, Err((200, error.into())));
+            assert_eq!(modes(&requests), [(false, Some("low"))]);
+        }
     }
 
     #[tokio::test]
