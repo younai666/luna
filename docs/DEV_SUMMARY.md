@@ -1,5 +1,9 @@
 # Luna developer summary
 
+## Local development checkpoint
+
+The December 1, 2026 development baseline is `c9401ae` on `main`. Commit `5fc1f0b` brings together chat delivery, directive handling, free search, local memory, appearance, the startup agreement, and the timeline. Commit `c9401ae` separates the chat gap from activity duration in the model prompt and validates OpenAI-compatible JSON completion status before delivery. Start with the [system map](#system-map) for implementation entry points and [verification](#verification) for the current test results.
+
 ## Public Beta 4 refresh
 
 `1.0.1-beta.4+4005` is the public Beta 4 refresh. `rust/src/api/provider_config.rs` contains the new immersive prompt and migrates prior factory values by exact match. The prompt asks for natural short text messages and gives the character room to finish a thought when emotion, detail, or explanation calls for it. Custom prompts and typing speed carry over. See the [release procedure](HANDOFF.md#github-release-channel).
@@ -53,6 +57,8 @@ The model initially assigned the correct 20-minute value to the wrong pair of bu
 The stable timeline prompt grounds activity duration in details stated in the conversation. The December 1 Pixel 9 follow-up replay answered `20分钟。` in the original letter case and left the opening duration unknown when asked without that detail. It distinguished the 20-minute chat gap from an explicit three-minute activity and the sub-minute midnight gap from two hours spent writing a report. Each of these four probes made one real provider request and delivered a reply.
 
 The OpenAI-compatible JSON path now rejects `length`, `content_filter`, a top-level error, and empty assistant text before delivery, including with HTTP 200. Flutter records explicit length-limit and content-filter events. The existing manual retry remains available. The original JSON and SSE scenarios passed 12 complete UI and history replays across the pre-change and updated builds. One additional successful JSON API response was replayed after the probe read the history file between its two rename operations. The original two failure causes remain unconfirmed.
+
+If the HTTP 200 failure recurs, capture the response mode, the fixed parser or app diagnostic, and the terminal reason when available. Use only structural metadata from synthetic test chats. The transport regression can run locally with `cargo test --locked --manifest-path rust/Cargo.toml http_ok_does_not_deliver_failed_or_empty_openai_json`.
 
 ## Composer-only soft edge refinement
 

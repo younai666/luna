@@ -2,15 +2,11 @@
 
 ## Local development checkpoint
 
-The December 1, 2026 checkout includes the revised chat delivery, free search, local memory activation, appearance controls, and versioned startup agreement. See [Conversation timeline](DEV_SUMMARY.md#conversation-timeline) for how the model and recall path use the recorded bubble times. Use `lib/widgets/luna_chat_feed.dart` as the reference for the 20-minute and local-day separator boundaries. Keep the generated Rust and Dart bindings in sync when editing `ChatTurnInput`.
+The December 1, 2026 code baseline on `main` is `c9401ae`. It includes the chat delivery, free search, local memory, appearance, and startup agreement changes from `5fc1f0b`. The baseline passed Flutter static analysis, 132 Flutter tests, 142 Rust tests, and Android x86_64 Debug and Release builds. Five opt-in Rust network tests were skipped in the default run. See [verification](DEV_SUMMARY.md#verification).
 
-The public Beta 4 builds are documented below. See [local verification](DEV_SUMMARY.md#verification) for the development checkpoint checks.
+The running Pixel 9 emulator used an isolated Debug build with the real text provider. Acceptance covered time boundaries, merged sends, stable request prefixes, time-aware recall, and marker removal. On the follow-up, all four duration cases passed. The original HTTP 200 issue remains open. The JSON and SSE scenarios completed 12 UI and history replays without reproducing the two failures. Keep synthetic fixtures and provider credentials in the isolated emulator profile. See [real-provider acceptance](DEV_SUMMARY.md#pixel-9-real-provider-acceptance) and [reply validation follow-up](DEV_SUMMARY.md#follow-up-on-message-gaps-and-reply-validation).
 
-The Pixel 9 real-provider check on December 1 covered timing boundaries, merged sends, request-prefix stability, time-aware recall, and a timeline-marker echo that reached the app from the provider. Two HTTP 200 responses needed a manual retry. See [Pixel 9 real-provider acceptance](DEV_SUMMARY.md#pixel-9-real-provider-acceptance) for measured results and the remaining wording issue. Keep synthetic timestamp fixtures and provider credentials in the isolated emulator profile when reproducing these cases.
-
-The follow-up clarified which time information describes a chat gap and added terminal validation to OpenAI-compatible JSON replies. The activity-duration probes passed on the emulator. The original HTTP 200 failures did not recur in the replay. See [message gaps and reply validation](DEV_SUMMARY.md#follow-up-on-message-gaps-and-reply-validation).
-
-## Current release
+## Published Beta 4 reference
 
 **Beta 4** is `1.0.1-beta.4+4005`, built from `fb8f51d` and published under `v1.0.1-beta.4`. The original Beta 4 release entry now serves the new APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing `1.0.0-beta.4+4004` installations can update from **Settings → Check for updates** or the automatic launch check. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4) and [verification](DEV_SUMMARY.md#verification).
 
@@ -18,7 +14,7 @@ This refresh replaces the default immersive prompt. Older factory defaults migra
 
 ## Where to work
 
-- Flutter/Dart owns UI and conversation state. Start with `lib/main.dart`, `lib/widgets/luna_chat_feed.dart`, and `lib/widgets/liquid_glass_input_bar.dart` for chat changes.
+- Flutter/Dart owns UI and conversation state. Start with `lib/main.dart`, `lib/widgets/luna_chat_feed.dart`, and `lib/widgets/liquid_glass_input_bar.dart` for chat changes. The chat feed defines the 20-minute and local-day separator behavior.
 - Rust owns provider requests, context, search, memory, and updates. Use the [developer summary](DEV_SUMMARY.md) for the subsystem entry points and data contracts.
 - Kotlin bridges Android services. GLSL implements Liquid Glass and the soft chat edges. Keep UI copy to action labels, useful states, and actionable errors. Compare matched screenshots on a compiled release build for shader changes. Public screenshots use English synthetic chats from the signed Android build. See the [project gallery](../README.md).
 
@@ -30,7 +26,7 @@ This refresh replaces the default immersive prompt. Older factory defaults migra
 | Rust / FFI generator | `1.99.0` / `flutter_rust_bridge_codegen 2.13.0` |
 | Android | JDK 17, SDK 36, Build Tools `36.0.0`, Platform Tools, NDK `28.2.13676358`, minimum API 24 |
 
-Run from the repository root. On Windows, use an MSVC Developer PowerShell for Rust host tests. After a bridged API changes, run `flutter_rust_bridge_codegen generate` and review both generated bindings.
+Run from the repository root. On Windows, use an MSVC Developer PowerShell for Rust host tests. After changing a bridged API such as `ChatTurnInput`, run `flutter_rust_bridge_codegen generate` and review the Rust and Dart bindings.
 
 ```sh
 flutter pub get --enforce-lockfile
