@@ -324,6 +324,167 @@ fn refresh_releases(
     Ok(cache.releases)
 }
 
+fn parse_checksum_entry(text: &str, apk_name: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (hash, name) = line.split_once(char::is_whitespace)?;
+        (name.trim().trim_start_matches('*') == apk_name)
+            .then(|| digest_value(hash))
+            .flatten()
+    })
+}
+
+fn is_trusted_asset_redirect(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "github-releases.githubusercontent.com"
+            )
+        )
+}
+
+fn probe_asset_size(http: &ureq::Agent, url: &str) -> Result<u64, LunaDownloadStatus> {
+    use LunaDownloadStatus::*;
+    let mut url = url::Url::parse(url).map_err(|_| Integrity)?;
+    for _ in 0..4 {
+        let response = match http.head(url.as_str()).call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(404 | 410, _)) => return Err(Integrity),
+            Err(_) => return Err(Network),
+        };
+        match response.status() {
+            200 => {
+                let size = response
+                    .header("Content-Length")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|size| (1..=MAX_APK).contains(size))
+                    .ok_or(Integrity)?;
+                return Ok(size);
+            }
+            301 | 302 | 303 | 307 | 308 => {
+                let location = response.header("Location").ok_or(Integrity)?;
+                url = url.join(location).map_err(|_| Integrity)?;
+                if !is_trusted_asset_redirect(&url) {
+                    return Err(Integrity);
+                }
+            }
+            _ => return Err(Integrity),
+        }
+    }
+    Err(Integrity)
+}
+
+fn discover_latest_via_web(
+    http: &ureq::Agent,
+    repo_base: &str,
+    installed: &Version,
+    abis: &[String],
+) -> Result<Option<Release>, &'static str> {
+    let base = url::Url::parse(repo_base).map_err(|_| "metadata")?;
+    let latest_url = format!("{}/releases/latest", repo_base.trim_end_matches('/'));
+    let response = http
+        .head(&latest_url)
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|_| "network")?;
+    if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+        return Err("metadata");
+    }
+    let location = response.header("Location").ok_or("metadata")?;
+    let target = base.join(location).map_err(|_| "metadata")?;
+    if target.scheme() != base.scheme()
+        || target.host_str() != base.host_str()
+        || target.port_or_known_default() != base.port_or_known_default()
+    {
+        return Err("metadata");
+    }
+    let expected_prefix = format!("{}/releases/tag/v", base.path().trim_end_matches('/'));
+    let version = target
+        .path()
+        .strip_prefix(&expected_prefix)
+        .filter(|value| !value.is_empty() && !value.contains('/'))
+        .ok_or("metadata")?;
+    let parsed = Version::parse(version).ok_or("metadata")?;
+    if &parsed <= installed {
+        return Ok(None);
+    }
+    let checksums_url = format!(
+        "{}/releases/download/v{version}/SHA256SUMS.txt",
+        repo_base.trim_end_matches('/')
+    );
+    let mut text = String::new();
+    request_asset(http, &checksums_url, 0)
+        .map_err(|_| "network")?
+        .into_reader()
+        .take(MAX_CHECKSUMS + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| "network")?;
+    if text.len() as u64 > MAX_CHECKSUMS {
+        return Err("metadata");
+    }
+    let mut matched = None;
+    for abi in abis.iter().filter(|abi| ABIS.contains(&abi.as_str())) {
+        let apk_name = format!("Luna-{version}-{abi}.apk");
+        if let Some(digest) = parse_checksum_entry(&text, &apk_name) {
+            matched = Some((apk_name, digest));
+            break;
+        }
+    }
+    let (apk_name, digest) = matched.ok_or("artifact")?;
+    let apk_url = format!(
+        "{}/releases/download/v{version}/{apk_name}",
+        repo_base.trim_end_matches('/')
+    );
+    let size = probe_asset_size(http, &apk_url).map_err(|_| "network")?;
+    Ok(Some(Release {
+        tag_name: format!("v{version}"),
+        draft: false,
+        body: None,
+        assets: vec![Asset {
+            name: apk_name,
+            size,
+            digest: Some(format!("sha256:{digest}")),
+            state: Some("uploaded".to_owned()),
+        }],
+    }))
+}
+
+fn check_with_fallback(
+    http: &ureq::Agent,
+    api_url: &str,
+    repo_base: &str,
+    cache_path: &Path,
+    installed: &Version,
+    abis: &[String],
+    now: u64,
+    freshness: u64,
+) -> Result<Option<LunaRelease>, &'static str> {
+    match refresh_releases(http, api_url, cache_path, now, freshness) {
+        Ok(releases) => select_release(releases, installed, abis),
+        Err("rate_limit") => {
+            let discovered = discover_latest_via_web(http, repo_base, installed, abis)
+                .map_err(|_| "rate_limit")?;
+            let releases: Vec<Release> = discovered.into_iter().collect();
+            let mut cache = read_cache(cache_path);
+            cache.releases = serde_json::from_slice(
+                &serde_json::to_vec(&releases).unwrap_or_else(|_| b"[]".to_vec()),
+            )
+            .unwrap_or_default();
+            cache.etag = None;
+            cache.checked_at = now;
+            let _ = write_cache(cache_path, &cache);
+            select_release(releases, installed, abis)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn check_luna_update(
     installed_version: String,
     abis: Vec<String>,
@@ -345,8 +506,16 @@ pub fn check_luna_update(
         } else {
             AUTO_FRESHNESS
         };
-        let releases = refresh_releases(&agent(), API, &cache_path, now, freshness)?;
-        select_release(releases, &installed, &abis)
+        check_with_fallback(
+            &agent(),
+            API,
+            REPO,
+            &cache_path,
+            &installed,
+            &abis,
+            now,
+            freshness,
+        )
     })();
     match result {
         Ok(release) => LunaUpdateCheck {
@@ -409,12 +578,7 @@ fn download(
         if text.len() as u64 > MAX_CHECKSUMS {
             return Err(Integrity);
         }
-        text.lines().find_map(|line| {
-            let (hash, name) = line.split_once(char::is_whitespace)?;
-            (name.trim().trim_start_matches('*') == release.apk_name)
-                .then(|| digest_value(hash))
-                .flatten()
-        })
+        parse_checksum_entry(&text, &release.apk_name)
     } else {
         digest_value(&release.digest)
     }
@@ -542,20 +706,7 @@ fn request_asset(
             301 | 302 | 303 | 307 | 308 => {
                 let location = response.header("Location").ok_or(Integrity)?;
                 url = url.join(location).map_err(|_| Integrity)?;
-                if url.scheme() != "https"
-                    || url.port_or_known_default() != Some(443)
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || !matches!(
-                        url.host_str(),
-                        Some(
-                            "github.com"
-                                | "release-assets.githubusercontent.com"
-                                | "objects.githubusercontent.com"
-                                | "github-releases.githubusercontent.com"
-                        )
-                    )
-                {
+                if !is_trusted_asset_redirect(&url) {
                     return Err(Integrity);
                 }
             }
@@ -937,6 +1088,132 @@ mod tests {
             request_asset(&agent(), &url, 0),
             Err(LunaDownloadStatus::Integrity)
         ));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn web_fallback_discovers_release_when_api_is_rate_limited() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let api_url = format!("http://{addr}/api/releases");
+        let repo_base = format!("http://{addr}/younai666/luna");
+        let path = std::env::temp_dir().join(format!(
+            "luna-update-fallback-{}-{}.json",
+            std::process::id(),
+            addr.port()
+        ));
+        let checksum_body = format!("{HELLO_SHA256}  Luna-1.0.1-beta.5-arm64-v8a.apk\n");
+        let server = thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut conn, _) = listener.accept().unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&conn);
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                        break;
+                    }
+                }
+                let resp = if req_line.starts_with("GET /api/releases ") {
+                    concat!(
+                        "HTTP/1.1 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\n",
+                        "X-RateLimit-Reset: 20000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .to_owned()
+                } else if req_line.starts_with("HEAD /younai666/luna/releases/latest ") {
+                    concat!(
+                        "HTTP/1.1 302 Found\r\nLocation: /younai666/luna/releases/tag/v1.0.1-beta.5\r\n",
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .to_owned()
+                } else if req_line.starts_with(
+                    "GET /younai666/luna/releases/download/v1.0.1-beta.5/SHA256SUMS.txt ",
+                ) {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        checksum_body.len(),
+                        checksum_body
+                    )
+                } else if req_line.starts_with(
+                    "HEAD /younai666/luna/releases/download/v1.0.1-beta.5/Luna-1.0.1-beta.5-arm64-v8a.apk ",
+                ) {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 11275197\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    panic!("unexpected request: {req_line}");
+                };
+                conn.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let found = check_with_fallback(
+            &agent(),
+            &api_url,
+            &repo_base,
+            &path,
+            &Version::parse("1.0.1-beta.4").unwrap(),
+            &["arm64-v8a".into()],
+            10_000,
+            MANUAL_FRESHNESS,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(found.version, "1.0.1-beta.5");
+        assert_eq!(found.apk_name, "Luna-1.0.1-beta.5-arm64-v8a.apk");
+        assert_eq!(found.size, 11_275_197);
+        assert_eq!(found.digest, HELLO_SHA256);
+
+        // Already up-to-date device should see Ok(None) even when API is still cooling down.
+        let up_to_date = check_with_fallback(
+            &agent(),
+            &api_url,
+            &repo_base,
+            &path,
+            &Version::parse("1.0.1-beta.5").unwrap(),
+            &["arm64-v8a".into()],
+            11_000,
+            MANUAL_FRESHNESS,
+        )
+        .unwrap();
+        assert!(up_to_date.is_none());
+
+        server.join().unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn web_fallback_rejects_untrusted_redirect_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let repo_base = format!("http://{addr}/younai666/luna");
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            conn.write_all(
+                concat!(
+                    "HTTP/1.1 302 Found\r\nLocation: https://evil.invalid/younai666/luna/releases/tag/v9.9.9\r\n",
+                    "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            discover_latest_via_web(
+                &agent(),
+                &repo_base,
+                &Version::parse("1.0.1-beta.4").unwrap(),
+                &["arm64-v8a".into()],
+            )
+            .err(),
+            Some("metadata")
+        );
         server.join().unwrap();
     }
 }
