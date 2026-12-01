@@ -1,0 +1,146 @@
+<p align="center">
+  <img src="assets/icon/luna_icon.png" alt="Luna 月亮猫猫图标" width="112">
+</p>
+
+<h1 align="center">Luna</h1>
+
+<p align="center">
+  <strong>一款类 iMessage 消息体验的沉浸式 AI 角色聊天应用。</strong><br>
+  自带文本与生图模型密钥，聊天记录、角色记忆与隐私全留在你自己的手机里。
+</p>
+
+<p align="center">
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5"><img src="https://img.shields.io/badge/发行版-v1.0.1--beta.5-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.5"></a>
+  <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
+  <img src="https://img.shields.io/badge/技术栈-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
+  <img src="https://img.shields.io/badge/隐私-纯本地%20%C2%B7%20自带密钥-EC4899?style=flat-square" alt="Local-First BYOK">
+</p>
+
+<p align="center">
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5"><strong>下载 Beta 5</strong></a> ·
+  <a href="#为什么-luna-聊起来更像真人">核心亮点</a> ·
+  <a href="#beta-5-更新了什么">更新亮点</a> ·
+  <a href="#安装与上手">安装指南</a> ·
+  <a href="docs/PRIVACY.md">隐私说明</a> ·
+  <a href="README.md"><strong>English</strong></a>
+</p>
+
+<br>
+
+<p align="center">
+  <a href="docs/images/beta5/hero-1-imessage.png"><img src="docs/images/beta5/hero-1-imessage.png" width="23.5%" alt="极夜纯黑配苹果晴空蓝气泡：多轮英文长聊、分组气泡、引用回复与爱心表情反应"></a>
+  <a href="docs/images/beta5/hero-3-ivory-draft.png"><img src="docs/images/beta5/hero-3-ivory-draft.png" width="23.5%" alt="暖象牙白日间模式配松石绿气泡：表情反应与输入框引用草稿"></a>
+  <a href="docs/images/beta5/hero-2-image-chat.png"><img src="docs/images/beta5/hero-2-image-chat.png" width="23.5%" alt="午夜深海蓝配薰衣草靛紫气泡：聊天中实时 AI 生图、引用图片与爱心表情反应"></a>
+  <a href="docs/images/beta5/hero-4-search-chat.png"><img src="docs/images/beta5/hero-4-search-chat.png" width="23.5%" alt="冰雾浅蓝白配玫瑰珊瑚红气泡：轻快多轮短句互动、引用与表情反应"></a>
+</p>
+
+<p align="center">
+  <sub>以上均为 Android 15 实机运行的 Beta 5 正式签名包 + 真实模型直出截图——四套独立配色，零 P 图，拒绝一坨坨八股文。</sub>
+</p>
+
+---
+
+## 为什么 Luna 聊起来更像真人
+
+大多数 AI 聊天软件给人的感觉，就像在给一个礼貌过头的客服写工单。而 **Luna** 想还原的，是深夜里和真正懂你的人互发 iMessage 的那种松弛感。
+
+### 1. 有呼吸感的类 iMessage 聊天体验
+
+角色回复不再是一次性砸过来一整篇 800 字小作文，而是像真人发消息一样**自然分段、带着真实的打字停顿**一条条发来。长按任意气泡即可呼出液态玻璃菜单进行复制、全选或引用；点击已发送的引用条，立刻丝滑跳回原消息。聊到戳心的句子，角色还会顺手在气泡角落贴上一颗表情反应。
+
+打字打到一半切去干别的？未发出的草稿、引用条和选好的照片都会按会话稳稳留着，切角色、重启 App 都不丢。网络抽风了也不慌，原消息旁一键重试，不产生重复垃圾历史。隔了 20 分钟或跨了一天再回来聊，聊天流会自动插入清爽的本地时间分隔线，角色也真的能感知你们隔了多久才续上话茬。
+
+<p align="center">
+  <a href="docs/images/beta5/hero-1-imessage.png"><img src="docs/images/beta5/hero-1-imessage.png" width="31%" alt="极夜纯黑沉浸多轮对话、分组气泡、引用与爱心表情反应"></a>
+  <a href="docs/images/beta5/feature-quote-menu.png"><img src="docs/images/beta5/feature-quote-menu.png" width="31%" alt="长按气泡呼出 Liquid Glass 液态玻璃操作菜单（复制/全选/引用）"></a>
+  <a href="docs/images/beta5/hero-4-search-chat.png"><img src="docs/images/beta5/hero-4-search-chat.png" width="31%" alt="冰雾浅蓝白模式下的轻快短句多轮互动、引用回复与爱心表情反应"></a>
+</p>
+
+---
+
+### 2. 聊到兴起，直接把画面画进对话框
+
+聊起京都雨夜亮着暖灯的旧书店，顺口让角色发一张照片过来——Luna 会直接调用你配置的生图模型，把刚画好的画面自然送进聊天流。你也可以随手发一张相册照片、**直接引用图片接着聊**，或者点开全屏沉浸看图、一键保存原图到本地相册。
+
+<p align="center">
+  <a href="docs/images/beta5/hero-2-image-chat.png"><img src="docs/images/beta5/hero-2-image-chat.png" width="32%" alt="聊天中实时生成雨夜京都古本屋照片，并支持引用图片继续聊与爱心表情反应"></a>
+  <a href="docs/images/beta5/feature-photo-viewer.png"><img src="docs/images/beta5/feature-photo-viewer.png" width="32%" alt="全屏高清沉浸式看图器"></a>
+</p>
+
+---
+
+### 3. 记得你的小习惯，但决定权全在你手里
+
+每个角色都拥有独立的 **560 字核心印象** 和基于 **SQLite FTS5** 的本地记忆流。Luna 会在后台静默整理早期对话、软淘汰过时信息；未置顶的普通记忆会随活跃天数自然淡化，直到某天被精准聊起时重新升温。
+
+所有记忆对你完全透明可控：想让 TA 永远记住的就点亮**星标置顶**，核心印象随时可改，近期语境随时可删，也可以一键清空。一切只存在你手机本地，不上传任何云端。
+
+<p align="center">
+  <a href="docs/images/beta5/feature-memory.png"><img src="docs/images/beta5/feature-memory.png" width="32%" alt="角色记忆摘要页：核心印象、近期语境、置顶与活跃记忆流"></a>
+  <a href="docs/images/beta5/hero-3-ivory-draft.png"><img src="docs/images/beta5/hero-3-ivory-draft.png" width="32%" alt="暖象牙白日间模式下的跨话题自然聊天与输入框引用草稿"></a>
+</p>
+
+---
+
+### 4. 高级液态玻璃审美，自带密钥自由接入
+
+Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边着色器，深色极夜黑与浅色象牙白/冰雾白都通透耐看。内置悬浮式 **HSV 自由调色盘**，支持分别定制强调色、聊天背景、设置背景（纯色或相册壁纸）以及双方气泡配色，再也不用忍受千篇一律的默认皮肤。
+
+模型接入完全开放：支持 **OpenAI 兼容**、**Anthropic** 与 **Gemini** 协议，文本模型与生图模型密钥独立管理。还内置免费联网搜索（实时天气、海内外新闻、B 站 / X / 抖音等公开索引），外加应用内 SHA-256 校验更新与脱敏日志导出。
+
+<p align="center">
+  <a href="docs/images/beta5/feature-appearance.png"><img src="docs/images/beta5/feature-appearance.png" width="30%" alt="外观设置页：实时气泡预览、强调色与独立背景/气泡自定义调色盘"></a>
+  <a href="docs/images/beta5/feature-providers.png"><img src="docs/images/beta5/feature-providers.png" width="30%" alt="暖象牙白主题下的模型配置页：文本模型与生图模型双通道独立配置"></a>
+  <a href="docs/images/beta5/feature-settings-beta5.png"><img src="docs/images/beta5/feature-settings-beta5.png" width="30%" alt="冰雾浅蓝白主题下的设置页：外观、记忆摘要、检查更新、全局日志与 Beta 5 版本号"></a>
+</p>
+
+---
+
+## Beta 5 更新了什么
+
+**Beta 5 (`v1.0.1-beta.5`)** 是一次覆盖「时间感知、回复稳健度、记忆系统、联网搜索与视觉自由度」的全面进化：
+
+- **对话时间线与时间感知回忆** — 气泡完整保留发送时间戳与本地时区偏移，间隔满 20 分钟或跨本地自然日自动插入时间分隔线；模型能够准确区分“隔了多久没发消息”与“做某件事花了多久”，本地 FTS 召回也遵循时间边界，不再把八百年前的旧话题硬塞进当下对话。
+- **回复交付更稳健** — OpenAI 兼容 JSON 响应在交付前严格校验 `length`、`content_filter`、顶层错误及空回复（即便服务端返回 HTTP 200），配合更清晰的流式错误诊断与原消息旁一键重试。
+- **免费联网搜索全面升级** — 多引擎竞速搜索（8 秒预算），覆盖必应中国、百度、Bing / Google News RSS、Hacker News、Open-Meteo / `wttr.in` 逐小时天气，以及 B 站、X、抖音公开索引。
+- **本地记忆系统 v2** — 引入按活跃聊天天数自然淡化与命中升温机制、证据门控准入、置顶与活跃记忆流分层展示，以及可移除的近期背景语境。
+- **全新自定义调色盘 & 启动透明声明** — 悬浮液态玻璃 HSV 调色盘随心调色，聊天背景与设置背景彻底解耦；首次进入附带坦诚直白的本地隐私与空壳框架说明。
+
+> 查看完整详细更新日志，请前往 [**Beta 5 发行页**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5)。
+
+---
+
+## 安装与上手
+
+Luna 支持 **Android 7.0（API 24）及以上**。前往 [**Beta 5 (`v1.0.1-beta.5`)**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5) 选择对应架构的官方签名 APK：
+
+| 安装包 | 适用设备 |
+| --- | --- |
+| `Luna-1.0.1-beta.5-arm64-v8a.apk` | 绝大多数现代安卓手机和平板 *（推荐）* |
+| `Luna-1.0.1-beta.5-armeabi-v7a.apk` | 较老的 32 位 ARM 安卓机型 |
+| `Luna-1.0.1-beta.5-x86_64.apk` | x86_64 安卓模拟器 |
+
+1. **安装或无损升级：** 下载后直接安装。已安装旧版官方 Luna Beta 的用户可直接覆盖安装，聊天记录、人设、记忆、外观与加密密钥全部自动保留。
+2. **接入你的模型：** 打开侧边栏 → **自定义** → **文本模型**，填写服务商 API 地址与密钥，拉取并选择心仪的模型。*（顺手配上 **生图模型**，就能在聊天里直接让 TA 画图给你看！）*
+3. **后续更新：** 随时在 **设置 → 检查更新** 中一键下载校验并升级新版。
+
+---
+
+## 技术架构与隐私承诺
+
+| 模块 | 职责 |
+| --- | --- |
+| **Flutter / Dart** | 界面交互、液态玻璃动效、草稿持久化、失败重试与会话状态管理 |
+| **Rust** | 模型协议请求、指令净化、多引擎免费搜索、SQLite/FTS5 记忆引擎与应用更新 |
+| **Kotlin** | Android Keystore v3 槽位绑定加密、VPN Fake-IP DNS 感知、相册保存与系统安装器 |
+| **GLSL** | 实时液态玻璃折射与底部输入框柔边渐隐着色器 |
+
+- **零云端服务器**：我们连云端服务器都没买，聊天记录、人设、记忆与照片全部存在你手机本地，想偷看也没地方存。
+- **硬件级密钥保护**：API 密钥通过 Android Keystore 静态加密，Rust 运行时使用 `Zeroizing` 安全擦除内存。
+- **文档与反馈**：查阅 [隐私说明](docs/PRIVACY.md)、[开发摘要](docs/DEV_SUMMARY.md)、[构建与交接文档](docs/HANDOFF.md) 与 [安全指引](SECURITY.md)。欢迎通过 [GitHub Issues](https://github.com/younai666/luna/issues) 提建议或反馈问题。
+
+---
+
+<p align="center">
+  由 <a href="https://github.com/younai666"><strong>younai666</strong></a> 用心打造 · <a href="README.md">Read in English →</a>
+</p>

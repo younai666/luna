@@ -6,11 +6,11 @@ The December 1, 2026 code baseline on `main` is `c9401ae`. It includes the chat 
 
 The running Pixel 9 emulator used an isolated Debug build with the real text provider. Acceptance covered time boundaries, merged sends, stable request prefixes, time-aware recall, and marker removal. On the follow-up, all four duration cases passed. The original HTTP 200 issue remains open. The JSON and SSE scenarios completed 12 UI and history replays without reproducing the two failures. Keep synthetic fixtures and provider credentials in the isolated emulator profile. See [real-provider acceptance](DEV_SUMMARY.md#pixel-9-real-provider-acceptance) and [reply validation follow-up](DEV_SUMMARY.md#follow-up-on-message-gaps-and-reply-validation).
 
-## Published Beta 4 reference
+## Published Beta 5 reference
 
-**Beta 4** is `1.0.1-beta.4+4005`, built from `fb8f51d` and published under `v1.0.1-beta.4`. The original Beta 4 release entry now serves the new APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing `1.0.0-beta.4+4004` installations can update from **Settings → Check for updates** or the automatic launch check. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.4) and [verification](DEV_SUMMARY.md#verification).
+**Beta 5** is `1.0.1-beta.5+4006`, published under `v1.0.1-beta.5` with signed APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing Beta 4 (`1.0.1-beta.4+4005` or `1.0.0-beta.4+4004`) installations can update in place from **Settings → Check for updates** or the automatic launch check. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5) and [verification](DEV_SUMMARY.md#verification).
 
-This refresh replaces the default immersive prompt. Older factory defaults migrate by exact match. Edited prompts, blank prompts, and typing speed are preserved.
+This release brings the full conversation timeline, time-aware local recall, OpenAI JSON response validation, Local Memory v2, upgraded free public search, custom HSV Liquid Glass color palettes, startup agreement, and a refreshed bilingual GitHub showcase (`README.md` / `README_CN.md`) with signed Beta 5 screenshots in `docs/images/beta5/`.
 
 ## Where to work
 
@@ -53,10 +53,10 @@ Keep `com.luna.luna.beta` and the original Beta signing certificate pinned in `a
 For a local public build, check out the exact tag, supply the original keystore by absolute path, and set `LUNA_PUBLIC_BETA=true` and `LUNA_COMPACT_APK=true`. With Python 3.11+ and `ANDROID_HOME` configured, run:
 
 ```sh
-python tool/prepare_github_release.py v1.0.1-beta.4 --check-version
+python tool/prepare_github_release.py v1.0.1-beta.5 --check-version
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
-python tool/prepare_github_release.py v1.0.1-beta.4
+python tool/prepare_github_release.py v1.0.1-beta.5
 ```
 
 Use the intended tag in both verifier commands. Publish all three verified APKs and `SHA256SUMS.txt` from `build/github-release/`. For a new release through CI, run **Publish GitHub APKs** from `main` with the existing tag and the four signing secrets. Confirm the public assets and test the update from the previous official build. Android asks for install confirmation and requests this source's install permission when needed.
