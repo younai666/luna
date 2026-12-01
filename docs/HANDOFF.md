@@ -2,15 +2,13 @@
 
 ## Local development checkpoint
 
-The December 1, 2026 code baseline on `main` is `c9401ae`. It includes the chat delivery, free search, local memory, appearance, and startup agreement changes from `5fc1f0b`. The baseline passed Flutter static analysis, 132 Flutter tests, 142 Rust tests, and Android x86_64 Debug and Release builds. Five opt-in Rust network tests were skipped in the default run. See [verification](DEV_SUMMARY.md#verification).
+The December 1, 2026 code baseline on `main` is `fefb46c` (tagged `v1.0.1-beta.5`). It builds on `5fc1f0b` (chat delivery, free search, local memory v2, appearance, startup agreement, timeline) and `c9401ae` (activity-duration grounding and OpenAI JSON validation), adding the Beta 5 release (`1.0.1-beta.5+4006`), bilingual GitHub showcase (`README.md` / `README_CN.md`), 10 signed Beta 5 screenshots in `docs/images/beta5/`, and a rate-limit-free web/CDN fallback in `rust/src/api/app_update.rs`. The baseline passed Flutter static analysis, 132 Flutter tests, 144 Rust tests, and signed per-ABI Android Release builds (`arm64-v8a`, `armeabi-v7a`, `x86_64`). Five opt-in Rust network tests were skipped in the default run. See [verification](DEV_SUMMARY.md#verification).
 
 The running Pixel 9 emulator used an isolated Debug build with the real text provider. Acceptance covered time boundaries, merged sends, stable request prefixes, time-aware recall, and marker removal. On the follow-up, all four duration cases passed. The original HTTP 200 issue remains open. The JSON and SSE scenarios completed 12 UI and history replays without reproducing the two failures. Keep synthetic fixtures and provider credentials in the isolated emulator profile. See [real-provider acceptance](DEV_SUMMARY.md#pixel-9-real-provider-acceptance) and [reply validation follow-up](DEV_SUMMARY.md#follow-up-on-message-gaps-and-reply-validation).
 
 ## Published Beta 5 reference
 
-**Beta 5** is `1.0.1-beta.5+4006`, published under `v1.0.1-beta.5` with signed APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing Beta 4 (`1.0.1-beta.4+4005` or `1.0.0-beta.4+4004`) installations can update in place from **Settings → Check for updates** or the automatic launch check. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5) and [verification](DEV_SUMMARY.md#verification).
-
-This release brings the full conversation timeline, time-aware local recall, OpenAI JSON response validation, Local Memory v2, upgraded free public search, custom HSV Liquid Glass color palettes, startup agreement, and a refreshed bilingual GitHub showcase (`README.md` / `README_CN.md`) with signed Beta 5 screenshots in `docs/images/beta5/`.
+**Beta 5** is `1.0.1-beta.5+4006`, built from `fefb46c` and published as the repository Latest Release under `v1.0.1-beta.5` with signed APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64`, plus `SHA256SUMS.txt`. Existing Beta 4 (`1.0.1-beta.4+4005` or `1.0.0-beta.4+4004`) installations can update in place from **Settings → Check for updates** or by installing the matching signed APK over the existing app. Starting from Beta 5, in-app update discovery automatically falls back to `github.com/.../releases/latest` + `SHA256SUMS.txt` when shared proxy IPs hit GitHub API rate limits. See the [release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.5) and [verification](DEV_SUMMARY.md#verification).
 
 ## Where to work
 

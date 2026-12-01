@@ -2,11 +2,11 @@
 
 ## Local development checkpoint
 
-The December 1, 2026 development baseline is `c9401ae` on `main`. Commit `5fc1f0b` brings together chat delivery, directive handling, free search, local memory, appearance, the startup agreement, and the timeline. Commit `c9401ae` separates the chat gap from activity duration in the model prompt and validates OpenAI-compatible JSON completion status before delivery. Start with the [system map](#system-map) for implementation entry points and [verification](#verification) for the current test results.
+The December 1, 2026 development baseline is `fefb46c` on `main` (published as `v1.0.1-beta.5`). Commit `5fc1f0b` brings together chat delivery, directive handling, free search, local memory, appearance, the startup agreement, and the timeline. Commit `c9401ae` separates the chat gap from activity duration in the model prompt and validates OpenAI-compatible JSON completion status before delivery. Commit `b591ee0` publishes the `1.0.1-beta.5+4006` release metadata, bilingual showcase (`README.md` / `README_CN.md`), and signed Beta 5 screenshots (`docs/images/beta5/`). Commit `fefb46c` adds a rate-limit-free web/CDN fallback in `rust/src/api/app_update.rs` so update discovery stays available even when shared proxy IPs exhaust the unauthenticated GitHub REST API quota. Start with the [system map](#system-map) for implementation entry points and [verification](#verification) for the current test results.
 
-## Public Beta 4 refresh
+## Public Beta 5 release
 
-`1.0.1-beta.4+4005` is the public Beta 4 refresh. `rust/src/api/provider_config.rs` contains the new immersive prompt and migrates prior factory values by exact match. The prompt asks for natural short text messages and gives the character room to finish a thought when emotion, detail, or explanation calls for it. Custom prompts and typing speed carry over. See the [release procedure](HANDOFF.md#github-release-channel).
+`1.0.1-beta.5+4006` is the public Beta 5 Latest Release on GitHub (`v1.0.1-beta.5`). It ships signed APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64` with `SHA256SUMS.txt`, preserving seamless in-place upgrades over Beta 4 (`1.0.1-beta.4+4005` / `1.0.0-beta.4+4004`). See the [release procedure](HANDOFF.md#github-release-channel).
 
 ## System map
 
@@ -18,7 +18,7 @@ The December 1, 2026 development baseline is `c9401ae` on `main`. Commit `5fc1f0
 | Startup and appearance | `lib/screens/startup_agreement.dart` gates entry on the locally accepted agreement version. `lib/screens/appearance_screen.dart` and `lib/widgets/luna_color_palette.dart` provide presets and custom colors for backgrounds and bubbles. The selected text model check uses the current accent. |
 | Model requests | `rust/src/api/chat_completion/` assembles the role-bound prompt, streams and cancels replies, and strips internal directives before display and history. It enforces a 16 MiB combined Base64 budget. Text and media share the typing indicator. Image generation lives in `rust/src/api/image_generation.rs`. |
 | Providers and secrets | `rust/src/api/provider_config.rs` scopes credential reuse to the same origin, rejects stale catalog responses, and redacts provider errors. Runtime keys use `Zeroizing` in Rust. Flutter uses `lib/services/luna_secure_vault.dart`. Android Keystore binds v3 ciphertext to its slot, reads v1/v2, and writes atomically off the UI thread. `ProviderVpnObserver.kt` reports the active VPN transport for Fake-IP DNS routing. |
-| Updates and diagnostics | `rust/src/api/app_update.rs` caches release metadata with ETags and rate-limit backoff, selects ABI-matched APKs, resumes transfer, and checks SHA-256. `MainActivity.kt` verifies package, version and signing identity before opening the system installer through `FileProvider`. Global logs retain up to 240 predefined events for seven days and export without keys, payloads, or chat text. |
+| Updates and diagnostics | `rust/src/api/app_update.rs` caches release metadata with ETags and rate-limit backoff, automatically falls back to `github.com/.../releases/latest` `302` discovery + `SHA256SUMS.txt` + trusted HTTPS `HEAD` size probing when the REST API is rate-limited, selects ABI-matched APKs, resumes transfer, and checks SHA-256. `MainActivity.kt` verifies package, version and signing identity before opening the system installer through `FileProvider`. Global logs retain up to 240 predefined events for seven days and export without keys, payloads, or chat text. |
 
 ## Memory and search
 
@@ -80,6 +80,7 @@ These are historical measurements. See [performance notes](PERFORMANCE.md) for p
 
 ## Verification
 
+- The December 1, 2026 Beta 5 release (`fefb46c` / `v1.0.1-beta.5`, `1.0.1-beta.5+4006`) passed Flutter static analysis, all 132 Flutter tests, and 144 Rust tests (five opt-in network tests skipped), including two new updater tests covering rate-limit web fallback discovery and untrusted redirect host rejection. All three signed per-ABI APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and `SHA256SUMS.txt` passed `tool/prepare_github_release.py` verification and were published and digest-verified on GitHub as the homepage Latest Release.
 - The December 1, 2026 local checkpoint passed Flutter static analysis, all 131 Flutter tests, and 141 Rust tests. The five opt-in Rust network tests were skipped. The isolated Android x86_64 Release APK compiled with the regenerated Rust bridge. Regression coverage includes the 20-minute and midnight boundaries, clock rollback, merged-send timing, stable provider prefixes, FTS cutoff, and timeline echo removal.
 - The December 1 follow-up passed Flutter analysis, 132 Flutter tests, 142 Rust tests with five opt-in network tests skipped, and both Android x86_64 Debug and Release builds. The new Rust transport test exercises the four HTTP 200 rejection cases and verifies one request per case.
 - Earlier December 1 long-chat runs recorded 60 chat requests and six memory-maintenance requests on the real provider. Four maintenance calls were Observer compaction and two were Reflector synthesis. Those runs exercised the existing maintenance schedule before the focused timeline acceptance.
