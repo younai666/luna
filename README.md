@@ -14,15 +14,26 @@
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/Stack-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%C2%B7%20BYOK-EC4899?style=flat-square" alt="Local-First BYOK">
+  <a href="#qq-group"><img src="https://img.shields.io/badge/QQ%20Group-884866057-12B7F5?style=flat-square" alt="QQ Group 884866057"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><strong>Download Beta 6</strong></a> ·
+  <a href="#qq-group">QQ Group</a> ·
   <a href="#why-luna-feels-different">Features</a> ·
   <a href="#whats-new-in-beta-6">What's New</a> ·
   <a href="#install-on-android">Install</a> ·
   <a href="docs/PRIVACY.md">Privacy</a> ·
   <a href="README_CN.md"><strong>简体中文</strong></a>
+</p>
+
+<p id="qq-group" align="center">
+  <strong>QQ 交流群 / QQ Community Group：<code>884866057</code></strong>（Ai交流群-luna）<br>
+  <sub>Scan the QR code with QQ to join discussion, feedback &amp; character sharing</sub>
+</p>
+
+<p align="center">
+  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="220" alt="Luna QQ Group QR Code (884866057)"></a>
 </p>
 
 <br>

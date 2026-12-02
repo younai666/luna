@@ -14,15 +14,26 @@
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/技术栈-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/隐私-纯本地%20%C2%B7%20自带密钥-EC4899?style=flat-square" alt="Local-First BYOK">
+  <a href="#qq-交流群"><img src="https://img.shields.io/badge/QQ交流群-884866057-12B7F5?style=flat-square" alt="QQ交流群 884866057"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><strong>下载 Beta 6</strong></a> ·
+  <a href="#qq-交流群">QQ 交流群</a> ·
   <a href="#为什么-luna-聊起来更像真人">核心亮点</a> ·
   <a href="#beta-6-更新了什么">更新亮点</a> ·
   <a href="#安装与上手">安装指南</a> ·
   <a href="docs/PRIVACY.md">隐私说明</a> ·
   <a href="README.md"><strong>English</strong></a>
+</p>
+
+<p id="qq-交流群" align="center">
+  <strong>QQ 交流群：<code>884866057</code></strong>（Ai交流群-luna）<br>
+  <sub>欢迎扫码入群交流反馈、分享人设与使用技巧</sub>
+</p>
+
+<p align="center">
+  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="220" alt="Luna QQ 交流群二维码（群号：884866057）"></a>
 </p>
 
 <br>
