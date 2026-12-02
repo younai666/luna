@@ -4,7 +4,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="168" alt="Luna QQ 交流群二维码（群号：884866057）"></a>
+  <a href="docs/images/qq-group-884866057-qr.jpg"><img src="docs/images/qq-group-884866057-qr.jpg" width="168" alt="Luna QQ 交流群二维码（群号：884866057）"></a>
 </p>
 
 ---
