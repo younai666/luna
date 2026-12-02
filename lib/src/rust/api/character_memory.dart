@@ -209,6 +209,7 @@ enum MemoryActivation { active, faded, archived }
 
 class MemoryCheckpointDto {
   final int indexedCount;
+  final int timedCount;
   final String lastMessageId;
   final PlatformInt64 lastSentAtMs;
   final bool lastIsUser;
@@ -217,6 +218,7 @@ class MemoryCheckpointDto {
 
   const MemoryCheckpointDto({
     required this.indexedCount,
+    required this.timedCount,
     required this.lastMessageId,
     required this.lastSentAtMs,
     required this.lastIsUser,
@@ -230,6 +232,7 @@ class MemoryCheckpointDto {
   @override
   int get hashCode =>
       indexedCount.hashCode ^
+      timedCount.hashCode ^
       lastMessageId.hashCode ^
       lastSentAtMs.hashCode ^
       lastIsUser.hashCode ^
@@ -242,6 +245,7 @@ class MemoryCheckpointDto {
       other is MemoryCheckpointDto &&
           runtimeType == other.runtimeType &&
           indexedCount == other.indexedCount &&
+          timedCount == other.timedCount &&
           lastMessageId == other.lastMessageId &&
           lastSentAtMs == other.lastSentAtMs &&
           lastIsUser == other.lastIsUser &&
@@ -304,6 +308,7 @@ class MemoryHistoryMessageDto {
   final bool recalled;
   final PlatformInt64 sentAtMs;
   final String localDate;
+  final int? localMinute;
 
   const MemoryHistoryMessageDto({
     required this.id,
@@ -313,6 +318,7 @@ class MemoryHistoryMessageDto {
     required this.recalled,
     required this.sentAtMs,
     required this.localDate,
+    this.localMinute,
   });
 
   @override
@@ -323,7 +329,8 @@ class MemoryHistoryMessageDto {
       images.hashCode ^
       recalled.hashCode ^
       sentAtMs.hashCode ^
-      localDate.hashCode;
+      localDate.hashCode ^
+      localMinute.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -336,7 +343,8 @@ class MemoryHistoryMessageDto {
           images == other.images &&
           recalled == other.recalled &&
           sentAtMs == other.sentAtMs &&
-          localDate == other.localDate;
+          localDate == other.localDate &&
+          localMinute == other.localMinute;
 }
 
 class MemoryHistorySyncDto {
@@ -348,6 +356,10 @@ class MemoryHistorySyncDto {
   final bool reset;
   final List<MemoryHistoryMessageDto> messages;
 
+  /// Local minutes for an already indexed prefix, starting at expected_timed_count.
+  final int expectedTimedCount;
+  final List<int?> localMinutes;
+
   const MemoryHistorySyncDto({
     required this.conversationId,
     required this.cardId,
@@ -356,6 +368,8 @@ class MemoryHistorySyncDto {
     required this.expectedHistoryVersion,
     required this.reset,
     required this.messages,
+    required this.expectedTimedCount,
+    required this.localMinutes,
   });
 
   @override
@@ -366,7 +380,9 @@ class MemoryHistorySyncDto {
       expectedLastId.hashCode ^
       expectedHistoryVersion.hashCode ^
       reset.hashCode ^
-      messages.hashCode;
+      messages.hashCode ^
+      expectedTimedCount.hashCode ^
+      localMinutes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -379,7 +395,9 @@ class MemoryHistorySyncDto {
           expectedLastId == other.expectedLastId &&
           expectedHistoryVersion == other.expectedHistoryVersion &&
           reset == other.reset &&
-          messages == other.messages;
+          messages == other.messages &&
+          expectedTimedCount == other.expectedTimedCount &&
+          localMinutes == other.localMinutes;
 }
 
 class MemoryMaintenanceDto {

@@ -7,6 +7,7 @@ mod store;
 mod regression;
 
 pub(crate) use engine::{observe, reflect};
+pub(crate) use evidence::{asks_to_remember, RememberNote};
 pub(crate) use store::{asks_about_chat, dialogue_context, DialogueContext, RecallQuery, Store};
 
 pub(crate) const IMPRESSION_LIMIT: usize = 560;

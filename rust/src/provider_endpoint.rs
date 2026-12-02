@@ -247,34 +247,40 @@ fn https_dns_lookup(host: &str, port: u16) -> Vec<SocketAddr> {
     }) else {
         return Vec::new();
     };
-    let host = host.to_owned();
     crate::api::provider_config::block_on_http(async move {
-        let mut addresses = Vec::new();
-        for rr_type in ["A", "AAAA"] {
-            let Ok(mut response) = client
-                .get(DOH_ENDPOINT)
-                .header("Accept", "application/dns-json")
-                .query(&[("name", host.as_str()), ("type", rr_type)])
-                .send()
-                .await
-            else {
-                continue;
-            };
-            let mut body = Vec::new();
-            while let Ok(Some(chunk)) = response.chunk().await {
-                let remaining = (MAX_DOH_BYTES as usize).saturating_sub(body.len());
-                if remaining == 0 {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                if body.len() >= MAX_DOH_BYTES as usize {
-                    break;
-                }
-            }
-            addresses.extend(parse_dns_answers(body.as_slice(), port));
-        }
+        let (mut addresses, ipv6) = tokio::join!(
+            query_dns_answers(client, host, port, "A"),
+            query_dns_answers(client, host, port, "AAAA"),
+        );
+        addresses.extend(ipv6);
         addresses
     })
+}
+
+async fn query_dns_answers(
+    client: &reqwest::Client,
+    host: &str,
+    port: u16,
+    rr_type: &str,
+) -> Vec<SocketAddr> {
+    let Ok(mut response) = client
+        .get(DOH_ENDPOINT)
+        .header("Accept", "application/dns-json")
+        .query(&[("name", host), ("type", rr_type)])
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let remaining = MAX_DOH_BYTES as usize - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if body.len() == MAX_DOH_BYTES as usize {
+            break;
+        }
+    }
+    parse_dns_answers(body.as_slice(), port)
 }
 
 fn parse_dns_answers(reader: impl Read, port: u16) -> Vec<SocketAddr> {

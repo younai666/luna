@@ -137,6 +137,10 @@ Luna 支持 **Android 7.0（API 24）及以上**。前往 [**Beta 6 (`v1.0.1-bet
 - **硬件级密钥保护**：API 密钥通过 Android Keystore 静态加密，Rust 运行时使用 `Zeroizing` 安全擦除内存。
 - **文档与反馈**：查阅 [隐私说明](docs/PRIVACY.md)、[开发摘要](docs/DEV_SUMMARY.md)、[构建与交接文档](docs/HANDOFF.md) 与 [安全指引](SECURITY.md)。欢迎通过 [GitHub Issues](https://github.com/younai666/luna/issues) 提建议或反馈问题。
 
+## 开源许可证
+
+Luna 采用 [MIT 许可证](LICENSE)。仓库内随附的第三方代码继续适用各自的许可声明。
+
 ---
 
 <p align="center">

@@ -1,7 +1,6 @@
 //! Public Luna release discovery and resumable, integrity-checked APK transfer.
-use ring::digest::{Context, SHA256};
+use ring::digest::{Context, Digest, SHA256};
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -748,10 +747,16 @@ fn fill_and_verify(
     size: u64,
     expected: &str,
 ) -> Result<(), LunaDownloadStatus> {
-    if offset < size {
-        transfer(http, url, part, offset, size)?;
-    }
-    if !verify(part, size, expected)? {
+    let digest = if offset < size {
+        transfer(http, url, part, offset, size)?
+    } else {
+        None
+    };
+    let valid = match digest {
+        Some(digest) => digest_matches(digest, expected),
+        None => verify(part, size, expected)?,
+    };
+    if !valid {
         return Err(LunaDownloadStatus::Integrity);
     }
     Ok(())
@@ -765,6 +770,7 @@ fn discard_partial(part: &Path) -> Result<(), LunaDownloadStatus> {
     }
 }
 
+#[cfg(test)]
 fn request_asset(
     http: &reqwest::Client,
     url: &str,
@@ -785,16 +791,15 @@ fn transfer(
     part: &Path,
     mut offset: u64,
     size: u64,
-) -> Result<(), LunaDownloadStatus> {
+) -> Result<Option<Digest>, LunaDownloadStatus> {
     use LunaDownloadStatus::*;
     if PAUSE.load(Relaxed) {
         return Err(Paused);
     }
-    let url = url.to_owned();
-    let part = part.to_path_buf();
+    let mut digest = (offset == 0).then(|| Context::new(&SHA256));
     block_on_http(async move {
         let mut response =
-            send_asset_request_async(http, reqwest::Method::GET, &url, offset).await?;
+            send_asset_request_async(http, reqwest::Method::GET, url, offset).await?;
         match response.status().as_u16() {
             200 => offset = 0,
             206 if offset > 0 => {
@@ -814,7 +819,7 @@ fn transfer(
             .write(true)
             .truncate(offset == 0)
             .append(offset > 0)
-            .open(&part)
+            .open(part)
             .map_err(|_| Storage)?;
         loop {
             if PAUSE.load(Relaxed) {
@@ -828,11 +833,18 @@ fn transfer(
                 return Err(Integrity);
             }
             file.write_all(&chunk).map_err(|_| Storage)?;
+            if let Some(digest) = &mut digest {
+                digest.update(&chunk);
+            }
         }
-        match offset.cmp(&size) {
-            Ordering::Equal => file.sync_all().map_err(|_| Storage),
-            _ => Err(Network),
+        if offset != size {
+            return Err(Network);
         }
+        if digest.is_some() && file.metadata().map_err(|_| Storage)?.len() != size {
+            return Err(Integrity);
+        }
+        file.sync_all().map_err(|_| Storage)?;
+        Ok(digest.map(Context::finish))
     })
 }
 
@@ -884,6 +896,10 @@ fn verify(path: &Path, size: u64, expected: &str) -> Result<bool, LunaDownloadSt
         }
     }
     Ok(digest.finish().as_ref() == expected_bytes)
+}
+
+fn digest_matches(digest: Digest, expected: &str) -> bool {
+    decode_sha256_hex(expected).is_some_and(|bytes| digest.as_ref() == bytes)
 }
 
 #[cfg(test)]
@@ -1115,7 +1131,7 @@ mod tests {
             addr.port()
         ));
         fs::write(&path, b"he").unwrap();
-        assert!(transfer(client().unwrap(), &url, &path, 2, 5).is_ok());
+        assert!(fill_and_verify(client().unwrap(), &url, &path, 2, 5, HELLO_SHA256).is_ok());
         server.join().unwrap();
         assert!(verify(&path, 5, HELLO_SHA256).unwrap());
         assert!(!verify(&path, 5, &"0".repeat(64)).unwrap());

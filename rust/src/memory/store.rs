@@ -20,6 +20,7 @@ use crate::request_tasks;
 
 use super::evidence::{
     absolute_dates, date, is_commitment, is_noise, normalize, search_terms, unresolved_time,
+    RememberNote,
 };
 use super::{now_ms, IMPRESSION_LIMIT};
 use activation::{utc_day, ActivityClock};
@@ -124,7 +125,7 @@ impl Store {
     }
 
     fn initialize(&self, root: &Path) -> DbResult<()> {
-        const SCHEMA_VERSION: i64 = 2;
+        const SCHEMA_VERSION: i64 = 3;
         fs::create_dir_all(root)?;
         let mut connection = Self::configure(Connection::open(&self.path)?)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -142,17 +143,20 @@ impl Store {
         match version {
             SCHEMA_VERSION => return Ok(()),
             0 => migration.execute_batch(include_str!("schema.sql"))?,
-            1 => (),
+            1 | 2 => (),
             _ => return Err("记忆数据库版本不受支持".into()),
         }
-        migration.execute_batch(include_str!("schema_v2.sql"))?;
-        let today = utc_day(now_ms()).ok_or("无法读取当前日期")?;
-        // Start existing observations at the latest indexed day, without aging them at upgrade.
-        migration.execute(
-            "UPDATE observations SET engaged_on=coalesce(
+        if version < 2 {
+            migration.execute_batch(include_str!("schema_v2.sql"))?;
+            let today = utc_day(now_ms()).ok_or("无法读取当前日期")?;
+            // Start existing observations at the latest indexed day, without aging them at upgrade.
+            migration.execute(
+                "UPDATE observations SET engaged_on=coalesce(
                (SELECT max(local_date) FROM memory_activity_days d WHERE d.card_id=observations.card_id AND local_date<=?1),?1)",
-            [today],
-        )?;
+                [today],
+            )?;
+        }
+        migration.execute_batch(include_str!("schema_v3.sql"))?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
         Ok(())
@@ -380,6 +384,77 @@ impl Store {
         })
     }
 
+    pub(crate) fn remember(
+        &self,
+        card: &str,
+        notes: Vec<RememberNote>,
+        user_text: &str,
+        today: &str,
+        source_at: i64,
+        request: Option<u32>,
+    ) -> DbResult<()> {
+        valid_day(today)?;
+        self.ensure_role(card)?;
+        let at = now_ms();
+        self.write(request, |tx| {
+            let cutoff: i64 = tx.query_row(
+                "SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+                [card],
+                |row| row.get(0),
+            )?;
+            if cutoff != 0 && source_at <= cutoff {
+                return Ok(());
+            }
+            let mut changed = false;
+            let mut invalidate = false;
+            for note in notes {
+                let normalized = normalize(&note.fact);
+                let current: Option<(String, String, String, bool, i64, bool, bool)> = tx.query_row(
+                    "SELECT note_id,topic,normalized,pinned,source_at_ms,explicit,manually_archived FROM observations
+                     WHERE card_id=?1 AND state='active' AND (topic=?2 OR normalized=?3)
+                     ORDER BY topic=?2 DESC,updated_at_ms DESC LIMIT 1",
+                    params![card,note.topic,normalized],
+                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?)),
+                ).optional()?;
+                let mut pinned = false;
+                if let Some((old_id, topic, old_text, was_pinned, previous, explicit, archived)) = current.as_ref() {
+                    if *previous > source_at {
+                        continue;
+                    }
+                    if topic == &note.topic && old_text == &normalized && *explicit && !*archived {
+                        if *previous < source_at {
+                            tx.execute(
+                                "UPDATE observations SET source_at_ms=?3, updated_at_ms=?4, engaged_on=max(engaged_on,?5)
+                                 WHERE card_id=?1 AND note_id=?2",
+                                params![card,old_id,source_at,at,today],
+                            )?;
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    pinned = *was_pinned;
+                    invalidate |= topic == &note.topic && old_text != &normalized;
+                }
+                let id = next_note_id(tx, card)?;
+                if let Some((old_id, ..)) = current {
+                    retire_note(tx, card, &old_id, Some(&id), at)?;
+                }
+                tx.execute(
+                    "INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,
+                        created_at_ms,updated_at_ms,source_at_ms,engaged_on,explicit)
+                     VALUES(?1,?2,?3,?4,?5,?6,5,?7,?8,?9,?8,?10,1)",
+                    params![card,id,note.topic,note.fact,normalized,note.request_terms(user_text),pinned,source_at,at,today],
+                )?;
+                changed = true;
+            }
+            if changed {
+                // Invalidate a stale Reflector plan without scheduling a new model call.
+                dirty_role(tx, card, at, 0, invalidate)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn set_impression(&self, card_id: &str, summary: &str, at: i64) -> DbResult<()> {
         let summary = summary.trim();
         if summary.chars().count() > IMPRESSION_LIMIT {
@@ -581,7 +656,7 @@ mod tests {
         ).unwrap();
         assert_eq!(
             (version, activity_count, pinned, archived),
-            (2, 1, true, false)
+            (3, 1, true, false)
         );
         let plan: String = connection.query_row(
             "EXPLAIN QUERY PLAN SELECT row_id FROM observations WHERE card_id='fixture' AND state='active' AND normalized='ipreferminttea' LIMIT 1",
@@ -595,9 +670,62 @@ mod tests {
                 .observations,
             ["I prefer mint tea."]
         );
-        connection.pragma_update(None, "user_version", 3).unwrap();
+        connection.pragma_update(None, "user_version", 4).unwrap();
         assert!(Store::at(&root).is_err());
         drop(connection);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn v2_time_backfill_keeps_history_checkpoint_and_observation_evidence() {
+        use crate::api::character_memory::MemoryHistorySyncDto;
+        use crate::chat_time::parse_message_time;
+
+        let root = std::env::temp_dir().join(next_test_root());
+        fs::create_dir(&root).unwrap();
+        let at = parse_message_time(Some("2026-12-01T13:05:00+14:00"))
+            .unwrap()
+            .timestamp_millis();
+        {
+            let old = Connection::open(root.join("memory.sqlite3")).unwrap();
+            old.execute_batch(include_str!("schema.sql")).unwrap();
+            old.execute_batch(include_str!("schema_v2.sql")).unwrap();
+            old.execute_batch("PRAGMA user_version=2;
+                INSERT INTO role_memory(card_id,migrated) VALUES('fixture',1);
+                INSERT INTO conversations(conversation_id,card_id,indexed_count,last_message_id,history_version,retained_start)
+                VALUES('chat','fixture',1,'first',8,1);
+                INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,created_at_ms,updated_at_ms,source_conversation,source_message)
+                VALUES('fixture','note','tea','用户喜欢焙茶。','用户喜欢焙茶','焙茶',4,1,10,10,'chat','first');").unwrap();
+            old.execute("INSERT INTO chat_messages(row_id,conversation_id,position,message_id,is_user,starts_turn,content,image_count,recalled,sent_at_ms,local_date,searchable,terms)
+                         VALUES(20,'chat',0,'first',1,1,'第一行里只有纸月亮。',0,0,?1,'2026-12-01','','')", [at]).unwrap();
+        }
+        let store = Store::at(&root).unwrap();
+        let initial = store.checkpoint("chat", "fixture").unwrap();
+        assert_eq!(initial.timed_count, 0);
+        let sync = || MemoryHistorySyncDto {
+            conversation_id: "chat".into(), card_id: "fixture".into(),
+            expected_count: initial.indexed_count,
+            expected_last_id: initial.last_message_id.clone(),
+            expected_history_version: initial.history_version,
+            reset: false, messages: Vec::new(), expected_timed_count: 0, local_minutes: vec![Some(785)],
+        };
+        let checkpoint = store.sync_history(sync(), at).unwrap().unwrap();
+        assert_eq!(checkpoint.timed_count, 1);
+        assert_eq!(checkpoint.history_version, initial.history_version);
+        assert_eq!(checkpoint.retained_start, 1);
+        assert!(store.sync_history(sync(), at).unwrap().is_none());
+        let conn = store.connect().unwrap();
+        let untouched: (i64, String, u32) = conn.query_row(
+            "SELECT m.row_id,o.source_message,m.local_minute FROM chat_messages m
+             JOIN observations o ON o.source_conversation=m.conversation_id AND o.source_message=m.message_id WHERE m.row_id=20",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(untouched, (20, "first".into(), 785));
+        let context = store.context("fixture", Some("fresh"), 0, "2026-12-02", "昨天下午那段聊天第一句话是什么？").unwrap();
+        let recall = serde_json::to_value(context.dialogue_quotes).unwrap();
+        assert_eq!(recall["lines"][0]["at"], "2026-12-01 13:05");
+        drop(conn);
         drop(store);
         fs::remove_dir_all(root).unwrap();
     }

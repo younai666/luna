@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use chrono::TimeDelta;
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use chrono::{FixedOffset, TimeDelta};
+use rusqlite::{named_params, params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use super::activation::{reinforce, ActivityClock};
@@ -9,7 +9,10 @@ use super::history::{history, usable_threads};
 use super::{touch_vault, valid_day, DbResult, Store};
 use crate::api::character_memory::MemoryActivation;
 use crate::chat_time::{MessageGap, MessageTime};
-use crate::memory::evidence::{normalize, recall_statements, ContextEvidence};
+use crate::memory::evidence::{
+    asks_about_recent_memory, normalize, recall_statements, ContextEvidence, HistoryDate,
+    HistoryIntent, HistoryPosition,
+};
 use crate::memory::{now_ms, IMPRESSION_LIMIT, MAX_RECALL, RECENT_QUERY_MESSAGES};
 use crate::request_tasks;
 
@@ -21,7 +24,7 @@ const RELATIVE_CUTOFF: f64 = 0.62;
 const RECALL_CONTEXT_GAP: TimeDelta = TimeDelta::hours(3);
 
 pub(crate) fn asks_about_chat(text: &str) -> bool {
-    recall_cue(text).is_some()
+    recall_cue(text).is_some() || HistoryIntent::parse(text).is_some() || asks_about_recent_memory(text)
 }
 
 fn recall_cue(text: &str) -> Option<&'static str> {
@@ -64,10 +67,17 @@ pub(crate) struct DialogueContext {
     pub observations: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub earlier_user_words: Vec<String>,
+    #[serde(skip)]
+    pub dialogue_quotes: Option<DialogueQuotes>,
 }
 
 impl DialogueContext {
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
+        self.background_is_empty() && self.dialogue_quotes.is_none()
+    }
+
+    pub(crate) fn background_is_empty(&self) -> bool {
         self.impression.is_empty()
             && self.recent_background.is_empty()
             && self.observations.is_empty()
@@ -78,6 +88,10 @@ impl DialogueContext {
 pub(crate) struct RecallQuery {
     evidence: ContextEvidence,
     explicit: bool,
+    history: Option<HistoryIntent>,
+    recent_memory: bool,
+    local_offset: Option<FixedOffset>,
+    before_ms: i64,
 }
 
 impl RecallQuery {
@@ -87,7 +101,12 @@ impl RecallQuery {
     ) -> Self {
         let mut messages = Vec::with_capacity(RECENT_QUERY_MESSAGES);
         let mut newer = None;
-        for (message, time) in newest_first.into_iter().take(RECENT_QUERY_MESSAGES) {
+        let mut newest_first = newest_first.into_iter().peekable();
+        let (latest, time) = newest_first
+            .peek()
+            .copied()
+            .unwrap_or_default();
+        for (message, time) in newest_first.take(RECENT_QUERY_MESSAGES) {
             if MessageGap::between(time, newer).is_some_and(|gap| gap.is_break(RECALL_CONTEXT_GAP))
             {
                 break;
@@ -105,7 +124,24 @@ impl RecallQuery {
         Self {
             evidence: ContextEvidence::new(messages),
             explicit,
+            history: HistoryIntent::parse(latest),
+            recent_memory: asks_about_recent_memory(latest),
+            local_offset: time.map(|time| *time.offset()),
+            before_ms: time.map_or_else(now_ms, |time| time.timestamp_millis()),
         }
+    }
+
+    pub(crate) fn with_current_text(
+        mut self,
+        text: &str,
+        offset: Option<FixedOffset>,
+        before_ms: i64,
+    ) -> Self {
+        self.history = HistoryIntent::parse(text);
+        self.recent_memory = asks_about_recent_memory(text);
+        self.local_offset = offset.or(self.local_offset);
+        self.before_ms = before_ms;
+        self
     }
 }
 
@@ -190,6 +226,19 @@ impl Store {
         };
         let evidence = &query.evidence;
         let fts_query = evidence.fts_query();
+        let scope = ArchiveScope {
+            card,
+            conversation,
+            start,
+            today,
+            cutoff,
+            explicit: query.explicit,
+        };
+        if let Some(intent) = query.history {
+            output.dialogue_quotes = timeline_quotes(&snapshot, &scope, intent, query)?;
+        }
+        let quote_count = output.dialogue_quotes.as_ref().map_or(0, |result| result.lines.len());
+        let recall_capacity = MAX_RECALL - quote_count;
         if !query.explicit {
             let mut pinned = snapshot.prepare_cached("SELECT content FROM observations WHERE card_id=?1 AND state='active' AND pinned=1
                 AND (expires_on IS NULL OR expires_on>=?2) ORDER BY importance DESC,updated_at_ms DESC LIMIT ?3")?;
@@ -204,18 +253,16 @@ impl Store {
                 add_unique(&mut output.observations, &mut seen, &row?, 180);
             }
         }
-        if output.observations.len() >= MAX_RECALL || fts_query.is_empty() {
+        if fts_query.is_empty() {
+            if query.recent_memory {
+                recent_explicit_notes(&snapshot, &scope, &mut output, &mut seen, recall_capacity)?;
+            }
             return Ok(output);
         }
-        let scope = ArchiveScope {
-            card,
-            conversation,
-            start,
-            today,
-            cutoff,
-            explicit: query.explicit,
-        };
-        if scope.explicit {
+        if output.observations.len() >= recall_capacity {
+            return Ok(output);
+        }
+        if scope.explicit && output.dialogue_quotes.is_none() {
             if let Some(old) = current {
                 nearby_user_words(
                     &snapshot,
@@ -237,7 +284,7 @@ impl Store {
                 )?;
             }
         }
-        let capacity = MAX_RECALL - output.earlier_user_words.len();
+        let capacity = recall_capacity - output.earlier_user_words.len();
         let before_fts = output.observations.len();
         let mut warm = Vec::new();
         if capacity > before_fts {
@@ -262,12 +309,36 @@ impl Store {
                 &scope,
             )?;
         }
+        if query.recent_memory && output.observations.len() == before_fts {
+            recent_explicit_notes(&snapshot, &scope, &mut output, &mut seen, capacity)?;
+        }
         snapshot.commit()?;
         if !warm.is_empty() && !request_tasks::cancelled(request) {
             remember_matches(&mut connection, card, today, &warm, request)?;
         }
         Ok(output)
     }
+}
+
+fn recent_explicit_notes(
+    conn: &Connection,
+    scope: &ArchiveScope<'_>,
+    output: &mut DialogueContext,
+    seen: &mut BTreeSet<String>,
+    capacity: usize,
+) -> DbResult<()> {
+    let limit = capacity.saturating_sub(output.observations.len()).min(2);
+    if limit == 0 {
+        return Ok(());
+    }
+    let mut query = conn.prepare_cached(
+        "SELECT content FROM observations WHERE card_id=?1 AND explicit=1 AND state='active' AND manually_archived=0
+         AND (expires_on IS NULL OR expires_on>=?2) ORDER BY updated_at_ms DESC LIMIT ?3",
+    )?;
+    for row in query.query_map(params![scope.card, scope.today, limit], |row| row.get::<_, String>(0))? {
+        add_unique(&mut output.observations, seen, &row?, 180);
+    }
+    Ok(())
 }
 
 fn remember_matches(
@@ -340,7 +411,8 @@ fn related_observations(
     fts_query: &str,
     scope: &ArchiveScope<'_>,
 ) -> DbResult<Vec<RankedRecall>> {
-    let mut related = conn.prepare_cached("SELECT o.note_id,o.content,o.pinned,o.engaged_on,o.recall_days,o.last_recalled_on
+    let mut related = conn.prepare_cached("SELECT o.note_id,o.content,o.pinned,o.engaged_on,o.recall_days,o.last_recalled_on,
+        CASE WHEN o.explicit=1 THEN o.terms END
         FROM observation_fts f JOIN observations o ON o.row_id=f.rowid
         WHERE observation_fts MATCH ?1 AND o.card_id=?2 AND o.state='active' AND o.manually_archived=0
           AND (o.expires_on IS NULL OR o.expires_on>=?3)
@@ -350,7 +422,13 @@ fn related_observations(
     let mut candidates = Vec::new();
     while let Some(row) = rows.next()? {
         let content = row.get_ref(1)?.as_str()?;
-        let matched = evidence.matches(content, scope.explicit);
+        let mut matched = evidence.matches(content, scope.explicit);
+        if let Some(terms) = row.get::<_, Option<String>>(6)? {
+            let attribute_match = evidence.matches_indexed_terms(&terms, scope.explicit);
+            if attribute_match.score > matched.score {
+                matched = attribute_match;
+            }
+        }
         if matched.score == 0.0 {
             continue;
         }
@@ -393,6 +471,147 @@ struct ArchiveScope<'a> {
     today: &'a str,
     cutoff: i64,
     explicit: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DialogueQuotes {
+    scope: &'static str,
+    lines: Vec<DialogueLine>,
+}
+
+#[derive(Debug, Serialize)]
+struct DialogueLine {
+    position: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    at: String,
+    speaker: &'static str,
+    text: String,
+}
+
+type QuoteRow = (u32, bool, String, i64, String, Option<u32>);
+
+const PRIOR_LINE_FILTER: &str = "m.recalled=0 AND (:cutoff=0 OR m.sent_at_ms>:cutoff)
+    AND m.sent_at_ms<:before AND m.content<>'' AND (:day IS NULL OR m.local_date=:day)
+    AND (:from IS NULL OR coalesce(m.local_minute, CASE WHEN :offset IS NOT NULL
+        AND strftime('%Y-%m-%d',m.sent_at_ms/1000+:offset,'unixepoch')=m.local_date
+        THEN ((m.sent_at_ms/1000+:offset) % 86400)/60 END) BETWEEN :from AND :through-1)";
+
+fn timeline_quotes(
+    conn: &Connection,
+    scope: &ArchiveScope<'_>,
+    intent: HistoryIntent,
+    query: &RecallQuery,
+) -> DbResult<Option<DialogueQuotes>> {
+    let day = intent.local_day(scope.today).map(|day| day.to_string());
+    let seconds = query.local_offset.map(|offset| offset.local_minus_utc());
+    let (from, through) = intent.period.unzip();
+    let current_only = intent.date == HistoryDate::CurrentConversation;
+    for (label, day, from, through) in [
+        ("requested", day.as_deref(), from, through),
+        ("same_day", if current_only { Some(scope.today) } else { day.as_deref() }, None, None),
+        ("recent_conversation", None, None, None),
+    ] {
+        if (label == "same_day" && (day.is_none() || intent.period.is_none()))
+            || (label == "recent_conversation" && intent.date == HistoryDate::PreviousConversation && intent.period.is_none())
+        {
+            continue;
+        }
+        let current_only = current_only && label != "recent_conversation";
+        let day = if current_only && from.is_some() { Some(scope.today) } else { day };
+        // Pick one conversation by its most recent visible, in-scope bubble.
+        let mut previous = conn.prepare_cached(&format!("SELECT c.conversation_id FROM conversations c
+             JOIN chat_messages m ON m.row_id=(SELECT row_id FROM chat_messages m
+                WHERE m.conversation_id=c.conversation_id AND {PRIOR_LINE_FILTER}
+                ORDER BY m.sent_at_ms DESC LIMIT 1)
+             WHERE c.card_id=:card AND c.deleted=0 AND (c.conversation_id=:current)=:current_only
+             ORDER BY m.sent_at_ms DESC,c.changed_at_ms DESC,c.conversation_id LIMIT 1"))?;
+        let conversation: Option<String> = previous.query_row(
+            named_params! { ":card": scope.card, ":current": scope.conversation,
+                ":current_only": current_only, ":cutoff": scope.cutoff, ":before": query.before_ms,
+                ":day": day, ":from": from, ":through": through, ":offset": seconds },
+            |row| row.get(0),
+        ).optional()?;
+        let Some(conversation) = conversation else { continue };
+        let mut rows = Vec::new();
+        let (earliest, latest) = match intent.position {
+            HistoryPosition::First => (1, 0),
+            HistoryPosition::Last => (0, 1),
+            HistoryPosition::Both => (1, 1),
+            HistoryPosition::Recent => (0, 3),
+        };
+        for (position, limit, order) in [("first", earliest, "ASC"), ("last", latest, "DESC")] {
+            if limit == 0 {
+                continue;
+            }
+            let mut statement = conn.prepare_cached(&format!(
+                "SELECT position,is_user,substr(content,1,501),sent_at_ms,local_date,local_minute
+                 FROM chat_messages m WHERE m.conversation_id=:conversation AND {PRIOR_LINE_FILTER}
+                 ORDER BY position {order} LIMIT :limit"
+            ))?;
+            let messages = statement.query_map(
+                named_params! { ":conversation": conversation, ":cutoff": scope.cutoff,
+                    ":before": query.before_ms, ":day": day, ":from": from,
+                    ":through": through, ":offset": seconds, ":limit": limit },
+                |row| -> rusqlite::Result<QuoteRow> {
+                    Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))
+                },
+            )?;
+            for row in messages {
+                let (index, is_user, text, at_ms, local_day, minute) = row?;
+                let mut text = if is_user {
+                    text.trim().to_owned()
+                } else {
+                    crate::api::chat_completion::sanitize_assistant_history_content(&text)
+                };
+                if let Some((end, _)) = text.char_indices().nth(500) {
+                    text.truncate(end);
+                    text.push('…');
+                }
+                if text.is_empty() {
+                    continue;
+                }
+                if let Some((_, previous)) = rows.iter_mut().find(|(i, _)| *i == index) {
+                    let previous: &mut DialogueLine = previous;
+                    previous.position = "first_and_last";
+                    continue;
+                }
+                let at = quote_time(&local_day, minute, at_ms, query.local_offset);
+                rows.push((index, DialogueLine {
+                    position: if limit > 1 { "recent" } else { position },
+                    at,
+                    speaker: if is_user { "user" } else { "assistant" },
+                    text,
+                }));
+            }
+        }
+        if !rows.is_empty() {
+            rows.sort_by_key(|(position, _)| *position);
+            if intent.position == HistoryPosition::Recent {
+                if let Some((_, last)) = rows.last_mut() {
+                    last.position = "last";
+                }
+            }
+            return Ok(Some(DialogueQuotes {
+                scope: label,
+                lines: rows.into_iter().map(|(_, quote)| quote).collect(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn quote_time(day: &str, minute: Option<u32>, at: i64, offset: Option<FixedOffset>) -> String {
+    use chrono::Timelike;
+    let estimated = offset.and_then(|offset| {
+        chrono::DateTime::from_timestamp_millis(at).map(|time| time.with_timezone(&offset))
+    });
+    if let Some(minute) = minute {
+        format!("{day} {:02}:{:02}", minute / 60, minute % 60)
+    } else if let Some(local) = estimated.filter(|time| at > 0 && (day.is_empty() || time.date_naive().to_string() == day)) {
+        format!("{} {:02}:{:02}", local.date_naive(), local.hour(), local.minute())
+    } else {
+        day.to_owned()
+    }
 }
 
 fn nearby_user_words(

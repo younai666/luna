@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 
 use crate::api::chat_completion::ChatImageInput;
 use crate::api::provider_config::{
-    apply_reqwest_auth_headers, block_on_http, elapsed_ms, image_request_config,
-    normalize_and_validate_image_endpoint, provider_http_client, read_bounded_bytes, redact_secret,
+    apply_reqwest_auth_headers, block_on_http, elapsed_ms, image_provider_http_client,
+    image_request_config, normalize_and_validate_image_endpoint, read_bounded_bytes, redact_secret,
     sanitize_model_id, send_json_request, ApiProtocol, ImageApiProtocol, ImageQuality,
 };
 use crate::provider_endpoint;
@@ -101,7 +101,7 @@ pub fn generate_luna_image(
 
     let clean_reference = reference_image.and_then(sanitize_reference_image);
 
-    let client = match provider_http_client() {
+    let client = match image_provider_http_client() {
         Ok(client) => client,
         Err(err) => return err_img(0, 0, &err, model),
     };

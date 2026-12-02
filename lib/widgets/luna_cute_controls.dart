@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -13,6 +12,8 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_text_measurement.dart';
+import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
 /// Renders either the user's custom chat or settings backdrop (solid color or
 /// persisted wallpaper image with a gentle dark readability scrim).
@@ -48,7 +49,22 @@ class LunaPageBackdrop extends StatelessWidget {
     final imagePath = isChat
         ? config.chatBgImagePath
         : config.settingsBgImagePath;
-    final hasImage = imagePath.isNotEmpty && File(imagePath).existsSync();
+    return LunaWallpaperAvailability(
+      path: imagePath,
+      builder: (_, existingPath) => _buildBackground(
+        body,
+        baseColor: baseColor,
+        imagePath: existingPath,
+      ),
+    );
+  }
+
+  Widget _buildBackground(
+    Widget body, {
+    required Color baseColor,
+    required String? imagePath,
+  }) {
+    final hasImage = imagePath != null;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: !hasImage && LunaColors.isLight(baseColor)
           ? lunaLightUiOverlayStyle
@@ -230,7 +246,9 @@ class LunaGlassPageHeader extends StatefulWidget {
 }
 
 class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
-    with TickerProviderStateMixin {
+    with
+        TickerProviderStateMixin,
+        LiquidGlassShaderState<LunaGlassPageHeader> {
   static const double _capsuleHeight = 40.0;
   static const SpringDescription _expandSpring = SpringDescription(
     mass: 1.0,
@@ -257,8 +275,6 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
   late final AnimationController _widthController;
   late final Listenable _paintListenable;
 
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
   Timer? _hideTimer;
 
   String _toastMessage = '';
@@ -270,7 +286,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
   void initState() {
     super.initState();
     _LunaHeaderToastRegistry.register(this);
-    final double titleW = _measureText(widget.title, _titleStyle);
+    final double titleW = measureLunaTextWidth(widget.title, _titleStyle);
     _morphController = AnimationController.unbounded(vsync: this, value: 0.0);
     _widthController = AnimationController.unbounded(
       vsync: this,
@@ -280,21 +296,6 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
       _morphController,
       _widthController,
     ]);
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
-  }
-
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
   }
 
   @override
@@ -303,24 +304,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
     _hideTimer?.cancel();
     _morphController.dispose();
     _widthController.dispose();
-    _shader?.dispose();
     super.dispose();
-  }
-
-  double _measureText(
-    String text,
-    TextStyle style, {
-    TextScaler textScaler = TextScaler.noScaling,
-  }) {
-    final TextPainter tp = TextPainter(
-      text: TextSpan(text: text, style: style),
-      maxLines: 1,
-      textDirection: TextDirection.ltr,
-      textScaler: textScaler,
-    )..layout();
-    final width = tp.width;
-    tp.dispose();
-    return width;
   }
 
   double _maxSafeWidth() {
@@ -332,7 +316,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
   void showToast(String message, {bool isError = false}) {
     if (!mounted) return;
     final double targetW =
-        (_measureText(
+        (measureLunaTextWidth(
                   message,
                   _toastTextStyle,
                   textScaler: MediaQuery.textScalerOf(context),
@@ -394,7 +378,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
     if (!mounted || (!_toastActive && _morphController.value <= 0.002)) {
       return;
     }
-    final double titleW = (_measureText(widget.title, _titleStyle) + 24.0)
+    final double titleW = (measureLunaTextWidth(widget.title, _titleStyle) + 24.0)
         .clamp(76.0, 180.0);
     setState(() => _toastActive = false);
     final int gen = ++_animGen;
@@ -564,7 +548,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                                     width: capsuleW,
                                     height: _capsuleHeight,
                                     child: _LunaToastSurface(
-                                      shader: _shader,
+                                      shader: glassShader,
                                       repaint: _paintListenable,
                                       emphasized: _toastIsError,
                                       ripple: ripple,
@@ -843,7 +827,9 @@ class LunaCurrentPersonaDropletBar extends StatefulWidget {
 
 class _LunaCurrentPersonaDropletBarState
     extends State<LunaCurrentPersonaDropletBar>
-    with SingleTickerProviderStateMixin {
+    with
+        SingleTickerProviderStateMixin,
+        LiquidGlassShaderState<LunaCurrentPersonaDropletBar> {
   static const double _barHeight = 56.0;
   static const double _dropletGap = 10.0;
   static const double _rowHeight = 46.0;
@@ -864,8 +850,6 @@ class _LunaCurrentPersonaDropletBarState
   static const Tolerance _tol = Tolerance(distance: 0.003, velocity: 0.015);
 
   late final AnimationController _dropletController;
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
   bool _isOpen = false;
   bool _fastMotionEntered = false;
   int _animGen = 0;
@@ -876,21 +860,6 @@ class _LunaCurrentPersonaDropletBarState
     super.initState();
     _dropletController = AnimationController.unbounded(vsync: this, value: 0.0)
       ..addListener(LiquidGlassFastMotion.notifyLayoutShift);
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
-  }
-
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
   }
 
   void _enterFastMotion() {
@@ -913,7 +882,6 @@ class _LunaCurrentPersonaDropletBarState
     _dropletController
       ..removeListener(LiquidGlassFastMotion.notifyLayoutShift)
       ..dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -1282,7 +1250,7 @@ class _LunaCurrentPersonaDropletBarState
             return SizedBox(
               height: totalH,
               child: LiquidGlassBackdrop(
-                shader: _shader,
+                shader: glassShader,
                 dpr: dpr,
                 geometryBuilder: resolveGeometry,
                 repaint: _dropletController,
@@ -1428,11 +1396,12 @@ class _LunaLiquidToastBanner extends StatefulWidget {
 }
 
 class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
-    with SingleTickerProviderStateMixin {
+    with
+        SingleTickerProviderStateMixin,
+        LiquidGlassShaderState<_LunaLiquidToastBanner> {
   static const _easeOut = Cubic(0.23, 1.0, 0.32, 1.0);
 
   late final AnimationController _progress;
-  ui.FragmentShader? _shader;
   Timer? _hideTimer;
   late String _message;
   late bool _emphasized;
@@ -1448,14 +1417,6 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
       duration: const Duration(milliseconds: 205),
       reverseDuration: const Duration(milliseconds: 150),
     );
-    _shader = LiquidGlassShaderCache.cached?.fragmentShader();
-    if (_shader == null) {
-      LiquidGlassShaderCache.load().then((program) {
-        if (mounted && program != null) {
-          setState(() => _shader = program.fragmentShader());
-        }
-      });
-    }
     _progress.animateTo(1.0, curve: _easeOut);
     _scheduleHide();
   }
@@ -1495,7 +1456,6 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
   void dispose() {
     _hideTimer?.cancel();
     _progress.dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -1541,7 +1501,7 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
                 if ((details.primaryVelocity ?? 0.0) > 120.0) dismissNow();
               },
               child: _LunaToastSurface(
-                shader: _shader,
+                shader: glassShader,
                 emphasized: _emphasized,
                 repaint: _progress,
                 child: AnimatedSize(

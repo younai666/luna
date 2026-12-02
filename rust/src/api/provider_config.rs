@@ -1014,27 +1014,13 @@ pub(crate) fn storage_dir_clone() -> Option<PathBuf> {
         .clone()
 }
 
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn active_character_card_snapshot() -> CharacterCardDto {
+#[cfg(test)]
+fn active_character_card_snapshot() -> CharacterCardDto {
     let mut guard = state_mutex()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     ensure_character_cards_locked(&mut guard);
     active_card_ref(&guard).clone()
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn character_card_name_by_id(card_id: &str) -> String {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    guard
-        .character_cards
-        .iter()
-        .find(|c| c.id == card_id)
-        .map(|c| c.name.clone())
-        .unwrap_or_else(default_persona_name)
 }
 
 fn mask_secret_preview_internal(trimmed: &str) -> String {
@@ -1378,12 +1364,6 @@ pub fn load_immersive_config_for_card(card_id: String) -> Option<ImmersiveModeCo
     let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
     let card = state.character_cards.iter().find(|card| card.id == card_id)?;
     Some(immersive_for_card(&state, card))
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn character_card_exists(id: &str) -> bool {
-    state_mutex().lock().unwrap_or_else(|error| error.into_inner())
-        .character_cards.iter().any(|card| card.id == id)
 }
 
 /// Splits an AI reply into natural short chat segments (inspired by Operit `WaifuMessageProcessor`),
@@ -2079,19 +2059,34 @@ where
 pub(crate) fn provider_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
     CLIENT
+        .get_or_init(|| provider_http_builder().build())
+        .as_ref()
+        .map_err(|_| "无法初始化网络连接".to_string())
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn image_provider_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    // Image generation overrides the total deadline to 150 s, so its idle
+    // deadline can still expire first while waiting for headers or a body chunk.
+    CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent("Luna-Android/1.0")
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .dns_resolver(Arc::new(provider_endpoint::ProviderDns))
-                .connect_timeout(Duration::from_secs(10))
+            provider_http_builder()
                 .read_timeout(Duration::from_secs(120))
-                .timeout(Duration::from_secs(90))
                 .build()
         })
         .as_ref()
         .map_err(|_| "无法初始化网络连接".to_string())
+}
+
+fn provider_http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent("Luna-Android/1.0")
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(provider_endpoint::ProviderDns))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(90))
 }
 
 #[flutter_rust_bridge::frb(ignore)]

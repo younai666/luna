@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -14,6 +12,7 @@ import 'package:luna/widgets/luna_color_palette.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
 typedef _Swatch = ({int argb, String label});
 
@@ -356,10 +355,10 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
       _ => null,
     };
     final isChat = field == _ColorField.chatBackground;
-    return _AppearanceColorRow(
+    Widget row(bool hasImage) => _AppearanceColorRow(
       field: field,
       selectedColor: field.colorOf(config),
-      hasImage: path != null && _isWallpaper(path),
+      hasImage: hasImage,
       previewing: _draft?.field == field,
       imageButtonKey: path == null
           ? null
@@ -377,10 +376,14 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
           ? null
           : (anchor) => _openPalette(anchor, field),
     );
+    return path == null
+        ? row(false)
+        : LunaWallpaperAvailability(
+            path: path,
+            builder: (_, existingPath) => row(existingPath != null),
+          );
   }
 }
-
-bool _isWallpaper(String path) => path.isNotEmpty && File(path).existsSync();
 
 class _AppearancePreview extends StatelessWidget {
   const _AppearancePreview({required this.config, required this.settings});
@@ -429,16 +432,22 @@ class _AppearancePreview extends StatelessWidget {
                   height: 111,
                   child: Stack(
                     children: [
-                      if (_isWallpaper(config.chatBgImagePath)) ...[
-                        Positioned.fill(
-                          child: LunaCoverFileImage(
-                            path: config.chatBgImagePath,
-                          ),
+                      Positioned.fill(
+                        child: LunaWallpaperAvailability(
+                          path: config.chatBgImagePath,
+                          builder: (_, existingPath) => existingPath != null
+                              ? Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    LunaCoverFileImage(
+                                      path: existingPath,
+                                    ),
+                                    const ColoredBox(color: Color(0x88000000)),
+                                  ],
+                                )
+                              : const SizedBox.shrink(),
                         ),
-                        const Positioned.fill(
-                          child: ColoredBox(color: Color(0x88000000)),
-                        ),
-                      ],
+                      ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(13, 12, 12, 11),
                         child: Column(

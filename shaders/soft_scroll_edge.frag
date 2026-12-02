@@ -40,6 +40,8 @@ uniform sampler2D uInput;
 
 out vec4 fragColor;
 
+const float kMainInverseWeightSum = 0.13746210932731628;
+
 float quintic(float t) {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
@@ -140,21 +142,16 @@ void main() {
     vec3 accum = texture(uInput, uv).rgb;
     vec3 blurred;
     if (!useLightKernel) {
-        // Original kernel and accumulation order for the top and deep glass.
-        float wSum = 1.0;
+        // Original tap order with precomputed float32 Gaussian weights.
         vec2 stepVec = uAxis * (blurPx * (1.0 / 7.0));
-        for (int i = 1; i <= 7; i++) {
-            float fi = float(i);
-            float t = fi * (1.0 / 7.0);
-            float w = exp(-2.85 * t * t);
-            vec2 offset = stepVec * fi;
-            vec2 pPlus = clamp(fragPx + offset, vec2(0.5), safeSize - vec2(0.5));
-            vec2 pMinus = clamp(fragPx - offset, vec2(0.5), safeSize - vec2(0.5));
-            accum += (texture(uInput, pPlus * invSize).rgb +
-                      texture(uInput, pMinus * invSize).rgb) * w;
-            wSum += 2.0 * w;
-        }
-        blurred = accum / wSum;
+        accum += softPair(fragPx, stepVec, invSize, safeSize) * 0.9434958696;
+        accum += softPair(fragPx, stepVec * 2.0, invSize, safeSize) * 0.7924284339;
+        accum += softPair(fragPx, stepVec * 3.0, invSize, safeSize) * 0.5924614668;
+        accum += softPair(fragPx, stepVec * 4.0, invSize, safeSize) * 0.3943122029;
+        accum += softPair(fragPx, stepVec * 5.0, invSize, safeSize) * 0.2336148322;
+        accum += softPair(fragPx, stepVec * 6.0, invSize, safeSize) * 0.1232084334;
+        accum += softPair(fragPx, stepVec * 7.0, invSize, safeSize) * 0.05784432590;
+        blurred = accum * kMainInverseWeightSum;
     } else {
         // Moment-matched approximation: merge the weights of (1,2), (3,4)
         // and (5,6) at their weighted offsets. Keep the outermost tap to

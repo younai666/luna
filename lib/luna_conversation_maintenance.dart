@@ -133,20 +133,30 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
     if (checkpoint == null) return null;
     var reset = !_matchesIndexedHistory(checkpoint, messages);
     var start = reset ? 0 : checkpoint.indexedCount;
-    while (reset || start < messages.length) {
+    while (reset ||
+        start < messages.length ||
+        checkpoint!.timedCount < checkpoint.indexedCount) {
       if (!mounted ||
           _conversation(conversationId)?.characterCardId != cardId) {
         return null;
       }
       final end = (start + 96).clamp(start, messages.length);
+      final timed = checkpoint!.timedCount;
+      final timedEnd = (timed + 128).clamp(timed, checkpoint.indexedCount);
       final next = await LunaRustBridge.syncMemoryHistory(
         MemoryHistorySyncDto(
           conversationId: conversationId,
           cardId: cardId,
-          expectedCount: checkpoint!.indexedCount,
+          expectedCount: checkpoint.indexedCount,
           expectedLastId: checkpoint.lastMessageId,
           expectedHistoryVersion: checkpoint.historyVersion,
           reset: reset,
+          expectedTimedCount: timed,
+          localMinutes: [
+            if (!reset)
+              for (var index = timed; index < timedEnd; index++)
+                _memoryLocalTime(messages[index]).minute,
+          ],
           messages: [
             for (var index = start; index < end; index++)
               _memoryMessage(messages[index]),
@@ -161,20 +171,45 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
     return history;
   }
 
-  MemoryHistoryMessageDto _memoryMessage(LunaChatMessage message) =>
-      MemoryHistoryMessageDto(
-        id: message.id,
-        isUser: message.isUser,
-        content: message.isRecalled
-            ? message.recall!.text
-            : message.isUser
-            ? message.text
-            : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(message.text),
-        images: message.photos.length,
-        recalled: message.isRecalled,
-        sentAtMs: message.sentAtMs ?? 0,
-        localDate: message.localDate ?? '',
-      );
+  MemoryHistoryMessageDto _memoryMessage(LunaChatMessage message) {
+    final local = _memoryLocalTime(message);
+    return MemoryHistoryMessageDto(
+      id: message.id,
+      isUser: message.isUser,
+      content: message.isRecalled
+          ? message.recall!.text
+          : message.isUser
+          ? message.text
+          : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(message.text),
+      images: message.photos.length,
+      recalled: message.isRecalled,
+      sentAtMs: message.sentAtMs ?? 0,
+      localDate: local.day,
+      localMinute: local.minute,
+    );
+  }
+
+  ({String day, int? minute}) _memoryLocalTime(LunaChatMessage message) {
+    final timestamp = message.sentAtMs;
+    if (timestamp == null) return (day: message.localDate ?? '', minute: null);
+    final offset = message.sentAtOffsetMinutes;
+    final local = offset == null
+        ? DateTime.fromMillisecondsSinceEpoch(timestamp)
+        : DateTime.fromMillisecondsSinceEpoch(
+            timestamp,
+            isUtc: true,
+          ).add(Duration(minutes: offset));
+    final inferredDay = local.year >= 0 && local.year <= 9999
+        ? local.toIso8601String().substring(0, 10)
+        : '';
+    final day = message.localDate ?? inferredDay;
+    return (
+      day: day,
+      minute: day.isNotEmpty && day == inferredDay
+          ? local.hour * 60 + local.minute
+          : null,
+    );
+  }
 
   bool _matchesIndexedHistory(
     MemoryCheckpointDto checkpoint,

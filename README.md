@@ -139,6 +139,10 @@ Luna requires **Android 7.0 (API 24) or later**. Download the signed APK matchin
 
 Found a bug or have an idea? Open a [GitHub Issue](https://github.com/younai666/luna/issues).
 
+## License
+
+Luna is available under the [MIT License](LICENSE). Included third-party code retains its own license notices.
+
 ---
 
 <p align="center">

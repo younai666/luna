@@ -1301,59 +1301,6 @@ class _PlumpInfoPainter extends CustomPainter {
       oldDelegate.color != color;
 }
 
-/// Plump cute vibration/wave glyph for haptics & tactile preferences.
-class LunaHapticsGlyph extends StatelessWidget {
-  const LunaHapticsGlyph({
-    super.key,
-    this.size = 20.0,
-    this.color = LunaColors.pureWhite,
-  });
-
-  final double size;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size.square(size),
-      painter: _PlumpHapticsPainter(color: color),
-    );
-  }
-}
-
-class _PlumpHapticsPainter extends CustomPainter {
-  const _PlumpHapticsPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double h = size.height;
-    final Paint paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.125
-      ..strokeCap = StrokeCap.round
-      ..isAntiAlias = true;
-
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(w * 0.5, h * 0.5), width: w * 0.34, height: h * 0.60),
-        Radius.circular(w * 0.10),
-      ),
-      paint,
-    );
-    canvas.drawLine(Offset(w * 0.16, h * 0.34), Offset(w * 0.16, h * 0.66), paint);
-    canvas.drawLine(Offset(w * 0.84, h * 0.34), Offset(w * 0.84, h * 0.66), paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _PlumpHapticsPainter oldDelegate) =>
-      oldDelegate.color != color;
-}
-
-
 /// Plump cute persona / character silhouette glyph for `人设`.
 class LunaPersonaGlyph extends StatelessWidget {
   const LunaPersonaGlyph({

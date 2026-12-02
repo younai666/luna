@@ -14,6 +14,206 @@ pub(super) fn normalize(text: &str) -> String {
         .collect()
 }
 
+pub(super) fn topic_key(topic: &str) -> String {
+    topic
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) struct RememberNote {
+    pub(super) topic: String,
+    pub(super) fact: String,
+}
+
+impl RememberNote {
+    pub(crate) fn parse(payload: &str) -> Option<Self> {
+        let (topic, fact) = payload.split_once(['|', '｜'])?;
+        let topic = topic.trim();
+        let fact = fact.trim();
+        if !(2..=64).contains(&topic.chars().count())
+            || !(3..=180).contains(&fact.chars().count())
+            || [topic, fact].iter().any(|text| {
+                text.chars().any(char::is_control)
+                    || text.contains(['[', ']', '【', '】', '［', '］', '|', '｜', '`', '<', '>'])
+                    || is_noise(text)
+            })
+        {
+            return None;
+        }
+        let topic = topic_key(topic);
+        let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
+        (topic.chars().count() >= 2 && normalize(&fact).chars().count() >= 3)
+            .then_some(Self { topic, fact })
+    }
+
+    pub(crate) fn matches_request(&self, text: &str) -> bool {
+        let terms = search_terms(&self.fact);
+        let evidence = search_terms(text);
+        let mut shared = terms.intersection(&evidence).filter(|term| {
+            !matches!(term.as_str(), "用户" | "user" | "偏好" | "喜欢" | "记住" | "事实" | "prefer")
+        });
+        shared.next().is_some_and(|term| {
+            term.is_ascii() && term.len() >= 3 || shared.next().is_some()
+        }) || {
+            let fact = normalize(&self.fact);
+            let stated = fact.strip_prefix("用户").unwrap_or(&fact);
+            normalize(text).contains(stated)
+        }
+    }
+
+    pub(crate) fn request_terms(&self, text: &str) -> String {
+        let mut terms = search_terms(&self.fact);
+        terms.extend(search_terms(&self.topic));
+        // The fact may be a bare value or use a different language from the
+        // user's attribute name. Keep that name searchable in the same row.
+        terms.extend(search_terms(
+            &text[..text.char_indices().nth(240).map_or(text.len(), |(end, _)| end)],
+        ));
+        terms.into_iter().collect::<Vec<_>>().join(" ")
+    }
+}
+
+pub(crate) fn asks_to_remember(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase().replace('’', "'");
+    if lower.contains("remember:") || lower.contains("remember：") {
+        // Bare English "Remember:" is a regular imperative unless it includes the tag shape.
+        if lower.contains(['[', '【', '［', '|', '｜']) {
+            return false;
+        }
+    }
+    if !["我", "自己的", "本人"].iter().any(|word| lower.contains(word))
+        && !lower.split(|c: char| !c.is_ascii_alphabetic()).any(|word| matches!(word, "i" | "my" | "me" | "mine"))
+    {
+        return false;
+    }
+    let has = |phrases: &[&str]| phrases.iter().any(|phrase| lower.contains(phrase));
+    let does_not_want_memory = has(&[
+        "不要记住", "别记住", "不用记住", "不要记下", "别记下来", "别保存", "不要保存",
+        "don't remember", "do not remember", "don't save", "do not save", "don't store",
+        "if i ask you to remember", "if i tell you to remember", "假设我叫你记住",
+    ]);
+    !does_not_want_memory && has(&[
+        "记住", "记下", "记一下", "记好了", "把这个记", "更正", "纠正一下", "说错了",
+        "纠正一点", "改成", "请更新", "please remember", "remember that", "remember this",
+        "remember my", "remember i ", "remember:", "please save", "make a note", "note that",
+        "keep in mind", "correction:", "a correction", "i was wrong", "i meant",
+        "i misspoke", "update what you remember", "update my ",
+    ]) && !has(&["还记得", "记不记得", "do you remember", "do you still remember"])
+}
+
+pub(super) fn asks_about_recent_memory(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['？', '?', '。', '.', '!']).to_ascii_lowercase();
+    matches!(
+        text.as_str(),
+        "你还记得吗" | "你还记得我吗" | "你记得吗" | "还记得吗" | "还记得我吗"
+            | "你记得什么" | "你还记得什么" | "你记得我什么" | "你还记得我什么"
+            | "do you remember" | "do you still remember" | "do you remember me"
+            | "what do you remember about me" | "what did i ask you to remember"
+    ) || ["我让你记住", "我请你记住", "让你记住的", "让你记下", "asked you to remember", "told you to remember"]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryDate {
+    Relative(i64),
+    PreviousConversation,
+    CurrentConversation,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryPosition {
+    First,
+    Last,
+    Both,
+    Recent,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HistoryIntent {
+    pub(super) date: HistoryDate,
+    pub(super) period: Option<(u32, u32)>,
+    pub(super) position: HistoryPosition,
+}
+
+impl HistoryIntent {
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        let text = text.to_ascii_lowercase();
+        let has = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+        let first = has(&[
+            "第一句", "开头", "起头", "最开始", "一开始", "first message", "first sentence",
+            "first thing", "first line", "at the start", "at the beginning", "opening line",
+            "how did we start",
+        ]);
+        let last = has(&[
+            "最后一句", "最后一条", "最后聊", "最后说", "最后我说", "最后你说", "末尾", "结尾",
+            "最后那句", "最后发", "last message", "last sentence", "last thing", "last line",
+            "at the end", "how did we end",
+        ]);
+        let position = match (first, last) {
+            (true, true) => HistoryPosition::Both,
+            (true, false) => HistoryPosition::First,
+            (false, true) => HistoryPosition::Last,
+            (false, false) => HistoryPosition::Recent,
+        };
+        let question = text.contains(['?', '？'])
+            || has(&["什么", "哪句", "哪一", "哪条", "记得", "复述", "告诉我", "找出来",
+                "what", "how did", "show me", "quote", "remember", "tell me"]);
+        let chat = has(&[
+            "聊天", "对话", "会话", "聊了", "聊过", "聊的", "说了", "说过", "原话", "那句",
+            "那一条", "消息", "conversation", "our chat", "we talked", "we talk", "we discussed",
+            "did i say", "did you say", "did we say", "i said", "you said", "message",
+        ]);
+        if !question || (!chat && position == HistoryPosition::Recent) {
+            return None;
+        }
+        let period = if has(&["凌晨", "early hours", "before dawn", "at dawn"]) {
+            Some((0, 6 * 60))
+        } else if has(&["早上", "今早", "昨早", "今晨", "昨晨", "early morning"]) {
+            Some((6 * 60, 10 * 60))
+        } else if has(&["上午", "morning"]) {
+            Some((6 * 60, 12 * 60))
+        } else if has(&["中午", "noon", "midday", "lunchtime"]) {
+            Some((11 * 60, 13 * 60))
+        } else if has(&["下午", "afternoon"]) {
+            Some((12 * 60, 18 * 60))
+        } else if has(&["晚上", "昨晚", "昨夜", "今晚", "evening", "tonight", "last night"]) {
+            Some((18 * 60, 24 * 60))
+        } else {
+            None
+        };
+        let date = if has(&["前天", "day before yesterday"]) {
+            HistoryDate::Relative(-2)
+        } else if has(&["昨天", "昨日", "昨晚", "昨夜", "昨早", "昨晨", "yesterday", "last night"]) {
+            HistoryDate::Relative(-1)
+        } else if has(&["今天", "今日", "今早", "今晨", "今晚", "today", "tonight", "this morning",
+            "this afternoon", "this evening", "this noon"]) {
+            HistoryDate::Relative(0)
+        } else if has(&["上次", "上一段", "上段", "前一段", "上一个", "之前那个", "last time", "previous chat",
+            "last chat", "previous conversation", "last conversation", "previous session"]) {
+            HistoryDate::PreviousConversation
+        } else if chat && position != HistoryPosition::Recent {
+            HistoryDate::CurrentConversation
+        } else {
+            return None;
+        };
+        Some(Self { date, period, position })
+    }
+
+    pub(super) fn local_day(self, today: &str) -> Option<NaiveDate> {
+        match self.date {
+            HistoryDate::Relative(days) => shift(date(today)?, days),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn search_terms(text: &str) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
     let mut word = String::new();
@@ -140,12 +340,25 @@ impl ContextEvidence {
     }
 
     pub(super) fn matches(&self, text: &str, explicit: bool) -> RecallMatch {
-        let candidate = search_terms(text);
+        self.matches_terms(text, &search_terms(text), explicit)
+    }
+
+    pub(super) fn matches_indexed_terms(&self, terms: &str, explicit: bool) -> RecallMatch {
+        let candidate = terms.split_ascii_whitespace().map(str::to_owned).collect();
+        self.matches_terms("", &candidate, explicit)
+    }
+
+    fn matches_terms(
+        &self,
+        text: &str,
+        candidate: &BTreeSet<String>,
+        explicit: bool,
+    ) -> RecallMatch {
         let mut best: f64 = 0.0;
         let mut total = 0.0;
         let mut exact = false;
         for ((phrase, words), weight) in self.0.iter().zip([1.0, 0.62, 0.40, 0.28]) {
-            let mut shared = words.intersection(&candidate);
+            let mut shared = words.intersection(candidate);
             let Some(first) = shared.next() else { continue };
             let count = 1 + shared.count();
             // Give an isolated Han bigram in a long question less authority.
@@ -199,6 +412,7 @@ pub(super) fn is_noise(text: &str) -> bool {
             "GEN_IMAGE",
             "GEN_GIF",
             "QREF",
+            "REMEMBER:",
             "<system",
             "</system",
         ]

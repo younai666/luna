@@ -85,6 +85,20 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _waitForWallpapers(WidgetTester tester, int count) async {
+  final wallpapers = find.byType(LunaCoverFileImage);
+  await tester.runAsync(() async {
+    final stopwatch = Stopwatch()..start();
+    while (wallpapers.evaluate().length != count &&
+        stopwatch.elapsed < const Duration(seconds: 3)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await tester.pump();
+    }
+  });
+  await tester.pumpAndSettle();
+  expect(wallpapers, findsNWidgets(count));
+}
+
 Color _pageBackground(WidgetTester tester) {
   final backing = tester.widget<AnimatedContainer>(
     find
@@ -121,6 +135,39 @@ double _contrast(Color foreground, Color background) {
 }
 
 void main() {
+  testWidgets('status pill width follows live system text scaling', (
+    tester,
+  ) async {
+    var scaler = TextScaler.noScaling;
+    late StateSetter rebuild;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            rebuild = setState;
+            return MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: scaler),
+              child: const Center(
+                child: LunaTopStatusLiquidPill(
+                  displayName: 'My Luna',
+                  isTyping: true,
+                  accentColor: LunaColors.sakuraPink,
+                  maxWidth: 300,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    final pill = find.byType(LunaTopStatusLiquidPill);
+    final originalWidth = tester.getSize(pill).width;
+    rebuild(() => scaler = TextScaler.linear(2));
+    await tester.pump();
+    expect(tester.getSize(pill).width, greaterThan(originalWidth));
+    expect(find.text(LunaTopStatusLiquidPill.typingLabel), findsOneWidget);
+  });
+
   test('opaque custom fills choose at least 4.5:1 text contrast', () {
     for (var gray = 0; gray < 256; gray++) {
       final fill = Color.fromARGB(255, gray, gray, gray);
@@ -264,7 +311,7 @@ void main() {
       api.writes.clear();
       notifier.value = prior;
       await tester.pumpAndSettle();
-      expect(find.byType(LunaCoverFileImage), findsNWidgets(2));
+      await _waitForWallpapers(tester, 2);
       expect(find.text('更换图片'), findsNWidgets(2));
       expect(_systemIcons(tester), Brightness.light);
 
@@ -272,7 +319,7 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(api.writes, isEmpty);
-      expect(find.byType(LunaCoverFileImage), findsNWidgets(2));
+      await _waitForWallpapers(tester, 2);
 
       await _tap(tester, _choice('accent', 0xFF4FD1C5));
       expect(api.persisted.chatBgImagePath, path);
@@ -306,7 +353,7 @@ void main() {
       await _tap(tester, find.byKey(AppearanceScreen.settingsBgImageButtonKey));
       expect(api.persisted.settingsBgImagePath, path);
       expect(api.persisted.chatBgImagePath, path);
-      expect(find.byType(LunaCoverFileImage), findsNWidgets(2));
+      await _waitForWallpapers(tester, 2);
       expect(_systemIcons(tester), Brightness.light);
     },
   );

@@ -2985,6 +2985,18 @@ impl SseDecode for Vec<crate::api::provider_config::ModelCatalogEntry> {
     }
 }
 
+impl SseDecode for Vec<Option<u32>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<Option<u32>>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3102,6 +3114,7 @@ impl SseDecode for crate::api::character_memory::MemoryCheckpointDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_indexedCount = <u32>::sse_decode(deserializer);
+        let mut var_timedCount = <u32>::sse_decode(deserializer);
         let mut var_lastMessageId = <String>::sse_decode(deserializer);
         let mut var_lastSentAtMs = <i64>::sse_decode(deserializer);
         let mut var_lastIsUser = <bool>::sse_decode(deserializer);
@@ -3109,6 +3122,7 @@ impl SseDecode for crate::api::character_memory::MemoryCheckpointDto {
         let mut var_retainedStart = <u32>::sse_decode(deserializer);
         return crate::api::character_memory::MemoryCheckpointDto {
             indexed_count: var_indexedCount,
+            timed_count: var_timedCount,
             last_message_id: var_lastMessageId,
             last_sent_at_ms: var_lastSentAtMs,
             last_is_user: var_lastIsUser,
@@ -3153,6 +3167,7 @@ impl SseDecode for crate::api::character_memory::MemoryHistoryMessageDto {
         let mut var_recalled = <bool>::sse_decode(deserializer);
         let mut var_sentAtMs = <i64>::sse_decode(deserializer);
         let mut var_localDate = <String>::sse_decode(deserializer);
+        let mut var_localMinute = <Option<u32>>::sse_decode(deserializer);
         return crate::api::character_memory::MemoryHistoryMessageDto {
             id: var_id,
             is_user: var_isUser,
@@ -3161,6 +3176,7 @@ impl SseDecode for crate::api::character_memory::MemoryHistoryMessageDto {
             recalled: var_recalled,
             sent_at_ms: var_sentAtMs,
             local_date: var_localDate,
+            local_minute: var_localMinute,
         };
     }
 }
@@ -3176,6 +3192,8 @@ impl SseDecode for crate::api::character_memory::MemoryHistorySyncDto {
         let mut var_reset = <bool>::sse_decode(deserializer);
         let mut var_messages =
             <Vec<crate::api::character_memory::MemoryHistoryMessageDto>>::sse_decode(deserializer);
+        let mut var_expectedTimedCount = <u32>::sse_decode(deserializer);
+        let mut var_localMinutes = <Vec<Option<u32>>>::sse_decode(deserializer);
         return crate::api::character_memory::MemoryHistorySyncDto {
             conversation_id: var_conversationId,
             card_id: var_cardId,
@@ -3184,6 +3202,8 @@ impl SseDecode for crate::api::character_memory::MemoryHistorySyncDto {
             expected_history_version: var_expectedHistoryVersion,
             reset: var_reset,
             messages: var_messages,
+            expected_timed_count: var_expectedTimedCount,
+            local_minutes: var_localMinutes,
         };
     }
 }
@@ -4525,6 +4545,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::character_memory::MemoryCheck
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.indexed_count.into_into_dart().into_dart(),
+            self.timed_count.into_into_dart().into_dart(),
             self.last_message_id.into_into_dart().into_dart(),
             self.last_sent_at_ms.into_into_dart().into_dart(),
             self.last_is_user.into_into_dart().into_dart(),
@@ -4583,6 +4604,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::character_memory::MemoryHisto
             self.recalled.into_into_dart().into_dart(),
             self.sent_at_ms.into_into_dart().into_dart(),
             self.local_date.into_into_dart().into_dart(),
+            self.local_minute.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4609,6 +4631,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::character_memory::MemoryHisto
             self.expected_history_version.into_into_dart().into_dart(),
             self.reset.into_into_dart().into_dart(),
             self.messages.into_into_dart().into_dart(),
+            self.expected_timed_count.into_into_dart().into_dart(),
+            self.local_minutes.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5293,6 +5317,16 @@ impl SseEncode for Vec<crate::api::provider_config::ModelCatalogEntry> {
     }
 }
 
+impl SseEncode for Vec<Option<u32>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <Option<u32>>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5392,6 +5426,7 @@ impl SseEncode for crate::api::character_memory::MemoryCheckpointDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u32>::sse_encode(self.indexed_count, serializer);
+        <u32>::sse_encode(self.timed_count, serializer);
         <String>::sse_encode(self.last_message_id, serializer);
         <i64>::sse_encode(self.last_sent_at_ms, serializer);
         <bool>::sse_encode(self.last_is_user, serializer);
@@ -5424,6 +5459,7 @@ impl SseEncode for crate::api::character_memory::MemoryHistoryMessageDto {
         <bool>::sse_encode(self.recalled, serializer);
         <i64>::sse_encode(self.sent_at_ms, serializer);
         <String>::sse_encode(self.local_date, serializer);
+        <Option<u32>>::sse_encode(self.local_minute, serializer);
     }
 }
 
@@ -5440,6 +5476,8 @@ impl SseEncode for crate::api::character_memory::MemoryHistorySyncDto {
             self.messages,
             serializer,
         );
+        <u32>::sse_encode(self.expected_timed_count, serializer);
+        <Vec<Option<u32>>>::sse_encode(self.local_minutes, serializer);
     }
 }
 

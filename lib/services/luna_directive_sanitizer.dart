@@ -3,7 +3,7 @@
 ///
 /// Rust already parses and strips silent directives (`[[PACE:...]]`, `[[REACT:...]]`,
 /// `[[STATUS:...]]`, `[[WEB_SEARCH:...]]`, `[[GEN_IMAGE:...]]`,
-/// `[[GEN_GIF:...]]`) with broad format tolerance. This utility guarantees
+/// `[[GEN_GIF:...]]`, `[[REMEMBER:...]]`) with broad format tolerance. This utility guarantees
 /// that:
 /// 1. No malformed/partial directive or `[用户发送了一张图片]` placeholder can
 ///    ever leak into a rendered chat bubble.
@@ -30,6 +30,87 @@ class LunaDirectiveSanitizer {
 
   static final RegExp _directiveClose = RegExp(r'[ \t]*[\]】］]{1,2}\x60?');
   static final RegExp _contextClose = RegExp(r'[ \t]*[\]】］]+\x60?');
+
+  static final RegExp _rememberStart = RegExp(
+    r'\x60?[\[【［]{2}[ \t]*REM(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?(?=[ \t\]:：】］\x60\r\n]|$)|\x60?[\[【［][ \t]*REMEMBER[ \t]*[:：]|^[ \t\x60]*REMEMBER[ \t]*[:：]',
+    caseSensitive: false,
+    multiLine: true,
+  );
+
+  static final RegExp _hasRemember = RegExp(r'rem', caseSensitive: false);
+
+  static String _stripRemember(String raw) {
+    if (!_hasRemember.hasMatch(raw)) return raw;
+    StringBuffer? clean;
+    var copied = 0;
+    for (final match in _rememberStart.allMatches(raw)) {
+      if (match.start < copied) continue;
+      var end = match.end;
+      var nested = false;
+      while (end < raw.length) {
+        final code = raw.codeUnitAt(end);
+        if (code == 0x0a || code == 0x0d || _isBracketCloser(code)) break;
+        nested |= _isBracketOpener(code);
+        end++;
+      }
+      final header = match[0]!.trimLeft().replaceFirst('`', '');
+      final bracketed = _isBracketOpener(header.codeUnitAt(0));
+      if (!bracketed &&
+          !header.startsWith('REMEMBER') &&
+          !raw.substring(match.end, end).contains('|') &&
+          !raw.substring(match.end, end).contains('｜')) {
+        continue;
+      }
+      var start = match.start;
+      while (start > copied && _isBracketOpener(raw.codeUnitAt(start - 1))) {
+        start--;
+      }
+      if (start < match.start &&
+          start > copied &&
+          raw.codeUnitAt(start - 1) == 0x60) {
+        start--;
+      }
+      (clean ??= StringBuffer()).write(raw.substring(copied, start));
+      if (end < raw.length && !_isBracketCloser(raw.codeUnitAt(end))) {
+        // Wrapped values are malformed, but a double closer still delimits them.
+        var wrappedEnd = end;
+        while (wrappedEnd < raw.length) {
+          final code = raw.codeUnitAt(wrappedEnd);
+          if (_isBracketCloser(code) || _isBracketOpener(code)) {
+            break;
+          }
+          wrappedEnd++;
+        }
+        if (wrappedEnd + 1 < raw.length &&
+            _isBracketCloser(raw.codeUnitAt(wrappedEnd)) &&
+            raw.codeUnitAt(wrappedEnd) == raw.codeUnitAt(wrappedEnd + 1)) {
+          end = wrappedEnd;
+        }
+      } else if (nested) {
+        for (var i = end; i + 1 < raw.length; i++) {
+          final code = raw.codeUnitAt(i);
+          if (code == 0x0a || code == 0x0d) break;
+          if (_isBracketCloser(code) && code == raw.codeUnitAt(i + 1)) {
+            end = i;
+            break;
+          }
+        }
+      }
+      while (end < raw.length && _isBracketCloser(raw.codeUnitAt(end))) {
+        end++;
+      }
+      if (end < raw.length && raw.codeUnitAt(end) == 0x60) end++;
+      copied = end;
+    }
+    if (clean == null) return raw;
+    return (clean..write(raw.substring(copied))).toString();
+  }
+
+  static bool _isBracketCloser(int code) =>
+      code == 0x5d || code == 0x3011 || code == 0xff3d;
+
+  static bool _isBracketOpener(int code) =>
+      code == 0x5b || code == 0x3010 || code == 0xff3b;
 
   static String _stripBalancedDirectives(
     String raw,
@@ -82,9 +163,7 @@ class LunaDirectiveSanitizer {
     final upperHeader = header.toUpperCase();
     final start = match.end;
     final isDoubleBracket =
-        header.contains('[[') ||
-        header.contains('【【') ||
-        header.contains('［［');
+        header.contains('[[') || header.contains('【【') || header.contains('［［');
     final isGen = upperHeader.contains('GEN');
     final isRuntime = upperHeader.contains('LUNA_CONTEXT');
 
@@ -121,12 +200,7 @@ class LunaDirectiveSanitizer {
     if (isRequestContext) {
       // REPLY_QUOTE non-JSON: single-line until double closer or EOL.
       final eol = _lineEndBeforeNewline(raw, start);
-      final closer = _findCloserInRange(
-        raw,
-        start,
-        eol,
-        preferDouble: true,
-      );
+      final closer = _findCloserInRange(raw, start, eol, preferDouble: true);
       return closer ?? eol;
     }
 
@@ -355,10 +429,7 @@ class LunaDirectiveSanitizer {
         break;
       }
       final isWs =
-          code <= 0x20 ||
-          code == 0x3000 ||
-          code == 0x00a0 ||
-          code == 0xfeff;
+          code <= 0x20 || code == 0x3000 || code == 0x00a0 || code == 0xfeff;
       if (isWs) {
         if (atLineStart || i + 1 == len) {
           alreadyCleanLines = false;
@@ -393,7 +464,9 @@ class LunaDirectiveSanitizer {
     if (!precheck.hasTrigger) {
       cleaned = raw;
     } else {
-      final afterContext = stripRecallDirectives(stripRequestContext(raw));
+      final afterContext = stripRecallDirectives(
+        _stripRemember(stripRequestContext(raw)),
+      );
       final afterMedia = _stripBalancedDirectives(
         afterContext,
         _closedOrStartMediaDirective,

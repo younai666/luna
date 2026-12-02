@@ -2,9 +2,9 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/screens/model_config_controls.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/screens/image_model_screen.dart';
 import 'package:luna/services/luna_model_keys.dart';
@@ -16,8 +16,6 @@ import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_page_route.dart';
-
-enum _ModelDropletMode { closed, pickPrimary, catalog }
 
 /// Minimalist fullscreen OLED Liquid Glass `自定义` Hub hosting two independent
 /// Liquid Glass capsule islands:
@@ -265,29 +263,13 @@ class TextModelConfigScreen extends StatefulWidget {
 }
 
 class _CustomizeScreenState extends State<TextModelConfigScreen>
-    with TickerProviderStateMixin {
-  static const SpringDescription _dropletOpenSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 300.0,
-    damping: 21.5,
-  );
-  static const SpringDescription _dropletCloseSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 410.0,
-    damping: 33.0,
-  );
-  static const Tolerance _springTol = Tolerance(
-    distance: 0.004,
-    velocity: 0.02,
-  );
-
+    with TickerProviderStateMixin, ModelDropletState<TextModelConfigScreen> {
   final ScrollController _scrollController = ScrollController();
   late final TextEditingController _baseUrlController;
   late final TextEditingController _apiKeyController;
   late final TextEditingController _contextLengthController;
   late final TextEditingController _contextThresholdController;
   late final AnimationController _spinController;
-  late final AnimationController _dropletController;
   late final Listenable _pageTransformRepaint;
 
   late ApiProtocol _protocol;
@@ -303,13 +285,10 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   bool _isTestingConnection = false;
   bool _dirty = false;
 
-  _ModelDropletMode _dropletMode = _ModelDropletMode.closed;
-  _ModelDropletMode _renderedDropletMode = _ModelDropletMode.pickPrimary;
-  int _dropletAnimGen = 0;
-
   late EndpointValidationDto _endpointCheck;
 
-  bool get _isDropletOpen => _dropletMode != _ModelDropletMode.closed;
+  @override
+  bool get retargetsOpenDroplet => true;
 
   @override
   void initState() {
@@ -335,19 +314,15 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       text: _contextThreshold.toString(),
     )..addListener(_handleContextThresholdTyped);
 
-    _endpointCheck = LunaRustBridge.validateEndpoint(
-      protocol: _protocol,
-      rawBaseUrl: _baseUrlController.text,
-    );
+    _endpointCheck = _validateBaseUrl();
 
     _spinController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    _dropletController = AnimationController.unbounded(vsync: this, value: 0.0);
     _pageTransformRepaint = Listenable.merge(<Listenable>[
       _scrollController,
-      _dropletController,
+      dropletController,
     ]);
   }
 
@@ -367,7 +342,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       ..removeListener(_handleContextThresholdTyped)
       ..dispose();
     _spinController.dispose();
-    _dropletController.dispose();
     super.dispose();
   }
 
@@ -375,11 +349,15 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   void _connectionTestChanged() => setState(() {});
 
+  EndpointValidationDto _validateBaseUrl() =>
+      validateModelEndpoint(
+        _protocol,
+        _baseUrlController,
+        LunaRustBridge.validateEndpoint,
+      );
+
   void _handleBaseUrlChanged() {
-    final EndpointValidationDto next = LunaRustBridge.validateEndpoint(
-      protocol: _protocol,
-      rawBaseUrl: _baseUrlController.text,
-    );
+    final EndpointValidationDto next = _validateBaseUrl();
     setState(() {
       _endpointCheck = next;
       _dirty = true;
@@ -450,87 +428,14 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       ? ((_contextThreshold * 100) / _contextLength).round()
       : 80;
 
-  void _toggleDroplet(_ModelDropletMode target) {
-    _haptic();
-    FocusManager.instance.primaryFocus?.unfocus();
-    if (_dropletMode == target) {
-      _closeDroplet();
-      return;
-    }
-    final bool wasOpen = _isDropletOpen;
-    setState(() {
-      _dropletMode = target;
-      _renderedDropletMode = target;
-    });
-    final int gen = ++_dropletAnimGen;
-    final double start = _dropletController.value.clamp(0.0, 1.08);
-    final double launchVel = wasOpen ? 1.8 : 2.6;
-    _dropletController
-        .animateWith(
-          SpringSimulation(
-            _dropletOpenSpring,
-            wasOpen ? math.min(start, 0.72) : start,
-            1.0,
-            launchVel,
-            tolerance: _springTol,
-          ),
-        )
-        .whenComplete(() {
-          if (mounted &&
-              gen == _dropletAnimGen &&
-              _isDropletOpen &&
-              !_dropletController.isAnimating) {
-            _dropletController.value = 1.0;
-          }
-        });
-  }
-
-  void _closeDroplet() {
-    if (!_isDropletOpen && _dropletController.value <= 0.001) return;
-    setState(() => _dropletMode = _ModelDropletMode.closed);
-    final int gen = ++_dropletAnimGen;
-    final double start = _dropletController.value.clamp(0.0, 1.08);
-    _dropletController
-        .animateWith(
-          SpringSimulation(
-            _dropletCloseSpring,
-            start,
-            0.0,
-            -2.4,
-            tolerance: _springTol,
-          ),
-        )
-        .whenComplete(() {
-          if (mounted &&
-              gen == _dropletAnimGen &&
-              !_isDropletOpen &&
-              !_dropletController.isAnimating) {
-            _dropletController.value = 0.0;
-          }
-        });
-  }
-
-  void _selectProtocol(ApiProtocol nextProtocol) {
-    if (_protocol == nextProtocol) return;
-    _haptic();
-    final String currentUrl = _baseUrlController.text.trim();
-    final String prevDefault = LunaRustBridge.protocolDefaultBaseUrl(_protocol);
-    final String nextDefault = LunaRustBridge.protocolDefaultBaseUrl(
-      nextProtocol,
-    );
-
-    setState(() {
-      _protocol = nextProtocol;
-      _dirty = true;
-      if (currentUrl.isEmpty || currentUrl == prevDefault) {
-        _baseUrlController.text = nextDefault;
-      }
-      _endpointCheck = LunaRustBridge.validateEndpoint(
-        protocol: _protocol,
-        rawBaseUrl: _baseUrlController.text,
-      );
-    });
-  }
+  void _selectProtocol(ApiProtocol nextProtocol) => selectModelProtocol(
+    current: _protocol,
+    next: nextProtocol,
+    controller: _baseUrlController,
+    defaultUrl: LunaRustBridge.protocolDefaultBaseUrl,
+    onSelect: (protocol) => setState(() => _protocol = protocol),
+    revalidate: _handleBaseUrlChanged,
+  );
 
   bool get _matchesSavedEndpoint {
     final saved = LunaRustBridge.providerConfig.value;
@@ -541,10 +446,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   Future<bool> _persistCurrentConfig({bool showToast = true}) async {
     if (_isSaving) return false;
-    final EndpointValidationDto check = LunaRustBridge.validateEndpoint(
-      protocol: _protocol,
-      rawBaseUrl: _baseUrlController.text,
-    );
+    final EndpointValidationDto check = _validateBaseUrl();
     if (!check.isValid) {
       setState(() => _endpointCheck = check);
       showLunaToast(context, check.errorMessage, isError: true);
@@ -607,10 +509,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     _haptic();
     FocusManager.instance.primaryFocus?.unfocus();
 
-    final EndpointValidationDto check = LunaRustBridge.validateEndpoint(
-      protocol: _protocol,
-      rawBaseUrl: _baseUrlController.text,
-    );
+    final EndpointValidationDto check = _validateBaseUrl();
     if (!check.isValid) {
       setState(() => _endpointCheck = check);
       showLunaToast(context, check.errorMessage, isError: true);
@@ -657,8 +556,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
         showLunaToast(context, result.message);
         // Smoothly glide open the fluid model capsule right after fetch succeeds
         // so the user can pick their primary model immediately.
-        if (!_isDropletOpen && _models.isNotEmpty) {
-          _toggleDroplet(_ModelDropletMode.pickPrimary);
+        if (!isDropletOpen && _models.isNotEmpty) {
+          toggleDroplet(ModelDropletMode.pickPrimary);
         }
       } else {
         showLunaToast(context, result.message, isError: true);
@@ -678,10 +577,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     _haptic();
     FocusManager.instance.primaryFocus?.unfocus();
 
-    final EndpointValidationDto check = LunaRustBridge.validateEndpoint(
-      protocol: _protocol,
-      rawBaseUrl: _baseUrlController.text,
-    );
+    final EndpointValidationDto check = _validateBaseUrl();
     if (!check.isValid) {
       setState(() => _endpointCheck = check);
       showLunaToast(context, check.errorMessage, isError: true);
@@ -731,7 +627,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       _primaryModel = modelId;
       _dirty = true;
     });
-    _closeDroplet();
+    closeDroplet();
     if (_matchesSavedEndpoint) await _persistCurrentConfig(showToast: false);
     if (mounted) {
       showLunaToast(context, '主模型：$modelId');
@@ -772,10 +668,10 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       builder: (BuildContext context, AppearanceConfigDto appearance, _) {
         final Color accent = Color(appearance.accentColor);
         return PopScope<Object?>(
-          canPop: !_isDropletOpen,
+          canPop: !isDropletOpen,
           onPopInvokedWithResult: (bool didPop, Object? _) {
-            if (!didPop && _isDropletOpen) {
-              _closeDroplet();
+            if (!didPop && isDropletOpen) {
+              closeDroplet();
             }
           },
           child: Scaffold(
@@ -792,8 +688,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                         behavior: HitTestBehavior.translucent,
                         onTap: () {
                           FocusManager.instance.primaryFocus?.unfocus();
-                          if (_isDropletOpen) {
-                            _closeDroplet();
+                          if (isDropletOpen) {
+                            closeDroplet();
                           }
                         },
                         child: ListView(
@@ -977,23 +873,23 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                             // Card 2 + Unified sminCubic fluid droplet capsule for
                             // `选择主模型`, `模型目录`, and global `思考强度`.
                             _LiquidModelDropletCard(
-                              dropletAnimation: _dropletController,
-                              activeMode: _dropletMode,
-                              renderedMode: _renderedDropletMode,
+                              dropletAnimation: dropletController,
+                              activeMode: dropletMode,
+                              renderedMode: renderedDropletMode,
                               primaryModel: _primaryModel,
                               models: _models,
                               reasoningEffort: _reasoningEffort,
                               accent: accent,
                               isFetching: _isFetchingModels,
                               onPrimaryRowTap: () =>
-                                  _toggleDroplet(_ModelDropletMode.pickPrimary),
+                                  toggleDroplet(ModelDropletMode.pickPrimary),
                               onCatalogRowTap: () =>
-                                  _toggleDroplet(_ModelDropletMode.catalog),
+                                  toggleDroplet(ModelDropletMode.catalog),
                               onSelectModel: _selectPrimaryModel,
                               onDeleteModel: _deleteCatalogModel,
                               onSelectReasoningEffort: _selectReasoningEffort,
                               onRequestFetchModels: () {
-                                _closeDroplet();
+                                closeDroplet();
                                 _handleFetchModels();
                               },
                             ),
@@ -1451,8 +1347,8 @@ class _LiquidModelDropletCard extends StatefulWidget {
   });
 
   final AnimationController dropletAnimation;
-  final _ModelDropletMode activeMode;
-  final _ModelDropletMode renderedMode;
+  final ModelDropletMode activeMode;
+  final ModelDropletMode renderedMode;
   final String primaryModel;
   final List<ModelCatalogEntry> models;
   final ReasoningEffort reasoningEffort;
@@ -1470,7 +1366,8 @@ class _LiquidModelDropletCard extends StatefulWidget {
       _LiquidModelDropletCardState();
 }
 
-class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
+class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
+    with LiquidGlassShaderState<_LiquidModelDropletCard> {
   static const double _mainCardHeight = 204.0;
   static const double _dropletGap = 10.0;
   static const double _emptyCapsuleHeight = 46.0;
@@ -1478,34 +1375,9 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
   static const double _modelRowHeight = 46.0;
   static const double _maxListDropletHeight = 236.0;
 
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
 
-  @override
-  void initState() {
-    super.initState();
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
-  }
 
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
-  }
 
-  @override
-  void dispose() {
-    _shader?.dispose();
-    super.dispose();
-  }
 
   double _targetDropletHeight() {
     if (widget.models.isEmpty) {
@@ -1555,7 +1427,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
 
     // Slight horizontal personality: `选择主模型` flows softly right-aligned
     // (when compact empty droplet), `模型目录` flows left-aligned like `+ -> 照片`.
-    final bool alignLeft = widget.renderedMode == _ModelDropletMode.catalog;
+    final bool alignLeft = widget.renderedMode == ModelDropletMode.catalog;
     final double targetLeft = isEmpty
         ? (alignLeft ? 0.5 : (fullW - targetW + 0.5))
         : 0.5;
@@ -1609,7 +1481,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final bool isEmpty = widget.models.isEmpty;
     final double targetH = _targetDropletHeight();
-    final bool alignLeft = widget.renderedMode == _ModelDropletMode.catalog;
+    final bool alignLeft = widget.renderedMode == ModelDropletMode.catalog;
 
     return AnimatedBuilder(
       animation: widget.dropletAnimation,
@@ -1628,7 +1500,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
         return SizedBox(
           height: totalHeight,
           child: LiquidGlassBackdrop(
-            shader: _shader,
+            shader: glassShader,
             dpr: dpr,
             geometryBuilder: _resolveGeometry,
             repaint: widget.dropletAnimation,
@@ -1655,7 +1527,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
                     top: _mainCardHeight + _dropletGap,
                     height: targetH,
                     child: IgnorePointer(
-                      ignoring: widget.activeMode == _ModelDropletMode.closed,
+                      ignoring: widget.activeMode == ModelDropletMode.closed,
                       child: Align(
                         alignment: isEmpty
                             ? (alignLeft
@@ -1706,7 +1578,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
               title: '选择主模型',
               value: widget.primaryModel.isEmpty ? '未选择' : widget.primaryModel,
               highlightValue: widget.primaryModel.isNotEmpty,
-              isExpanded: widget.activeMode == _ModelDropletMode.pickPrimary,
+              isExpanded: widget.activeMode == ModelDropletMode.pickPrimary,
               onTap: widget.onPrimaryRowTap,
             ),
           ),
@@ -1718,7 +1590,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
               icon: const LunaCatalogGlyph(size: 18.5),
               title: '模型目录',
               value: '${widget.models.length}',
-              isExpanded: widget.activeMode == _ModelDropletMode.catalog,
+              isExpanded: widget.activeMode == ModelDropletMode.catalog,
               onTap: widget.onCatalogRowTap,
             ),
           ),
@@ -1779,7 +1651,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
   }
 
   Widget _buildEmptyDropletContent() {
-    final String label = widget.renderedMode == _ModelDropletMode.pickPrimary
+    final String label = widget.renderedMode == ModelDropletMode.pickPrimary
         ? '先获取模型'
         : '获取模型列表';
     return Material(
@@ -1813,7 +1685,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard> {
   }
 
   Widget _buildModelsDropletContent() {
-    final bool showDelete = widget.renderedMode == _ModelDropletMode.catalog;
+    final bool showDelete = widget.renderedMode == ModelDropletMode.catalog;
     return ListView.separated(
       padding: const EdgeInsets.symmetric(vertical: 6.0),
       physics: const BouncingScrollPhysics(),

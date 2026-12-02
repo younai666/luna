@@ -63,6 +63,25 @@ void main() {
   });
 
   group('LunaDirectiveSanitizer.sanitizeAssistantVisibleText', () {
+    test('hides complete, echoed and incomplete memory tags', () {
+      const raw =
+          '收到`[[REMEMBER:饮品偏好|用户爱喝桂花乌龙]]`。\n'
+          '［［remember：宠物｜用户养猫。］］\n'
+          '[REMEMBER:broken|私密文字]\n'
+          'REMEMBER:bare|也隐藏\n'
+          '[[REMEM\n'
+          '[[REMEMBER:wrapped|\n私密内容继续]]\n'
+          '[[REPLY_QUOTE:{"source":"user","text":"[[REMEMBER:a|秘密]]"}]]\n'
+          '下次聊。\n[[REMEMBER:bad|未结束';
+      expect(
+        LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw),
+        '收到。\n下次聊。',
+      );
+      expect(LunaDirectiveSanitizer.assistantContextText(raw), '收到。\n下次聊。');
+      const plain = 'Remember: we should head home soon.';
+      expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(plain), plain);
+    });
+
     test('strips single-bracket, double-bracket, and malformed directives', () {
       const String raw =
           '那我再发一次，你仔细点看\n'
@@ -83,7 +102,10 @@ void main() {
 
       const plain = '今天晚霞好好看\n要不要一起散散步';
       expect(
-        identical(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(plain), plain),
+        identical(
+          LunaDirectiveSanitizer.sanitizeAssistantVisibleText(plain),
+          plain,
+        ),
         isTrue,
       );
     });

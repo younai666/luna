@@ -19,11 +19,16 @@ internal class ProviderVpnObserver(context: Context) : AutoCloseable {
         }
     }
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { main.post(refresh) }
-        override fun onLost(network: Network) { main.post(refresh) }
+        override fun onAvailable(network: Network) = scheduleRefresh()
+        override fun onLost(network: Network) = scheduleRefresh()
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            main.post(refresh)
+            scheduleRefresh()
         }
+    }
+
+    private fun scheduleRefresh() {
+        main.removeCallbacks(refresh)
+        main.post(refresh)
     }
 
     init {

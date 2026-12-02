@@ -16,6 +16,7 @@ pub(super) struct History {
     pub revision: i64,
     pub deleted: bool,
     pub indexed: u32,
+    pub timed: u32,
     pub last_id: String,
     pub last_at: i64,
     pub last_is_user: bool,
@@ -29,6 +30,7 @@ impl History {
     fn checkpoint(self) -> MemoryCheckpointDto {
         MemoryCheckpointDto {
             indexed_count: self.indexed,
+            timed_count: self.timed,
             last_message_id: self.last_id,
             last_sent_at_ms: self.last_at,
             last_is_user: self.last_is_user,
@@ -41,11 +43,11 @@ impl History {
 pub(super) fn history(connection: &Connection, conversation: &str) -> DbResult<Option<History>> {
     Ok(connection.query_row(
         "SELECT c.card_id,c.history_version,c.deleted,c.indexed_count,c.last_message_id,c.ready_count,c.retained_start,c.rolling_summary,c.changed_at_ms,
-                coalesce(m.sent_at_ms,0),coalesce(m.is_user,0)
+                coalesce(m.sent_at_ms,0),coalesce(m.is_user,0),c.timed_count
          FROM conversations c LEFT JOIN chat_messages m ON m.conversation_id=c.conversation_id AND m.position=c.indexed_count-1
          WHERE c.conversation_id=?1", [conversation], |row| Ok(History {
             card_id: row.get(0)?, revision: row.get(1)?, deleted: row.get(2)?, indexed: row.get(3)?,
-            last_id: row.get(4)?, ready: row.get(5)?, retained: row.get(6)?, rolling: row.get(7)?, changed: row.get(8)?, last_at: row.get(9)?, last_is_user: row.get(10)?,
+            last_id: row.get(4)?, ready: row.get(5)?, retained: row.get(6)?, rolling: row.get(7)?, changed: row.get(8)?, last_at: row.get(9)?, last_is_user: row.get(10)?, timed: row.get(11)?,
         }),
     ).optional()?)
 }
@@ -76,10 +78,15 @@ impl Store {
             expected_history_version,
             reset,
             messages,
+            expected_timed_count,
+            local_minutes,
         } = request;
         let conversation = &conversation_id;
         let card = &card_id;
-        if conversation.is_empty() || conversation.len() > 128 || messages.len() > 128 {
+        if conversation.is_empty() || conversation.len() > 128 || messages.len() > 128
+            || local_minutes.len() > 128 || local_minutes.iter().flatten().any(|minute| *minute >= 1440)
+            || reset && !local_minutes.is_empty()
+        {
             return Err("聊天索引批次无效".into());
         }
         let rows = messages
@@ -92,12 +99,31 @@ impl Store {
             if old.deleted || old.card_id != *card || old.indexed != expected_count || old.last_id != expected_last_id || old.revision != expected_history_version {
                 return Ok(None);
             }
+            let mut timing_updated = false;
+            if !local_minutes.is_empty() {
+                let end = expected_timed_count.saturating_add(local_minutes.len() as u32);
+                if old.timed != expected_timed_count || end > old.indexed {
+                    return Ok(None);
+                }
+                let mut update = tx.prepare_cached(
+                    "UPDATE chat_messages SET local_minute=?3 WHERE conversation_id=?1 AND position=?2
+                      AND local_date<>'' AND sent_at_ms>0 AND local_minute IS NULL",
+                )?;
+                for (position, minute) in (old.timed..end).zip(local_minutes) {
+                    if let Some(minute) = minute {
+                        update.execute(params![conversation, position, minute])?;
+                    }
+                }
+                old.timed = end;
+                timing_updated = true;
+            }
             if reset {
                 tx.execute("DELETE FROM chat_messages WHERE conversation_id=?1", [conversation])?;
                 let invalidated = tx.execute("UPDATE observations SET state='superseded',updated_at_ms=?3
                     WHERE card_id=?1 AND source_conversation=?2 AND state='active'", params![card,conversation,at])?;
                 if invalidated != 0 { dirty_role(tx, card, at, invalidated as u32, true)?; }
                 old.indexed = 0;
+                old.timed = 0;
                 old.last_id.clear();
                 old.last_at = 0;
                 old.last_is_user = false;
@@ -115,14 +141,14 @@ impl Store {
             {
                 let mut insert = tx.prepare_cached(
                     "INSERT INTO chat_messages(conversation_id,position,message_id,is_user,starts_turn,content,
-                        image_count,recalled,sent_at_ms,local_date,searchable,terms,expires_on)
-                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                        image_count,recalled,sent_at_ms,local_date,searchable,terms,expires_on,local_minute)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                 )?;
                 for row in &rows {
                     let message = &row.message;
                     insert.execute(params![conversation,old.indexed,message.id,message.is_user,
                         message.is_user && !preceding_user,message.content,message.images,message.recalled,message.sent_at_ms,
-                        message.local_date,row.searchable,row.terms,row.expiration])?;
+                        message.local_date,row.searchable,row.terms,row.expiration,message.local_minute])?;
                     if message.is_user && !message.recalled && (cutoff == 0 || message.sent_at_ms > cutoff) {
                         if message.local_date.is_empty() {
                             days.extend(utc_day(message.sent_at_ms).map(Cow::Owned));
@@ -130,6 +156,7 @@ impl Store {
                             days.insert(Cow::Borrowed(message.local_date.as_str()));
                         }
                     }
+                    if old.timed == old.indexed { old.timed += 1; }
                     old.indexed += 1;
                     if !message.is_user && !message.recalled { old.ready = old.indexed; }
                     old.last_id.clone_from(&message.id);
@@ -148,8 +175,10 @@ impl Store {
             }
             if reset || old.indexed != expected_count {
                 tx.execute("UPDATE conversations SET indexed_count=?2,last_message_id=?3,ready_count=?4,
-                    retained_start=?5,rolling_summary=?6,history_version=?7,changed_at_ms=?8 WHERE conversation_id=?1",
-                    params![conversation,old.indexed,old.last_id,old.ready,old.retained,old.rolling,old.revision,at])?;
+                    retained_start=?5,rolling_summary=?6,history_version=?7,changed_at_ms=?8,timed_count=?9 WHERE conversation_id=?1",
+                    params![conversation,old.indexed,old.last_id,old.ready,old.retained,old.rolling,old.revision,at,old.timed])?;
+            } else if timing_updated {
+                tx.execute("UPDATE conversations SET timed_count=?2 WHERE conversation_id=?1", params![conversation,old.timed])?;
             }
             Ok(Some(old.checkpoint()))
         })
@@ -162,7 +191,7 @@ impl Store {
                            AND conversation_id NOT IN (SELECT value FROM json_each(?1))";
             tx.execute(&format!("DELETE FROM chat_messages WHERE conversation_id IN ({missing})"), [&present])?;
             tx.execute(&format!("UPDATE conversations SET deleted=1,rolling_summary='[]',history_version=history_version+1,
-                indexed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id IN ({missing})"), [&present])?;
+                indexed_count=0,timed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id IN ({missing})"), [&present])?;
             Ok(())
         })
     }
@@ -174,7 +203,7 @@ impl Store {
                 if old.card_id == card && !old.deleted {
                     tx.execute("DELETE FROM chat_messages WHERE conversation_id=?1", [conversation])?;
                     tx.execute("UPDATE conversations SET deleted=1,rolling_summary='[]', history_version=history_version+1,
-                        indexed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id=?1", [conversation])?;
+                        indexed_count=0,timed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id=?1", [conversation])?;
                 }
             }
             Ok(())
@@ -222,7 +251,9 @@ struct IndexedMessage {
 
 impl IndexedMessage {
     fn new(message: MemoryHistoryMessageDto) -> DbResult<Self> {
-        if message.id.is_empty() || message.id.len() > 128 || message.sent_at_ms < 0 {
+        if message.id.is_empty() || message.id.len() > 128 || message.sent_at_ms < 0
+            || message.local_minute.is_some_and(|minute| minute >= 1440 || message.local_date.is_empty())
+        {
             return Err("聊天索引消息无效".into());
         }
         if !message.local_date.is_empty() {

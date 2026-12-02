@@ -9,7 +9,8 @@ use crate::api::provider_config::{
 use crate::api::web_search::{current_date_ymd, format_silent_search_context, search_web_silently};
 use crate::chat_time::{parse_message_time, MessageTime};
 use crate::memory::{
-    asks_about_chat, dialogue_context, DialogueContext, RecallQuery, RECENT_QUERY_MESSAGES,
+    asks_about_chat, asks_to_remember, dialogue_context, now_ms, DialogueContext, RecallQuery,
+    Store, RECENT_QUERY_MESSAGES,
 };
 use crate::request_tasks;
 
@@ -356,18 +357,27 @@ async fn complete_chat(
         .unwrap_or_default();
     let history_recall = asks_about_chat(query);
     let prefers_english = query.is_ascii();
-    let recall_query = RecallQuery::new(history_recall, recent_memory_messages(&clean_turns));
+    let local_offset = device_time.as_ref().map(|(_, time)| *time.offset());
+    let remember_request = asks_to_remember(query);
+    let source_at = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()))
+        .map_or_else(now_ms, |time| time.timestamp_millis());
+    let selected_at = device_time.as_ref().map_or_else(now_ms, |(_, time)| time.timestamp_millis());
+    let recall_query = RecallQuery::new(history_recall, recent_memory_messages(&clean_turns))
+        .with_current_text(query, local_offset, source_at.max(selected_at));
+    let card_id = active_card.id;
+    let recall_card = card_id.clone();
+    let recall_day = today.clone();
     let mut memory_task = tokio::task::spawn_blocking(move || {
         dialogue_context(
-            &active_card.id,
+            &recall_card,
             conversation_id.as_deref(),
             retained_start,
-            &today,
+            &recall_day,
             recall_query,
             request_id,
         )
     });
-    let (memory, memory_unavailable) =
+    let (memory, mut memory_unavailable) =
         match tokio::time::timeout(MEMORY_READ_BUDGET, &mut memory_task).await {
             Ok(Ok(Ok(context))) => (context, false),
             _ => {
@@ -474,6 +484,16 @@ async fn complete_chat(
                     err_reply(status_code, latency_ms, "模型返回内容为空", model, effort);
                 reply.memory_unavailable = memory_unavailable;
                 return reply;
+            }
+            if remember_request {
+                parsed.remember.retain(|note| note.matches_request(query));
+                if !parsed.remember.is_empty() {
+                    let user_text: String = query.chars().take(240).collect();
+                    let committed = tokio::task::spawn_blocking(move || {
+                        Store::current()?.remember(&card_id, parsed.remember, &user_text, &today, source_at, request_id)
+                    }).await;
+                    memory_unavailable |= !matches!(committed, Ok(Ok(())));
+                }
             }
             let pre_image_text = parsed.visible_text;
             let post_image_text = parsed.post_image_text;
@@ -650,6 +670,10 @@ fn stable_chat_system(base: &str, image_ready: bool, immersive: bool) -> String 
     system.push('\n');
     system.push_str(directives::RUNTIME_CONTEXT_GUIDANCE);
     system.push('\n');
+    system.push_str(directives::REMEMBER_GUIDANCE);
+    system.push('\n');
+    system.push_str(directives::DIALOGUE_QUOTES_GUIDANCE);
+    system.push('\n');
     system.push_str(directives::TIMELINE_GUIDANCE);
     system.push('\n');
     system.push_str(recall::HISTORY_GUIDANCE);
@@ -668,7 +692,10 @@ fn runtime_context_note(
     time_gap: Option<&directives::TimeGapNote>,
 ) -> Option<String> {
     let mut context = serde_json::Map::new();
-    if !memory.is_empty() {
+    if let Some(dialogue_quotes) = &memory.dialogue_quotes {
+        context.insert("dialogue_quotes".into(), serde_json::json!(dialogue_quotes));
+    }
+    if !memory.background_is_empty() {
         context.insert("background".into(), serde_json::json!(memory));
     }
     if !quotes.is_empty() {

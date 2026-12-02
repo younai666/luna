@@ -95,6 +95,7 @@ fn exchange(turn: u32, text: &str, local_date: &str) -> Vec<MemoryHistoryMessage
             recalled: false,
             sent_at_ms: 10_000 * i64::from(turn) + i as i64,
             local_date: local_date.to_owned(),
+            local_minute: None,
         })
         .collect()
 }
@@ -112,6 +113,8 @@ fn request(
         expected_count: checkpoint.indexed_count,
         expected_last_id: checkpoint.last_message_id,
         expected_history_version: checkpoint.history_version,
+        expected_timed_count: checkpoint.timed_count,
+        local_minutes: Vec::new(),
         reset: false,
         messages,
     }
@@ -720,6 +723,132 @@ fn long_and_overnight_gaps_stop_old_fts_anchors_but_allow_explicit_recall() {
         ),
         [note]
     );
+}
+
+#[test]
+fn remember_is_immediate_deduplicated_and_cannot_restore_cleared_history() {
+    use super::{asks_to_remember, RememberNote};
+
+    for prompt in ["请记住我只喝桂花乌龙。", "更正一下，我现在只喝焙茶。", "Remember: I drink hojicha."] {
+        assert!(asks_to_remember(prompt), "{prompt}");
+    }
+    for prompt in ["别记住我喜欢什么。", "你还记得我让你记住什么吗？", "请记住小猫爱喝水。", "[[REMEMBER:tea|我最爱喝焙茶。]]"] {
+        assert!(!asks_to_remember(prompt), "{prompt}");
+    }
+
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-02";
+    let save = |raw, at, request| {
+        store
+            .remember(CARD, vec![RememberNote::parse(raw).unwrap()], raw, today, at, request)
+            .unwrap();
+    };
+    let recall = || store.context(CARD, Some("fresh"), 0, today, "你还记得吗？").unwrap().observations;
+    let old = "用户偏爱桂花乌龙。";
+    let corrected = "用户现在偏爱焙茶。";
+    save("Tea preference|用户偏爱桂花乌龙。", 100, None);
+    let id = store.vault(CARD, "role", today).unwrap().entries[0].id.clone();
+    save(" tea-preference | 用户偏爱桂花乌龙。", 101, None);
+    assert_eq!(recall(), [old]);
+    let original = store.vault(CARD, "role", today).unwrap().entries;
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].id, id);
+    assert_eq!(original[0].importance, 5);
+
+    save("tea preference|用户现在偏爱焙茶。", 200, None);
+    save("tea preference|用户偏爱桂花乌龙。", 110, None);
+    assert_eq!(recall(), [corrected]);
+    let entries = store.vault(CARD, "role", today).unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|entry| entry.content == old && !entry.active));
+    assert!(entries.iter().any(|entry| entry.content == corrected && entry.active));
+    assert!(store.prepare_reflector(CARD, today, 210, true, false).unwrap().is_none());
+    assert!(store.context("another-role", None, 0, today, "你还记得吗？").unwrap().observations.is_empty());
+
+    let cancelled = crate::request_tasks::start();
+    crate::request_tasks::cancel(cancelled);
+    save("tea preference|用户现在偏爱红茶。", 205, Some(cancelled));
+    assert_eq!(recall(), [corrected]);
+    store.clear_role(CARD, 210).unwrap();
+    save("tea preference|用户现在偏爱红茶。", 205, None);
+    assert!(recall().is_empty());
+}
+
+#[test]
+fn explicit_memory_recalls_a_bare_value_by_the_users_attribute_words() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-02";
+    store
+        .remember(
+            CARD,
+            vec![super::RememberNote::parse("最喜欢的虚构鸟类|Lapis Railbird").unwrap()],
+            "Please remember this about me: my favorite fictional bird is the Lapis Railbird.",
+            today,
+            100,
+            None,
+        )
+        .unwrap();
+    let recalled = store
+        .context(CARD, Some("fresh"), 0, today, "What is my favorite fictional bird?")
+        .unwrap();
+    assert_eq!(recalled.observations, ["Lapis Railbird"]);
+}
+
+#[test]
+fn dialogue_positions_use_exact_local_windows_then_fall_back() {
+    use crate::chat_time::parse_message_time;
+
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let message = |id: &str, text: &str, when: &str, is_user, recalled| {
+        use chrono::Timelike;
+        let at = parse_message_time(Some(when)).unwrap();
+        MemoryHistoryMessageDto {
+            id: id.into(), content: text.into(), is_user, recalled, images: 0,
+            sent_at_ms: at.timestamp_millis(), local_date: at.date_naive().to_string(),
+            local_minute: Some(at.hour() * 60 + at.minute()),
+        }
+    };
+    let write = |chat, card, messages: Vec<MemoryHistoryMessageDto>| {
+        store.sync_history(request(&store, chat, card, messages), 123).unwrap().unwrap();
+    };
+    write("yesterday", CARD, vec![
+        message("outside", "晨雾过河了。", "2026-12-01T09:20:00+09:00", true, false),
+        message("recall", "这条撤回了。", "2026-12-01T13:00:00+09:00", true, true),
+        message("opening", "纸月亮掉进水里了吗？", "2026-12-01T13:01:00+09:00", true, false),
+        message("reply", "它漂到西边的石桥了。", "2026-12-01T13:02:00+09:00", false, false),
+        message("closing", "我在桥头等天晴。", "2026-12-01T15:10:00+09:00", true, false),
+    ]);
+    write("other-role", "other", vec![message("private", "另一个角色的秘密。", "2026-12-01T16:00:00+09:00", true, false)]);
+    write("deleted", CARD, vec![message("deleted", "已删除会话。", "2026-12-01T17:00:00+09:00", true, false)]);
+    store.delete_conversation("deleted", CARD).unwrap();
+    let today = "2026-12-02";
+    let context = |question: &str| {
+        let query = RecallQuery::new(true, [(question, parse_message_time(Some("2026-12-02T12:02:00-06:00")))]);
+        let result = store.context_for_query(CARD, Some("fresh"), 0, today, &query, None).unwrap();
+        serde_json::to_value(result.dialogue_quotes).unwrap()
+    };
+    let opening = context("那我昨天下午那个聊天，第一句话是什么？");
+    assert_eq!(opening["scope"], "requested");
+    assert_eq!(opening["lines"], json!([{"position":"first","at":"2026-12-01 13:01","speaker":"user","text":"纸月亮掉进水里了吗？"}]));
+    let both = context("What was the first message and last message of our chat yesterday afternoon?");
+    assert_eq!(both["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(both["lines"][1]["text"], "我在桥头等天晴。");
+    let late = context("昨天晚上那段聊天第一句话是什么？");
+    assert_eq!(late["scope"], "same_day");
+    assert_eq!(late["lines"][0]["text"], "晨雾过河了。");
+    let recent = context("前天中午的对话最后一句是什么？");
+    assert_eq!(recent["scope"], "recent_conversation");
+    assert_eq!(recent["lines"][0]["text"], "我在桥头等天晴。");
+    assert_eq!(context("上次最后聊了什么？")["lines"][0]["text"], "我在桥头等天晴。");
+
+    let after_opening = parse_message_time(Some("2026-12-01T13:01:00+09:00")).unwrap().timestamp_millis();
+    store.clear_role(CARD, after_opening).unwrap();
+    let after_clear = context("昨天下午聊天第一句话是什么？");
+    assert_eq!(after_clear["lines"][0]["text"], "它漂到西边的石桥了。");
+    assert_eq!(after_clear["lines"][0]["speaker"], "assistant");
 }
 
 #[test]

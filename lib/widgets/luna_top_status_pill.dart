@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_text_measurement.dart';
 import 'package:luna/widgets/luna_typing_indicator.dart';
 
 /// Live activity state shown inside the top-center Liquid Glass pill.
@@ -55,7 +56,9 @@ class LunaTopStatusLiquidPill extends StatefulWidget {
 }
 
 class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
-    with TickerProviderStateMixin {
+    with
+        TickerProviderStateMixin,
+        LiquidGlassShaderState<LunaTopStatusLiquidPill> {
   static const SpringDescription _expandSpring = SpringDescription(
     mass: 1.0,
     stiffness: 230.0,
@@ -111,25 +114,16 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
   late final AnimationController _tapRippleController;
   late final Listenable _paintListenable;
 
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
   Offset? _tapTouchLocal;
-  bool _hasMeasuredInitialWidth = false;
+  TextScaler? _textScaler;
 
   @override
   void initState() {
     super.initState();
     final LunaTopPillStatus initialStatus = widget.effectiveStatus;
-    final double initialWidth = _computeTargetWidth(
-      displayName: widget.displayName,
-      status: initialStatus,
-      maxWidth: widget.maxWidth,
-    );
-    _hasMeasuredInitialWidth = true;
-
     _widthController = AnimationController.unbounded(
       vsync: this,
-      value: initialWidth,
+      value: widget.minWidth,
     );
     _morphController = AnimationController.unbounded(
       vsync: this,
@@ -149,50 +143,39 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
       _tapPressController,
       _tapRippleController,
     ]);
-
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
   }
 
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
-  }
 
-  double _measureTextWidth(String text, TextStyle style) {
-    final TextPainter tp = TextPainter(
-      text: TextSpan(text: text, style: style),
-      maxLines: 1,
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final double width = tp.width;
-    tp.dispose();
-    return width;
-  }
-
-  double _computeTargetWidth({
-    required String displayName,
-    required LunaTopPillStatus status,
-    required double maxWidth,
-  }) {
-    final String safeName = displayName.trim().isEmpty
-        ? 'Luna'
-        : displayName.trim();
-    if (status != LunaTopPillStatus.idle) {
+  double _computeTargetWidth(TextScaler textScaler) {
+    final name = widget.displayName.trim();
+    if (widget.effectiveStatus != LunaTopPillStatus.idle) {
       final String label = LunaTopStatusLiquidPill.typingLabel;
-      final double textW = _measureTextWidth(label, _statusTextStyle);
-      return (textW + 58.0).clamp(math.max(widget.minWidth, 112.0), maxWidth);
+      final textW = measureLunaTextWidth(
+        label,
+        _statusTextStyle,
+        textScaler: textScaler,
+      );
+      return (textW + 58.0).clamp(
+        math.max(widget.minWidth, 112.0),
+        widget.maxWidth,
+      );
     }
-    final double textW = _measureTextWidth(safeName, _nameTextStyle);
-    return (textW + 40.0).clamp(widget.minWidth, maxWidth);
+    final textW = measureLunaTextWidth(
+      name.isEmpty ? 'Luna' : name,
+      _nameTextStyle,
+      textScaler: textScaler,
+    );
+    return (textW + 40.0).clamp(widget.minWidth, widget.maxWidth);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final textScaler = MediaQuery.textScalerOf(context);
+    if (_textScaler != textScaler) {
+      _textScaler = textScaler;
+      _widthController.value = _computeTargetWidth(textScaler);
+    }
   }
 
   void _springToWidth(double nextWidth, {required bool expanding}) {
@@ -328,24 +311,17 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     final LunaTopPillStatus nextStatus = widget.effectiveStatus;
     final bool statusChanged = prevStatus != nextStatus;
     final bool nameChanged = oldWidget.displayName != widget.displayName;
-    final bool boundsChanged = oldWidget.maxWidth != widget.maxWidth;
+    final bool boundsChanged =
+        oldWidget.maxWidth != widget.maxWidth ||
+        oldWidget.minWidth != widget.minWidth;
 
     if (statusChanged) {
       _springMorph(nextStatus != LunaTopPillStatus.idle);
     }
 
     if (statusChanged || nameChanged || boundsChanged) {
-      final double nextW = _computeTargetWidth(
-        displayName: widget.displayName,
-        status: nextStatus,
-        maxWidth: widget.maxWidth,
-      );
-      if (!_hasMeasuredInitialWidth) {
-        _hasMeasuredInitialWidth = true;
-        _widthController.value = nextW;
-      } else {
-        _springToWidth(nextW, expanding: nextW >= _widthController.value);
-      }
+      final double nextW = _computeTargetWidth(_textScaler!);
+      _springToWidth(nextW, expanding: nextW >= _widthController.value);
     }
   }
 
@@ -359,7 +335,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     _morphController.dispose();
     _tapPressController.dispose();
     _tapRippleController.dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -436,7 +411,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
                 width: width,
                 height: widget.height,
                 child: LiquidGlassBackdrop(
-                  shader: _shader,
+                  shader: glassShader,
                   dpr: dpr,
                   repaint: _paintListenable,
                   geometryBuilder: (Size boxSize) => LiquidGlassGeometry(

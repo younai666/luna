@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/screens/model_config_controls.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
@@ -13,8 +13,6 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
-
-enum _ImageDropletMode { closed, pickPrimary, catalog }
 
 /// Fullscreen OLED Liquid Glass `生图模型` configuration screen.
 ///
@@ -55,27 +53,11 @@ class ImageModelConfigScreen extends StatefulWidget {
 }
 
 class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
-    with TickerProviderStateMixin {
-  static const SpringDescription _dropletOpenSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 300.0,
-    damping: 21.5,
-  );
-  static const SpringDescription _dropletCloseSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 410.0,
-    damping: 33.0,
-  );
-  static const Tolerance _springTol = Tolerance(
-    distance: 0.004,
-    velocity: 0.02,
-  );
-
+    with TickerProviderStateMixin, ModelDropletState<ImageModelConfigScreen> {
   final ScrollController _scrollController = ScrollController();
   late final TextEditingController _baseUrlController;
   late final TextEditingController _apiKeyController;
   late final AnimationController _spinController;
-  late final AnimationController _dropletController;
   late final Listenable _pageTransformRepaint;
 
   late ImageApiProtocol _protocol;
@@ -86,13 +68,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   bool _isFetchingModels = false;
   bool _isTestingConnection = false;
 
-  _ImageDropletMode _dropletMode = _ImageDropletMode.closed;
-  _ImageDropletMode _renderedDropletMode = _ImageDropletMode.pickPrimary;
-  int _dropletAnimGen = 0;
-
   late EndpointValidationDto _endpointCheck;
-
-  bool get _isDropletOpen => _dropletMode != _ImageDropletMode.closed;
 
   @override
   void initState() {
@@ -108,19 +84,15 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
       ..addListener(_handleBaseUrlChanged);
     _apiKeyController = TextEditingController();
 
-    _endpointCheck = LunaRustBridge.validateImageEndpoint(
-      protocol: _protocol,
-      rawBaseUrl: _baseUrlController.text,
-    );
+    _endpointCheck = _validateBaseUrl();
 
     _spinController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    _dropletController = AnimationController.unbounded(vsync: this, value: 0.0);
     _pageTransformRepaint = Listenable.merge(<Listenable>[
       _scrollController,
-      _dropletController,
+      dropletController,
     ]);
   }
 
@@ -131,94 +103,30 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     _apiKeyController.dispose();
     _scrollController.dispose();
     _spinController.dispose();
-    _dropletController.dispose();
     super.dispose();
   }
 
-  void _handleBaseUrlChanged() {
-    final EndpointValidationDto nextCheck =
-        LunaRustBridge.validateImageEndpoint(
-          protocol: _protocol,
-          rawBaseUrl: _baseUrlController.text,
-        );
-    setState(() => _endpointCheck = nextCheck);
-  }
-
-  void _selectProtocol(ImageApiProtocol nextProtocol) {
-    if (nextProtocol == _protocol) return;
-    HapticFeedback.selectionClick();
-    final String prevDefault = LunaRustBridge.imageProtocolDefaultBaseUrl(
-      _protocol,
-    );
-    final String nextDefault = LunaRustBridge.imageProtocolDefaultBaseUrl(
-      nextProtocol,
-    );
-    final String currentText = _baseUrlController.text.trim();
-    setState(() => _protocol = nextProtocol);
-    if (currentText.isEmpty || currentText == prevDefault) {
-      _baseUrlController.text = nextDefault;
-      _baseUrlController.selection = TextSelection.collapsed(
-        offset: nextDefault.length,
+  EndpointValidationDto _validateBaseUrl() =>
+      validateModelEndpoint(
+        _protocol,
+        _baseUrlController,
+        LunaRustBridge.validateImageEndpoint,
       );
-    } else {
-      _handleBaseUrlChanged();
-    }
+
+  void _handleBaseUrlChanged() {
+    final next = _validateBaseUrl();
+    setState(() => _endpointCheck = next);
   }
 
-  void _toggleDroplet(_ImageDropletMode target) {
-    HapticFeedback.selectionClick();
-    FocusManager.instance.primaryFocus?.unfocus();
-    if (_dropletMode == target) {
-      _closeDroplet();
-      return;
-    }
-    setState(() {
-      _dropletMode = target;
-      _renderedDropletMode = target;
-    });
-    final int gen = ++_dropletAnimGen;
-    final double start = _dropletController.value.clamp(0.0, 1.0);
-    _dropletController
-        .animateWith(
-          SpringSimulation(
-            _dropletOpenSpring,
-            start,
-            1.0,
-            2.4,
-            tolerance: _springTol,
-          ),
-        )
-        .whenComplete(() {
-          if (mounted &&
-              gen == _dropletAnimGen &&
-              _isDropletOpen &&
-              !_dropletController.isAnimating) {
-            _dropletController.value = 1.0;
-          }
-        });
-  }
-
-  void _closeDroplet() {
-    if (!_isDropletOpen && _dropletController.value <= 0.001) return;
-    setState(() => _dropletMode = _ImageDropletMode.closed);
-    final int gen = ++_dropletAnimGen;
-    final double start = _dropletController.value.clamp(0.0, 1.08);
-    _dropletController
-        .animateWith(
-          SpringSimulation(
-            _dropletCloseSpring,
-            start,
-            0.0,
-            -2.4,
-            tolerance: _springTol,
-          ),
-        )
-        .whenComplete(() {
-          if (mounted && gen == _dropletAnimGen && !_isDropletOpen) {
-            _dropletController.value = 0.0;
-          }
-        });
-  }
+  void _selectProtocol(ImageApiProtocol nextProtocol) => selectModelProtocol(
+    current: _protocol,
+    next: nextProtocol,
+    controller: _baseUrlController,
+    defaultUrl: LunaRustBridge.imageProtocolDefaultBaseUrl,
+    onSelect: (protocol) => setState(() => _protocol = protocol),
+    revalidate: _handleBaseUrlChanged,
+    cursorAtEnd: true,
+  );
 
   Future<void> _saveConfig() async {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -477,11 +385,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   }
 
   Widget _buildDropletPanel() {
-    final bool isCatalog = _renderedDropletMode == _ImageDropletMode.catalog;
+    final bool isCatalog = renderedDropletMode == ModelDropletMode.catalog;
     return AnimatedBuilder(
-      animation: _dropletController,
+      animation: dropletController,
       builder: (BuildContext context, _) {
-        final double raw = _dropletController.value;
+        final double raw = dropletController.value;
         final double t = raw.clamp(0.0, 1.0);
         if (t <= 0.005) return const SizedBox.shrink();
         final double opacity = ((t - 0.05) / 0.45).clamp(0.0, 1.0);
@@ -554,7 +462,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                 onTap: () {
                                   HapticFeedback.selectionClick();
                                   setState(() => _primaryModel = entry.id);
-                                  _closeDroplet();
+                                  closeDroplet();
                                 },
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
@@ -826,7 +734,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                           InkWell(
                             key: ImageModelConfigScreen.primaryModelRowKey,
                             onTap: () =>
-                                _toggleDroplet(_ImageDropletMode.pickPrimary),
+                                toggleDroplet(ModelDropletMode.pickPrimary),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 18.0,
@@ -874,14 +782,14 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               ),
                             ),
                           ),
-                          if (_renderedDropletMode ==
-                              _ImageDropletMode.pickPrimary)
+                          if (renderedDropletMode ==
+                              ModelDropletMode.pickPrimary)
                             _buildDropletPanel(),
                           const LunaGlassCardDivider(),
                           InkWell(
                             key: ImageModelConfigScreen.modelCatalogRowKey,
                             onTap: () =>
-                                _toggleDroplet(_ImageDropletMode.catalog),
+                                toggleDroplet(ModelDropletMode.catalog),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 18.0,
@@ -916,7 +824,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               ),
                             ),
                           ),
-                          if (_renderedDropletMode == _ImageDropletMode.catalog)
+                          if (renderedDropletMode == ModelDropletMode.catalog)
                             _buildDropletPanel(),
                           const LunaGlassCardDivider(),
                           Padding(

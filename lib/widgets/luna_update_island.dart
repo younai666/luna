@@ -82,26 +82,27 @@ Future<void> checkAndShowLunaUpdate(
   }
 }
 
+final _chineseNotesHeading = RegExp(r'^#{1,4}\s+.*(?:中文|更新说明)');
+final _notesHeading = RegExp(r'^#{1,6}\s+');
+final _notesBullet = RegExp(r'^[-*]\s+');
+final _notesLink = RegExp(r'\[([^\]]+)\]\([^)]*\)');
+final _notesSeparator = RegExp(r'^[-*_]{3,}$');
+
 String formatLunaReleaseNotes(String raw) {
   final lines = raw.replaceAll('\r', '').split('\n');
-  final zhStart = lines.indexWhere(
-    (line) => RegExp(r'^#{1,4}\s+.*(?:中文|更新说明)').hasMatch(line),
-  );
+  final zhStart = lines.indexWhere(_chineseNotesHeading.hasMatch);
   return lines
       .skip(zhStart + 1)
       .map((line) {
         return line
             .trim()
-            .replaceFirst(RegExp(r'^#{1,6}\s+'), '')
-            .replaceFirst(RegExp(r'^[-*]\s+'), '• ')
-            .replaceAllMapped(
-              RegExp(r'\[([^\]]+)\]\([^)]*\)'),
-              (match) => match[1]!,
-            )
+            .replaceFirst(_notesHeading, '')
+            .replaceFirst(_notesBullet, '• ')
+            .replaceAllMapped(_notesLink, (match) => match[1]!)
             .replaceAll('**', '')
             .replaceAll('`', '');
       })
-      .where((line) => !RegExp(r'^[-*_]{3,}$').hasMatch(line))
+      .where((line) => !_notesSeparator.hasMatch(line))
       .join('\n')
       .trim();
 }

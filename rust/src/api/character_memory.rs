@@ -42,6 +42,7 @@ pub struct CharacterMemoryVaultDto {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MemoryCheckpointDto {
     pub indexed_count: u32,
+    pub timed_count: u32,
     pub last_message_id: String,
     pub last_sent_at_ms: i64,
     pub last_is_user: bool,
@@ -58,6 +59,7 @@ pub struct MemoryHistoryMessageDto {
     pub recalled: bool,
     pub sent_at_ms: i64,
     pub local_date: String,
+    pub local_minute: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +71,9 @@ pub struct MemoryHistorySyncDto {
     pub expected_history_version: i64,
     pub reset: bool,
     pub messages: Vec<MemoryHistoryMessageDto>,
+    /// Local minutes for an already indexed prefix, starting at expected_timed_count.
+    pub expected_timed_count: u32,
+    pub local_minutes: Vec<Option<u32>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

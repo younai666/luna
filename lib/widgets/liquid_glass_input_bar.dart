@@ -104,7 +104,10 @@ class LiquidGlassInputBar extends StatefulWidget {
 }
 
 class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with
+        TickerProviderStateMixin,
+        WidgetsBindingObserver,
+        LiquidGlassShaderState<LiquidGlassInputBar> {
   static const double _minBarHeight = 56.0;
   static const double _barRadius = 28.0;
   static const double _expandedBarRadius = 26.0;
@@ -136,8 +139,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     velocity: 0.02,
   );
 
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
 
   late final TextEditingController _internalController;
   late final FocusNode _internalFocusNode;
@@ -472,10 +473,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     ]);
 
     _effectiveFocusNode.addListener(_handleFocusChange);
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      _loadShader();
-    }
   }
 
   @override
@@ -513,19 +510,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     }
   }
 
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
-  }
-
-  Future<void> _loadShader() async {
-    final ui.FragmentProgram? program = await LiquidGlassShaderCache.load();
-    if (mounted && program != null) {
-      setState(() => _initShader(program));
-    }
-  }
 
   void _handleFocusChange() {
     if (_effectiveFocusNode.hasFocus) {
@@ -597,7 +581,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     _rippleController.dispose();
     _ghostSendController.dispose();
     _touchNotifier.dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -768,7 +751,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
           Positioned.fill(
             child: IgnorePointer(
               child: LiquidGlassBackdrop(
-                shader: _shader,
+                shader: glassShader,
                 dpr: dpr,
                 geometryBuilder: (Size canvasSize) =>
                     _resolveGlassGeometry(canvasSize, activeBarRadius),

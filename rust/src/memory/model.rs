@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::evidence::{
-    absolute_dates, ambiguous_referent, has_overlap, is_noise, normalize, proofs, valid_note,
+    absolute_dates, ambiguous_referent, has_overlap, is_noise, normalize, proofs, topic_key, valid_note,
     valid_synthesis, Proof,
 };
 
@@ -259,13 +259,7 @@ impl ObserverInput<'_> {
                 continue;
             };
             let text = proposed.text.trim();
-            let key = proposed
-                .topic
-                .to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let key = topic_key(&proposed.topic);
             let count = per_source.entry(&proposed.source).or_default();
             if (ambiguous_referent(&evidence.proof.text)
                 && !self.entity_matches(proposed, evidence, text))

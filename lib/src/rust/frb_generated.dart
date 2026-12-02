@@ -3048,6 +3048,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<int?> dco_decode_list_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_opt_box_autoadd_u_32).toList();
+  }
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
@@ -3118,15 +3124,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MemoryCheckpointDto dco_decode_memory_checkpoint_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return MemoryCheckpointDto(
       indexedCount: dco_decode_u_32(arr[0]),
-      lastMessageId: dco_decode_String(arr[1]),
-      lastSentAtMs: dco_decode_i_64(arr[2]),
-      lastIsUser: dco_decode_bool(arr[3]),
-      historyVersion: dco_decode_i_64(arr[4]),
-      retainedStart: dco_decode_u_32(arr[5]),
+      timedCount: dco_decode_u_32(arr[1]),
+      lastMessageId: dco_decode_String(arr[2]),
+      lastSentAtMs: dco_decode_i_64(arr[3]),
+      lastIsUser: dco_decode_bool(arr[4]),
+      historyVersion: dco_decode_i_64(arr[5]),
+      retainedStart: dco_decode_u_32(arr[6]),
     );
   }
 
@@ -3152,8 +3159,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MemoryHistoryMessageDto dco_decode_memory_history_message_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return MemoryHistoryMessageDto(
       id: dco_decode_String(arr[0]),
       isUser: dco_decode_bool(arr[1]),
@@ -3162,6 +3169,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       recalled: dco_decode_bool(arr[4]),
       sentAtMs: dco_decode_i_64(arr[5]),
       localDate: dco_decode_String(arr[6]),
+      localMinute: dco_decode_opt_box_autoadd_u_32(arr[7]),
     );
   }
 
@@ -3169,8 +3177,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MemoryHistorySyncDto dco_decode_memory_history_sync_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return MemoryHistorySyncDto(
       conversationId: dco_decode_String(arr[0]),
       cardId: dco_decode_String(arr[1]),
@@ -3179,6 +3187,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       expectedHistoryVersion: dco_decode_i_64(arr[4]),
       reset: dco_decode_bool(arr[5]),
       messages: dco_decode_list_memory_history_message_dto(arr[6]),
+      expectedTimedCount: dco_decode_u_32(arr[7]),
+      localMinutes: dco_decode_list_opt_box_autoadd_u_32(arr[8]),
     );
   }
 
@@ -4079,6 +4089,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<int?> sse_decode_list_opt_box_autoadd_u_32(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <int?>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_opt_box_autoadd_u_32(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -4174,6 +4198,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_indexedCount = sse_decode_u_32(deserializer);
+    var var_timedCount = sse_decode_u_32(deserializer);
     var var_lastMessageId = sse_decode_String(deserializer);
     var var_lastSentAtMs = sse_decode_i_64(deserializer);
     var var_lastIsUser = sse_decode_bool(deserializer);
@@ -4181,6 +4206,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_retainedStart = sse_decode_u_32(deserializer);
     return MemoryCheckpointDto(
       indexedCount: var_indexedCount,
+      timedCount: var_timedCount,
       lastMessageId: var_lastMessageId,
       lastSentAtMs: var_lastSentAtMs,
       lastIsUser: var_lastIsUser,
@@ -4224,6 +4250,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_recalled = sse_decode_bool(deserializer);
     var var_sentAtMs = sse_decode_i_64(deserializer);
     var var_localDate = sse_decode_String(deserializer);
+    var var_localMinute = sse_decode_opt_box_autoadd_u_32(deserializer);
     return MemoryHistoryMessageDto(
       id: var_id,
       isUser: var_isUser,
@@ -4232,6 +4259,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       recalled: var_recalled,
       sentAtMs: var_sentAtMs,
       localDate: var_localDate,
+      localMinute: var_localMinute,
     );
   }
 
@@ -4247,6 +4275,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_expectedHistoryVersion = sse_decode_i_64(deserializer);
     var var_reset = sse_decode_bool(deserializer);
     var var_messages = sse_decode_list_memory_history_message_dto(deserializer);
+    var var_expectedTimedCount = sse_decode_u_32(deserializer);
+    var var_localMinutes = sse_decode_list_opt_box_autoadd_u_32(deserializer);
     return MemoryHistorySyncDto(
       conversationId: var_conversationId,
       cardId: var_cardId,
@@ -4255,6 +4285,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       expectedHistoryVersion: var_expectedHistoryVersion,
       reset: var_reset,
       messages: var_messages,
+      expectedTimedCount: var_expectedTimedCount,
+      localMinutes: var_localMinutes,
     );
   }
 
@@ -5116,6 +5148,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_opt_box_autoadd_u_32(
+    List<int?> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_opt_box_autoadd_u_32(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
@@ -5206,6 +5250,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self.indexedCount, serializer);
+    sse_encode_u_32(self.timedCount, serializer);
     sse_encode_String(self.lastMessageId, serializer);
     sse_encode_i_64(self.lastSentAtMs, serializer);
     sse_encode_bool(self.lastIsUser, serializer);
@@ -5242,6 +5287,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.recalled, serializer);
     sse_encode_i_64(self.sentAtMs, serializer);
     sse_encode_String(self.localDate, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.localMinute, serializer);
   }
 
   @protected
@@ -5257,6 +5303,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.expectedHistoryVersion, serializer);
     sse_encode_bool(self.reset, serializer);
     sse_encode_list_memory_history_message_dto(self.messages, serializer);
+    sse_encode_u_32(self.expectedTimedCount, serializer);
+    sse_encode_list_opt_box_autoadd_u_32(self.localMinutes, serializer);
   }
 
   @protected

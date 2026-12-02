@@ -279,58 +279,64 @@ void main() {
     float oDist = (edgeDp - lipCenterDp) * (1.0 / lipHalfWidthDp);
     float outerLip = exp2(-(oDist * oDist) * kLog2E);
 
-    // Asymmetric dual-arc studio lighting sculpted toward curved corners/end-caps,
-    // using pre-rotated lighting directions computed on CPU.
+    float envWeight = clamp(envLuma * 2.4, 0.0, 1.0);
     float keyAlign = max(dot(n2, uLightDirs.xy), 0.0);
-    float bounceAlign = max(dot(n2, uLightDirs.zw), 0.0);
-
-    // Sculpt specular energy onto curved end-caps & rounded corners so long straight
-    // horizontal spans dissolve softly instead of forming rigid plastic bars.
-    float absNx = abs(n2.x);
-    float curvedArcWeight = 0.14 + 0.86 * pow(absNx, 0.92);
-
-    // Gentle orbital specular drift strictly during interaction impulses.
-    float aspectScale = localHalf.x / max(localHalf.y, 1.0);
-    float angle = atan(localDelta.y * aspectScale, localDelta.x);
-    float cosGlint = cos(angle + uSpecCurves.w);
-    float ga = 0.5 + 0.5 * cosGlint;
-    float ga2 = ga * ga;
-    float ga4 = ga2 * ga2;
-    float slowGlintA = ga4 * ga4 * ga2;
-    float gb = 1.0 - ga;
-    float gb2 = gb * gb;
-    float gb4 = gb2 * gb2;
-    float slowGlintB = gb4 * gb4 * gb2;
-
-    float cardDamp = 0.72;
-
-    float keySpec = (keyAlign > 0.001)
-        ? (pow(keyAlign, uSpecCurves.x) * 0.42 + pow(keyAlign, uSpecCurves.y) * 0.34)
-            * curvedArcWeight * cardDamp
-        : 0.0;
-    float bounceSpec = (bounceAlign > 0.001)
-        ? (pow(bounceAlign, uSpecCurves.z) * 0.22 + pow(bounceAlign, 11.0) * 0.14)
-            * curvedArcWeight * cardDamp
-        : 0.0;
-    float endCapSheen = (absNx > 0.001)
-        ? pow(absNx, 3.2) * 0.09
-        : 0.0;
-
-    // Ultra-subtle shadow-side hairline so unlit edges melt seamlessly into OLED black.
     float rimScale = uRefractRim.z;
-    float outerSpec = (
-        uRefractRim.w +
-        keySpec +
-        bounceSpec +
-        endCapSheen * (0.65 + 0.35 * (slowGlintA + slowGlintB)) +
-        (slowGlintA * 0.08 + slowGlintB * 0.03) * curvedArcWeight
-    ) * rimScale + neckBand * 0.24;
+    float specScalar = 0.0;
+    // An exactly zero lip makes the costly specular terms irrelevant.
+    // Keep sub-threshold nonzero values because they can move a dithered channel
+    // across an 8-bit code value.
+    if (outerLip > 0.0) {
+        // Asymmetric dual-arc studio lighting sculpted toward curved corners/end-caps,
+        // using pre-rotated lighting directions computed on CPU.
+        float bounceAlign = max(dot(n2, uLightDirs.zw), 0.0);
 
-    float specScalar = outerLip * outerSpec;
+        // Sculpt specular energy onto curved end-caps & rounded corners so long straight
+        // horizontal spans dissolve softly instead of forming rigid plastic bars.
+        float absNx = abs(n2.x);
+        float curvedArcWeight = 0.14 + 0.86 * pow(absNx, 0.92);
+
+        // Gentle orbital specular drift strictly during interaction impulses.
+        float aspectScale = localHalf.x / max(localHalf.y, 1.0);
+        float angle = atan(localDelta.y * aspectScale, localDelta.x);
+        float cosGlint = cos(angle + uSpecCurves.w);
+        float ga = 0.5 + 0.5 * cosGlint;
+        float ga2 = ga * ga;
+        float ga4 = ga2 * ga2;
+        float slowGlintA = ga4 * ga4 * ga2;
+        float gb = 1.0 - ga;
+        float gb2 = gb * gb;
+        float gb4 = gb2 * gb2;
+        float slowGlintB = gb4 * gb4 * gb2;
+
+        float cardDamp = 0.72;
+
+        float keySpec = (keyAlign > 0.001)
+            ? (pow(keyAlign, uSpecCurves.x) * 0.42 + pow(keyAlign, uSpecCurves.y) * 0.34)
+                * curvedArcWeight * cardDamp
+            : 0.0;
+        float bounceSpec = (bounceAlign > 0.001)
+            ? (pow(bounceAlign, uSpecCurves.z) * 0.22 + pow(bounceAlign, 11.0) * 0.14)
+                * curvedArcWeight * cardDamp
+            : 0.0;
+        float endCapSheen = (absNx > 0.001)
+            ? pow(absNx, 3.2) * 0.09
+            : 0.0;
+
+        // Ultra-subtle shadow-side hairline so unlit edges melt seamlessly into OLED black.
+        float outerSpec = (
+            uRefractRim.w +
+            keySpec +
+            bounceSpec +
+            endCapSheen * (0.65 + 0.35 * (slowGlintA + slowGlintB)) +
+            (slowGlintA * 0.08 + slowGlintB * 0.03) * curvedArcWeight
+        ) * rimScale + neckBand * 0.24;
+
+        specScalar = outerLip * outerSpec;
+    }
 
     // Pure achromatic crystal rim light (zero pink/blue plastic tint), gently
     // conducting real underlying bubble/photo colors via Total Internal Reflection.
-    float envWeight = clamp(envLuma * 2.4, 0.0, 1.0);
     vec3 rimLightTint = mix(
         vec3(0.96, 0.96, 0.96),
         clamp(vibrantRefract * 1.45 + vec3(0.42), vec3(0.0), vec3(1.25)),

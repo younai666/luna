@@ -39,6 +39,7 @@ class LunaPhotoPicker {
   const LunaPhotoPicker._();
 
   static const MethodChannel _channel = MethodChannel('com.luna.luna/media');
+  static final _controlCharacters = RegExp(r'[\x00-\x1F\x7F]');
   static bool _isPicking = false;
 
   /// Opens the Android system Photo Picker and returns the picked photo, or
@@ -222,7 +223,7 @@ class LunaPhotoPicker {
   static String _sanitizeDisplayName(String? rawName) {
     if (rawName == null) return 'photo.jpg';
     final String cleaned = rawName
-        .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '')
+        .replaceAll(_controlCharacters, '')
         .trim();
     return cleaned.isEmpty ? 'photo.jpg' : cleaned;
   }

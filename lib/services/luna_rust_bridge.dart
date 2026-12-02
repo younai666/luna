@@ -17,6 +17,8 @@ import 'package:luna/theme/luna_appearance.dart';
 /// over `flutter_rust_bridge` and coordinates Android Keystore
 /// secret loading without ever persisting API keys in plaintext.
 class LunaRustBridge {
+  static final _trailingPunctuation = RegExp(r'[。！？.!?]+$');
+  static final _trailingSlashes = RegExp(r'/+$');
   const LunaRustBridge._();
 
   static const CharacterCardDto _defaultCharacterCard = CharacterCardDto(
@@ -1113,7 +1115,7 @@ class LunaRustBridge {
               text.endsWith('…')) {
             return text;
           }
-          return text.replaceFirst(RegExp(r'[。！？.!?]+$'), '').trimRight();
+          return text.replaceFirst(_trailingPunctuation, '').trimRight();
         })
         .where((String s) => s.isNotEmpty)
         .toList(growable: false);
@@ -1524,7 +1526,7 @@ class LunaRustBridge {
         errorMessage: '出于密钥传输安全，公网 API 必须使用 HTTPS（仅本地回环允许 HTTP）',
       );
     }
-    final String clean = trimmed.replaceAll(RegExp(r'/+$'), '');
+    final String clean = trimmed.replaceAll(_trailingSlashes, '');
     const String modelsSuffix = '/models';
     final String modelsUrl = '$clean$modelsSuffix';
     final String chatUrl = switch (protocol) {

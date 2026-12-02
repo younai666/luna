@@ -71,6 +71,35 @@ class LiquidGlassShaderCache {
   }
 }
 
+/// Owns the per-widget shader instance while sharing the compiled program.
+mixin LiquidGlassShaderState<T extends StatefulWidget> on State<T> {
+  ui.FragmentShader? _glassShader;
+
+  @protected
+  ui.FragmentShader? get glassShader => _glassShader;
+
+  @override
+  void initState() {
+    super.initState();
+    final cached = LiquidGlassShaderCache.cached;
+    if (cached != null) {
+      _glassShader = cached.fragmentShader();
+    } else {
+      LiquidGlassShaderCache.load().then((program) {
+        if (mounted && program != null) {
+          setState(() => _glassShader = program.fragmentShader());
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _glassShader?.dispose();
+    super.dispose();
+  }
+}
+
 /// Distinct tactile liquid micro-motion personalities for circular glass buttons.
 enum LiquidButtonMotion {
   /// Gentle viscoelastic droplet squish & elastic release (sidebar trigger).
@@ -745,7 +774,10 @@ class LiquidGlassCircleButton extends StatefulWidget {
 }
 
 class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
+    with
+        TickerProviderStateMixin,
+        WidgetsBindingObserver,
+        LiquidGlassShaderState<LiquidGlassCircleButton> {
   static const SpringDescription _pressSpring = SpringDescription(
     mass: 1.0,
     stiffness: 520.0,
@@ -761,8 +793,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
     velocity: 0.015,
   );
 
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
 
   late final AnimationController _pressController;
   late final AnimationController _impulseController;
@@ -793,22 +823,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
       _impulseController,
       _touchLocal,
     ]);
-
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
-  }
-
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
   }
 
   @override
@@ -875,7 +889,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
     _pressController.dispose();
     _impulseController.dispose();
     _touchLocal.dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -948,7 +961,7 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
             onTapCancel: () => _animatePress(false),
             onTap: _handleTap,
             child: LiquidGlassBackdrop(
-              shader: _shader,
+              shader: glassShader,
               dpr: dpr,
               geometryBuilder: _resolveGeometry,
               repaint: _motionListenable,
@@ -985,201 +998,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// True refractive iOS-26 Crystal Liquid Glass rounded capsule with live
-/// backdrop lensing & optional gentle viscoelastic touch response (`0%` idle).
-class LiquidGlassCapsule extends StatefulWidget {
-  const LiquidGlassCapsule({
-    super.key,
-    this.width = 100.0,
-    this.height = 44.0,
-    this.borderRadius = 22.0,
-    this.rimIntensity = 0.68,
-    this.bodyAlpha = 0.36,
-    this.rimAngleRad = 0.0,
-    this.rimSpread = 0.0,
-    this.accentTint = 0.0,
-    this.interactive = true,
-    this.child,
-  });
-
-  final double width;
-  final double height;
-  final double borderRadius;
-  final double rimIntensity;
-  final double bodyAlpha;
-  final double rimAngleRad;
-  final double rimSpread;
-  final double accentTint;
-  final bool interactive;
-  final Widget? child;
-
-  @override
-  State<LiquidGlassCapsule> createState() => _LiquidGlassCapsuleState();
-}
-
-class _LiquidGlassCapsuleState extends State<LiquidGlassCapsule>
-    with TickerProviderStateMixin {
-  static const SpringDescription _pressSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 460.0,
-    damping: 28.0,
-  );
-  static const SpringDescription _releaseSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 300.0,
-    damping: 17.5,
-  );
-  static const Tolerance _springTolerance = Tolerance(
-    distance: 0.003,
-    velocity: 0.015,
-  );
-
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
-
-  late final AnimationController _pressController;
-  late final AnimationController _rippleController;
-  late final ValueNotifier<Offset> _touchLocal;
-  late final Listenable _motionListenable;
-
-  @override
-  void initState() {
-    super.initState();
-    _pressController = AnimationController.unbounded(vsync: this, value: 0.0);
-    _rippleController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 520),
-    );
-    _touchLocal = ValueNotifier<Offset>(
-      Offset(widget.width * 0.5 + 4.0, widget.height * 0.5 + 4.0),
-    );
-    _motionListenable = Listenable.merge(<Listenable>[
-      _pressController,
-      _rippleController,
-      _touchLocal,
-    ]);
-
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
-  }
-
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
-  }
-
-  void _animatePress(bool pressed) {
-    final double start = _pressController.value.clamp(-0.2, 1.2);
-    _pressController.animateWith(
-      SpringSimulation(
-        pressed ? _pressSpring : _releaseSpring,
-        start,
-        pressed ? 1.0 : 0.0,
-        pressed ? 1.8 : -1.6,
-        tolerance: _springTolerance,
-      ),
-    );
-  }
-
-  @override
-  void dispose() {
-    _pressController.dispose();
-    _rippleController.dispose();
-    _touchLocal.dispose();
-    _shader?.dispose();
-    super.dispose();
-  }
-
-  LiquidGlassGeometry _resolveGeometry(Size boxSize) {
-    final double p = _pressController.value.clamp(-0.2, 1.12);
-    final double imp = _rippleController.value;
-    final double rippleEnv = (imp > 0.001 && imp < 0.999)
-        ? math.sin(imp * math.pi) * math.exp(-imp * 2.4)
-        : 0.0;
-    final double sx = 1.0 + 0.032 * p;
-    final double sy = 1.0 - 0.045 * p;
-
-    final double w = (widget.width * sx).clamp(
-      widget.width * 0.88,
-      boxSize.width - 1.0,
-    );
-    final double h = (widget.height * sy).clamp(
-      widget.height * 0.88,
-      boxSize.height - 1.0,
-    );
-    final Offset center = Offset(boxSize.width * 0.5, boxSize.height * 0.5);
-    final Rect barRect = Rect.fromCenter(center: center, width: w, height: h);
-    final double clampedRadius = widget.borderRadius.clamp(
-      0.0,
-      math.min(w, h) * 0.5,
-    );
-    return LiquidGlassGeometry(
-      barRect: barRect,
-      barRadius: clampedRadius,
-      touchLocal: _touchLocal.value,
-      timeRadians: imp * math.pi * 0.85,
-      press: p.clamp(0.0, 1.0),
-      focus: 0.04,
-      ripple: rippleEnv,
-      rimIntensity: widget.rimIntensity,
-      frostStrength: 0.36,
-      rimAngleRad: widget.rimAngleRad,
-      rimSpread: widget.rimSpread,
-      accentTint: widget.accentTint,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final double dpr = MediaQuery.devicePixelRatioOf(context);
-    const double pad = 4.0;
-
-    final Widget glass = LiquidGlassBackdrop(
-      shader: _shader,
-      dpr: dpr,
-      geometryBuilder: _resolveGeometry,
-      repaint: _motionListenable,
-      child: widget.child == null
-          ? const SizedBox.expand()
-          : Center(child: widget.child),
-    );
-
-    return SizedBox(
-      width: widget.width,
-      height: widget.height,
-      child: OverflowBox(
-        minWidth: widget.width + pad * 2.0,
-        maxWidth: widget.width + pad * 2.0,
-        minHeight: widget.height + pad * 2.0,
-        maxHeight: widget.height + pad * 2.0,
-        child: widget.interactive
-            ? GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (TapDownDetails d) {
-                  _touchLocal.value = d.localPosition;
-                  _animatePress(true);
-                },
-                onTapUp: (_) {
-                  _animatePress(false);
-                  _rippleController.forward(from: 0.0);
-                },
-                onTapCancel: () => _animatePress(false),
-                child: glass,
-              )
-            : glass,
       ),
     );
   }
@@ -1226,7 +1044,7 @@ class LiquidGlassCard extends StatefulWidget {
 }
 
 class _LiquidGlassCardState extends State<LiquidGlassCard>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, LiquidGlassShaderState<LiquidGlassCard> {
   static const SpringDescription _pressSpring = SpringDescription(
     mass: 1.0,
     stiffness: 480.0,
@@ -1242,8 +1060,6 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     velocity: 0.015,
   );
 
-  ui.FragmentProgram? _program;
-  ui.FragmentShader? _shader;
 
   late final AnimationController _pressController;
   late final AnimationController _rippleController;
@@ -1264,22 +1080,6 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
       _rippleController,
       _touchLocal,
     ]);
-
-    _initShader(LiquidGlassShaderCache.cached);
-    if (_program == null) {
-      LiquidGlassShaderCache.load().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initShader(p));
-        }
-      });
-    }
-  }
-
-  void _initShader(ui.FragmentProgram? program) {
-    if (program == null || _program == program) return;
-    _program = program;
-    _shader?.dispose();
-    _shader = program.fragmentShader();
   }
 
   void _animatePress(bool pressed) {
@@ -1300,7 +1100,6 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     _pressController.dispose();
     _rippleController.dispose();
     _touchLocal.dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -1342,7 +1141,7 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     final bool isInteractive = widget.interactive || widget.onTap != null;
 
     Widget content = LiquidGlassBackdrop(
-      shader: _shader,
+      shader: glassShader,
       dpr: dpr,
       geometryBuilder: _resolveGeometry,
       repaint: _motionListenable,

@@ -68,6 +68,7 @@ class MainActivity : FlutterActivity() {
             """Luna-(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)-(arm64-v8a|armeabi-v7a|x86_64)\.apk"""
         )
         private const val PICKED_PHOTOS_DIR = "picked_photos"
+        private const val BACKGROUNDS_DIR = "luna_backgrounds"
         private const val MAX_PHOTO_BYTES = 48L * 1024L * 1024L
         private const val MAX_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
         private const val MAX_CACHED_PHOTOS = 24
@@ -91,6 +92,10 @@ class MainActivity : FlutterActivity() {
         private const val VAULT_BOUND_KEY_SET_VERSION: Byte = 3
         private const val MAX_KEY_SET_BYTES = 256 * 1024
         private val vaultLock = Any()
+        private val controlCharacters = Regex("[\\p{Cntrl}]")
+        private val invalidExtensionCharacters = Regex("[^a-z0-9]")
+        private val invalidStemCharacters = Regex("[^A-Za-z0-9_-]")
+        private val repeatedUnderscores = Regex("_+")
 
         private val ALLOWED_IMAGE_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "avif"
@@ -570,21 +575,20 @@ class MainActivity : FlutterActivity() {
         if (ivLen < 12 || blob.size <= 2 + ivLen + VAULT_GCM_TAG_BITS / 8) {
             throw IOException("Invalid vault ciphertext length.")
         }
-        val iv = blob.copyOfRange(2, 2 + ivLen)
-        val cipherText = blob.copyOfRange(2 + ivLen, blob.size)
+        val ciphertextOffset = 2 + ivLen
         val masterKey = loadMasterKey() ?: throw KeyStoreException("Vault master key is missing.")
         val cipher = Cipher.getInstance(VAULT_CIPHER_TRANSFORMATION)
         cipher.init(
             Cipher.DECRYPT_MODE,
             masterKey,
-            GCMParameterSpec(VAULT_GCM_TAG_BITS, iv)
+            GCMParameterSpec(VAULT_GCM_TAG_BITS, blob, 2, ivLen)
         )
         when (val version = blob[0]) {
             VAULT_KEY_SET_VERSION -> cipher.updateAAD(byteArrayOf(version))
             VAULT_BOUND_KEY_SET_VERSION ->
                 cipher.updateAAD(byteArrayOf(version) + slot.toByteArray(StandardCharsets.US_ASCII))
         }
-        val plainBytes = cipher.doFinal(cipherText)
+        val plainBytes = cipher.doFinal(blob, ciphertextOffset, blob.size - ciphertextOffset)
         return try {
             Pair(blob[0], String(plainBytes, StandardCharsets.UTF_8))
         } finally {
@@ -610,34 +614,40 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun persistBackgroundImageFile(sourcePath: String, slot: String): File {
-        val src = File(sourcePath)
-        if (!src.isFile) {
-            throw IllegalArgumentException("Source image does not exist.")
-        }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(src.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IllegalArgumentException("Source file is not a valid image.")
-        }
-        val bgDir = File(filesDir, "luna_backgrounds").apply { mkdirs() }
-        val tmp = File.createTempFile("${slot}_bg_", ".tmp", bgDir)
-        val dest = File(bgDir, "${tmp.nameWithoutExtension}.img")
-        try {
-            src.inputStream().use { input ->
+        val src = resolveAllowedMediaFile(sourcePath, cacheOnly = true)
+        return src.inputStream().use { input ->
+            require(input.channel.size() in 1..MAX_PHOTO_BYTES) { "Photo size out of allowed range." }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFileDescriptor(input.fd, null, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+                "Source file is not a valid image."
+            }
+            val bgDir = File(filesDir, BACKGROUNDS_DIR).apply { mkdirs() }
+            val tmp = File.createTempFile("${slot}_bg_", ".tmp", bgDir)
+            val dest = File(bgDir, "${tmp.nameWithoutExtension}.img")
+            try {
                 FileOutputStream(tmp).use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= MAX_PHOTO_BYTES) { "Photo size out of allowed range." }
+                        output.write(buffer, 0, count)
+                    }
                     output.fd.sync()
                 }
+                Os.rename(tmp.path, dest.path)
+            } finally {
+                tmp.delete()
             }
-            Os.rename(tmp.path, dest.path)
-        } finally {
-            tmp.delete()
+            dest
         }
-        return dest
     }
 
     private fun deleteBackgroundImageSlot(slot: String, onlyPath: String?) {
-        File(filesDir, "luna_backgrounds").listFiles()?.forEach { file ->
+        File(filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
             if (file.isFile && file.extension == "img" && file.name.startsWith("${slot}_bg_") &&
                 (onlyPath == null || file.absolutePath == onlyPath)) {
                 Os.remove(file.path)
@@ -667,10 +677,17 @@ class MainActivity : FlutterActivity() {
                 }
                 // Share the vault lock so a recreated Activity cannot delete an active temp.
                 synchronized(vaultLock) {
+                    File(filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
+                        if (file.extension == "tmp" && "_bg_" in file.name && file.isFile) {
+                            file.delete()
+                        }
+                    }
                     vaultDirectory().listFiles()?.forEach { file ->
                         val name = file.name
                         if (name.endsWith(".tmp") &&
-                            (name.startsWith("$VAULT_FILE_NAME.") || name.startsWith("$VAULT_IMAGE_FILE_NAME."))
+                            (name.startsWith("$VAULT_FILE_NAME.") ||
+                                name.startsWith("$VAULT_IMAGE_FILE_NAME.") ||
+                                name.startsWith(AGREEMENT_VERSION_FILE))
                         ) {
                             if (file.isFile) file.delete()
                         }
@@ -760,10 +777,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun resolveAllowedMediaFile(rawPath: String): File {
+    private fun resolveAllowedMediaFile(rawPath: String, cacheOnly: Boolean = false): File {
         val file = File(rawPath).canonicalFile
-        val roots = listOf(File(filesDir, "luna_chat_media"), File(cacheDir, PICKED_PHOTOS_DIR))
-        require(file.isFile && roots.any { file.path.startsWith(it.canonicalPath + File.separator) }) {
+        val picked = File(cacheDir.canonicalFile, PICKED_PHOTOS_DIR)
+        val inAllowedRoot = file.path.startsWith(picked.path + File.separator) ||
+            (!cacheOnly && file.path.startsWith(
+                File(filesDir, "luna_chat_media").canonicalPath + File.separator
+            ))
+        require(file.isFile && inAllowedRoot) {
             "Access denied for photo path."
         }
         return file
@@ -994,7 +1015,7 @@ class MainActivity : FlutterActivity() {
         val leaf = raw
             .substringAfterLast('/')
             .substringAfterLast('\\')
-            .replace(Regex("[\\p{Cntrl}]"), "")
+            .replace(controlCharacters, "")
             .trim()
             .trimStart('.')
         if (leaf.isEmpty() || leaf == "." || leaf == "..") return null
@@ -1006,7 +1027,7 @@ class MainActivity : FlutterActivity() {
             val fromMime = MimeTypeMap.getSingleton()
                 .getExtensionFromMimeType(mime)
                 ?.lowercase(Locale.ROOT)
-                ?.replace(Regex("[^a-z0-9]"), "")
+                ?.replace(invalidExtensionCharacters, "")
             if (!fromMime.isNullOrEmpty() && fromMime.length <= 8) {
                 return fromMime
             }
@@ -1014,7 +1035,7 @@ class MainActivity : FlutterActivity() {
         val fromName = displayName
             ?.substringAfterLast('.', missingDelimiterValue = "")
             ?.lowercase(Locale.ROOT)
-            ?.replace(Regex("[^a-z0-9]"), "")
+            ?.replace(invalidExtensionCharacters, "")
         if (!fromName.isNullOrEmpty() && ALLOWED_IMAGE_EXTENSIONS.contains(fromName)) {
             return fromName
         }
@@ -1024,8 +1045,8 @@ class MainActivity : FlutterActivity() {
     private fun sanitizeFileStem(displayName: String): String {
         val withoutExt = displayName.substringBeforeLast('.', displayName)
         val cleaned = withoutExt
-            .replace(Regex("[^A-Za-z0-9_-]"), "_")
-            .replace(Regex("_+"), "_")
+            .replace(invalidStemCharacters, "_")
+            .replace(repeatedUnderscores, "_")
             .trim('_', '-', '.')
         if (cleaned.isEmpty()) return "photo"
         return if (cleaned.length > 48) cleaned.take(48) else cleaned

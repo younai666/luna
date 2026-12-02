@@ -70,6 +70,7 @@ class _MemoryFixture implements RustLibApi {
 
   MemoryCheckpointDto get _checkpoint => MemoryCheckpointDto(
     indexedCount: indexed.length,
+    timedCount: indexed.length,
     lastMessageId: indexed.lastOrNull?.id ?? '',
     lastSentAtMs: indexed.lastOrNull?.sentAtMs ?? 0,
     lastIsUser: indexed.lastOrNull?.isUser ?? false,
