@@ -1,3 +1,14 @@
+<p id="qq-group" align="center">
+  <strong>QQ 交流群 / QQ Community Group：<code>884866057</code></strong>（Ai交流群-luna）<br>
+  <sub>Scan the QR code with QQ to join discussion, feedback &amp; character sharing</sub>
+</p>
+
+<p align="center">
+  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="168" alt="Luna QQ Group QR Code (884866057)"></a>
+</p>
+
+---
+
 <p align="center">
   <img src="assets/icon/luna_icon.png" alt="Luna crescent-and-cat icon" width="112">
 </p>
@@ -25,15 +36,6 @@
   <a href="#install-on-android">Install</a> ·
   <a href="docs/PRIVACY.md">Privacy</a> ·
   <a href="README_CN.md"><strong>简体中文</strong></a>
-</p>
-
-<p id="qq-group" align="center">
-  <strong>QQ 交流群 / QQ Community Group：<code>884866057</code></strong>（Ai交流群-luna）<br>
-  <sub>Scan the QR code with QQ to join discussion, feedback &amp; character sharing</sub>
-</p>
-
-<p align="center">
-  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="220" alt="Luna QQ Group QR Code (884866057)"></a>
 </p>
 
 <br>

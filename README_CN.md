@@ -1,3 +1,14 @@
+<p id="qq-交流群" align="center">
+  <strong>QQ 交流群：<code>884866057</code></strong>（Ai交流群-luna）<br>
+  <sub>欢迎扫码入群交流反馈、分享人设与使用技巧</sub>
+</p>
+
+<p align="center">
+  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="168" alt="Luna QQ 交流群二维码（群号：884866057）"></a>
+</p>
+
+---
+
 <p align="center">
   <img src="assets/icon/luna_icon.png" alt="Luna 月亮猫猫图标" width="112">
 </p>
@@ -25,15 +36,6 @@
   <a href="#安装与上手">安装指南</a> ·
   <a href="docs/PRIVACY.md">隐私说明</a> ·
   <a href="README.md"><strong>English</strong></a>
-</p>
-
-<p id="qq-交流群" align="center">
-  <strong>QQ 交流群：<code>884866057</code></strong>（Ai交流群-luna）<br>
-  <sub>欢迎扫码入群交流反馈、分享人设与使用技巧</sub>
-</p>
-
-<p align="center">
-  <a href="docs/images/qq-group-qr.jpg"><img src="docs/images/qq-group-qr.jpg" width="220" alt="Luna QQ 交流群二维码（群号：884866057）"></a>
 </p>
 
 <br>
