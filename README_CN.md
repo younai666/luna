@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><img src="https://img.shields.io/badge/发行版-v1.0.1--beta.6-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.6"></a>
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7"><img src="https://img.shields.io/badge/发行版-v1.0.1--beta.7-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.7"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/技术栈-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/隐私-纯本地%20%C2%B7%20自带密钥-EC4899?style=flat-square" alt="Local-First BYOK">
@@ -29,10 +29,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6"><strong>下载 Beta 6</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7"><strong>下载 Beta 7</strong></a> ·
   <a href="#qq-交流群">QQ 交流群</a> ·
   <a href="#为什么-luna-聊起来更像真人">核心亮点</a> ·
-  <a href="#beta-6-更新了什么">更新亮点</a> ·
+  <a href="#beta-7-更新了什么">更新亮点</a> ·
   <a href="#安装与上手">安装指南</a> ·
   <a href="docs/PRIVACY.md">隐私说明</a> ·
   <a href="README.md"><strong>English</strong></a>
@@ -109,27 +109,25 @@ Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边�
 
 ---
 
-## Beta 6 更新了什么
+## Beta 7 更新了什么
 
-**Beta 6 (`v1.0.1-beta.6`)** 在 Beta 5 的基础上完成了一轮全栈零代价性能优化、安全加固与网络栈统一瘦身：
+- **安装包更小，历史恢复更快。** 提供三种架构的紧凑 APK，减少启动时恢复历史和草稿的解码开销。
+- **聊天界面和图片更省资源。** 复用柔边滤镜与聊天索引，控制图片解码尺寸，按需构建归档会话行。
+- **扩充免 Key 搜索与记忆控制。** 增加百科、软件版本、汇率、新闻和社区来源。记忆改用批量压缩，支持同义词召回与明确要求下的遗忘。
 
-- **液态玻璃与滚动流畅度升级** — 着色器常量与光照旋转向量预计算上移至 Dart CPU、复用未变 `ImageFilter` 实例；聊天流列表一次预计算分组关系与时间分割线，并在纯色主题下消除全屏 `saveLayer` 开销。
-- **记忆读写与流式解析提速** — SQLite 复用 WAL 持久连接池与 `prepare_cached`；SSE 流式解析消除逐 token `Value` 构造；指令清洗全面改用 O(N) 平衡括号 JSON 扫描并加入纯文本零分配快路径，彻底消除 ReDoS 风险。
-- **HTTP 栈瘦身与本地安全加固** — 移除冗余 `ureq` 依赖并全量收口到复用 `reqwest::Client`；活跃请求加入 RAII 自动清理，收窄 VPN IPv6 Fake-IP 匹配范围，修复聊天备份轮转短暂空窗，并加固 Android 侧视觉编码路径与 Keystore 槽位白名单校验。
-
-> 查看完整详细更新日志，请前往 [**Beta 6 发行页**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6)。
+详见 [Beta 7 发行说明](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7)。
 
 ---
 
 ## 安装与上手
 
-Luna 支持 **Android 7.0（API 24）及以上**。前往 [**Beta 6 (`v1.0.1-beta.6`)**](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6) 选择对应架构的官方签名 APK：
+Luna 支持 **Android 7.0（API 24）及以上**。前往 [Beta 7 发行页](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) 下载对应架构的官方签名 APK。
 
 | 安装包 | 适用设备 |
 | --- | --- |
-| `Luna-1.0.1-beta.6-arm64-v8a.apk` | 绝大多数现代安卓手机和平板 *（推荐）* |
-| `Luna-1.0.1-beta.6-armeabi-v7a.apk` | 较老的 32 位 ARM 安卓机型 |
-| `Luna-1.0.1-beta.6-x86_64.apk` | x86_64 安卓模拟器 |
+| `Luna-1.0.1-beta.7-arm64-v8a.apk` | 绝大多数现代安卓手机和平板 *（推荐）* |
+| `Luna-1.0.1-beta.7-armeabi-v7a.apk` | 较老的 32 位 ARM 安卓机型 |
+| `Luna-1.0.1-beta.7-x86_64.apk` | x86_64 安卓模拟器 |
 
 1. **安装或无损升级：** 下载后直接安装。已安装旧版官方 Luna Beta 的用户可直接覆盖安装，聊天记录、人设、记忆、外观与加密密钥全部自动保留。
 2. **接入你的模型：** 打开侧边栏 → **自定义** → **文本模型**，填写服务商 API 地址与密钥，拉取并选择心仪的模型。*（顺手配上 **生图模型**，就能在聊天里直接让 TA 画图给你看！）*
