@@ -5,7 +5,6 @@ use super::{
     ReplyTypingRhythm,
 };
 use crate::api::provider_config::strip_thinking_blocks;
-use crate::api::web_search::sanitize_search_query;
 use crate::chat_time::{parse_message_time, MessageGap, MessageTime};
 use crate::memory::{ForgetTarget, RememberNote};
 use chrono::TimeDelta;
@@ -1305,11 +1304,12 @@ pub(super) struct ParsedSilentDirectives {
 }
 
 impl ParsedSilentDirectives {
+    pub(super) fn has_visible_text(&self) -> bool {
+        !self.visible_text.is_empty() || !self.post_image_text.is_empty()
+    }
+
     pub(super) fn has_delivery(&self) -> bool {
-        !self.visible_text.is_empty()
-            || !self.post_image_text.is_empty()
-            || self.image_gen_request.is_some()
-            || self.reaction_emoji.is_some()
+        self.has_visible_text() || self.image_gen_request.is_some() || self.reaction_emoji.is_some()
     }
 }
 
@@ -1476,9 +1476,16 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 }
             }
             DirectiveKind::WebSearch => {
-                let clean_q = sanitize_search_query(&strip_memory_echoes(payload_raw));
-                if !clean_q.is_empty() {
-                    web_search_query = Some(clean_q);
+                let payload = strip_memory_echoes(payload_raw);
+                if !payload.trim().is_empty() {
+                    // The search boundary must see all original clauses and control characters.
+                    web_search_query = Some(
+                        payload
+                            .split(' ')
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
                 }
             }
             DirectiveKind::GenImage => {

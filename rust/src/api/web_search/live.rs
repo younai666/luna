@@ -44,6 +44,30 @@ fn words_in_hits(hits: &[WebSearchHit]) -> String {
 }
 
 #[tokio::test]
+#[ignore = "Real public weather lookup for a city-only request"]
+async fn live_routing_city_weather() {
+    let hits = live_lookup("东京今天天气怎么样？").await;
+    let forecast = &hits[0];
+    assert!(matches!(forecast.source, "open_meteo" | "wttr_in"));
+    assert!(forecast.title.starts_with("东京未来"));
+    if forecast.source == "open_meteo" {
+        assert!(forecast.snippet.starts_with("Asia/Tokyo "));
+    }
+    assert!(forecast.snippet.contains("降水"));
+}
+
+#[tokio::test]
+#[ignore = "Real public web search for a general historical query"]
+async fn live_routing_general_search() {
+    let hits = live_lookup("Search for Boustrophedon ancient writing direction").await;
+    let text = words_in_hits(&hits);
+    assert!(text.contains("boustrophedon"));
+    assert!(["right-to-left", "alternating", "opposite direction", "ox"]
+        .iter()
+        .any(|word| text.contains(word)));
+}
+
+#[tokio::test]
 #[ignore = "Real public network acceptance with geographic, meaning/origin, news and technical evidence assertions"]
 async fn live_free_search_acceptance() {
     reset_engine_health_for_test();

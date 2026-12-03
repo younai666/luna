@@ -124,19 +124,42 @@ fn valid_package(text: &str, engine: SearchEngine) -> bool {
     slug(text) && text.bytes().any(|ch| ch.is_ascii_alphabetic())
 }
 
+const CURRENCIES: &[(&str, &str)] = &[
+    ("USD", "美元"),
+    ("JPY", "日元"),
+    ("CNY", "人民币"),
+    ("EUR", "欧元"),
+    ("GBP", "英镑"),
+    ("HKD", "港元"),
+    ("TWD", "台币"),
+    ("KRW", "韩元"),
+    ("AUD", "澳元"),
+    ("CAD", "加元"),
+    ("CHF", "瑞郎"),
+    ("SGD", "新加坡元"),
+    ("INR", "印度卢比"),
+    ("NZD", "纽元"),
+    ("THB", "泰铢"),
+    ("MYR", "马币"),
+    ("IDR", "印尼盾"),
+    ("PHP", "菲律宾比索"),
+    ("VND", "越南盾"),
+    ("BRL", "巴西雷亚尔"),
+];
+
+pub(crate) fn currency_code(text: &str) -> Option<&'static str> {
+    CURRENCIES
+        .iter()
+        .find_map(|&(code, name)| (text.eq_ignore_ascii_case(code) || text == name).then_some(code))
+}
+
 pub(super) fn currency_pair(text: &str) -> Option<(&'static str, &'static str)> {
     if !text.contains("汇率") && !text.to_ascii_lowercase().contains("exchange rate") {
         return None;
     }
-    let codes = [
-        ("USD", "美元"), ("JPY", "日元"), ("CNY", "人民币"), ("EUR", "欧元"), ("GBP", "英镑"),
-        ("HKD", "港元"), ("TWD", "台币"), ("KRW", "韩元"), ("AUD", "澳元"), ("CAD", "加元"),
-        ("CHF", "瑞郎"), ("SGD", "新加坡元"), ("INR", "印度卢比"), ("NZD", "纽元"), ("THB", "泰铢"),
-        ("MYR", "马币"), ("IDR", "印尼盾"), ("PHP", "菲律宾比索"), ("VND", "越南盾"), ("BRL", "巴西雷亚尔"),
-    ];
     let lower = text.to_ascii_lowercase();
     let mut found = Vec::new();
-    for (code, name) in codes {
+    for &(code, name) in CURRENCIES {
         let matched = lower.match_indices(code.to_ascii_lowercase().as_str()).find_map(|(index, word)| {
             let tail = index + word.len();
             ((index == 0 || !lower.as_bytes()[index - 1].is_ascii_alphanumeric())

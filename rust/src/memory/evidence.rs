@@ -104,29 +104,103 @@ impl RememberNote {
 }
 
 pub(crate) fn asks_to_remember(text: &str) -> bool {
-    if text.is_empty() {
+    let lower = text.trim().to_ascii_lowercase().replace('’', "'");
+    if lower.contains(['\r', '\n', '?', '？', '[', '［', '【', '`', '|', '｜'])
+        || [
+            "别记住",
+            "不要记住",
+            "别记下",
+            "不要记下",
+            "别保存",
+            "不要保存",
+            "不用记住",
+            "don't remember",
+            "do not remember",
+            "don't save",
+            "do not save",
+            "don't store",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+    {
         return false;
     }
-    let lower = text.to_ascii_lowercase().replace('’', "'");
-    let has = |phrases: &[&str]| phrases.iter().any(|phrase| lower.contains(phrase));
-    let does_not_want_memory = has(&[
-        "不要记住", "别记住", "不用记住", "不要记下", "别记下来", "别保存", "不要保存",
-        "don't remember", "do not remember", "don't save", "do not save", "don't store",
-        "if i ask you to remember", "if i tell you to remember", "假设", "假如", "举例", "as an example",
-    ]);
-    if does_not_want_memory || has(&[
-        "还记得", "记不记得", "do you remember", "do you still remember",
-        "让你记住的", "asked you to remember", "told you to remember",
-    ]) || lower.contains(['[', '［', '【', '`', '|', '｜']) {
-        return false;
+    let request = ["请你", "请", "帮我", "替我", "麻烦你", "please "]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower)
+        .trim_start();
+    if let Some(rest) = [
+        "记下来",
+        "记下",
+        "记住",
+        "记一下",
+        "记：",
+        "记:",
+        "更新记忆",
+        "保存到记忆",
+        "remember:",
+        "remember ",
+        "make a note of ",
+        "save to memory:",
+        "update what you remember",
+    ]
+    .iter()
+    .find_map(|prefix| request.strip_prefix(prefix))
+    {
+        let fact = rest.trim_matches(|ch: char| ch.is_whitespace() || "：:，,。.!！".contains(ch));
+        return fact.chars().count() >= 2
+            && !starts_any(
+                fact,
+                &[
+                    "了",
+                    "啦",
+                    "的",
+                    "没有",
+                    "就好",
+                    "该怎么",
+                    "好难",
+                    "这两个字",
+                    "if ",
+                    "to ",
+                ],
+            )
+            && !["me", "this", "that", "这", "这个", "那件事"].contains(&fact)
+            && !["真难", "很难", "好难", "不容易"]
+                .iter()
+                .any(|tail| fact.ends_with(tail))
+            && !is_noise(fact);
     }
-    has(&[
-        "记住", "记下", "记一下", "记好了", "把这个记", "更正", "纠正一下", "说错了",
-        "纠正一点", "请更新记忆", "please remember", "remember that", "remember this",
-        "remember my", "remember i ", "remember:", "please save", "make a note", "note that",
-        "keep in mind", "correction:", "a correction", "i was wrong", "i meant",
-        "i misspoke", "update what you remember", "update my ",
-    ]) || starts_any(lower.trim(), &["remember ", "记：", "记:", "改成"])
+    if let Some(fact) = request.strip_prefix('把').and_then(|rest| {
+        ["记下来", "记下", "记住"].iter().find_map(|suffix| {
+            rest.trim_end_matches(['。', '！', '!'])
+                .strip_suffix(suffix)
+        })
+    }) {
+        return fact.trim().chars().count() >= 2;
+    }
+    // A bare clarification is ordinary dialogue. Retain the existing explicit
+    // correction form when it supplies a first-person fact to replace.
+    ["更正一下", "纠正一下", "correction:"]
+        .iter()
+        .find_map(|prefix| request.strip_prefix(prefix))
+        .map(|rest| rest.trim_matches(|ch: char| ch.is_whitespace() || "：:，,。.!！".contains(ch)))
+        .is_some_and(|fact| {
+            starts_any(fact, &["我", "i ", "my "])
+                && is_assertion(fact)
+                && !starts_any(
+                    fact,
+                    &[
+                        "我觉得",
+                        "我认为",
+                        "我看错",
+                        "我说错",
+                        "我说的是",
+                        "i think ",
+                        "i meant ",
+                    ],
+                )
+        })
 }
 
 pub(crate) struct ForgetTarget<'a>(&'a str);

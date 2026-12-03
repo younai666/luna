@@ -17,246 +17,485 @@ const OPEN_METEO_STAGE_BUDGET: Duration = Duration::from_secs(4);
 const WTTR_REQUEST_BUDGET: Duration = Duration::from_millis(3500);
 const MIN_WTTR_HEADROOM: Duration = Duration::from_secs(2);
 
-const WEATHER_ZH: &[&str] = &["天气", "气温", "降水", "下雨", "雨量"];
-
-pub(crate) fn is_weather_query(query: &str) -> bool {
-    let lower = query.to_ascii_lowercase();
-    WEATHER_ZH.iter().any(|kind| query.contains(kind))
-        || (query.contains("温度")
-            && ["今天", "现在", "实时"]
-                .iter()
-                .any(|word| query.contains(word)))
-        || lower
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .any(|word| matches!(word, "weather" | "forecast"))
-        || (lower.contains("temperature")
-            && ["today", "now", "current"]
-                .iter()
-                .any(|word| lower.contains(word)))
-}
+const MAINLAND_CITIES: &[&str] = &[
+    "北京",
+    "上海",
+    "天津",
+    "重庆",
+    "广州",
+    "深圳",
+    "杭州",
+    "成都",
+    "无锡",
+    "南京",
+    "苏州",
+    "武汉",
+    "西安",
+    "长沙",
+    "郑州",
+    "青岛",
+    "厦门",
+    "福州",
+    "昆明",
+    "哈尔滨",
+    "沈阳",
+    "大连",
+    "济南",
+    "合肥",
+    "南宁",
+    "南昌",
+    "宁波",
+    "珠海",
+    "Beijing",
+    "Shanghai",
+];
+const CHINA: (&str, &str) = ("CN", "China");
+// Each row ties public names in different languages to one administrative place.
+const OTHER_CITIES: &[(&[&str], (&str, &str))] = &[
+    (&["香港", "Hong Kong"], ("HK", "Hong Kong")),
+    (&["澳门", "Macao", "Macau"], ("MO", "Macao")),
+    (&["台北", "臺北", "Taipei"], ("TW", "Taiwan")),
+    (&["高雄", "Kaohsiung"], ("TW", "Taiwan")),
+    (&["东京", "東京", "Tokyo", "Tōkyō"], ("JP", "Japan")),
+    (&["大阪", "Osaka", "Ōsaka"], ("JP", "Japan")),
+    (&["京都", "Kyoto", "Kyōto"], ("JP", "Japan")),
+    (&["札幌", "Sapporo"], ("JP", "Japan")),
+    (&["横滨", "横浜", "Yokohama"], ("JP", "Japan")),
+    (&["名古屋", "Nagoya"], ("JP", "Japan")),
+    (&["福冈", "福岡", "Fukuoka"], ("JP", "Japan")),
+    (&["首尔", "首爾", "Seoul"], ("KR", "South Korea")),
+    (&["新加坡", "Singapore"], ("SG", "Singapore")),
+    (&["曼谷", "Bangkok"], ("TH", "Thailand")),
+    (&["伦敦", "倫敦", "London"], ("GB", "United Kingdom")),
+    (&["巴黎", "Paris"], ("FR", "France")),
+    (
+        &["纽约", "紐約", "New York", "New York City"],
+        ("US", "United States of America"),
+    ),
+    (
+        &["洛杉矶", "洛杉磯", "Los Angeles"],
+        ("US", "United States of America"),
+    ),
+    (
+        &["旧金山", "舊金山", "San Francisco"],
+        ("US", "United States of America"),
+    ),
+    (&["悉尼", "Sydney"], ("AU", "Australia")),
+    (&["多伦多", "多倫多", "Toronto"], ("CA", "Canada")),
+    (&["柏林", "Berlin"], ("DE", "Germany")),
+    (&["罗马", "羅馬", "Rome", "Roma"], ("IT", "Italy")),
+];
+const ZH_TIME: &[&str] = &[
+    "未来24小时",
+    "未来二十四小时",
+    "接下来24小时",
+    "未来一天",
+    "未来一周",
+    "未来",
+    "24小时",
+    "下一小时",
+    "逐小时",
+    "明天",
+    "后天",
+    "今天",
+    "今日",
+    "今晚",
+    "明早",
+    "今早",
+    "现在",
+    "当前",
+    "实时",
+    "当地",
+];
 
 #[derive(Debug, Eq, PartialEq)]
 struct Candidate {
     name: String,
     parent: Option<String>,
-    inferred_city: bool,
 }
 
 #[derive(Debug)]
-struct Location {
+pub(super) struct Location {
     requested: String,
+    public_name: String,
     province: Option<String>,
-    china: bool,
+    region: Option<(&'static str, &'static str)>,
     candidates: Vec<Candidate>,
 }
 
-fn normalized_location(query: &str) -> Option<Location> {
-    let zh = query.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'));
-    let mut cleaned = query.to_owned();
-    for phrase in [
-        "交叉验证核实",
-        "交叉验证",
-        "天气预报",
-        "天气怎么样",
-        "降水概率",
-        "降水量",
-        "实时天气",
-        "下一小时",
-        "逐小时",
-        "每小时",
-        "未来24小时",
-        "未来 24 小时",
-        "24小时",
-        "24 小时",
-        "二十四小时",
-        "未来一天",
-        "接下来",
-        "帮我查一下",
-        "帮我查",
-        "帮我看一下",
-        "请问",
-        "请查",
-        "查一下",
-        "会不会",
-        "怎么样",
-        "多少度",
-        "什么时候",
-        "现在",
-        "今天",
-        "明天",
-        "后天",
-        "今晚",
-        "当前",
-        "实时",
-        "未来",
-        "预报",
-        "温度",
-        "有没有",
-        "是否",
-        "要不要",
-    ]
-    .into_iter()
-    .chain(WEATHER_ZH.iter().copied())
+pub(crate) fn public_weather_place(query: &str) -> Option<String> {
+    normalized_location(query).map(|location| location.public_name)
+}
+
+pub(crate) fn has_known_weather_place(query: &str) -> bool {
+    normalized_location(query).is_some_and(|location| {
+        location
+            .candidates
+            .iter()
+            .any(|candidate| city_region(&candidate.name).is_some())
+    })
+}
+
+fn city_region(name: &str) -> Option<(&'static str, &'static str)> {
+    if MAINLAND_CITIES
+        .iter()
+        .any(|city| city.eq_ignore_ascii_case(name))
     {
-        cleaned = cleaned.replace(phrase, " ");
+        return Some(CHINA);
     }
-    let location = if zh {
-        cleaned
-            .split(|c: char| {
-                c.is_whitespace()
-                    || c.is_ascii_punctuation()
-                    || matches!(c, '，' | '。' | '！' | '？' | '：' | '、')
+    OTHER_CITIES.iter().find_map(|(aliases, region)| {
+        aliases
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(name))
+            .then_some(*region)
+    })
+}
+
+fn same_city(expected: &str, actual: &str) -> bool {
+    expected.eq_ignore_ascii_case(actual)
+        || OTHER_CITIES.iter().any(|(aliases, _)| {
+            aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(expected))
+                && aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(actual))
+        })
+        || [("北京", "Beijing"), ("上海", "Shanghai")]
+            .iter()
+            .any(|&(zh, en)| {
+                (expected == zh && actual.eq_ignore_ascii_case(en))
+                    || (expected.eq_ignore_ascii_case(en) && actual == zh)
             })
-            .map(|part| part.trim_matches(|c| matches!(c, '的' | '在' | '吗' | '呀' | '呢' | '了')))
-            .filter(|part| part.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}')))
-            .collect::<String>()
-    } else {
-        cleaned
-            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '-'))
-            .filter(|word| !word.is_empty() && !word.bytes().all(|b| b.is_ascii_digit()))
-            .filter(|word| {
-                !matches!(
-                    word.to_ascii_lowercase().as_str(),
-                    "weather"
-                        | "forecast"
-                        | "temperature"
-                        | "rain"
-                        | "precipitation"
-                        | "today"
-                        | "tomorrow"
-                        | "next"
-                        | "hourly"
-                        | "hours"
-                        | "h"
-                        | "now"
-                        | "right"
-                        | "current"
-                        | "in"
-                        | "for"
-                        | "of"
-                        | "at"
-                        | "the"
-                        | "what"
-                        | "how"
-                        | "will"
-                        | "is"
-                        | "please"
-                        | "check"
-                        | "verify"
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    if !(2..=48).contains(&location.chars().count())
+}
+
+fn provider_city_name(name: &str) -> &str {
+    OTHER_CITIES
+        .iter()
+        .find(|(aliases, _)| aliases.iter().any(|alias| alias.eq_ignore_ascii_case(name)))
+        .and_then(|(aliases, _)| aliases.iter().find(|alias| alias.is_ascii()))
+        .copied()
+        .unwrap_or(name)
+}
+
+pub(crate) fn asks_for_weather(query: &str) -> bool {
+    let question = query
+        .trim()
+        .trim_end_matches(['?', '？'])
+        .to_ascii_lowercase();
+    let question = ZH_TIME
+        .iter()
+        .find_map(|prefix| question.strip_prefix(prefix))
+        .unwrap_or(&question);
+    let question = question.strip_prefix("出门").unwrap_or(question);
+    requested_place(query).is_some()
         || matches!(
-            location.as_str(),
-            "当地" | "这里" | "附近" | "我家" | "我们这" | "local" | "here"
+            question,
+            "要带伞吗" | "要不要带伞" | "需要带伞吗" | "should i bring an umbrella"
         )
-    {
+}
+
+fn requested_place(query: &str) -> Option<(String, bool)> {
+    let question_mark = query.trim_end().ends_with(['?', '？']);
+    let query = query.trim().trim_end_matches(['?', '？', '。']).trim_end();
+    if query.chars().count() > 100 || query.chars().any(char::is_control) {
         return None;
     }
-    if !zh {
+    let lower = query.to_ascii_lowercase();
+    let trim_english_time = |text: &str| {
+        [
+            " today",
+            " tomorrow",
+            " right now",
+            " now",
+            " tonight",
+            " this week",
+            " hourly",
+        ]
+        .into_iter()
+        .find(|suffix| text.to_ascii_lowercase().ends_with(suffix))
+        .map_or(text.len(), |suffix| text.len() - suffix.len())
+    };
+    for prefix in [
+        "what's the weather in ",
+        "what is the weather in ",
+        "how's the weather in ",
+        "will it rain in ",
+        "weather forecast for ",
+        "weather in ",
+        "weather for ",
+        "forecast for ",
+        "temperature in ",
+    ] {
+        if lower.starts_with(prefix) {
+            let place = &query[prefix.len()..];
+            return Some((place[..trim_english_time(place)].trim().to_owned(), true));
+        }
+    }
+    let base = &lower[..trim_english_time(&lower)];
+    for suffix in ["weather forecast", "weather", "temperature", "forecast"] {
+        if base == suffix {
+            return Some((String::new(), false));
+        }
+        if let Some(place) = base
+            .strip_suffix(suffix)
+            .and_then(|text| text.strip_suffix(' '))
+        {
+            return Some((query[..place.len()].trim().to_owned(), false));
+        }
+    }
+    if matches!(
+        base,
+        "will it rain" | "what's the weather like" | "how's the weather"
+    ) {
+        return Some((String::new(), false));
+    }
+
+    let compact: String = query.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let text = ["请问", "帮我看看", "帮我查一下", "帮我查", "看看", "查一下"]
+        .iter()
+        .find_map(|prefix| compact.strip_prefix(prefix))
+        .unwrap_or(&compact);
+    let asks_rain = text.ends_with(['吗', '呢']) || question_mark;
+    let text = text.trim_end_matches(['吗', '呢', '呀', '啊']);
+    let place = [
+        "天气怎么样",
+        "天气如何",
+        "天气多少度",
+        "天气预报",
+        "天气温度",
+        "天气气温",
+        "天气",
+        "气温多少度",
+        "温度多少度",
+        "有多少度",
+        "几度",
+        "多少度",
+        "气温",
+        "温度",
+        "降水概率",
+        "降水量",
+        "会不会下雨",
+        "会下雨",
+        "有没有雨",
+        "是否下雨",
+    ]
+    .iter()
+    .find_map(|tail| text.strip_suffix(tail))
+    .or_else(|| asks_rain.then(|| text.strip_suffix("下雨")).flatten())?
+    .trim_end_matches('的');
+    let place = ZH_TIME
+        .iter()
+        .find_map(|word| place.strip_prefix(word))
+        .unwrap_or(place);
+    let place = ZH_TIME
+        .iter()
+        .find_map(|word| place.strip_suffix(word))
+        .unwrap_or(place);
+    Some((
+        place
+            .trim_end_matches('的')
+            .trim_start_matches('在')
+            .to_owned(),
+        false,
+    ))
+}
+
+const POI_MARKERS: &[&str] = &[
+    "街道", "大道", "大街", "胡同", "弄堂", "小区", "家园", "社区", "公寓", "大厦", "楼栋", "单元",
+    "门牌", "栋", "街", "路", "巷", "号", "村",
+];
+
+pub(crate) fn contains_detailed_location(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let address_words = [
+        "street",
+        "st",
+        "road",
+        "rd",
+        "avenue",
+        "ave",
+        "boulevard",
+        "blvd",
+        "lane",
+        "ln",
+        "drive",
+        "dr",
+        "court",
+        "ct",
+        "apartment",
+        "apt",
+        "suite",
+        "unit",
+        "rue",
+    ];
+    let number = |ch: char| ch.is_ascii_digit() || matches!(ch, '０'..='９');
+    let coordinate_tokens: Vec<_> = text
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '，' | '(' | ')' | '（' | '）'))
+        .map(|token| {
+            token
+                .trim_matches(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '.' | '+' | '-'))
+                .trim_end_matches('.')
+        })
+        .filter(|token| !token.is_empty())
+        .collect();
+    let coordinates = coordinate_tokens.windows(2).any(|pair| {
+        pair[0].contains('.')
+            && pair[1].contains('.')
+            && pair[0].parse::<f64>().is_ok_and(|lat| lat.abs() <= 90.0)
+            && pair[1].parse::<f64>().is_ok_and(|lon| lon.abs() <= 180.0)
+    });
+    let has_number = words.iter().any(|word| word.starts_with(number));
+    let english_address = words.iter().enumerate().any(|(index, word)| {
+        (address_words.contains(word) && (has_number || index + 1 == words.len()))
+            || matches!(
+                *word,
+                "apartment" | "apt" | "suite" | "postcode" | "zipcode"
+            )
+    });
+    let chinese_address = [
+        "街道", "大道", "大街", "胡同", "小区", "家园", "楼栋", "门牌", "街区", "邮编",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+        || text.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+            word.ends_with(['街', '路', '巷', '弄', '栋'])
+                || ["路附近", "路口", "路上", "街附近", "街口", "巷附近"]
+                    .iter()
+                    .any(|part| word.contains(part))
+                || word.char_indices().any(|(index, ch)| {
+                    matches!(ch, '号' | '栋' | '楼' | '室' | '弄')
+                        && word[..index]
+                            .ends_with(|ch: char| number(ch) || "一二三四五六七八九十".contains(ch))
+                })
+        });
+    coordinates || english_address || chinese_address
+}
+
+fn is_han_name(text: &str) -> bool {
+    (2..=8).contains(&text.chars().count())
+        && text
+            .chars()
+            .all(|ch| matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}'))
+        && !text.contains([
+            '我', '你', '它', '这', '那', '吗', '呀', '呢', '啊', '想', '说',
+        ])
+}
+
+pub(super) fn normalized_location(query: &str) -> Option<Location> {
+    let (location, explicit_english) = requested_place(query)?;
+    if location.is_ascii() {
+        let region = city_region(&location);
+        let named = location.split_whitespace().count() <= 3
+            && location.split_whitespace().all(|word| {
+                word.starts_with(|ch: char| ch.is_ascii_uppercase())
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_alphabetic() || matches!(b, b'\'' | b'-'))
+            })
+            && !location.split_whitespace().any(|word| {
+                [
+                    "My", "Our", "Your", "This", "That", "Here", "Home", "Nearby",
+                ]
+                .contains(&word)
+            });
+        if location.is_empty()
+            || location.len() > 48
+            || !(region.is_some() || explicit_english && named)
+            || contains_detailed_location(&location)
+        {
+            return None;
+        }
         return Some(Location {
             requested: location.clone(),
+            public_name: location.clone(),
             province: None,
-            china: false,
+            region,
             candidates: vec![Candidate {
                 name: location,
                 parent: None,
-                inferred_city: false,
             }],
         });
     }
-
+    if location.contains(['我', '你', '它', '这', '那', '吗', '呀', '呢', '啊']) {
+        return None;
+    }
     let (province, rest) = ["省", "自治区"]
         .into_iter()
         .find_map(|suffix| {
             let (name, rest) = location.split_once(suffix)?;
-            (!rest.is_empty()).then(|| (Some(name.to_owned()), rest))
+            (is_han_name(name) && !rest.is_empty()).then_some((Some(name.to_owned()), rest))
         })
         .unwrap_or((None, &location));
-    // Remove a street or compound before ever building an outbound URL. An
-    // explicit city or county earlier in the input can still be used below.
-    let poi = [
-        "街道", "街", "路", "小区", "家园", "花园", "社区", "号", "村",
-    ]
-    .iter()
-    .filter_map(|marker| rest.find(marker))
-    .min();
-    let district_end = rest.char_indices().find_map(|(i, ch)| {
-        if !matches!(ch, '区' | '县' | '旗') || poi.is_some_and(|start| start <= i) {
+    let poi = POI_MARKERS
+        .iter()
+        .filter_map(|marker| rest.find(marker))
+        .min();
+    let public = &rest[..poi.unwrap_or(rest.len())];
+    let city = public
+        .split_once('市')
+        .filter(|(name, _)| is_han_name(name) && !name.ends_with(['城', '股', '超', '上']));
+    let known = MAINLAND_CITIES
+        .iter()
+        .copied()
+        .chain(
+            OTHER_CITIES
+                .iter()
+                .flat_map(|(aliases, _)| aliases.iter().copied()),
+        )
+        .find(|name| public.starts_with(name));
+    let mut candidates = Vec::new();
+    let mut add = |name: &str, parent: Option<&str>| {
+        candidates.push(Candidate {
+            name: administrative_name(name).to_owned(),
+            parent: parent.map(str::to_owned),
+        });
+    };
+    let (requested, region) = if let Some((city, tail)) = city {
+        if let Some(area) = district(tail) {
+            add(area, Some(city));
+            add(city, None);
+            (
+                &rest[..city.len() + '市'.len_utf8() + area.len()],
+                Some(city_region(city).unwrap_or(CHINA)),
+            )
+        } else if tail.is_empty() || poi.is_some() {
+            add(city, None);
+            (
+                &rest[..city.len() + '市'.len_utf8()],
+                city_region(city).or_else(|| province.as_ref().map(|_| CHINA)),
+            )
+        } else {
             return None;
         }
-        Some(i + ch.len_utf8())
-    });
-    let city = rest.split_once('市').filter(|(name, _)| {
-        name.chars().count() >= 2 && district_end.is_none_or(|end| name.len() < end)
-    });
-    let mut candidates = Vec::new();
-    let mut add = |name: &str, parent: Option<&str>, inferred_city| {
-        let name = administrative_name(name);
-        if name.chars().count() >= 2 {
-            let candidate = Candidate {
-                name: name.to_owned(),
-                parent: parent.map(str::to_owned),
-                inferred_city,
-            };
-            if !candidates.contains(&candidate) {
-                candidates.push(candidate)
-            }
+    } else if let Some(city) = known {
+        if let Some(area) = public.strip_prefix(city).and_then(district) {
+            add(area, Some(city));
+            add(city, None);
+            (&rest[..city.len() + area.len()], city_region(city))
+        } else if public == city && poi.is_none() {
+            add(city, None);
+            (city, city_region(city))
+        } else {
+            return None;
         }
+    } else if province.is_some() {
+        let area = district(public)?;
+        add(area, None);
+        (area, Some(CHINA))
+    } else {
+        return None;
     };
-    let (requested, china) = match (city, district_end) {
-        (Some((city, after)), Some(end)) if end > city.len() + '市'.len_utf8() => {
-            add(
-                &after[..end - city.len() - '市'.len_utf8()],
-                Some(city),
-                false,
-            );
-            add(city, None, false);
-            (&rest[..end], true)
-        }
-        (Some((city, _)), _) => {
-            add(city, None, false);
-            (&rest[..city.len() + '市'.len_utf8()], province.is_some())
-        }
-        (None, Some(end)) => {
-            let complete = &rest[..end];
-            let core = administrative_name(complete);
-            add(core, None, false);
-            let last_split = core.chars().count().saturating_sub(2).min(4);
-            for split in 2..=last_split {
-                let offset = core.char_indices().nth(split)?.0;
-                let (city, district) = core.split_at(offset);
-                add(district, Some(city), false);
-                add(city, None, true);
-            }
-            (complete, true)
-        }
-        (None, None) if poi.is_none() => {
-            add(rest, None, false);
-            (rest, province.is_some())
-        }
-        (None, None) => {
-            // With no administrative marker, only city-sized prefixes are
-            // eligible and the geocoder must identify an administrative seat.
-            let prefix = &rest[..poi?];
-            for (offset, _) in prefix
-                .char_indices()
-                .chain(std::iter::once((prefix.len(), '\0')))
-                .skip(2)
-                .take(3)
-            {
-                add(&prefix[..offset], None, true);
-            }
-            ("", true)
-        }
-    };
-    (!candidates.is_empty()).then(|| Location {
+    let public_name = format!("{}{requested}", &location[..location.len() - rest.len()]);
+    Some(Location {
         requested: requested.to_owned(),
+        public_name,
         province,
-        china,
+        region,
         candidates,
     })
 }
@@ -266,6 +505,11 @@ fn administrative_name(text: &str) -> &str {
         return text;
     }
     text.strip_suffix(['市', '区', '县', '旗']).unwrap_or(text)
+}
+
+fn district(text: &str) -> Option<&str> {
+    let end = text.find(['区', '县', '旗'])?;
+    is_han_name(&text[..end]).then_some(&text[..end + '区'.len_utf8()])
 }
 
 #[derive(Debug)]
@@ -284,10 +528,10 @@ fn select_geocode(body: &str, candidate: &Candidate, location: &Location) -> Opt
         let admin2 = entry["admin2"].as_str().unwrap_or_default();
         let admin1 = entry["admin1"].as_str().unwrap_or_default();
         let country = entry["country_code"].as_str()?;
-        let feature = entry["feature_code"].as_str().unwrap_or_default();
-        let name_is_requested = administrative_name(name).eq_ignore_ascii_case(&candidate.name);
-        if !name_is_requested
-            || (location.china && country != "CN")
+        let feature = entry["feature_code"].as_str()?;
+        if !same_city(&candidate.name, administrative_name(name))
+            || (feature != "PPLC" && !feature.starts_with("PPLA") && !feature.starts_with("ADM"))
+            || location.region.is_some_and(|(code, _)| country != code)
             || location
                 .province
                 .as_deref()
@@ -295,7 +539,6 @@ fn select_geocode(body: &str, candidate: &Candidate, location: &Location) -> Opt
             || candidate.parent.as_deref().is_some_and(|city| {
                 administrative_name(admin2) != city && administrative_name(admin1) != city
             })
-            || (candidate.inferred_city && !feature.starts_with("PPLA") && feature != "PPLC")
         {
             return None;
         }
@@ -318,7 +561,7 @@ fn select_geocode(body: &str, candidate: &Candidate, location: &Location) -> Opt
         } else if country == "CN" && !admin2.is_empty() {
             format!("{admin2}{name}")
         } else {
-            name.to_owned()
+            candidate.name.clone()
         };
         let latitude = entry["latitude"].as_f64()?;
         let longitude = entry["longitude"].as_f64()?;
@@ -337,20 +580,14 @@ fn select_geocode(body: &str, candidate: &Candidate, location: &Location) -> Opt
 async fn resolve(location: &Location, deadline: Instant) -> Result<Option<Place>, FailureKind> {
     let mut pending = JoinSet::new();
     for (index, candidate) in location.candidates.iter().enumerate() {
+        let name = provider_city_name(&candidate.name);
         let mut url = Url::parse(GEO).expect("static geocoding URL");
         url.query_pairs_mut()
-            .append_pair("name", &candidate.name)
+            .append_pair("name", name)
             .append_pair("count", "8")
-            .append_pair(
-                "language",
-                if candidate.name.is_ascii() {
-                    "en"
-                } else {
-                    "zh"
-                },
-            );
-        if location.china {
-            url.query_pairs_mut().append_pair("countryCode", "CN");
+            .append_pair("language", if name.is_ascii() { "en" } else { "zh" });
+        if let Some((code, _)) = location.region {
+            url.query_pairs_mut().append_pair("countryCode", code);
         }
         pending.spawn(async move {
             (
@@ -387,13 +624,12 @@ async fn resolve(location: &Location, deadline: Instant) -> Result<Option<Place>
     }
 }
 
-pub(super) async fn search(query: &str, search_deadline: Instant) -> Option<WebSearchHit> {
-    let location = normalized_location(query)?;
+pub(super) async fn search(location: &Location, search_deadline: Instant) -> Option<WebSearchHit> {
     let mut place = None;
     let now = Instant::now();
     if is_engine_ready(SearchEngine::OpenMeteo, now) {
         let geocode_deadline = (now + OPEN_METEO_STAGE_BUDGET).min(search_deadline);
-        match resolve(&location, geocode_deadline).await {
+        match resolve(location, geocode_deadline).await {
             Ok(Some(resolved)) => {
                 let url = format!("{FORECAST}?latitude={:.5}&longitude={:.5}&hourly=temperature_2m,precipitation,precipitation_probability&forecast_hours={HOURLY_COUNT}&timezone=auto", resolved.latitude, resolved.longitude);
                 let deadline =
@@ -423,19 +659,7 @@ pub(super) async fn search(query: &str, search_deadline: Instant) -> Option<WebS
         return None;
     }
     let deadline = wttr_deadline(now, search_deadline)?;
-    let target = place
-        .as_ref()
-        .map(|place| format!("{:.5},{:.5}", place.latitude, place.longitude))
-        .unwrap_or_else(|| {
-            location
-                .candidates
-                .iter()
-                .find(|candidate| candidate.parent.is_none() && candidate.inferred_city)
-                .unwrap_or(&location.candidates[0])
-                .name
-                .clone()
-        });
-    let result = fetch_wttr(&target, place.as_ref(), deadline).await;
+    let result = fetch_wttr(location, place.as_ref(), deadline).await;
     mark_engine_outcome(
         SearchEngine::Wttr,
         result.as_ref().map(|_| ()).map_err(|error| *error),
@@ -451,18 +675,26 @@ fn wttr_deadline(now: Instant, search_deadline: Instant) -> Option<Instant> {
 }
 
 async fn fetch_wttr(
-    target: &str,
+    location: &Location,
     place: Option<&Place>,
     deadline: Instant,
 ) -> Result<WebSearchHit, FailureKind> {
+    let city = provider_city_name(&location.candidates[0].name);
+    let target = if let Some(place) = place {
+        format!("{:.5},{:.5}", place.latitude, place.longitude)
+    } else if let Some((_, region)) = location.region {
+        format!("{city}, {region}")
+    } else {
+        city.to_owned()
+    };
     let mut url = Url::parse("https://wttr.in/").expect("static weather URL");
     url.path_segments_mut()
         .expect("weather URL has a path")
         .pop_if_empty()
-        .push(target);
+        .push(&target);
     url.query_pairs_mut().append_pair("format", "j1");
     let body = fetch_bounded_text(url.as_str(), APP_UA, deadline).await?;
-    parse_wttr(&body, place, target, url.as_str()).ok_or(FailureKind::SoftError)
+    parse_wttr(&body, place, location, url.as_str()).ok_or(FailureKind::SoftError)
 }
 
 fn parse_open_meteo(body: &str, place: &Place, url: &str) -> Option<WebSearchHit> {
@@ -508,7 +740,7 @@ fn parse_local_hour(time: &str) -> Option<NaiveDateTime> {
 fn parse_wttr(
     body: &str,
     resolved: Option<&Place>,
-    target: &str,
+    location: &Location,
     url: &str,
 ) -> Option<WebSearchHit> {
     let root: Value = serde_json::from_str(body).ok()?;
@@ -523,11 +755,16 @@ fn parse_wttr(
         }
         (place.label.as_str(), place.timezone.as_str())
     } else {
-        if !name.eq_ignore_ascii_case(target) {
+        let city = &location.candidates[0].name;
+        if !same_city(city, name)
+            || location
+                .region
+                .is_some_and(|(_, region)| !country.eq_ignore_ascii_case(region))
+        {
             return None;
         }
         (
-            name,
+            city.as_str(),
             if country == "China" {
                 "Asia/Shanghai"
             } else {
@@ -619,6 +856,39 @@ mod tests {
     }
 
     #[test]
+    fn weather_service_only_receives_complete_administrative_locations() {
+        for text in [
+            "你还会主动关心我天气呀 宝宝",
+            "今天下雨好烦",
+            "今天北京下雨",
+            "现在几点下雨",
+            "今天这里的天气",
+            "附近会下雨吗",
+            "多少度",
+            "主板现在温度多少度",
+            "My Heart weather",
+            "weather in My Heart",
+            "weather in 10 Downing Street",
+            "天气 10 Downing Street",
+            "51.5033 -0.1276 气温",
+            "中山路18号天气",
+        ] {
+            assert!(normalized_location(text).is_none(), "{text}");
+        }
+        for (text, place) in [
+            ("今天北京天气怎么样", "北京"),
+            ("上海明天会不会下雨？", "上海"),
+            ("东京 今天天气 温度", "东京"),
+            ("will it rain in New York tomorrow?", "New York"),
+            ("weather in Bordeaux", "Bordeaux"),
+            ("成都市新都区桂湖街道18号未来24小时天气", "成都市新都区"),
+        ] {
+            assert_eq!(public_weather_place(text).as_deref(), Some(place), "{text}");
+        }
+        assert!(!has_known_weather_place("weather in Bordeaux"));
+    }
+
+    #[test]
     fn wttr_shares_the_search_deadline_and_requires_enough_time() {
         let start = Instant::now();
         let deadline = start + Duration::from_secs(8);
@@ -633,8 +903,9 @@ mod tests {
 
     #[test]
     fn wttr_rejects_a_successful_body_without_a_forecast() {
+        let location = normalized_location("weather in Wuxi").unwrap();
         for body in [r#"{"weather":[]}"#, r#"{"error":"location unavailable"}"#, "<html></html>"] {
-            assert!(parse_wttr(body, None, "Wuxi", "https://wttr.in/Wuxi").is_none());
+            assert!(parse_wttr(body, None, &location, "https://wttr.in/Wuxi").is_none());
         }
     }
 
@@ -646,9 +917,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let target = format!("{:.5},{:.5}", place.latitude, place.longitude);
         let start = Instant::now();
-        let hit = fetch_wttr(&target, Some(&place), start + WTTR_REQUEST_BUDGET)
+        let hit = fetch_wttr(&location, Some(&place), start + WTTR_REQUEST_BUDGET)
             .await
             .unwrap();
         println!(
@@ -670,11 +940,28 @@ mod tests {
     fn selects_the_same_district_name_only_within_the_requested_city() {
         let location = normalized_location("成都市新都区未来24小时天气").unwrap();
         let body = r#"{"results":[
-            {"name":"新都","admin2":"甘孜藏族自治州","country_code":"CN","latitude":31.39,"longitude":100.67,"timezone":"Asia/Shanghai"},
-            {"name":"新都","admin2":"成都市","country_code":"CN","latitude":30.82,"longitude":104.15,"timezone":"Asia/Shanghai"}
+            {"name":"新都","admin2":"甘孜藏族自治州","country_code":"CN","feature_code":"PPLA3","latitude":31.39,"longitude":100.67,"timezone":"Asia/Shanghai"},
+            {"name":"新都","admin2":"成都市","country_code":"CN","feature_code":"PPLA3","latitude":30.82,"longitude":104.15,"timezone":"Asia/Shanghai"}
         ]}"#;
         let place = select_geocode(body, &location.candidates[0], &location).unwrap();
         assert_eq!(place.label, "成都市新都区");
         assert_eq!(place.longitude, 104.15);
+    }
+
+    #[test]
+    fn city_aliases_require_the_expected_region_and_administrative_feature() {
+        let body = r#"{"results":[
+            {"name":"东京","admin2":"镇江市","country_code":"CN","feature_code":"PPLA3","latitude":32.20,"longitude":119.28,"timezone":"Asia/Shanghai"},
+            {"name":"東京","admin1":"东京都","country_code":"JP","feature_code":"PRK","latitude":35.63,"longitude":139.88,"timezone":"Asia/Tokyo"},
+            {"name":"東京","admin1":"东京都","country_code":"JP","feature_code":"PPLC","latitude":35.69,"longitude":139.69,"timezone":"Asia/Tokyo"}
+        ]}"#;
+        for query in ["东京天气", "東京天气", "Tokyo weather"] {
+            let location = normalized_location(query).unwrap();
+            assert_eq!(location.region, Some(("JP", "Japan")));
+            assert_eq!(provider_city_name(&location.candidates[0].name), "Tokyo");
+            let place = select_geocode(body, &location.candidates[0], &location).unwrap();
+            assert_eq!(place.timezone, "Asia/Tokyo");
+            assert_eq!(place.longitude, 139.69);
+        }
     }
 }

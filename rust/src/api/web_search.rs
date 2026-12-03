@@ -19,7 +19,10 @@ use parsers::{
     article_excerpt, extract_attr, parse_arxiv, parse_baidu_html, parse_bing_html,
     parse_ddg_lite_html, parse_hacker_news, parse_wikipedia_json, unwrap_search_link,
 };
-pub(crate) use weather::is_weather_query;
+pub(crate) use sources::currency_code;
+pub(crate) use weather::{
+    asks_for_weather, contains_detailed_location, has_known_weather_place, public_weather_place,
+};
 
 /// Bounded response reads; Baidu places some result cards after large inline assets.
 const MAX_SEARCH_BODY_BYTES: usize = 512 * 1024;
@@ -438,11 +441,11 @@ pub(crate) async fn search_web_silently(query: &SearchQuery) -> Vec<WebSearchHit
             return cached;
         }
     }
-    let hits = if query.platform.is_none()
-        && is_weather_query(&query.keywords)
-        && !wants_paper(&query.keywords)
-    {
-        weather::search(&query.keywords, started + SEARCH_BUDGET)
+    let weather = (query.platform.is_none() && !wants_paper(&query.keywords))
+        .then(|| weather::normalized_location(&query.keywords))
+        .flatten();
+    let hits = if let Some(location) = weather {
+        weather::search(&location, started + SEARCH_BUDGET)
             .await
             .into_iter()
             .collect()

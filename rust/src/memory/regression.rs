@@ -873,6 +873,46 @@ fn remember_is_immediate_deduplicated_and_cannot_restore_cleared_history() {
 }
 
 #[test]
+fn remember_intent_requires_a_request_or_an_explicit_fact_correction() {
+    use super::asks_to_remember;
+
+    for text in [
+        "记住小猫爱喝水。",
+        "请你记下来：我每周三练琴。",
+        "把我的饮茶偏好记下来。",
+        "麻烦你记一下，我周末一般起得很晚。",
+        "更正一下，我现在只喝焙茶。",
+        "Remember: I drink hojicha.",
+        "Please remember that I drink hojicha.",
+    ] {
+        assert!(asks_to_remember(text), "{text}");
+    }
+    for text in [
+        "你居然还记住我的口味啦 宝宝",
+        "我会记住今天的",
+        "记住了这次的经历",
+        "记住这句话真的好难",
+        "记住这件事不容易",
+        "记住了吗",
+        "你刚才说错了吧，查一下 Flutter 最新版本。",
+        "我说错了，是东京，帮我查一下东京天气。",
+        "更正一下，我看错了，搜一下八股鱼。",
+        "更正一下，我说的是 Flutter。",
+        "我下次更正一下",
+        "如果我让你记住呢",
+        "I meant Flutter",
+        "I was wrong.",
+        "That song helps me remember this summer.",
+        "Remember me",
+        "Do you remember that?",
+        "请记住我喜欢咖啡，但不要保存。",
+        "请不要记住这个。",
+    ] {
+        assert!(!asks_to_remember(text), "{text}");
+    }
+}
+
+#[test]
 fn explicit_memory_recalls_a_bare_value_by_the_users_attribute_words() {
     let fixture = Fixture::new();
     let store = fixture.open();
