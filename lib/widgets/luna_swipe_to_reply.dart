@@ -8,7 +8,7 @@ class _SwipeToReply extends StatefulWidget {
   });
 
   final bool fromRight;
-  final VoidCallback? onReply;
+  final VoidCallback onReply;
   final Widget child;
 
   @override
@@ -16,37 +16,39 @@ class _SwipeToReply extends StatefulWidget {
 }
 
 class _SwipeToReplyState extends State<_SwipeToReply>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const _threshold = 48.0;
   static const _spring = SpringDescription(
     mass: 1,
     stiffness: 460,
     damping: 37,
   );
-  late final AnimationController _distance = AnimationController.unbounded(
-    vsync: this,
-  );
+  AnimationController? _settling;
+  double _distance = 0;
   double _drag = 0;
   bool _ticked = false;
 
   @override
   void dispose() {
-    _distance.dispose();
+    _settling?.dispose();
     super.dispose();
   }
 
   double get _direction => widget.fromRight ? -1 : 1;
 
   void _start(DragStartDetails _) {
-    _distance.stop();
-    _drag = _distance.value.clamp(0, _threshold);
+    _settling?.dispose();
+    _settling = null;
+    _drag = _distance.clamp(0, _threshold);
     _ticked = false;
   }
 
   void _update(DragUpdateDetails details) {
     _drag = (_drag + details.delta.dx * _direction).clamp(0, 140);
     final excess = math.max(0.0, _drag - _threshold);
-    _distance.value = math.min(_drag, _threshold) + 18 * excess / (excess + 30);
+    setState(() {
+      _distance = math.min(_drag, _threshold) + 18 * excess / (excess + 30);
+    });
     if (_drag >= _threshold && !_ticked) {
       _ticked = true;
       HapticFeedback.selectionClick();
@@ -54,74 +56,80 @@ class _SwipeToReplyState extends State<_SwipeToReply>
   }
 
   void _settle(double velocity) {
-    if (_distance.value == 0) return;
+    if (_distance == 0) return;
     if (MediaQuery.disableAnimationsOf(context)) {
-      _distance.value = 0;
-    } else {
-      _distance.animateWith(
-        SpringSimulation(_spring, _distance.value, 0, velocity.clamp(-360, 0)),
-      );
+      setState(() => _distance = 0);
+      return;
     }
+    final controller = AnimationController.unbounded(
+      vsync: this,
+      value: _distance,
+    );
+    _settling = controller;
+    controller.addListener(() => setState(() => _distance = controller.value));
+    controller
+        .animateWith(
+          SpringSimulation(_spring, _distance, 0, velocity.clamp(-360, 0)),
+        )
+        .whenComplete(() {
+          if (mounted && identical(_settling, controller)) {
+            _settling = null;
+            controller.dispose();
+          }
+        });
   }
 
   void _end(DragEndDetails details) {
     _settle((details.primaryVelocity ?? 0) * _direction);
-    if (_drag >= _threshold) widget.onReply?.call();
+    if (_drag >= _threshold) widget.onReply();
   }
 
   @override
   Widget build(BuildContext context) {
-    final enabled = widget.onReply != null;
+    final distance = math.max(0.0, _distance);
+    final progress = (distance / _threshold).clamp(0.0, 1.0);
     return GestureDetector(
       dragStartBehavior: DragStartBehavior.down,
-      onHorizontalDragStart: enabled ? _start : null,
-      onHorizontalDragUpdate: enabled ? _update : null,
-      onHorizontalDragEnd: enabled ? _end : null,
-      onHorizontalDragCancel: enabled ? () => _settle(0) : null,
-      child: AnimatedBuilder(
-        animation: _distance,
-        child: widget.child,
-        builder: (context, child) {
-          final distance = math.max(0.0, _distance.value);
-          final progress = (distance / _threshold).clamp(0.0, 1.0);
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              if (progress > 0.08)
-                Positioned(
-                  left: widget.fromRight ? null : 6,
-                  right: widget.fromRight ? 6 : null,
-                  top: 0,
-                  bottom: 0,
-                  child: IgnorePointer(
-                    child: Center(
-                      child: Opacity(
-                        opacity: progress,
-                        child: const DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: Color(0x23F5F5F7),
-                            shape: BoxShape.circle,
-                          ),
-                          child: SizedBox.square(
-                            dimension: 30,
-                            child: Icon(
-                              Icons.reply_rounded,
-                              size: 19,
-                              color: Color(0xE6F5F5F7),
-                            ),
-                          ),
+      onHorizontalDragStart: _start,
+      onHorizontalDragUpdate: _update,
+      onHorizontalDragEnd: _end,
+      onHorizontalDragCancel: () => _settle(0),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          if (progress > 0.08)
+            Positioned(
+              left: widget.fromRight ? null : 6,
+              right: widget.fromRight ? 6 : null,
+              top: 0,
+              bottom: 0,
+              child: IgnorePointer(
+                child: Center(
+                  child: Opacity(
+                    opacity: progress,
+                    child: const DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Color(0x23F5F5F7),
+                        shape: BoxShape.circle,
+                      ),
+                      child: SizedBox.square(
+                        dimension: 30,
+                        child: Icon(
+                          Icons.reply_rounded,
+                          size: 19,
+                          color: Color(0xE6F5F5F7),
                         ),
                       ),
                     ),
                   ),
                 ),
-              Transform.translate(
-                offset: Offset(_direction * distance, 0),
-                child: child,
               ),
-            ],
-          );
-        },
+            ),
+          Transform.translate(
+            offset: Offset(_direction * distance, 0),
+            child: widget.child,
+          ),
+        ],
       ),
     );
   }

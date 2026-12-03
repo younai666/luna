@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/widgets/luna_cute_controls.dart';
 
 enum ModelDropletMode { closed, pickPrimary, catalog }
 
@@ -95,15 +96,14 @@ mixin ModelDropletState<T extends StatefulWidget> on State<T>, TickerProvider {
   }
 }
 
-typedef ModelEndpointValidator<P> = EndpointValidationDto Function({
-  required P protocol,
-  required String rawBaseUrl,
-});
-
 EndpointValidationDto validateModelEndpoint<P>(
   P protocol,
   TextEditingController controller,
-  ModelEndpointValidator<P> validate,
+  EndpointValidationDto Function({
+    required P protocol,
+    required String rawBaseUrl,
+  })
+  validate,
 ) => validate(protocol: protocol, rawBaseUrl: controller.text);
 
 void selectModelProtocol<P>({
@@ -133,4 +133,37 @@ void selectModelProtocol<P>({
     }
   }
   revalidate();
+}
+
+bool confirmModelEndpoint(
+  BuildContext context,
+  EndpointValidationDto check, {
+  VoidCallback? onInvalid,
+}) {
+  if (check.isValid) return true;
+  onInvalid?.call();
+  showLunaToast(context, check.errorMessage, isError: true);
+  return false;
+}
+
+List<ModelCatalogEntry> mergeModelCatalog(
+  List<ModelCatalogEntry> current,
+  List<ModelCatalogEntry> remote, {
+  required bool preferManual,
+}) {
+  final manual = current.where((model) => model.isManual);
+  if (preferManual) {
+    final manualIds = {for (final model in manual) model.id};
+    return [
+      ...manual,
+      for (final model in remote)
+        if (!manualIds.contains(model.id)) model,
+    ];
+  }
+  final remoteIds = {for (final model in remote) model.id};
+  return [
+    for (final model in manual)
+      if (!remoteIds.contains(model.id)) model,
+    ...remote,
+  ];
 }

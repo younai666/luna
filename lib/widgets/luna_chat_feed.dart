@@ -137,6 +137,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   ui.FragmentProgram? _softEdgeProgram;
   ui.FragmentShader? _softEdgeHShader;
   ui.FragmentShader? _softEdgeVShader;
+  _SoftEdgeGeometry? _softEdgeKey;
+  (ui.ImageFilter, ui.ImageFilter)? _softEdgeFilters;
+  (double, double, double, Color)? _scrimKey;
+  List<Widget> _solidScrims = const [];
 
   double _lastKeyboardInset = 0.0;
   double _lastVisibleBarHeight = _defaultInputBarHeight;
@@ -186,6 +190,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void _initSoftEdgeShader(ui.FragmentProgram? program) {
     if (program == null || _softEdgeProgram == program) return;
     _softEdgeProgram = program;
+    _softEdgeKey = null;
+    _softEdgeFilters = null;
     _softEdgeHShader?.dispose();
     _softEdgeVShader?.dispose();
     _softEdgeHShader = program.fragmentShader();
@@ -213,7 +219,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     // Keep the pre-existing scroll position rule when opening a conversation
     // from the blank canvas, without replaying its history animations.
     final bool switchedConversation = conversationChanged && !enteringFromBlank;
-    final bool silentHydration = widget.suppressNextEntranceAnimation;
+    final bool silentHydration =
+        widget.suppressNextEntranceAnimation &&
+        !oldWidget.suppressNextEntranceAnimation;
 
     _freshMessageIds.clear();
     _freshReactionIds.clear();
@@ -672,9 +680,108 @@ class _LunaChatFeedState extends State<LunaChatFeed>
 
   @override
   Widget build(BuildContext context) {
-    final EdgeInsets safePadding = MediaQuery.paddingOf(context);
-    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final List<LunaChatMessage> messages = widget.messages;
+    final _FeedLayoutMeta meta = _layoutMetaFor(messages);
+    final AppearanceConfigDto appearance =
+        LunaRustBridge.appearanceConfig.value;
+    final Color canvas =
+        LunaBackdropStyle.solidColorOf(context) ??
+        Color(appearance.chatBgColor);
+    final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Duration groupMotion = reduceMotion ? Duration.zero : _groupMotion;
+    final Widget rows = _buildRows(
+      messages,
+      meta,
+      canvas,
+      reduceMotion,
+      groupMotion,
+    );
+    final Widget listView = FadeTransition(
+      opacity: _switchOpacity,
+      child: NotificationListener<Notification>(
+        onNotification: _handleScrollNotification,
+        child: CustomScrollView(
+          key: LunaChatFeed.feedListKey,
+          controller: _scrollController,
+          reverse: false,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          physics: messages.isEmpty
+              ? const NeverScrollableScrollPhysics()
+              : const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+          slivers: [
+            _withComposerGeometry(
+              onGeometry: _updateScrollGeometry,
+              child: rows,
+              builder: (context, geometry, child) => SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  geometry.safeTop + _topControlsClearance,
+                  16,
+                  geometry.barBottomSpacing +
+                      geometry.barHeight +
+                      _bottomFeedClearance,
+                ),
+                sliver: child,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (messages.isEmpty) return listView;
+    return _withComposerGeometry(
+      child: listView,
+      builder: (context, geometry, child) => LayoutBuilder(
+        builder: (context, constraints) => _buildEdges(
+          viewportHeight: constraints.maxHeight,
+          geometry: geometry,
+          canvas: canvas,
+          child: child,
+        ),
+      ),
+    );
+  }
 
+  Widget _withComposerGeometry({
+    required Widget child,
+    required Widget Function(BuildContext, _ComposerGeometry, Widget) builder,
+    void Function(_ComposerGeometry)? onGeometry,
+  }) {
+    return Builder(
+      builder: (context) {
+        final safe = MediaQuery.paddingOf(context);
+        final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+        Widget buildWithHeight(
+          BuildContext context,
+          double height,
+          Widget? child,
+        ) {
+          final geometry = (
+            safeTop: safe.top,
+            keyboardInset: keyboard,
+            barBottomSpacing: math.max(safe.bottom + 20.0, keyboard + 12.0),
+            barHeight: height,
+          );
+          onGeometry?.call(geometry);
+          return builder(context, geometry, child!);
+        }
+
+        final listenable = widget.inputBarHeightListenable;
+        return listenable == null
+            ? buildWithHeight(context, _defaultInputBarHeight, child)
+            : ValueListenableBuilder<double>(
+                valueListenable: listenable,
+                builder: buildWithHeight,
+                child: child,
+              );
+      },
+    );
+  }
+
+  void _updateScrollGeometry(_ComposerGeometry geometry) {
+    final keyboardInset = geometry.keyboardInset;
     if (!_jumpingToQuote && keyboardInset > _lastKeyboardInset + 1.0) {
       final bool wasNearBottom =
           !_scrollController.hasClients ||
@@ -690,45 +797,19 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       _scheduleScrollAdjustment();
     }
     _lastKeyboardInset = keyboardInset;
-
-    final double topPadding = safePadding.top + _topControlsClearance;
-    final double barBottomSpacing = math.max(
-      safePadding.bottom + 20.0,
-      keyboardInset + 12.0,
-    );
-
-    final ValueListenable<double>? heightListenable =
-        widget.inputBarHeightListenable;
-
-    if (heightListenable == null) {
-      return _buildStage(
-        safeTop: safePadding.top,
-        topPadding: topPadding,
-        barBottomSpacing: barBottomSpacing,
-        visibleBarHeight: _defaultInputBarHeight,
-      );
+    final visibleBarHeight = geometry.barHeight;
+    if (!_jumpingToQuote &&
+        visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
+        widget.messages.isNotEmpty &&
+        (!widget.replyPreviewVisible || _canFollowNewReply)) {
+      _pendingScrollToBottom = true;
+      _followExpandingFeed = true;
+      _scheduleScrollAdjustment();
     }
-
-    return ValueListenableBuilder<double>(
-      valueListenable: heightListenable,
-      builder: (BuildContext context, double visibleBarHeight, Widget? _) {
-        if (!_jumpingToQuote &&
-            visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
-            widget.messages.isNotEmpty &&
-            (!widget.replyPreviewVisible || _canFollowNewReply)) {
-          _pendingScrollToBottom = true;
-          _followExpandingFeed = true;
-          _scheduleScrollAdjustment();
-        }
-        _lastVisibleBarHeight = visibleBarHeight;
-        return _buildStage(
-          safeTop: safePadding.top,
-          topPadding: topPadding,
-          barBottomSpacing: barBottomSpacing,
-          visibleBarHeight: visibleBarHeight,
-        );
-      },
-    );
+    _lastVisibleBarHeight = visibleBarHeight;
+    _feedTopPadding = geometry.safeTop + _topControlsClearance;
+    _feedBottomPadding =
+        geometry.barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
   }
 
   static bool _canGroup(LunaChatMessage? first, LunaChatMessage? second) {
@@ -772,266 +853,197 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     );
   }
 
-  Widget _buildStage({
-    required double safeTop,
-    required double topPadding,
-    required double barBottomSpacing,
-    required double visibleBarHeight,
-  }) {
-    final List<LunaChatMessage> messages = widget.messages;
-    final int count = messages.length;
-    final _FeedLayoutMeta meta = _layoutMetaFor(messages);
-    final double bottomPadding =
-        barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
-    _feedTopPadding = topPadding;
-    _feedBottomPadding = bottomPadding;
+  Widget _buildRows(
+    List<LunaChatMessage> messages,
+    _FeedLayoutMeta meta,
+    Color feedCanvasColor,
+    bool reduceMotion,
+    Duration groupMotion,
+  ) => SliverList.builder(
+    key: _sliverKey,
+    itemCount: messages.length,
+    addAutomaticKeepAlives: false,
+    itemBuilder: (BuildContext context, int index) {
+      final LunaChatMessage message = messages[index];
+      final replyId = message.replyToMessageId;
+      final sourceIndex = replyId == null ? null : meta.indexById[replyId];
+      final LunaChatMessage? replySource =
+          sourceIndex != null && sourceIndex < index
+          ? messages[sourceIndex]
+          : null;
+      final canRetry =
+          meta.lastFailedByGroup[message.failedReplyGroupId] == message.id;
+      final int flags = meta.groupFlags[index];
+      final bool joinsPrevious = (flags & _FeedLayoutMeta.joinsPrevBit) != 0;
+      final bool joinsNext = (flags & _FeedLayoutMeta.joinsNextBit) != 0;
+      final double topSpacing = index == 0
+          ? 0.0
+          : (joinsPrevious ? _groupSpacing : _separateSpacing);
+      final double bottomSpacing = !message.isRecalled && message.hasReaction
+          ? _reactionClearance
+          : 0.0;
+      // Consume lazy entrances once, even if a row scrolls away.
+      final bool freshMessage = _freshMessageIds.remove(message.id);
+      final bool freshReaction = _freshReactionIds.remove(message.id);
+      final bool animate = !reduceMotion && !message.isRecalled;
+      final bool allowsSelection =
+          !message.isRecalled && message.id != widget.pendingRecallMessageId;
+      final bool isSelecting =
+          allowsSelection && _selectingMessageId == message.id;
 
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double viewportHeight = constraints.maxHeight;
-        final double barTop =
-            (viewportHeight - barBottomSpacing - visibleBarHeight).clamp(
-              0.0,
-              viewportHeight,
-            );
-
-        final AppearanceConfigDto appearance =
-            LunaRustBridge.appearanceConfig.value;
-        final Color feedCanvasColor =
-            LunaBackdropStyle.solidColorOf(context) ??
-            Color(appearance.chatBgColor);
-
-        final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
-        final Duration groupMotion = reduceMotion
-            ? Duration.zero
-            : _groupMotion;
-        final Widget listView = NotificationListener<Notification>(
-          onNotification: _handleScrollNotification,
-          child: CustomScrollView(
-            key: LunaChatFeed.feedListKey,
-            controller: _scrollController,
-            reverse: false,
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            physics: count == 0
-                ? const NeverScrollableScrollPhysics()
-                : const BouncingScrollPhysics(
-                    parent: AlwaysScrollableScrollPhysics(),
-                  ),
-            slivers: [
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(16, topPadding, 16, bottomPadding),
-                sliver: SliverList.builder(
-                  key: _sliverKey,
-                  itemCount: count,
-                  itemBuilder: (BuildContext context, int index) {
-                    final LunaChatMessage message = messages[index];
-                    final replyId = message.replyToMessageId;
-                    final sourceIndex = replyId == null
-                        ? null
-                        : meta.indexById[replyId];
-                    final LunaChatMessage? replySource =
-                        sourceIndex != null && sourceIndex < index
-                        ? messages[sourceIndex]
-                        : null;
-                    final canRetry =
-                        meta.lastFailedByGroup[message.failedReplyGroupId] ==
-                        message.id;
-                    final int flags = meta.groupFlags[index];
-                    final bool joinsPrevious =
-                        (flags & _FeedLayoutMeta.joinsPrevBit) != 0;
-                    final bool joinsNext =
-                        (flags & _FeedLayoutMeta.joinsNextBit) != 0;
-                    final double topSpacing = index == 0
-                        ? 0.0
-                        : (joinsPrevious ? _groupSpacing : _separateSpacing);
-                    final double bottomSpacing =
-                        !message.isRecalled && message.hasReaction
-                        ? _reactionClearance
-                        : 0.0;
-                    // Consume lazy entrances once, even if a row scrolls away.
-                    final bool freshMessage = _freshMessageIds.remove(
-                      message.id,
-                    );
-                    final bool freshReaction = _freshReactionIds.remove(
-                      message.id,
-                    );
-                    final bool animate = !reduceMotion && !message.isRecalled;
-                    final bool allowsSelection =
-                        !message.isRecalled &&
-                        message.id != widget.pendingRecallMessageId;
-                    final bool isSelecting =
-                        allowsSelection && _selectingMessageId == message.id;
-
-                    return _AnimatedMessageBubble(
-                      key: ValueKey<String>(message.id),
-                      index: index,
-                      isUser: message.isUser,
-                      animateEntrance: animate && freshMessage,
-                      child: AnimatedPadding(
-                        duration: groupMotion,
-                        curve: Curves.easeOutCubic,
-                        padding: EdgeInsets.only(
-                          top: topSpacing,
-                          bottom: bottomSpacing,
-                        ),
-                        child: _withTimeSeparator(
-                          timeLabel: meta.separatorLabels[index],
-                          canvas: feedCanvasColor,
-                          child: _LunaMessageBubble(
-                            message: message,
-                            characterDisplayName: widget.characterDisplayName,
-                            borderRadius: _bubbleRadius(
-                              isUser: message.isUser,
-                              joinsPrevious: joinsPrevious,
-                              joinsNext: joinsNext,
-                            ),
-                            groupMotion: groupMotion,
-                            animateReaction: animate && freshReaction,
-                            isSelecting: isSelecting,
-                            selectionSessionId: _selectionSessionId,
-                            initialSelection: isSelecting
-                                ? _initialSelection
-                                : const TextSelection.collapsed(offset: 0),
-                            lockedTextWidth: isSelecting
-                                ? _selectingTextWidth
-                                : null,
-                            onLongPressSelect:
-                                allowsSelection && message.hasText
-                                ? (TextSelection sel, double measuredWidth) =>
-                                      _beginAiBubbleSelection(
-                                        messageId: message.id,
-                                        selection: sel,
-                                        textWidth: measuredWidth,
-                                      )
-                                : null,
-                            onDismissSelection: _dismissAiBubbleSelection,
-                            replySource: replySource,
-                            onReply: allowsSelection && widget.onReply != null
-                                ? () => widget.onReply?.call(message.id)
-                                : null,
-                            onRetry: canRetry && widget.onRetry != null
-                                ? () => widget.onRetry!(message.id)
-                                : null,
-                            onJumpToReplySource: replySource == null
-                                ? null
-                                : () => _jumpToReplySource(replySource.id),
-                            highlightGeneration:
-                                message.id == _highlightedQuoteSource
-                                ? _quoteJumpGeneration
-                                : null,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
+      return _AnimatedMessageBubble(
+        key: ValueKey<String>(message.id),
+        index: index,
+        isUser: message.isUser,
+        animateEntrance: animate && freshMessage,
+        child: _GroupTransition<EdgeInsets>(
+          duration: groupMotion,
+          value: EdgeInsets.only(top: topSpacing, bottom: bottomSpacing),
+          lerp: (a, b, t) => EdgeInsets.lerp(a, b, t)!,
+          builder: (_, padding, child) =>
+              Padding(padding: padding, child: child),
+          child: _withTimeSeparator(
+            timeLabel: meta.separatorLabels[index],
+            canvas: feedCanvasColor,
+            child: _LunaMessageBubble(
+              message: message,
+              characterDisplayName: widget.characterDisplayName,
+              borderRadius: _bubbleRadius(
+                isUser: message.isUser,
+                joinsPrevious: joinsPrevious,
+                joinsNext: joinsNext,
               ),
-            ],
+              groupMotion: groupMotion,
+              animateReaction: animate && freshReaction,
+              isSelecting: isSelecting,
+              selectionSessionId: _selectionSessionId,
+              initialSelection: isSelecting
+                  ? _initialSelection
+                  : const TextSelection.collapsed(offset: 0),
+              lockedTextWidth: isSelecting ? _selectingTextWidth : null,
+              onLongPressSelect: allowsSelection && message.hasText
+                  ? (TextSelection sel, double measuredWidth) =>
+                        _beginAiBubbleSelection(
+                          messageId: message.id,
+                          selection: sel,
+                          textWidth: measuredWidth,
+                        )
+                  : null,
+              onDismissSelection: _dismissAiBubbleSelection,
+              replySource: replySource,
+              onReply: allowsSelection && widget.onReply != null
+                  ? () => widget.onReply?.call(message.id)
+                  : null,
+              onRetry: canRetry && widget.onRetry != null
+                  ? () => widget.onRetry!(message.id)
+                  : null,
+              onJumpToReplySource: replySource == null
+                  ? null
+                  : () => _jumpToReplySource(replySource.id),
+              highlightGeneration: message.id == _highlightedQuoteSource
+                  ? _quoteJumpGeneration
+                  : null,
+            ),
           ),
+        ),
+      );
+    },
+  );
+
+  Widget _buildEdges({
+    required double viewportHeight,
+    required _ComposerGeometry geometry,
+    required Color canvas,
+    required Widget child,
+  }) {
+    final safeTop = geometry.safeTop;
+    final barTop =
+        (viewportHeight - geometry.barBottomSpacing - geometry.barHeight).clamp(
+          0.0,
+          viewportHeight,
         );
-
-        // Pure compositor opacity dissolve (0% GPU cost at opacity 1.0, zero
-        // RenderObject swap, zero independent translation/scale competing with
-        // the sidebar's main-stage parallax).
-        final Widget transitionedListView = FadeTransition(
-          opacity: _switchOpacity,
-          child: listView,
-        );
-
-        if (count == 0) {
-          return transitionedListView;
-        }
-
-        final ui.FragmentShader? hShader = _softEdgeHShader;
-        final ui.FragmentShader? vShader = _softEdgeVShader;
-        if (!_hasCustomChatWallpaper &&
-            hShader != null &&
-            vShader != null &&
-            ui.ImageFilter.isShaderFilterSupported &&
-            viewportHeight * 0.45 >= safeTop + 12.0) {
-          final double barBottom = (barTop + visibleBarHeight).clamp(
-            barTop + 1.0,
-            viewportHeight,
-          );
-          final double topCrispY = (safeTop + 100.0).clamp(
-            safeTop + 12.0,
-            viewportHeight * 0.45,
-          );
-          final double botCrispY = (barTop - _composerEdgeLeadDp).clamp(
-            topCrispY + 1.0,
-            viewportHeight - 1.0,
-          );
-          // Preserve the previous curve beneath the glass, using the same
-          // geometry bounds as the original feed.
-          final double legacyBotCrispY = (barTop - 52.0).clamp(
-            topCrispY + 1.0,
-            viewportHeight - 1.0,
-          );
-          final double invH = 1.0 / viewportHeight;
-
-          void configurePass(
-            ui.FragmentShader shader, {
-            required double axisX,
-            required double axisY,
-            required double applyAtten,
-          }) {
-            shader
-              ..setFloat(0, 0.0) // engine-populated uSize.x
-              ..setFloat(1, 0.0) // engine-populated uSize.y
-              ..setFloat(2, viewportHeight)
-              ..setFloat(3, safeTop * invH)
-              ..setFloat(4, topCrispY * invH)
-              ..setFloat(5, botCrispY * invH)
-              ..setFloat(6, barTop * invH)
-              ..setFloat(7, barBottom * invH)
-              ..setFloat(8, axisX)
-              ..setFloat(9, axisY)
-              ..setFloat(10, applyAtten)
-              ..setFloat(11, legacyBotCrispY * invH)
-              ..setFloat(12, feedCanvasColor.r)
-              ..setFloat(13, feedCanvasColor.g)
-              ..setFloat(14, feedCanvasColor.b);
-          }
-
-          configurePass(hShader, axisX: 1.0, axisY: 0.0, applyAtten: 0.0);
-          configurePass(vShader, axisX: 0.0, axisY: 1.0, applyAtten: 1.0);
-
-          // Keep the original kernel at the top and beneath the glass;
-          // only the narrow light transition above the bar uses 9 taps.
-          return ImageFiltered(
-            imageFilter: ui.ImageFilter.shader(vShader),
-            child: ImageFiltered(
-              imageFilter: ui.ImageFilter.shader(hShader),
-              child: ColoredBox(
-                color: feedCanvasColor,
-                child: transitionedListView,
-              ),
-            ),
-          );
-        }
-
-        if (_hasCustomChatWallpaper) {
-          return ShaderMask(
-            blendMode: BlendMode.dstIn,
-            shaderCallback: (Rect bounds) => _buildEdgeDissolveShader(
-              bounds: bounds,
-              safeTop: safeTop,
-              barTop: barTop,
-            ),
-            child: transitionedListView,
-          );
-        }
-
-        // Solid background fallback: render non-saveLayer edge scrims directly
-        // over the feed using the exact smoothstep alpha curve.
-        return _buildSolidEdgeScrims(
-          viewportHeight: viewportHeight,
+    if (!_hasCustomChatWallpaper &&
+        _softEdgeHShader != null &&
+        _softEdgeVShader != null &&
+        ui.ImageFilter.isShaderFilterSupported &&
+        viewportHeight * 0.45 >= safeTop + 12.0) {
+      final double barBottom = (barTop + geometry.barHeight).clamp(
+        barTop + 1.0,
+        viewportHeight,
+      );
+      final key = (
+        height: viewportHeight,
+        safeTop: safeTop,
+        barTop: barTop,
+        barBottom: barBottom,
+        canvas: canvas,
+      );
+      if (_softEdgeKey != key) {
+        _softEdgeFilters = _configureSoftEdges(key);
+        _softEdgeKey = key;
+      }
+      final (horizontal, vertical) = _softEdgeFilters!;
+      return _SoftEdgePass(
+        filter: vertical,
+        child: _SoftEdgePass(
+          filter: horizontal,
+          child: ColoredBox(color: canvas, child: child),
+        ),
+      );
+    }
+    if (_hasCustomChatWallpaper) {
+      return ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (bounds) => _buildEdgeDissolveShader(
+          bounds: bounds,
           safeTop: safeTop,
           barTop: barTop,
-          canvas: feedCanvasColor,
-          child: transitionedListView,
-        );
-      },
+        ),
+        child: child,
+      );
+    }
+    return _buildSolidEdgeScrims(
+      viewportHeight: viewportHeight,
+      safeTop: safeTop,
+      barTop: barTop,
+      canvas: canvas,
+      child: child,
+    );
+  }
+
+  (ui.ImageFilter, ui.ImageFilter) _configureSoftEdges(_SoftEdgeGeometry key) {
+    final height = key.height;
+    final safeTop = key.safeTop;
+    final barTop = key.barTop;
+    final topCrisp = (safeTop + 100.0).clamp(safeTop + 12.0, height * 0.45);
+    final botCrisp = (barTop - _composerEdgeLeadDp).clamp(
+      topCrisp + 1.0,
+      height - 1.0,
+    );
+    final legacyBotCrisp = (barTop - 52.0).clamp(topCrisp + 1.0, height - 1.0);
+    final invHeight = 1.0 / height;
+
+    ui.ImageFilter pass(ui.FragmentShader shader, double axisX, double axisY) {
+      shader
+        ..setFloat(2, height)
+        ..setFloat(3, safeTop * invHeight)
+        ..setFloat(4, topCrisp * invHeight)
+        ..setFloat(5, botCrisp * invHeight)
+        ..setFloat(6, barTop * invHeight)
+        ..setFloat(7, key.barBottom * invHeight)
+        ..setFloat(8, axisX)
+        ..setFloat(9, axisY)
+        ..setFloat(10, axisY)
+        ..setFloat(11, legacyBotCrisp * invHeight)
+        ..setFloat(12, key.canvas.r)
+        ..setFloat(13, key.canvas.g)
+        ..setFloat(14, key.canvas.b);
+      return ui.ImageFilter.shader(shader);
+    }
+
+    return (
+      pass(_softEdgeHShader!, 1.0, 0.0),
+      pass(_softEdgeVShader!, 0.0, 1.0),
     );
   }
 
@@ -1043,6 +1055,20 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     required Widget child,
   }) {
     if (viewportHeight < 25.0) return child;
+    final key = (viewportHeight, safeTop, barTop, canvas);
+    if (key != _scrimKey) {
+      _solidScrims = _solidEdgeScrims(viewportHeight, safeTop, barTop, canvas);
+      _scrimKey = key;
+    }
+    return Stack(fit: StackFit.expand, children: [child, ..._solidScrims]);
+  }
+
+  static List<Widget> _solidEdgeScrims(
+    double viewportHeight,
+    double safeTop,
+    double barTop,
+    Color canvas,
+  ) {
     final double topZeroY = (safeTop + 34.0).clamp(0.0, viewportHeight * 0.44);
     final double topFullY = (safeTop + 88.0).clamp(
       topZeroY + 1.0,
@@ -1052,7 +1078,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       topFullY + 1.0,
       viewportHeight - 1.0,
     );
-    final double botZeroY = (barTop + 4.0).clamp(botFullY + 1.0, viewportHeight);
+    final double botZeroY = (barTop + 4.0).clamp(
+      botFullY + 1.0,
+      viewportHeight,
+    );
 
     final List<Color> topColors = <Color>[canvas, canvas];
     final List<double> topStops = <double>[0.0, topZeroY / topFullY];
@@ -1071,7 +1100,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     for (int i = 1; i < _rampSamples; i++) {
       final double t = i / _rampSamples;
       final double eased = t * t * (3.0 - 2.0 * t);
-      botStops.add((ui.lerpDouble(botFullY, botZeroY, t)! - botFullY) / botSpan);
+      botStops.add(
+        (ui.lerpDouble(botFullY, botZeroY, t)! - botFullY) / botSpan,
+      );
       botColors.add(canvas.withValues(alpha: eased));
     }
     botStops.add((botZeroY - botFullY) / botSpan);
@@ -1079,48 +1110,44 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     botStops.add(1.0);
     botColors.add(canvas);
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        child,
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: topFullY,
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: topColors,
-                  stops: topStops,
-                ),
+    return [
+      Positioned(
+        top: 0,
+        left: 0,
+        right: 0,
+        height: topFullY,
+        child: IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: topColors,
+                stops: topStops,
               ),
             ),
           ),
         ),
-        Positioned(
-          top: botFullY,
-          left: 0,
-          right: 0,
-          height: botSpan,
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: botColors,
-                  stops: botStops,
-                ),
+      ),
+      Positioned(
+        top: botFullY,
+        left: 0,
+        right: 0,
+        height: botSpan,
+        child: IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: botColors,
+                stops: botStops,
               ),
             ),
           ),
         ),
-      ],
-    );
+      ),
+    ];
   }
 
   /// Smooth 8-stop cubic-eased pure-alpha edge dissolve across both the top
@@ -1238,6 +1265,80 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }
 }
 
+typedef _ComposerGeometry = ({
+  double safeTop,
+  double keyboardInset,
+  double barBottomSpacing,
+  double barHeight,
+});
+
+typedef _SoftEdgeGeometry = ({
+  double height,
+  double safeTop,
+  double barTop,
+  double barBottom,
+  Color canvas,
+});
+
+class _SoftEdgePass extends SingleChildRenderObjectWidget {
+  const _SoftEdgePass({required this.filter, required super.child});
+
+  final ui.ImageFilter filter;
+
+  @override
+  _RenderSoftEdgePass createRenderObject(BuildContext context) =>
+      _RenderSoftEdgePass(filter);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSoftEdgePass renderObject,
+  ) {
+    renderObject.filter = filter;
+  }
+}
+
+class _RenderSoftEdgePass extends RenderProxyBox {
+  _RenderSoftEdgePass(this._filter);
+
+  ui.ImageFilter _filter;
+
+  set filter(ui.ImageFilter value) {
+    if (identical(value, _filter)) return;
+    _filter = value;
+    markNeedsCompositedLayerUpdate();
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => child != null;
+
+  @override
+  bool get isRepaintBoundary => alwaysNeedsCompositing;
+
+  @override
+  OffsetLayer updateCompositedLayer({
+    required covariant _SoftEdgeLayer? oldLayer,
+  }) {
+    return (oldLayer ?? _SoftEdgeLayer())..filter = _filter;
+  }
+}
+
+class _SoftEdgeLayer extends ImageFilterLayer {
+  ui.ImageFilter? _filter;
+
+  @override
+  ui.ImageFilter? get imageFilter => _filter;
+
+  set filter(ui.ImageFilter value) {
+    if (identical(value, _filter)) return;
+    _filter = value;
+    // Shader filter equality only compares shader identity. An updated filter
+    // snapshots new uniforms and must produce a fresh engine layer.
+    engineLayer = null;
+    markNeedsAddToScene();
+  }
+}
+
 class _FeedLayoutMeta {
   const _FeedLayoutMeta({
     required this.messages,
@@ -1255,6 +1356,84 @@ class _FeedLayoutMeta {
   final Map<String, String> lastFailedByGroup;
   final Uint8List groupFlags;
   final List<String?> separatorLabels;
+}
+
+class _GroupTransition<T extends Object> extends StatefulWidget {
+  const _GroupTransition({
+    required this.value,
+    required this.duration,
+    required this.lerp,
+    required this.builder,
+    this.child,
+  });
+
+  final T value;
+  final Duration duration;
+  final T Function(T, T, double) lerp;
+  final ValueWidgetBuilder<T> builder;
+  final Widget? child;
+
+  @override
+  State<_GroupTransition<T>> createState() => _GroupTransitionState<T>();
+}
+
+class _GroupTransitionState<T extends Object> extends State<_GroupTransition<T>>
+    with TickerProviderStateMixin {
+  (T, AnimationController)? _motion;
+  late T _target = widget.value;
+
+  T get _current {
+    final motion = _motion;
+    if (motion == null) return _target;
+    final (begin, controller) = motion;
+    return widget.lerp(
+      begin,
+      _target,
+      Curves.easeOutCubic.transform(controller.value),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _GroupTransition<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _motion?.$2.duration = widget.duration;
+    if (_target == widget.value) return;
+    final begin = _current;
+    _target = widget.value;
+    if (widget.duration == Duration.zero) {
+      _releaseMotion();
+      return;
+    }
+    final controller =
+        _motion?.$2 ??
+        (AnimationController(vsync: this, duration: widget.duration)
+          ..addListener(_rebuild));
+    _motion = (begin, controller);
+    controller.forward(from: 0).whenComplete(() {
+      if (mounted &&
+          identical(_motion?.$2, controller) &&
+          !controller.isAnimating) {
+        _releaseMotion();
+      }
+    });
+  }
+
+  void _rebuild() => setState(() {});
+
+  void _releaseMotion() {
+    _motion?.$2.dispose();
+    _motion = null;
+  }
+
+  @override
+  void dispose() {
+    _releaseMotion();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, _current, widget.child);
 }
 
 class _AnimatedMessageBubble extends StatefulWidget {
@@ -1289,16 +1468,23 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
   );
 
   AnimationController? _controller;
-  bool _isAnimating = false;
+  Animation<double>? _opacity;
 
   @override
   void initState() {
     super.initState();
-    if (widget.animateEntrance) {
-      _isAnimating = true;
-      if (widget.isUser) {
-        _controller = AnimationController.unbounded(vsync: this, value: 0.0)
-          ..animateWith(
+    if (!widget.animateEntrance) return;
+    final controller = widget.isUser
+        ? AnimationController.unbounded(vsync: this)
+        : AnimationController(vsync: this, duration: _aiDuration);
+    _controller = controller;
+    _opacity =
+        (widget.isUser
+                ? const _BubbleEntranceOpacity(0.25)
+                : const _BubbleEntranceOpacity(0.55))
+            .animate(controller);
+    final animation = widget.isUser
+        ? controller.animateWith(
             SpringSimulation(
               _userLaunchSpring,
               0.0,
@@ -1306,89 +1492,74 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
               1.4,
               tolerance: _userSpringTolerance,
             ),
-          ).whenComplete(() {
-            if (mounted) {
-              setState(() => _isAnimating = false);
-            }
-          });
-      } else {
-        _controller = AnimationController(vsync: this, duration: _aiDuration)
-          ..addStatusListener(_handleStatus)
-          ..forward();
-      }
-    }
-  }
-
-  void _handleStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && mounted) {
-      setState(() => _isAnimating = false);
-    }
+          )
+        : controller.forward();
+    animation.whenComplete(() {
+      if (!mounted) return;
+      setState(() {
+        _controller = null;
+        _opacity = null;
+      });
+      controller.dispose();
+    });
   }
 
   @override
   void dispose() {
-    _controller
-      ?..removeStatusListener(_handleStatus)
-      ..dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // ListView.builder supplies one repaint boundary per row.
-    final AnimationController? controller = _controller;
-    if (!_isAnimating || controller == null) {
-      return widget.child;
-    }
+    final controller = _controller;
+    if (controller == null) return widget.child;
 
-    return AnimatedBuilder(
-      animation: controller,
-      child: widget.child,
-      builder: (BuildContext context, Widget? child) {
-        if (widget.isUser) {
-          final double rawT = controller.value.clamp(0.0, 1.08);
-          final double opacity = (rawT / 0.25).clamp(0.0, 1.0);
-          final double launchOffsetY = widget.index < 3 ? 140.0 : 72.0;
-          final double dx = 14.0 * (1.0 - rawT);
-          final double dy = launchOffsetY * (1.0 - rawT);
-          final double scaleX = 0.76 + 0.24 * rawT;
-          final double scaleY = 0.66 + 0.34 * rawT;
-
-          return Opacity(
-            opacity: opacity,
-            child: Transform.translate(
-              offset: Offset(dx, dy),
-              child: Transform(
-                alignment: Alignment.bottomRight,
-                transform: Matrix4.diagonal3Values(scaleX, scaleY, 1.0),
-                child: child,
-              ),
-            ),
-          );
-        }
-
-        // Calm, crisp WeChat-style bottom-left pop-in for Luna AI replies.
-        final double t = controller.value.clamp(0.0, 1.0);
-        final double eased = Curves.easeOutQuart.transform(t);
-        final double opacity = (t / 0.55).clamp(0.0, 1.0);
-        final double dx = -18.0 * (1.0 - eased);
-        final double dy = 10.0 * (1.0 - eased);
-        final double scale = 0.90 + 0.10 * eased;
-
-        return Opacity(
-          opacity: opacity,
-          child: Transform.translate(
-            offset: Offset(dx, dy),
-            child: Transform.scale(
-              scale: scale,
-              alignment: Alignment.bottomLeft,
+    return FadeTransition(
+      opacity: _opacity!,
+      child: AnimatedBuilder(
+        animation: controller,
+        child: widget.child,
+        builder: (context, child) {
+          if (widget.isUser) {
+            final double rawT = controller.value.clamp(0.0, 1.08);
+            final double launchOffsetY = widget.index < 3 ? 140.0 : 72.0;
+            final double dx = 14.0 * (1.0 - rawT);
+            final double dy = launchOffsetY * (1.0 - rawT);
+            final double scaleX = 0.76 + 0.24 * rawT;
+            final double scaleY = 0.66 + 0.34 * rawT;
+            return Transform(
+              alignment: Alignment.bottomRight,
+              transform: Matrix4.diagonal3Values(scaleX, scaleY, 1.0)
+                ..setTranslationRaw(dx, dy, 0.0),
               child: child,
-            ),
-          ),
-        );
-      },
+            );
+          }
+
+          final double t = controller.value.clamp(0.0, 1.0);
+          final double eased = Curves.easeOutQuart.transform(t);
+          final double dx = -18.0 * (1.0 - eased);
+          final double dy = 10.0 * (1.0 - eased);
+          final double scale = 0.90 + 0.10 * eased;
+          return Transform(
+            alignment: Alignment.bottomLeft,
+            transform: Matrix4.diagonal3Values(scale, scale, 1.0)
+              ..setTranslationRaw(dx, dy, 0.0),
+            child: child,
+          );
+        },
+      ),
     );
   }
+}
+
+class _BubbleEntranceOpacity extends Animatable<double> {
+  const _BubbleEntranceOpacity(this.rampEnd);
+
+  final double rampEnd;
+
+  @override
+  double transform(double t) => (t / rampEnd).clamp(0.0, 1.0);
 }
 
 class _LunaMessageBubble extends StatefulWidget {
@@ -1589,8 +1760,8 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
             clipBehavior: Clip.none,
             children: [
               SizedBox(height: height),
-              Opacity(
-                opacity: fadeIn,
+              FadeTransition(
+                opacity: AlwaysStoppedAnimation<double>(fadeIn),
                 child: Transform.scale(
                   scale: 0.97 + 0.03 * fadeIn,
                   child: child,
@@ -1603,8 +1774,8 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                   right: 0,
                   child: Align(
                     alignment: Alignment.topLeft,
-                    child: Opacity(
-                      opacity: 1.0 - fadeOut,
+                    child: FadeTransition(
+                      opacity: AlwaysStoppedAnimation<double>(1.0 - fadeOut),
                       child: Transform.scale(
                         alignment: Alignment.topLeft,
                         scale: 1.0 - 0.10 * fadeOut,
@@ -1674,36 +1845,36 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
 
   Widget _withReplyHighlight(BorderRadius radius, Widget child) {
     final generation = widget.highlightGeneration;
+    if (generation == null) return child;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Stack(
       clipBehavior: Clip.none,
       children: [
         child,
-        if (generation != null)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: TweenAnimationBuilder<double>(
-                key: ValueKey(generation),
-                duration: reduceMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 840),
-                curve: Curves.easeInCubic,
-                tween: Tween(begin: 1, end: reduceMotion ? 1 : 0),
-                builder: (context, strength, _) => DecoratedBox(
-                  key: LunaChatFeed.replyHighlightKey(widget.message.id),
-                  decoration: BoxDecoration(
+        Positioned.fill(
+          child: IgnorePointer(
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(generation),
+              duration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 840),
+              curve: Curves.easeInCubic,
+              tween: Tween(begin: 1, end: reduceMotion ? 1 : 0),
+              builder: (context, strength, _) => DecoratedBox(
+                key: LunaChatFeed.replyHighlightKey(widget.message.id),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEEE4EF)
+                      .withValues(alpha: 0.12 * strength),
+                  borderRadius: radius,
+                  border: Border.all(
                     color: const Color(0xFFEEE4EF)
-                        .withValues(alpha: 0.12 * strength),
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: const Color(0xFFEEE4EF)
-                          .withValues(alpha: 0.51 * strength),
-                    ),
+                        .withValues(alpha: 0.51 * strength),
                   ),
                 ),
               ),
             ),
           ),
+        ),
       ],
     );
   }
@@ -1794,10 +1965,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           ? null
           : _buildReplyExcerpt(foreground);
 
-      final Widget capsule = TweenAnimationBuilder<BorderRadius?>(
-        tween: BorderRadiusTween(end: widget.borderRadius),
+      final Widget capsule = _GroupTransition<BorderRadius>(
+        value: widget.borderRadius,
         duration: widget.groupMotion,
-        curve: Curves.easeOutCubic,
+        lerp: (a, b, t) => BorderRadius.lerp(a, b, t)!,
         child: quote == null
             ? textChild
             : Column(
@@ -1898,11 +2069,11 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     }
 
     final onReply = widget.onReply;
-    final bubble = onReply == null
+    final bubble = onReply == null || isSelecting
         ? content
         : _SwipeToReply(
             fromRight: message.isUser,
-            onReply: isSelecting ? null : onReply,
+            onReply: onReply,
             child: content,
           );
     final onRetry = widget.onRetry;
@@ -1967,30 +2138,47 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
     damping: 14.5,
   );
 
-  late final AnimationController _popController = AnimationController.unbounded(
-    vsync: this,
-    value: widget.animate ? 0.0 : 1.0,
-  );
-  late final AnimationController _sparkleController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 580),
-  );
-  late final Listenable _merged = Listenable.merge(<Listenable>[
-    _popController,
-    _sparkleController,
-  ]);
+  AnimationController? _pop;
+  AnimationController? _sparkle;
+  Listenable? _motion;
+  double _restingPop = 1.0;
 
   @override
   void initState() {
     super.initState();
-    if (widget.animate) {
-      _playEntrance(from: 0.0);
-    }
+    if (widget.animate) _playEntrance(from: 0.0);
   }
 
   void _playEntrance({required double from}) {
-    _popController.animateWith(SpringSimulation(_popSpring, from, 1.0, 2.5));
-    _sparkleController.forward(from: 0.0);
+    final pop = _pop ??= AnimationController.unbounded(
+      vsync: this,
+      value: from,
+    );
+    final sparkle = _sparkle ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 580),
+    );
+    _motion ??= Listenable.merge([pop, sparkle]);
+    pop
+        .animateWith(SpringSimulation(_popSpring, from, 1.0, 2.5))
+        .whenComplete(_releaseIfSettled);
+    sparkle.forward(from: 0.0).whenComplete(_releaseIfSettled);
+  }
+
+  void _releaseIfSettled() {
+    final pop = _pop;
+    final sparkle = _sparkle;
+    if (!mounted || pop == null || pop.isAnimating || sparkle!.isAnimating) {
+      return;
+    }
+    setState(() {
+      _restingPop = pop.value;
+      _motion = null;
+      _pop = null;
+      _sparkle = null;
+    });
+    pop.dispose();
+    sparkle.dispose();
   }
 
   @override
@@ -2003,83 +2191,87 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
 
   @override
   void dispose() {
-    _popController.dispose();
-    _sparkleController.dispose();
+    _pop?.dispose();
+    _sparkle?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final Color accent = Color(
-      LunaRustBridge.appearanceConfig.value.accentColor,
-    );
-    return AnimatedBuilder(
-      animation: _merged,
-      builder: (BuildContext context, Widget? child) {
-        final double v = _popController.value.clamp(0.0, 1.32);
-        final double opacity = (v / 0.38).clamp(0.0, 1.0);
-        final double overshoot = (v - 1.0).clamp(-0.35, 0.32);
-        // Cute chubby jelly squash-and-stretch during the spring settle.
-        final double sx = (v + overshoot * 0.14).clamp(0.0, 1.38);
-        final double sy = (v - overshoot * 0.10).clamp(0.0, 1.32);
-        final double dy = -5.5 * (1.0 - v.clamp(0.0, 1.0));
-        final double tilt =
-            (1.0 - v.clamp(0.0, 1.0)) * -0.22 + overshoot * 0.18;
-        final double sp = _sparkleController.value;
-
-        return Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.center,
-          children: <Widget>[
-            if (sp > 0.005 && sp < 0.995)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: _MinimalReactionSparklePainter(
-                      progress: sp,
-                      accentColor: accent,
-                    ),
-                  ),
-                ),
-              ),
-            Opacity(
-              opacity: opacity,
-              child: Transform.translate(
-                offset: Offset(0.0, dy),
-                child: Transform.rotate(
-                  angle: tilt,
-                  child: Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.diagonal3Values(sx, sy, 1.0),
-                    child: child,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
-        decoration: BoxDecoration(
-          color: const Color(0xFF17171A),
-          borderRadius: BorderRadius.circular(14.0),
-          border: Border.all(color: const Color(0x2AFFFFFF), width: 0.85),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(
-              color: Color(0xD8000000),
-              blurRadius: 7.0,
-              spreadRadius: 1.4,
-              offset: Offset(0.0, 1.5),
-            ),
-          ],
-        ),
-        child: Text(
-          widget.emoji,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 15.0, height: 1.05),
-        ),
+    final child = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: const Color(0xFF17171A),
+        borderRadius: BorderRadius.circular(14.0),
+        border: Border.all(color: const Color(0x2AFFFFFF), width: 0.85),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(
+            color: Color(0xD8000000),
+            blurRadius: 7.0,
+            spreadRadius: 1.4,
+            offset: Offset(0.0, 1.5),
+          ),
+        ],
       ),
+      child: Text(
+        widget.emoji,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 15.0, height: 1.05),
+      ),
+    );
+    final motion = _motion;
+    if (motion == null) {
+      return _restingPop == 1.0 ? child : _buildMotion(child, _restingPop, 1.0);
+    }
+    return AnimatedBuilder(
+      animation: motion,
+      child: child,
+      builder: (_, child) => _buildMotion(child!, _pop!.value, _sparkle!.value),
+    );
+  }
+
+  Widget _buildMotion(Widget child, double pop, double sp) {
+    final double v = pop.clamp(0.0, 1.32);
+    final double opacity = (v / 0.38).clamp(0.0, 1.0);
+    final double overshoot = (v - 1.0).clamp(-0.35, 0.32);
+    // Cute chubby jelly squash-and-stretch during the spring settle.
+    final double sx = (v + overshoot * 0.14).clamp(0.0, 1.38);
+    final double sy = (v - overshoot * 0.10).clamp(0.0, 1.32);
+    final double dy = -5.5 * (1.0 - v.clamp(0.0, 1.0));
+    final double tilt = (1.0 - v.clamp(0.0, 1.0)) * -0.22 + overshoot * 0.18;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      alignment: Alignment.center,
+      children: <Widget>[
+        if (sp > 0.005 && sp < 0.995)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _MinimalReactionSparklePainter(
+                  progress: sp,
+                  accentColor: Color(
+                    LunaRustBridge.appearanceConfig.value.accentColor,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        FadeTransition(
+          opacity: AlwaysStoppedAnimation<double>(opacity),
+          child: Transform.translate(
+            offset: Offset(0.0, dy),
+            child: Transform.rotate(
+              angle: tilt,
+              child: Transform(
+                alignment: Alignment.center,
+                transform: Matrix4.diagonal3Values(sx, sy, 1.0),
+                child: child,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -2693,7 +2885,7 @@ class _PhotoPreviewBubble extends StatelessWidget {
 
   static Widget _fallback() => const ColoredBox(
     color: Color(0xFF141416),
-    child: Center(child: LunaPhotoGlyph(size: 28.0)),
+    child: Center(child: LunaGlyph.photo(size: 28.0)),
   );
 
   @override
@@ -2714,8 +2906,8 @@ class _PhotoPreviewBubble extends StatelessWidget {
         child: photo.path.isEmpty
             ? _fallback()
             : isGif
-            ? Image.file(
-                File(photo.path),
+            ? Image(
+                image: LunaOriginalFileImage(File(photo.path)),
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
                 errorBuilder: (_, _, _) => _fallback(),

@@ -73,8 +73,10 @@ void main() {
     float barTopPx = uBarTopNorm * safeSize.y;
     float barBottomPx = uBarBottomNorm * safeSize.y;
 
-    // Reveal the solid background below the composer.
-    if (uApplyAtten > 0.5 && fragPx.y >= barBottomPx + 0.5 * dpr) {
+    // The vertical pass is solid here. The horizontal pass can also skip
+    // rows beyond its last reachable vertical tap (14 dp).
+    float tail = uApplyAtten > 0.5 ? 0.5 : 14.5;
+    if (fragPx.y >= barBottomPx + tail * dpr) {
         fragColor = vec4(uCanvasColor, 1.0);
         return;
     }

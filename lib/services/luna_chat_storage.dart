@@ -56,6 +56,7 @@ class LunaChatStorage {
   static final RegExp _pathSeparator = RegExp(r'[/\\]');
 
   static String? _cachedStorageDir;
+  static Future<String?>? _resolvingStorageDir;
   static Future<LunaChatHistorySnapshot?>? _reader;
   static bool _historyReadFailed = false;
   static Future<bool>? _writer;
@@ -72,6 +73,7 @@ class LunaChatStorage {
   static void resetForTest() {
     storageDirOverride = null;
     _cachedStorageDir = null;
+    _resolvingStorageDir = null;
     _reader = null;
     _historyReadFailed = false;
     _writer = null;
@@ -85,9 +87,14 @@ class LunaChatStorage {
       return storageDirOverride;
     }
     if (!Platform.isAndroid) return null;
-    if (_cachedStorageDir != null && _cachedStorageDir!.isNotEmpty) {
-      return _cachedStorageDir;
-    }
+    final cached = _cachedStorageDir;
+    if (cached != null) return cached;
+    return _resolvingStorageDir ??= _readStorageDir().whenComplete(
+      () => _resolvingStorageDir = null,
+    );
+  }
+
+  static Future<String?> _readStorageDir() async {
     final String? dir = await LunaSecureVault.getStorageDir();
     if (dir != null && dir.trim().isNotEmpty) {
       _cachedStorageDir = dir.trim();
@@ -359,7 +366,10 @@ class LunaChatStorage {
 
     try {
       target.parent.createSync(recursive: true);
-      tmp.writeAsStringSync(jsonEncode(_encodeSnapshot(snapshot)), flush: true);
+      tmp.writeAsBytesSync(
+        JsonUtf8Encoder().convert(_encodeSnapshot(snapshot)),
+        flush: true,
+      );
       if (!discardBackup && target.existsSync()) {
         // Stage and promote the backup first so the primary file never
         // disappears in the gap between two renames.

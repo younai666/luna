@@ -99,7 +99,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
-                    const LunaWordmark(height: 25.0),
+                    const LunaGlyph.wordmark(height: 25.0),
                     const SizedBox(width: 10.0),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 2.0),
@@ -222,7 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       _SettingsRow(
                                         rowKey:
                                             SettingsScreen.customizeEntryKey,
-                                        icon: (color) => LunaCustomizeGlyph(
+                                        icon: (color) => LunaGlyph.customize(
                                           size: 20.0,
                                           color: color,
                                         ),
@@ -235,7 +235,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       const LunaGlassCardDivider(indent: 52.0),
                                       _SettingsRow(
                                         rowKey: SettingsScreen.personaEntryKey,
-                                        icon: (color) => LunaPersonaGlyph(
+                                        icon: (color) => LunaGlyph.persona(
                                           size: 20.0,
                                           color: color,
                                         ),
@@ -249,7 +249,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         rowKey:
                                             SettingsScreen.immersiveEntryKey,
                                         icon: (color) =>
-                                            LunaImmersiveHeartGlyph(
+                                            LunaGlyph.immersiveHeart(
                                               size: 20.0,
                                               color: color,
                                             ),
@@ -277,7 +277,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                                 rowKey: SettingsScreen
                                                     .memoryEntryKey,
                                                 icon: (color) =>
-                                                    LunaMemoryGlyph(
+                                                    LunaGlyph.memory(
                                                       size: 19.5,
                                                       color: color,
                                                     ),
@@ -314,7 +314,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   rimSpread: 0.04,
                                   child: _SettingsRow(
                                     rowKey: SettingsScreen.appearanceEntryKey,
-                                    icon: (color) => LunaAppearanceGlyph(
+                                    icon: (color) => LunaGlyph.appearance(
                                       size: 20.0,
                                       color: color,
                                     ),
@@ -367,7 +367,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                         future: _appInfo,
                                         builder: (_, snapshot) => _SettingsRow(
                                           rowKey: SettingsScreen.aboutRowKey,
-                                          icon: (color) => LunaInfoGlyph(
+                                          icon: (color) => LunaGlyph.info(
                                             size: 20,
                                             color: color,
                                           ),
@@ -469,7 +469,7 @@ class _SettingsRow extends StatelessWidget {
                       ),
               ),
               const SizedBox(width: 6.0),
-              LunaChevronRightGlyph(
+              LunaGlyph.chevronRight(
                 size: 15.5,
                 color: foreground.withAlpha(0xA0),
               ),

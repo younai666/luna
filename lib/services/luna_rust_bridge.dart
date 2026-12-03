@@ -738,25 +738,7 @@ class LunaRustBridge {
       activeCardId: nextActiveId,
       cards: List<CharacterCardDto>.unmodifiable(nextCards),
     );
-    personaLibrary.value = nextLib;
-    final CharacterCardDto active = activeCharacterCard;
-    personaConfig.value = PersonaConfigDto(
-      name: active.name,
-      systemPrompt: active.characterSetting,
-    );
-    final ImmersiveModeConfigDto imm = immersiveConfig.value;
-    immersiveConfig.value = ImmersiveModeConfigDto(
-      enabled: imm.enabled,
-      boundCardId: active.id,
-      boundCardName: active.name,
-      mergeSendEnabled: imm.mergeSendEnabled,
-      mergeSendDelayMs: imm.mergeSendDelayMs,
-      charDelayMs: imm.charDelayMs,
-      removePunctuation: imm.removePunctuation,
-      customPrompt: imm.customPrompt,
-    );
-    activeCharacterMemory.value = _fallbackMemoryFor(active.id, active.name);
-    return nextLib;
+    return _publishFallbackPersona(nextLib, rebindImmersive: true);
   }
 
   /// Switches active roleplay character card (and its bound Immersive Mode settings).
@@ -780,25 +762,7 @@ class LunaRustBridge {
       activeCardId: cardId,
       cards: prev.cards,
     );
-    personaLibrary.value = nextLib;
-    final CharacterCardDto active = activeCharacterCard;
-    personaConfig.value = PersonaConfigDto(
-      name: active.name,
-      systemPrompt: active.characterSetting,
-    );
-    final ImmersiveModeConfigDto imm = immersiveConfig.value;
-    immersiveConfig.value = ImmersiveModeConfigDto(
-      enabled: imm.enabled,
-      boundCardId: active.id,
-      boundCardName: active.name,
-      mergeSendEnabled: imm.mergeSendEnabled,
-      mergeSendDelayMs: imm.mergeSendDelayMs,
-      charDelayMs: imm.charDelayMs,
-      removePunctuation: imm.removePunctuation,
-      customPrompt: imm.customPrompt,
-    );
-    activeCharacterMemory.value = _fallbackMemoryFor(active.id, active.name);
-    return nextLib;
+    return _publishFallbackPersona(nextLib, rebindImmersive: true);
   }
 
   /// Deletes a non-default character card.
@@ -826,12 +790,32 @@ class LunaRustBridge {
       activeCardId: nextActive,
       cards: remaining,
     );
+    return _publishFallbackPersona(nextLib);
+  }
+
+  static PersonaLibraryDto _publishFallbackPersona(
+    PersonaLibraryDto nextLib, {
+    bool rebindImmersive = false,
+  }) {
     personaLibrary.value = nextLib;
     final CharacterCardDto active = activeCharacterCard;
     personaConfig.value = PersonaConfigDto(
       name: active.name,
       systemPrompt: active.characterSetting,
     );
+    if (rebindImmersive) {
+      final ImmersiveModeConfigDto imm = immersiveConfig.value;
+      immersiveConfig.value = ImmersiveModeConfigDto(
+        enabled: imm.enabled,
+        boundCardId: active.id,
+        boundCardName: active.name,
+        mergeSendEnabled: imm.mergeSendEnabled,
+        mergeSendDelayMs: imm.mergeSendDelayMs,
+        charDelayMs: imm.charDelayMs,
+        removePunctuation: imm.removePunctuation,
+        customPrompt: imm.customPrompt,
+      );
+    }
     activeCharacterMemory.value = _fallbackMemoryFor(active.id, active.name);
     return nextLib;
   }

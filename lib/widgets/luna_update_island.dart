@@ -88,7 +88,7 @@ final _notesBullet = RegExp(r'^[-*]\s+');
 final _notesLink = RegExp(r'\[([^\]]+)\]\([^)]*\)');
 final _notesSeparator = RegExp(r'^[-*_]{3,}$');
 
-String formatLunaReleaseNotes(String raw) {
+String _formatLunaReleaseNotes(String raw) {
   final lines = raw.replaceAll('\r', '').split('\n');
   final zhStart = lines.indexWhere(_chineseNotesHeading.hasMatch);
   return lines
@@ -125,7 +125,7 @@ class _UpdateIslandState extends State<_UpdateIsland> {
   Timer? _ticker;
   bool _pauseRequested = false;
   bool _installing = false;
-  late final String _notes = formatLunaReleaseNotes(widget.release.notes);
+  late final String _notes = _formatLunaReleaseNotes(widget.release.notes);
   late final File _partial = widget.info.partialFile(widget.release);
 
   bool get _busy =>
@@ -276,7 +276,8 @@ class _UpdateIslandState extends State<_UpdateIsland> {
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final progress = (_bytes / widget.release.size).clamp(0.0, 1.0);
     return PopScope(
       canPop: !_busy && !_installing,
@@ -285,7 +286,7 @@ class _UpdateIslandState extends State<_UpdateIsland> {
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: 400,
-              maxHeight: media.size.height * .82,
+              maxHeight: screenHeight * .82,
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 22),
@@ -338,7 +339,7 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                       ],
                       const SizedBox(height: 14),
                       AnimatedSize(
-                        duration: media.disableAnimations
+                        duration: reduceMotion
                             ? Duration.zero
                             : const Duration(milliseconds: 180),
                         alignment: Alignment.topCenter,
@@ -387,7 +388,7 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                                   const SizedBox(height: 8),
                                   TweenAnimationBuilder<double>(
                                     tween: Tween(end: progress),
-                                    duration: media.disableAnimations
+                                    duration: reduceMotion
                                         ? Duration.zero
                                         : const Duration(milliseconds: 180),
                                     builder: (_, value, _) =>

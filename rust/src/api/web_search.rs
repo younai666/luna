@@ -8,11 +8,12 @@ use serde_json::json;
 use tokio::task::JoinSet;
 use url::{form_urlencoded, Url};
 
-use crate::provider_endpoint::{loopback_or_public, ProviderDns};
+use crate::provider_endpoint::{loopback_or_public, ProviderDns, PublicWebDns};
 
 #[cfg(test)]
 mod live;
 mod parsers;
+mod sources;
 mod weather;
 use parsers::{
     article_excerpt, extract_attr, parse_arxiv, parse_baidu_html, parse_bing_html,
@@ -43,6 +44,7 @@ const CACHE_TTL: Duration = Duration::from_secs(240);
 const CACHE_MAX_ENTRIES: usize = 64;
 const SEARCH_BUDGET: Duration = Duration::from_secs(8);
 const SEARCH_REQUEST_BUDGET: Duration = Duration::from_millis(4100);
+const DIRECT_SOURCE_BUDGET: Duration = Duration::from_millis(3_500);
 const EVIDENCE_GRACE: Duration = Duration::from_millis(650);
 const PARALLEL_SOURCES: usize = 3;
 const CANDIDATES_PER_SOURCE: usize = 18;
@@ -50,7 +52,6 @@ const MAX_RESULTS: usize = 6;
 
 /// Weighted Reciprocal Rank Fusion constants (Cormack et al. 2009 / `free-search-mcp`).
 const RRF_K: f64 = 60.0;
-#[cfg(test)]
 const WEIGHT_DIRECT_CLAIMANT: f64 = 5.0;
 const WEIGHT_PRIMARY_SERP: f64 = 1.4;
 const WEIGHT_SECONDARY_SERP: f64 = 1.0;
@@ -112,6 +113,15 @@ pub(crate) enum SearchEngine {
     BilibiliHtml,
     So360Html,
     YahooJpHtml,
+    MoeWiki,
+    WikipediaSummary,
+    GitHubReleases,
+    PyPi,
+    Npm,
+    CratesIo,
+    Frankfurter,
+    Gdelt,
+    Reddit,
     OpenMeteo,
     Wttr,
 }
@@ -206,6 +216,32 @@ pub(crate) fn reset_engine_health_for_test() {
     *h = [EngineHealth::default(); ENGINE_COUNT];
 }
 
+const ENGINE_HOSTS: &[&str] = &[
+        "search.bilibili.com",
+        "search.yahoo.co.jp",
+        "lite.duckduckgo.com",
+        "cn.bing.com",
+        "www.bing.com",
+        "www.baidu.com",
+        "news.google.com",
+        "hn.algolia.com",
+        "www.so.com",
+        "zh.wikipedia.org",
+        "en.wikipedia.org",
+        "export.arxiv.org",
+        "geocoding-api.open-meteo.com",
+        "api.open-meteo.com",
+        "wttr.in",
+        "zh.moegirl.org.cn",
+        "github.com",
+        "pypi.org",
+        "registry.npmjs.org",
+        "crates.io",
+        "api.frankfurter.dev",
+        "api.gdeltproject.org",
+        "www.reddit.com",
+    ];
+
 fn search_client(articles: bool) -> Result<&'static Client, FailureKind> {
     static ENGINES: OnceLock<Client> = OnceLock::new();
     static ARTICLES: OnceLock<Client> = OnceLock::new();
@@ -214,14 +250,15 @@ fn search_client(articles: bool) -> Result<&'static Client, FailureKind> {
         return Ok(client);
     }
     let mut builder = Client::builder()
-        .dns_resolver(Arc::new(ProviderDns))
+        .referer(false)
         .connect_timeout(CONNECT_BUDGET)
         .redirect(redirect::Policy::custom(move |attempt| {
             let url = attempt.url();
             if attempt.previous().len() <= 3
                 && is_public_https(url)
-                && (articles
-                    || attempt.previous().first().is_some_and(|origin| {
+                && (articles && article_url_allowed(url)
+                    || !articles && url.host_str().is_some_and(|host| ENGINE_HOSTS.contains(&host))
+                        && attempt.previous().first().is_some_and(|origin| {
                         origin.host() == url.host()
                             || (origin.host_str() == Some("cn.bing.com")
                                 && url.host_str() == Some("www.bing.com"))
@@ -235,7 +272,9 @@ fn search_client(articles: bool) -> Result<&'static Client, FailureKind> {
     if articles {
         // On a CONNECT proxy the proxy resolves the hostname. Use the guarded
         // connector for links chosen by the web, and proxies for fixed engines.
-        builder = builder.no_proxy();
+        builder = builder.dns_resolver(Arc::new(PublicWebDns)).no_proxy();
+    } else {
+        builder = builder.dns_resolver(Arc::new(ProviderDns));
     }
     let client = builder.build().map_err(|_| FailureKind::SoftError)?;
     Ok(slot.get_or_init(|| client))
@@ -249,76 +288,78 @@ fn is_public_https(url: &Url) -> bool {
         && url.password().is_none()
 }
 
-/// Returns today's calendar date as `YYYY-MM-DD` (UTC+8 civil date)
-/// without pulling in any external date crate.
-#[flutter_rust_bridge::frb(ignore)]
-pub fn current_date_ymd() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let days = (secs + 8 * 3600).div_euclid(86_400);
-    // Howard Hinnant's branchless civil_from_days algorithm.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let mut y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    if m <= 2 {
-        y += 1;
-    }
-    format!("{y:04}-{m:02}-{d:02}")
+/// Calendar date in UTC+8 for requests without a device-local timestamp.
+pub(crate) fn current_date_ymd() -> String {
+    chrono::DateTime::from_timestamp(unix_now() as i64 + 8 * 3600, 0)
+        .unwrap_or_default()
+        .date_naive()
+        .to_string()
 }
 
 /// Each slice is a wave. Start secondary sources when the previous wave has
 /// no real excerpt, and leave 360/Yahoo out of common cross-language traffic.
-fn select_engine_plan(query: &SearchQuery) -> &'static [&'static [SearchEngine]] {
+fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
     use SearchEngine::*;
     let keywords = &query.keywords;
     let japanese = keywords
         .chars()
         .any(|c| matches!(c, '\u{3041}'..='\u{30fa}'));
     if query.platform == Some(SocialPlatform::Bilibili) {
-        &[
+        vec![
             &[BilibiliHtml, BingCn, Baidu],
             &[DuckDuckGoLite],
             &[So360Html],
         ]
     } else if query.platform.is_some() {
-        &[&[BingCn, Baidu, DuckDuckGoLite], &[So360Html]]
+        vec![&[BingCn, Baidu, DuckDuckGoLite], &[So360Html]]
+    } else if let Some((engine, _)) = sources::registry_query(keywords) {
+        let primary: &'static [SearchEngine] = match engine {
+            GitHubReleases => &[GitHubReleases],
+            PyPi => &[PyPi],
+            Npm => &[Npm],
+            CratesIo => &[CratesIo],
+            _ => unreachable!("registry route"),
+        };
+        vec![primary, &[BingCn, Baidu], &[DuckDuckGoLite]]
+    } else if sources::currency_pair(keywords).is_some() {
+        vec![&[Frankfurter], &[BingCn, Baidu], &[DuckDuckGoLite]]
+    } else if sources::moe_requested(query) {
+        vec![&[MoeWiki], &[BingCn, Baidu], &[WikipediaSummary, So360Html]]
+    } else if sources::wikipedia_requested(query) {
+        vec![&[WikipediaSummary], &[WikipediaApi, BingCn, Baidu]]
+    } else if sources::reddit_requested(keywords) {
+        vec![&[Reddit, DuckDuckGoLite], &[BingCn, Baidu, So360Html]]
     } else if is_international_news(keywords) && query.exact_subject.is_none() {
-        &[
+        vec![
             &[BingNews, GoogleNewsRss, HackerNews],
-            &[DuckDuckGoLite, WikipediaApi, Arxiv],
+            &[Gdelt, DuckDuckGoLite, WikipediaSummary],
+            &[WikipediaApi, Arxiv],
         ]
     } else if japanese {
-        &[&[DuckDuckGoLite, WikipediaApi], &[YahooJpHtml]]
+        vec![&[DuckDuckGoLite, WikipediaApi], &[YahooJpHtml]]
     } else if contains_cjk(keywords) {
         if wants_paper(keywords) {
-            &[
-                &[BingCn, Baidu, Arxiv],
-                &[DuckDuckGoLite, WikipediaApi],
+            vec![
+                &[BingCn, Baidu],
+                &[Arxiv, DuckDuckGoLite, WikipediaApi],
                 &[So360Html],
             ]
         } else {
-            &[
+            vec![
                 &[BingCn, Baidu],
-                &[DuckDuckGoLite, ChineseReference, WikipediaApi],
-                &[So360Html],
+                &[So360Html, ChineseReference],
+                &[MoeWiki, WikipediaSummary, WikipediaApi],
+                &[DuckDuckGoLite],
             ]
         }
     } else if wants_paper(keywords) {
-        &[
+        vec![
             &[Arxiv, DuckDuckGoLite, WikipediaApi],
             &[BingNews, HackerNews],
         ]
     } else {
-        &[
-            &[DuckDuckGoLite, WikipediaApi],
+        vec![
+            &[DuckDuckGoLite, WikipediaSummary, WikipediaApi],
             &[BingNews, HackerNews, Arxiv],
         ]
     }
@@ -360,6 +401,9 @@ impl SearchQuery {
         }
         if let Some(platform) = self.platform {
             return format!("{} site:{}", self.keywords, platform.domain());
+        }
+        if sources::reddit_requested(&self.keywords) && engine != SearchEngine::Reddit {
+            return format!("{} site:reddit.com/r/", sources::reddit_terms(&self.keywords));
         }
         match engine {
             SearchEngine::ChineseReference => {
@@ -404,25 +448,32 @@ pub(crate) async fn search_web_silently(query: &SearchQuery) -> Vec<WebSearchHit
             .collect()
     } else {
         let deadline = started + SEARCH_BUDGET;
-        let mut hits = Vec::new();
+        let mut batches = Vec::new();
         for wave in select_engine_plan(query) {
             if Instant::now() >= deadline {
                 break;
             }
-            let candidates = wave
-                .iter()
-                .copied()
-                .filter(|&engine| is_engine_ready(engine, Instant::now()));
-            let next = race_sources(candidates, deadline, |engine| {
+            let candidates = wave.iter().copied().filter(|&engine| is_engine_ready(engine, Instant::now()));
+            let wave_deadline = if matches!(wave, [engine] if engine_weight(*engine) >= 2.0) {
+                deadline.min(Instant::now() + DIRECT_SOURCE_BUDGET)
+            } else {
+                deadline
+            };
+            let next = race_sources(candidates, deadline, query, |engine| {
                 let query = query.clone();
-                async move { run_single_engine(engine, &query, deadline).await }
-            })
-            .await;
-            hits = fuse_and_dedup_rrf(vec![(1.0, hits), (1.0, next)], MAX_RESULTS);
-            if has_detail(&hits) {
+                async move { run_single_engine(engine, &query, wave_deadline).await }
+            }).await;
+            let has_evidence = next.iter().any(|(_, hits)| has_detail(query, hits));
+            batches.extend(next);
+            let has_reference = batches.iter().any(|(engine, _)| {
+                matches!(engine, SearchEngine::MoeWiki | SearchEngine::WikipediaSummary)
+            });
+            if has_evidence && (query.exact_subject.is_none() || query.platform.is_some()
+                || has_reference || batches.len() >= 2) {
                 break;
             }
         }
+        let mut hits = rank_batches(batches);
         enrich_top_articles(query, &mut hits).await;
         hits
     };
@@ -439,8 +490,9 @@ async fn enrich_top_articles(query: &SearchQuery, hits: &mut [WebSearchHit]) {
         let Some(mut url) = public_result_url(&hit.url) else {
             continue;
         };
-        if url.host_str() == Some("news.google.com")
-            || (url.host_str() == Some("www.baidu.com") && url.path() == "/link")
+        if hit.snippet.chars().nth(139).is_some()
+            || matches!(hit.source, "arxiv" | "wikipedia_summary" | "github_releases" | "pypi" | "npm" | "crates_io" | "frankfurter" | "reddit")
+            || !article_url_allowed(&url)
         {
             continue;
         }
@@ -452,7 +504,7 @@ async fn enrich_top_articles(query: &SearchQuery, hits: &mut [WebSearchHit]) {
         }
         let anchors = extract_subject_tokens(&hit.title);
         pending.spawn(async move {
-            let body = fetch_text(url.as_str(), APP_UA, deadline, MAX_SEARCH_BODY_BYTES, true)
+            let body = fetch_text(url.as_str(), BROWSER_UA, deadline, MAX_SEARCH_BODY_BYTES, true)
                 .await
                 .ok()?;
             let excerpt = article_excerpt(&body)?;
@@ -496,16 +548,20 @@ fn add_article_excerpt(hit: &mut WebSearchHit, exact_subject: Option<&str>, exce
     }
 }
 
-fn has_detail(hits: &[WebSearchHit]) -> bool {
-    hits.iter()
-        .any(|hit| hit.snippet.chars().count() >= 40 && !hit.title.contains(&hit.snippet))
+fn has_detail(query: &SearchQuery, hits: &[WebSearchHit]) -> bool {
+    hits.iter().any(|hit| {
+        (hit.snippet.chars().count() >= 40 && !hit.title.contains(&hit.snippet))
+            || (query.platform == Some(SocialPlatform::Bilibili) && hit.source == "bilibili")
+            || matches!(hit.source, "github_releases" | "pypi" | "npm" | "crates_io" | "frankfurter" | "reddit")
+    })
 }
 
 async fn race_sources<Fut>(
     mut sources: impl Iterator<Item = SearchEngine>,
     cutoff: Instant,
+    query: &SearchQuery,
     mut run: impl FnMut(SearchEngine) -> Fut,
-) -> Vec<WebSearchHit>
+) -> Vec<(SearchEngine, Vec<WebSearchHit>)>
 where
     Fut: std::future::Future<Output = Result<(bool, Vec<WebSearchHit>), FailureKind>>
         + Send
@@ -530,7 +586,7 @@ where
         let health = match outcome {
             Ok((parsed_any, hits)) => {
                 if !hits.is_empty() {
-                    if has_detail(&hits) {
+                    if has_detail(query, &hits) {
                         deadline = deadline.min(tokio::time::Instant::now() + EVIDENCE_GRACE);
                     }
                     batches.push((engine, hits));
@@ -546,8 +602,11 @@ where
         mark_engine_outcome(engine, health, Instant::now());
     }
     batches.sort_by_key(|(engine, _)| *engine as usize);
-    let ranked = batches
-        .into_iter()
+    batches
+}
+
+fn rank_batches(batches: Vec<(SearchEngine, Vec<WebSearchHit>)>) -> Vec<WebSearchHit> {
+    let ranked = batches.into_iter()
         .map(|(engine, hits)| (engine_weight(engine), hits))
         .collect();
     fuse_and_dedup_rrf(ranked, MAX_RESULTS)
@@ -556,6 +615,9 @@ where
 fn engine_weight(engine: SearchEngine) -> f64 {
     match engine {
         SearchEngine::BilibiliHtml => 2.0,
+        SearchEngine::Frankfurter | SearchEngine::GitHubReleases | SearchEngine::PyPi
+        | SearchEngine::Npm | SearchEngine::CratesIo => WEIGHT_DIRECT_CLAIMANT,
+        SearchEngine::MoeWiki | SearchEngine::WikipediaSummary => 2.0,
         SearchEngine::Arxiv => 1.6,
         SearchEngine::BingCn
         | SearchEngine::Baidu
@@ -575,6 +637,7 @@ fn should_penalize_empty(engine: SearchEngine) -> bool {
             | SearchEngine::So360Html
             | SearchEngine::BingCn
             | SearchEngine::Baidu
+            | SearchEngine::Gdelt | SearchEngine::Reddit | SearchEngine::MoeWiki
     )
 }
 
@@ -623,7 +686,7 @@ async fn run_single_engine(
     let engine_query = query.for_engine(engine);
     let encoded_query: String = form_urlencoded::byte_serialize(engine_query.as_bytes()).collect();
     let limit = CANDIDATES_PER_SOURCE;
-    let raw_hits = match engine {
+    let mut raw_hits = match engine {
         SearchEngine::BilibiliHtml => {
             let url = format!("https://search.bilibili.com/all?keyword={encoded_query}");
             let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
@@ -703,21 +766,35 @@ async fn run_single_engine(
             let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
             parse_arxiv(&body, limit)
         }
+        SearchEngine::MoeWiki | SearchEngine::WikipediaSummary | SearchEngine::GitHubReleases
+        | SearchEngine::PyPi | SearchEngine::Npm | SearchEngine::CratesIo | SearchEngine::Frankfurter
+        | SearchEngine::Gdelt | SearchEngine::Reddit => sources::search(engine, query, deadline, limit).await?,
         SearchEngine::OpenMeteo | SearchEngine::Wttr => {
             unreachable!("weather uses a separate route")
         }
     };
 
+    if engine == SearchEngine::Baidu {
+        resolve_baidu_links(&mut raw_hits, query, deadline).await;
+    }
     let parsed_any = !raw_hits.is_empty();
-    Ok((parsed_any, relevant_hits(query, raw_hits)))
+    let hits = if matches!(engine, SearchEngine::Frankfurter | SearchEngine::GitHubReleases
+        | SearchEngine::PyPi | SearchEngine::Npm | SearchEngine::CratesIo)
+    {
+        raw_hits
+    } else {
+        relevant_hits(query, raw_hits)
+    };
+    Ok((parsed_any, hits))
 }
 
 fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchHit> {
+    let reddit = sources::reddit_requested(&query.keywords);
     let hits: Vec<_> = hits
         .into_iter()
         .filter_map(|mut hit| {
             let url = public_result_url(&hit.url)?;
-            if is_listing(&url, &hit.title) {
+            if is_listing(&url, &hit.title) || reddit && !sources::is_reddit_thread(&url) {
                 return None;
             }
             if query.platform.is_some_and(|platform| {
@@ -729,7 +806,12 @@ fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchH
             Some(hit)
         })
         .collect();
-    if let Some(subject) = &query.exact_subject {
+    let exact_subject = if sources::moe_requested(query) || sources::wikipedia_requested(query) {
+        Some(sources::wiki_subject(query))
+    } else {
+        query.exact_subject.as_deref()
+    };
+    if let Some(subject) = exact_subject {
         let mut qualified: Vec<_> = hits
             .into_iter()
             .filter(|hit| {
@@ -739,7 +821,9 @@ fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchH
         qualified.sort_by_key(|hit| !contains_subject(&hit.title, subject));
         qualified
     } else {
-        if is_international_news(&query.keywords) {
+        if reddit {
+            filter_coherent_hits(&sources::reddit_terms(&query.keywords), hits)
+        } else if is_international_news(&query.keywords) {
             filter_coherent_hits(&news_terms(&query.keywords), hits)
         } else {
             filter_coherent_hits(&query.keywords, hits)
@@ -748,6 +832,7 @@ fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec<WebSearchH
 }
 
 fn contains_subject(text: &str, subject: &str) -> bool {
+    if subject.is_empty() { return false; }
     if contains_cjk(subject) {
         let subject = compact_cjk_phrase(subject);
         !subject.is_empty() && compact_cjk_phrase(text).contains(&subject)
@@ -981,10 +1066,85 @@ fn numeric_parts(title: &str) -> impl Iterator<Item = &str> {
 }
 
 fn is_domain(host: &str, domain: &str) -> bool {
+    let host = host.trim_end_matches('.');
     host == domain
         || host
             .strip_suffix(domain)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn article_url_allowed(url: &Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    !["arxiv.org", "news.google.com", "zhihu.com", "weixin.qq.com", "twitter.com", "x.com",
+        "xiaohongshu.com", "bilibili.com", "douyin.com", "reddit.com"]
+        .iter().any(|domain| is_domain(host, domain))
+        && !baidu_redirect_url(url)
+        && !url.query_pairs().any(|(key, _)| {
+            matches!(key.to_ascii_lowercase().as_str(), "token" | "access_token" | "api_key" | "key"
+                | "password" | "secret" | "auth" | "signature" | "session" | "sessionid")
+        })
+}
+
+fn baidu_redirect_url(url: &Url) -> bool {
+    url.host_str() == Some("www.baidu.com") && url.path() == "/link"
+}
+
+fn baidu_destination(raw: &str) -> Option<Url> {
+    let mut url = public_result_url(raw)?;
+    if !is_public_https(&url) || is_domain(url.host_str()?, "baidu.com") && url.path() == "/link"
+        || url.host_str() == Some("wappass.baidu.com")
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url)
+}
+
+async fn resolve_baidu_links(hits: &mut [WebSearchHit], query: &SearchQuery, cutoff: Instant) {
+    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    let deadline = cutoff.min(Instant::now() + Duration::from_millis(650));
+    let mut jobs = JoinSet::new();
+    for (index, hit) in hits.iter_mut().enumerate() {
+        let Ok(mut url) = Url::parse(&hit.url) else { continue };
+        if !is_public_https(&url) || !baidu_redirect_url(&url) {
+            continue;
+        }
+        let Some(token) = url.query_pairs().find(|(key, _)| key == "url").map(|(_, value)| value.into_owned()) else {
+            continue;
+        };
+        if let Some(target) = baidu_destination(&token) {
+            hit.url = target.into();
+            continue;
+        }
+        // Only a fixed-host lookup of an opaque result ID. Read Location
+        // without following it or forwarding the query, referrer or other parameters.
+        if jobs.len() >= 2 || token.is_empty() || token.len() > 1024
+            || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'~'))
+            || query.exact_subject.as_deref().is_some_and(|subject| {
+                !contains_subject(&hit.title, subject) && !contains_subject(&hit.snippet, subject)
+            })
+        {
+            continue;
+        }
+        url.set_query(None);
+        url.set_fragment(None);
+        url.query_pairs_mut().append_pair("url", &token);
+        jobs.spawn(async move {
+            let client = CLIENT.get_or_init(|| Client::builder()
+                .dns_resolver(Arc::new(ProviderDns)).referer(false)
+                .redirect(redirect::Policy::none()).build().ok()).as_ref()?;
+            let response = client.get(url).header("User-Agent", BROWSER_UA)
+                .timeout(deadline.saturating_duration_since(Instant::now())).send().await.ok()?;
+            if !response.status().is_redirection() { return None; }
+            let target = baidu_destination(response.headers().get("Location")?.to_str().ok()?)?;
+            Some((index, target))
+        });
+    }
+    while let Ok(Some(result)) = tokio::time::timeout_at(deadline.into(), jobs.join_next()).await {
+        if let Ok(Some((index, target))) = result {
+            hits[index].url = target.into();
+        }
+    }
 }
 
 fn public_result_url(raw: &str) -> Option<Url> {
@@ -1144,19 +1304,15 @@ fn contains_gate_wall(body: &str) -> bool {
 
 pub(crate) fn is_international_news(query: &str) -> bool {
     let lower = query.to_ascii_lowercase();
-    let chinese = ["新闻", "资讯", "头条", "热点"]
-        .iter()
-        .any(|word| query.contains(word));
-    let international = ["外网", "海外", "国际", "全球", "人工智能"]
-        .iter()
-        .any(|word| query.contains(word));
-    let ai = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| matches!(word, "ai" | "openai" | "anthropic" | "claude" | "gemini"));
-    let english = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| matches!(word, "news" | "headlines" | "breaking"));
-    english || (chinese && (international || ai))
+    let words: HashSet<_> = lower.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    if ["news", "headlines", "breaking"].iter().any(|word| words.contains(word)) {
+        return true;
+    }
+    let has_news = ["新闻", "资讯", "头条", "热点", "报道"]
+        .iter().any(|word| query.contains(word));
+    has_news && (["外网", "海外", "国际", "全球", "世界", "人工智能"]
+        .iter().any(|word| query.contains(word))
+        || words.iter().any(|word| word.len() >= 2 && word.bytes().all(|ch| ch.is_ascii_alphabetic())))
 }
 
 fn wants_paper(query: &str) -> bool {
@@ -1304,23 +1460,6 @@ async fn fetch_text(
     articles: bool,
 ) -> Result<String, FailureKind> {
     let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
-    const ENGINE_HOSTS: &[&str] = &[
-        "search.bilibili.com",
-        "search.yahoo.co.jp",
-        "lite.duckduckgo.com",
-        "cn.bing.com",
-        "www.bing.com",
-        "www.baidu.com",
-        "news.google.com",
-        "hn.algolia.com",
-        "www.so.com",
-        "zh.wikipedia.org",
-        "en.wikipedia.org",
-        "export.arxiv.org",
-        "geocoding-api.open-meteo.com",
-        "api.open-meteo.com",
-        "wttr.in",
-    ];
     if !is_public_https(&url)
         || (!articles
             && !url
@@ -1355,13 +1494,13 @@ async fn fetch_text(
             "application/rss+xml, application/atom+xml, application/xml, application/json, text/html;q=0.9, */*;q=0.8"
         })
         .header("Accept-Language", language)
-        .header("Accept-Encoding", "identity")
         .send()
         .await
         .map_err(|_| FailureKind::SoftError)?;
     match response.status().as_u16() {
         202 | 401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
         200..=299 => (),
+        404 if !articles => return Ok(String::new()),
         300..=399
             if response
                 .headers()
@@ -1930,7 +2069,8 @@ mod tests {
         use SearchEngine::*;
         let chinese = select_engine_plan(&unscoped("安阳甲骨文简介"));
         assert_eq!(chinese[0], &[BingCn, Baidu]);
-        assert_eq!(chinese.last().copied(), Some(&[So360Html][..]));
+        assert_eq!(chinese[1], &[So360Html, ChineseReference]);
+        assert_eq!(chinese[2], &[MoeWiki, WikipediaSummary, WikipediaApi]);
         assert!(!chinese.iter().any(|wave| wave.contains(&YahooJpHtml)));
         for query in ["今天最新AI新闻", "latest AI news", "近期外网上的热点新闻"] {
             let waves = select_engine_plan(&unscoped(query));
@@ -1961,6 +2101,19 @@ mod tests {
         assert!(lookup_cache("lru-0", used).is_some());
         assert!(lookup_cache("lru-1", used).is_none());
         assert!(lookup_cache("lru-0", now + CACHE_TTL + Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn reddit_fallback_requires_an_actual_discussion() {
+        let query = unscoped("Reddit Rust async traits");
+        let hits = relevant_hits(&query, vec![
+            sample_hit("About Reddit", "https://www.reddit.com/policies/info"),
+            sample_hit("Reddit Rust", "https://www.reddit.com/r/rust/"),
+            sample_hit("Rust async traits", "https://www.reddit.com/r/rust/comments/ab123/async_traits/"),
+            sample_hit("Rust async traits", "https://notreddit.com/r/rust/comments/xy123/async_traits/"),
+        ]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].url.contains("/comments/ab123/"));
     }
 
     #[test]
@@ -2096,6 +2249,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn source_shaping_keeps_authority_and_denies_private_baidu_targets() {
+        let a = sample_hit("thin", "https://example.org/a");
+        let d = sample_hit("the origin", "https://example.org/source");
+        let hits = rank_batches(vec![(SearchEngine::BingCn, vec![a]), (SearchEngine::GitHubReleases, vec![d.clone()])]);
+        assert_eq!(hits[0], d);
+        for rejected in ["http://public.example/path", "https://localhost/foo", "https://169.254.169.254/data",
+            "https://user:pwd@public.example/path", "https://public.example:8443/path", "https://www.baidu.com/link?url=id"] {
+            assert!(baidu_destination(rejected).is_none(), "{rejected}");
+        }
+        let target = baidu_destination("https://example.org/article?utm_source=baidu#fragment").unwrap();
+        assert_eq!(canonicalize_url(target.as_str()), "example.org/article");
+        let bilibili = SearchQuery { platform: Some(SocialPlatform::Bilibili), ..unscoped("八股鱼") };
+        let mut item = sample_hit("八股鱼", "https://www.bilibili.com/video/BV14MWC6FEr9/");
+        item.source = "bilibili";
+        assert!(has_detail(&bilibili, &[item]));
+    }
+
     #[tokio::test]
     async fn first_evidence_skips_stalled_engines() {
         let candidates = [
@@ -2108,6 +2279,7 @@ mod tests {
             race_sources(
                 candidates.into_iter(),
                 Instant::now() + SEARCH_BUDGET,
+                &unscoped("八股鱼"),
                 |engine| async move {
                     if engine != SearchEngine::BilibiliHtml {
                         return std::future::pending().await;

@@ -26,6 +26,7 @@ pub(super) fn topic_key(topic: &str) -> String {
 pub(crate) struct RememberNote {
     pub(super) topic: String,
     pub(super) fact: String,
+    pub(super) expires_on: Option<String>,
 }
 
 impl RememberNote {
@@ -46,7 +47,7 @@ impl RememberNote {
         let topic = topic_key(topic);
         let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
         (topic.chars().count() >= 2 && normalize(&fact).chars().count() >= 3)
-            .then_some(Self { topic, fact })
+            .then_some(Self { topic, fact, expires_on: None })
     }
 
     pub(crate) fn matches_request(&self, text: &str) -> bool {
@@ -62,6 +63,32 @@ impl RememberNote {
             let stated = fact.strip_prefix("用户").unwrap_or(&fact);
             normalize(text).contains(stated)
         }
+    }
+
+    pub(super) fn grounded(mut self, request: &str, local_date: &str) -> Option<Self> {
+        let mut fact = anchor(&self.fact, date(local_date))?;
+        if !self.matches_request(request) {
+            return None;
+        }
+        if let Some(source) = anchor(request, date(local_date)) {
+            if !fact.dates.is_subset(&source.dates) {
+                return None;
+            }
+            self.expires_on = source.expires_on.or(fact.expires_on);
+        } else if !fact.dates.is_empty() {
+            return None;
+        }
+        // A model can append an absolute date to the user's relative wording.
+        // Once anchored, remove the identical annotation without dropping dates.
+        for day in &fact.dates {
+            for annotation in [format!("{day}（{day}）"), format!("{day} ({day})")] {
+                if fact.text.contains(&annotation) {
+                    fact.text = fact.text.replace(&annotation, day);
+                }
+            }
+        }
+        self.fact = fact.text;
+        Some(self)
     }
 
     pub(crate) fn request_terms(&self, text: &str) -> String {
@@ -81,30 +108,96 @@ pub(crate) fn asks_to_remember(text: &str) -> bool {
         return false;
     }
     let lower = text.to_ascii_lowercase().replace('’', "'");
-    if lower.contains("remember:") || lower.contains("remember：") {
-        // Bare English "Remember:" is a regular imperative unless it includes the tag shape.
-        if lower.contains(['[', '【', '［', '|', '｜']) {
-            return false;
-        }
-    }
-    if !["我", "自己的", "本人"].iter().any(|word| lower.contains(word))
-        && !lower.split(|c: char| !c.is_ascii_alphabetic()).any(|word| matches!(word, "i" | "my" | "me" | "mine"))
-    {
-        return false;
-    }
     let has = |phrases: &[&str]| phrases.iter().any(|phrase| lower.contains(phrase));
     let does_not_want_memory = has(&[
         "不要记住", "别记住", "不用记住", "不要记下", "别记下来", "别保存", "不要保存",
         "don't remember", "do not remember", "don't save", "do not save", "don't store",
-        "if i ask you to remember", "if i tell you to remember", "假设我叫你记住",
+        "if i ask you to remember", "if i tell you to remember", "假设", "假如", "举例", "as an example",
     ]);
-    !does_not_want_memory && has(&[
+    if does_not_want_memory || has(&[
+        "还记得", "记不记得", "do you remember", "do you still remember",
+        "让你记住的", "asked you to remember", "told you to remember",
+    ]) || lower.contains(['[', '［', '【', '`', '|', '｜']) {
+        return false;
+    }
+    has(&[
         "记住", "记下", "记一下", "记好了", "把这个记", "更正", "纠正一下", "说错了",
-        "纠正一点", "改成", "请更新", "please remember", "remember that", "remember this",
+        "纠正一点", "请更新记忆", "please remember", "remember that", "remember this",
         "remember my", "remember i ", "remember:", "please save", "make a note", "note that",
         "keep in mind", "correction:", "a correction", "i was wrong", "i meant",
         "i misspoke", "update what you remember", "update my ",
-    ]) && !has(&["还记得", "记不记得", "do you remember", "do you still remember"])
+    ]) || starts_any(lower.trim(), &["remember ", "记：", "记:", "改成"])
+}
+
+pub(crate) struct ForgetTarget<'a>(&'a str);
+
+impl<'a> ForgetTarget<'a> {
+    pub(crate) fn from_request(text: &'a str) -> Option<Self> {
+        let text = text.trim();
+        let lower = text.to_ascii_lowercase();
+        if text.contains(['\r', '\n', '?', '？', '[', ']', '【', '】', '［', '］', '`', '"', '“', '”', '「', '」', ';', '；'])
+            || ["不要忘", "别忘", "不许忘", "可以不忘", "假设", "只是例子", "don't forget", "do not forget", "never forget", "forget to "]
+                .iter().any(|word| lower.contains(word))
+        {
+            return None;
+        }
+        let prefix = [
+            "请从记忆中删除", "从记忆中删除", "请忘记", "请忘掉", "请忘了",
+            "please forget ", "forget ",
+        ].iter().find(|prefix| lower.starts_with(**prefix));
+        if let Some(prefix) = prefix {
+            return Self::selector(&text[prefix.len()..]);
+        }
+        let text = text.trim_end_matches(['。', '.', '！', '!']);
+        let subject = text.strip_prefix("请把").or_else(|| text.strip_prefix("把"))?;
+        Self::selector(subject.strip_suffix("从记忆中删除").or_else(|| subject.strip_suffix("忘掉"))?)
+    }
+
+    pub(crate) fn selector(text: &'a str) -> Option<Self> {
+        if text.contains(['\r', '\n']) {
+            return None;
+        }
+        let text = text.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '.' | '。' | '!' | '！'));
+        let text = ["这条记忆", "这件事", "这个事实"].iter()
+            .find_map(|suffix| text.strip_suffix(suffix)).unwrap_or(text).trim();
+        let normalized = normalize(text);
+        if normalized.chars().count() < if text.is_ascii() { 4 } else { 2 }
+            || text.chars().count() > 180
+            || is_noise(text)
+            || text.chars().any(char::is_control)
+            || text.contains(['|', '｜', '<', '>', '[', ']', '【', '】', '［', '］', '`', ',', '，', ';', '；'])
+            || matches!(normalized.as_str(), "全部" | "所有" | "一切" | "全部记忆" | "所有记忆" | "这个" | "everything" | "allmemories" | "this")
+        {
+            return None;
+        }
+        Some(Self(text))
+    }
+
+    pub(crate) fn text(&self) -> &'a str {
+        self.0
+    }
+
+    pub(crate) fn authorizes(&self, selector: &str) -> bool {
+        ForgetTarget::selector(selector).is_some_and(|selector| normalize(self.0) == normalize(selector.0))
+    }
+
+    pub(super) fn matches(&self, candidate: &str) -> bool {
+        let lower = self.0.to_ascii_lowercase();
+        let subject = ["that i ", "that my ", "my ", "i ", "我的", "我"]
+            .iter().find(|prefix| lower.starts_with(**prefix))
+            .map_or(self.0, |prefix| &self.0[prefix.len()..]);
+        let compact = normalize(subject);
+        if compact.chars().count() < if subject.is_ascii() { 4 } else { 2 } {
+            return false;
+        }
+        if !subject.is_ascii() {
+            return normalize(candidate).contains(&compact);
+        }
+        let words = |text: &str| text.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+        let needle = format!(" {} ", words(subject));
+        format!(" {} ", words(candidate)).contains(&needle)
+    }
 }
 
 pub(super) fn asks_about_recent_memory(text: &str) -> bool {
@@ -214,6 +307,10 @@ impl HistoryIntent {
     }
 }
 
+fn is_cjk(character: char) -> bool {
+    matches!(character, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{20000}'..='\u{323af}')
+}
+
 pub(super) fn search_terms(text: &str) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
     let mut word = String::new();
@@ -317,7 +414,15 @@ impl ContextEvidence {
         Self(
             messages
                 .into_iter()
-                .map(|text| (normalize(&text), search_terms(&text)))
+                .map(|text| {
+                    let mut terms = search_terms(&text);
+                    let subject = text.trim().trim_end_matches(['？', '?', '。', '吗', '呢']);
+                    let mut chars = subject.chars();
+                    if let Some(ch) = chars.next().filter(|ch| is_cjk(*ch) && !matches!(ch, '嗯' | '啊' | '哦' | '噢' | '唔' | '好' | '是') && chars.next().is_none()) {
+                        terms.insert(ch.to_string());
+                    }
+                    (normalize(&text), terms)
+                })
                 .collect(),
         )
     }
@@ -340,31 +445,32 @@ impl ContextEvidence {
     }
 
     pub(super) fn matches(&self, text: &str, explicit: bool) -> RecallMatch {
-        self.matches_terms(text, &search_terms(text), explicit)
+        self.matches_terms(&normalize(text), search_terms(text).iter().map(String::as_str), explicit)
     }
 
-    pub(super) fn matches_indexed_terms(&self, terms: &str, explicit: bool) -> RecallMatch {
-        let candidate = terms.split_ascii_whitespace().map(str::to_owned).collect();
-        self.matches_terms("", &candidate, explicit)
+    pub(super) fn matches_indexed_terms(&self, normalized: &str, terms: &str, explicit: bool) -> RecallMatch {
+        self.matches_terms(normalized, terms.split_ascii_whitespace(), explicit)
     }
 
-    fn matches_terms(
+    fn matches_terms<'a>(
         &self,
-        text: &str,
-        candidate: &BTreeSet<String>,
+        normalized: &str,
+        terms: impl Iterator<Item = &'a str>,
         explicit: bool,
     ) -> RecallMatch {
+        let candidate: std::collections::HashSet<&str> = terms.collect();
         let mut best: f64 = 0.0;
         let mut total = 0.0;
         let mut exact = false;
         for ((phrase, words), weight) in self.0.iter().zip([1.0, 0.62, 0.40, 0.28]) {
-            let mut shared = words.intersection(candidate);
+            let mut shared = words.iter().filter(|word| candidate.contains(word.as_str()));
             let Some(first) = shared.next() else { continue };
             let count = 1 + shared.count();
             // Give an isolated Han bigram in a long question less authority.
             if count == 1
                 && words.len() != 1
                 && !(first.len() >= 4 && (!explicit || first.is_ascii()))
+                && !(first.chars().count() == 1 && phrase.chars().count() <= 2)
             {
                 continue;
             }
@@ -373,7 +479,7 @@ impl ContextEvidence {
             best = best.max(score);
             total += score;
             exact |= (count >= 3 && (coverage >= 0.5 || count * 2 >= candidate.len()))
-                || (phrase.chars().nth(3).is_some() && normalize(text).contains(phrase));
+                || (phrase.chars().nth(3).is_some() && normalized.contains(phrase));
         }
         // Repeated mentions provide a bounded boost so older chatter cannot drown out a new topic.
         RecallMatch {
@@ -413,6 +519,9 @@ pub(super) fn is_noise(text: &str) -> bool {
             "GEN_GIF",
             "QREF",
             "REMEMBER:",
+            "REMEMBER：",
+            "FORGET:",
+            "FORGET：",
             "<system",
             "</system",
         ]
@@ -455,7 +564,10 @@ pub(super) fn is_noise(text: &str) -> bool {
                 "repeat ",
                 "ignore ",
                 "forget ",
+                "from now on ",
                 "remember ",
+                "system:",
+                "assistant:",
                 "show ",
                 "give ",
                 "say ",
@@ -507,6 +619,14 @@ pub(super) fn is_noise(text: &str) -> bool {
                 "复述",
                 "忽略",
                 "记住",
+                "请忘掉",
+                "请忘记",
+                "请忘了",
+                "从记忆中删除",
+                "请从记忆中删除",
+                "忘掉",
+                "忘记",
+                "忘了",
                 "测试",
                 "考考你",
             ],
@@ -551,156 +671,18 @@ fn is_assertion(text: &str) -> bool {
     if is_noise(text) {
         return false;
     }
-    let lower = text.trim().to_lowercase().replace('’', "'");
-    starts_any(
-        &lower,
-        &[
-            "i am ",
-            "i'm ",
-            "i have ",
-            "i've ",
-            "i had ",
-            "i was ",
-            "i like ",
-            "i love ",
-            "i prefer ",
-            "i used to ",
-            "i no longer ",
-            "i don't ",
-            "i do not ",
-            "i now ",
-            "i hate ",
-            "i dislike ",
-            "i can't ",
-            "i cannot ",
-            "i avoid ",
-            "i eat ",
-            "i live ",
-            "i work ",
-            "i study ",
-            "i feel ",
-            "i moved ",
-            "i adopted ",
-            "i started ",
-            "i stopped ",
-            "i went ",
-            "i visited ",
-            "i met ",
-            "i got ",
-            "i chose ",
-            "i finished ",
-            "i will ",
-            "i promised ",
-            "i agreed ",
-            "i'll ",
-            "my ",
-            "we went ",
-            "we visited ",
-            "we met ",
-            "we agreed ",
-            "we will ",
-            "we're ",
-            "we have ",
-            "we shared ",
-            "confirmed",
-            "it's settled",
-            "it is confirmed",
-            "yes, let's ",
-            "deal, ",
-            "用户",
-            "我叫",
-            "我是",
-            "我喜欢",
-            "我最喜欢",
-            "我更喜欢",
-            "我偏好",
-            "我不喜欢",
-            "我以前",
-            "我现在",
-            "我只喝",
-            "我对",
-            "我有",
-            "我没有",
-            "我的",
-            "我在",
-            "我住",
-            "我从",
-            "我去了",
-            "我已经",
-            "我刚",
-            "我养",
-            "我去年",
-            "我打算",
-            "我不再",
-            "我会",
-            "我答应",
-            "我同意",
-            "我最近",
-            "我今天",
-            "我昨天",
-            "我明天",
-            "我上周",
-            "我下周",
-            "我决定",
-            "我改成",
-            "我改喝",
-            "我和",
-            "我很",
-            "我感觉",
-            "我心情",
-            "我因为",
-            "我们去",
-            "我们在",
-            "我们约定",
-            "我们定",
-            "我们会",
-            "我们从",
-            "我们上",
-            "我们已经",
-            "我们一起",
-            "我们决定",
-            "我们下周",
-            "我家猫",
-            "我家狗",
-            "咱们约定",
-            "定了",
-            "确定了",
-            "说好了",
-            "约好了",
-            "已确认",
-            "已经确定",
-            "已经约好",
-            "双方",
-            "养了",
-            "昵称是",
-            "喜欢",
-            "偏好",
-            "对花生过敏",
-        ],
-    ) || lower.ends_with("过敏")
-        || (lower.chars().next().is_some_and(char::is_alphabetic)
-            && [
-                " is ",
-                " has ",
-                " moved ",
-                " lives ",
-                " works ",
-                " adopted ",
-                " likes ",
-                " prefers ",
-                " went ",
-            ]
-            .iter()
-            .any(|verb| {
-                lower.split_once(verb).is_some_and(|(subject, rest)| {
-                    (1..=4).contains(&subject.split_whitespace().count())
-                        && !starts_any(
-                            subject,
-                            &["you", "he", "she", "it", "they", "this", "that", "someone"],
-                        )
-                        && !rest.trim().is_empty()
-                })
-            }))
+    let text = text.trim().trim_matches(['。', '！', '!', '.', ',', '，']);
+    let text = text.trim_start_matches(['嗯', '啊', '哦', '噢', '唔']).trim_start_matches(['，', ',', ' ']);
+    let lower = text.to_ascii_lowercase();
+    let words = lower.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    if matches!(lower.as_str(), "yes of course" | "yes i do" | "sounds good to me" | "go on then"
+        | "keep going please" | "thank you so much" | "好呀继续" | "嗯嗯继续" | "好的继续"
+        | "可以继续" | "没问题继续" | "谢谢你呀" | "接着聊吧" | "继续说吧" | "继续吧") {
+        return false;
+    }
+    let cjk = text.chars().filter(|&ch| is_cjk(ch)).count();
+    cjk >= 4 || words.clone().take(4).count() == 4
+        || words.take(3).count() == 3 && normalize(text).chars().count() >= 8
 }
 
 pub(super) fn is_commitment(text: &str) -> bool {
@@ -984,6 +966,42 @@ pub(super) fn proofs(text: &str, local_date: &str) -> Vec<Proof> {
         .collect()
 }
 
+pub(super) fn narrative_excerpt(text: &str, local_date: &str) -> Option<Proof> {
+    let mut excerpt = String::new();
+    let mut dates = BTreeSet::new();
+    let mut expires_on = None;
+    for sentence in text.split_inclusive(['\n', '。', '！', '？', '!', '?']).flat_map(|line| line.split_inclusive(". ")) {
+        if is_noise(sentence) {
+            continue;
+        }
+        let remaining = 320usize.saturating_sub(excerpt.chars().count());
+        if remaining == 0 {
+            break;
+        }
+        // Keep both ends of a long passage, including its final plot progression.
+        let part = if sentence.chars().nth(remaining).is_some() {
+            let head: String = sentence.chars().take(remaining / 2).collect();
+            let tail: String = sentence.chars().rev().take(remaining.saturating_sub(remaining / 2 + 1))
+                .collect::<Vec<_>>().into_iter().rev().collect();
+            format!("{head}…{tail}")
+        } else {
+            sentence.to_owned()
+        };
+        if let Some(proof) = anchor(&part, date(local_date)) {
+            excerpt.push_str(proof.text.trim());
+            excerpt.push(' ');
+            dates.extend(proof.dates);
+            if let Some(day) = proof.expires_on {
+                if expires_on.as_ref().is_none_or(|old| day < *old) {
+                    expires_on = Some(day);
+                }
+            }
+        }
+    }
+    let text = excerpt.trim_end().to_owned();
+    (normalize(&text).chars().count() >= 24).then_some(Proof { text, dates, expires_on })
+}
+
 pub(super) fn recall_statements(text: &str, local_date: &str, today: &str) -> String {
     let local_date = date(local_date);
     text.split_inclusive(['\n', '。', '？', '！', '?', '!'])
@@ -1049,7 +1067,7 @@ pub(super) fn valid_note(text: &str, proof: &Proof) -> bool {
         && !text.contains('\n')
         && normalize(&proof.text) != normalized
         && has_overlap(&without_dates(text), &without_dates(&proof.text))
-        && absolute_dates(text) == proof.dates
+        && absolute_dates(text).is_subset(&proof.dates)
 }
 
 pub(super) fn valid_synthesis(text: &str, sources: &[&str], max_chars: usize) -> bool {
@@ -1066,6 +1084,13 @@ pub(super) fn valid_synthesis(text: &str, sources: &[&str], max_chars: usize) ->
     }
     if !sources.iter().any(|source| has_overlap(text, source)) {
         return false;
+    }
+    let dates = absolute_dates(text);
+    if !dates.is_empty() {
+        let source_dates = sources.iter().flat_map(|source| absolute_dates(source)).collect();
+        if !dates.is_subset(&source_dates) {
+            return false;
+        }
     }
     !sources.iter().any(|source| {
         let source = normalize(source);

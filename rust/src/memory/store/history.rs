@@ -294,8 +294,15 @@ pub(super) fn block_messages(
     end: u32,
 ) -> DbResult<Vec<Message>> {
     let mut query = conn.prepare_cached(
-        "SELECT message_id,is_user,substr(content,1,5000),image_count,recalled,sent_at_ms,local_date FROM chat_messages
-         WHERE conversation_id=?1 AND position>=?2 AND position<?3 ORDER BY position",
+        "SELECT m.message_id,m.is_user,substr(m.content,1,5000),m.image_count,
+            m.recalled OR EXISTS(SELECT 1 FROM observations o WHERE o.card_id=c.card_id
+                AND o.source_conversation=m.conversation_id AND o.source_message=m.message_id AND o.manually_archived=1)
+            OR EXISTS(SELECT 1 FROM repeated_evidence e JOIN observations o USING(card_id,note_id)
+                WHERE e.card_id=c.card_id AND e.conversation_id=m.conversation_id
+                  AND e.message_id=m.message_id AND o.manually_archived=1),
+            m.sent_at_ms,m.local_date
+         FROM chat_messages m JOIN conversations c USING(conversation_id)
+         WHERE m.conversation_id=?1 AND m.position>=?2 AND m.position<?3 ORDER BY m.position",
     )?;
     let messages = query
         .query_map(params![conversation, start, end], |row| {
@@ -322,50 +329,33 @@ pub(super) fn usable_threads(
     hidden_before: u32,
 ) -> DbResult<Vec<Thread>> {
     let mut threads: Vec<Thread> = serde_json::from_str(serialized)?;
-    let mut statements = conn.prepare_cached(
-        "SELECT m.position, EXISTS(SELECT 1 FROM observations o WHERE o.card_id=?2
-             AND o.source_conversation=?1 AND o.source_message=m.message_id AND (o.state='superseded' OR o.manually_archived=1))
-         OR EXISTS(SELECT 1 FROM repeated_evidence e JOIN observations o USING(card_id,note_id)
-             WHERE e.card_id=?2 AND e.conversation_id=?1 AND e.message_id=m.message_id AND (o.state='superseded' OR o.manually_archived=1))
-         FROM chat_messages m WHERE m.conversation_id=?1 AND m.message_id=?3 AND m.recalled=0",
-    )?;
-    let mut known = BTreeMap::new();
-    let mut usable = Vec::new();
-    for thread in threads.drain(..) {
-        if thread
-            .expires_on
-            .as_ref()
-            .is_some_and(|expiry| expiry.as_str() < today)
-        {
-            continue;
-        }
-        let mut keep = !thread.message_ids.is_empty();
-        for id in &thread.message_ids {
-            let still_valid = match known.get(id) {
-                Some(value) => *value,
-                None => {
-                    let valid = statements
-                        .query_row(params![conversation, card, id], |row| {
-                            Ok((row.get::<_, u32>(0)?, row.get::<_, bool>(1)?))
-                        })
-                        .optional()?
-                        .is_some_and(|(position, superseded)| {
-                            position < hidden_before && !superseded
-                        });
-                    known.insert(id.clone(), valid);
-                    valid
-                }
-            };
-            if !still_valid {
-                keep = false;
-                break;
-            }
-        }
-        if keep {
-            usable.push(thread);
-        }
+    threads.retain(|thread| !thread.message_ids.is_empty()
+        && thread.expires_on.as_deref().is_none_or(|expiry| expiry >= today));
+    if threads.is_empty() {
+        return Ok(threads);
     }
-    Ok(usable)
+    let ids: BTreeSet<_> = threads.iter().flat_map(|thread| &thread.message_ids).collect();
+    let mut query = conn.prepare_cached(
+        "SELECT m.message_id,m.is_user FROM json_each(?4) ids
+         JOIN chat_messages m ON m.conversation_id=?1 AND m.message_id=ids.value
+         WHERE m.recalled=0 AND m.position<?3
+           AND NOT EXISTS(SELECT 1 FROM observations o WHERE o.card_id=?2 AND
+               o.source_conversation=?1 AND o.source_message=m.message_id
+               AND (o.state='superseded' OR o.manually_archived=1))
+           AND NOT EXISTS(SELECT 1 FROM repeated_evidence e JOIN observations o USING(card_id,note_id)
+               WHERE e.card_id=?2 AND e.conversation_id=?1 AND e.message_id=m.message_id
+               AND (o.state='superseded' OR o.manually_archived=1))",
+    )?;
+    let known: BTreeMap<String, bool> = query
+        .query_map(params![conversation, card, hidden_before, serde_json::to_string(&ids)?], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    threads.retain_mut(|thread| {
+        thread.narrative = thread.message_ids.iter().any(|id| known.get(id) == Some(&false));
+        thread.message_ids.iter().all(|id| known.contains_key(id))
+    });
+    Ok(threads)
 }
 
 fn background_id(thread: &Thread) -> String {

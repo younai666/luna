@@ -247,8 +247,12 @@ Finder _bubble(LunaChatMessage message) => find.byKey(
       : LunaChatFeed.aiBubbleKey(message.id),
 );
 
-Finder _entrance(LunaChatMessage message) =>
-    find.ancestor(of: _bubble(message), matching: find.byType(Opacity));
+Finder _entrance(LunaChatMessage message) => find.ancestor(
+  of: _bubble(message),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is FadeTransition && widget.child is AnimatedBuilder,
+  ),
+);
 
 BorderRadius _radius(WidgetTester tester, LunaChatMessage message) {
   final decoration = tester.widget<Container>(_bubble(message)).decoration;

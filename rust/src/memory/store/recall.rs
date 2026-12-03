@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, time::{Duration, Instant}};
 
 use chrono::{FixedOffset, TimeDelta};
 use rusqlite::{named_params, params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
@@ -152,8 +152,10 @@ pub(crate) fn dialogue_context(
     today: &str,
     query: RecallQuery,
     request: Option<u32>,
+    deadline: Instant,
 ) -> DbResult<DialogueContext> {
-    Store::current()?.context_for_query(card, conversation, start, today, &query, request)
+    Store::current_with_deadline(Some(deadline))?
+        .context_with_deadline(card, conversation, start, today, &query, request, Some(deadline))
 }
 
 impl Store {
@@ -176,6 +178,7 @@ impl Store {
         )
     }
 
+    #[cfg(test)]
     pub(in crate::memory) fn context_for_query(
         &self,
         card: &str,
@@ -185,9 +188,21 @@ impl Store {
         query: &RecallQuery,
         request: Option<u32>,
     ) -> DbResult<DialogueContext> {
+        self.context_with_deadline(card, conversation, start, today, query, request, None)
+    }
+
+    fn context_with_deadline(
+        &self,
+        card: &str,
+        conversation: Option<&str>,
+        start: u32,
+        today: &str,
+        query: &RecallQuery,
+        request: Option<u32>,
+        deadline: Option<Instant>,
+    ) -> DbResult<DialogueContext> {
         let today = valid_day(today)?;
-        let mut connection = self.connect()?;
-        connection.busy_timeout(Duration::from_millis(60))?;
+        let mut connection = self.connect_with_deadline(deadline)?;
         let snapshot = connection.transaction()?;
         let role: Option<(String, i64)> = snapshot
             .query_row(
@@ -212,7 +227,13 @@ impl Store {
                 start.min(old.retained),
             )?
             .into_iter()
-            .map(|thread| thread.text)
+            .map(|thread| {
+                if thread.narrative {
+                    format!("会话进展（含角色叙述）：{}", thread.text)
+                } else {
+                    thread.text
+                }
+            })
             .collect()
         } else {
             Vec::new()
@@ -313,7 +334,10 @@ impl Store {
             recent_explicit_notes(&snapshot, &scope, &mut output, &mut seen, capacity)?;
         }
         snapshot.commit()?;
-        if !warm.is_empty() && !request_tasks::cancelled(request) {
+        if !warm.is_empty()
+            && deadline.is_none_or(|deadline| Instant::now() < deadline)
+            && !request_tasks::cancelled(request)
+        {
             remember_matches(&mut connection, card, today, &warm, request)?;
         }
         Ok(output)
@@ -412,7 +436,7 @@ fn related_observations(
     scope: &ArchiveScope<'_>,
 ) -> DbResult<Vec<RankedRecall>> {
     let mut related = conn.prepare_cached("SELECT o.note_id,o.content,o.pinned,o.engaged_on,o.recall_days,o.last_recalled_on,
-        CASE WHEN o.explicit=1 THEN o.terms END
+        o.terms,o.normalized
         FROM observation_fts f JOIN observations o ON o.row_id=f.rowid
         WHERE observation_fts MATCH ?1 AND o.card_id=?2 AND o.state='active' AND o.manually_archived=0
           AND (o.expires_on IS NULL OR o.expires_on>=?3)
@@ -422,13 +446,11 @@ fn related_observations(
     let mut candidates = Vec::new();
     while let Some(row) = rows.next()? {
         let content = row.get_ref(1)?.as_str()?;
-        let mut matched = evidence.matches(content, scope.explicit);
-        if let Some(terms) = row.get::<_, Option<String>>(6)? {
-            let attribute_match = evidence.matches_indexed_terms(&terms, scope.explicit);
-            if attribute_match.score > matched.score {
-                matched = attribute_match;
-            }
-        }
+        let matched = evidence.matches_indexed_terms(
+            row.get_ref(7)?.as_str()?,
+            row.get_ref(6)?.as_str()?,
+            scope.explicit,
+        );
         if matched.score == 0.0 {
             continue;
         }

@@ -103,7 +103,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                 ),
                                 child: Row(
                                   children: <Widget>[
-                                    const LunaPersonaGlyph(size: 19.0),
+                                    const LunaGlyph.persona(size: 19.0),
                                     const SizedBox(width: 12.0),
                                     const Text(
                                       '绑定角色卡',
@@ -139,7 +139,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                     _ImmersiveToggleRow(
                                       switchKey:
                                           ImmersiveModeScreen.enableSwitchKey,
-                                      icon: const LunaImmersiveHeartGlyph(
+                                      icon: const LunaGlyph.immersiveHeart(
                                         size: 19.5,
                                       ),
                                       title: '启用沉浸模式',
@@ -169,7 +169,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                     _ImmersiveToggleRow(
                                       switchKey: ImmersiveModeScreen
                                           .removePunctSwitchKey,
-                                      icon: const LunaBubbleGlyph(size: 19.0),
+                                      icon: const LunaGlyph.bubble(size: 19.0),
                                       title: '去除句末标点',
                                       subtitle: '分段时隐藏句尾句号与叹号，保留省略号',
                                       value: cfg.removePunctuation,
@@ -210,7 +210,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                     _ImmersiveToggleRow(
                                       switchKey: ImmersiveModeScreen
                                           .mergeSendSwitchKey,
-                                      icon: const LunaProtocolGlyph(size: 19.0),
+                                      icon: const LunaGlyph.protocol(size: 19.0),
                                       title: '合并发送',
                                       subtitle: '连发多条短消息时停顿后合并给 AI',
                                       value: cfg.mergeSendEnabled,
@@ -325,7 +325,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                   children: <Widget>[
                                     Row(
                                       children: <Widget>[
-                                        const LunaContextGlyph(size: 19.0),
+                                        const LunaGlyph.context(size: 19.0),
                                         const SizedBox(width: 11.0),
                                         const Text(
                                           '打字速度设置',
@@ -421,7 +421,7 @@ class _ImmersiveModeScreenState extends State<ImmersiveModeScreen> {
                                   children: <Widget>[
                                     const Row(
                                       children: <Widget>[
-                                        LunaNewChatGlyph(size: 18.5),
+                                        LunaGlyph.newChat(size: 18.5),
                                         SizedBox(width: 11.0),
                                         Text(
                                           '沉浸对话提示词',

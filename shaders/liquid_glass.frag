@@ -257,19 +257,23 @@ void main() {
     //   finish instead of switching taller cards into a heavier opaque grey fill.
     // - On colored backdrops or wallpapers, lifts the true backdrop hue cleanly
     //   with pure neutral crystal luminance (zero muddy grey/maroon color cast).
-    float isNearBlack = 1.0 - smoothstep(0.008, 0.055, envLuma);
-    vec3 pureCrystalLift = clamp(vibrantRefract * 0.90 + vec3(0.052), vec3(0.0), vec3(1.0));
-    vec3 obsidianBase = vec3(0.050, 0.050, 0.050);
-    vec3 targetGlassTint = mix(pureCrystalLift, obsidianBase, isNearBlack);
-    vec3 glassColor = mix(vibrantRefract, targetGlassTint, uFrostTint.z);
-    if (uToneParams.z > 0.5) {
+    bool lightTone = uToneParams.z > 0.5;
+    vec3 glassColor;
+    if (lightTone) {
         // Preserve the refracted backdrop. Lift dark details underneath enough
         // for dark controls to stay readable as a bubble crosses the glass.
         float tint = mix(0.64, uFrostTint.w,
                          smoothstep(0.08, 0.72, envLuma));
         glassColor = mix(vibrantRefract, vec3(1.0), tint);
-    } else if (uToneParams.z < -0.5) {
-        glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), 0.87);
+    } else {
+        float isNearBlack = 1.0 - smoothstep(0.008, 0.055, envLuma);
+        vec3 pureCrystalLift = clamp(vibrantRefract * 0.90 + vec3(0.052), vec3(0.0), vec3(1.0));
+        vec3 obsidianBase = vec3(0.050, 0.050, 0.050);
+        vec3 targetGlassTint = mix(pureCrystalLift, obsidianBase, isNearBlack);
+        glassColor = mix(vibrantRefract, targetGlassTint, uFrostTint.z);
+        if (uToneParams.z < -0.5) {
+            glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), 0.87);
+        }
     }
 
     // Single, razor-clean optical Fresnel edge — strictly NO parallel double/triple
@@ -280,13 +284,12 @@ void main() {
     float outerLip = exp2(-(oDist * oDist) * kLog2E);
 
     float envWeight = clamp(envLuma * 2.4, 0.0, 1.0);
-    float keyAlign = max(dot(n2, uLightDirs.xy), 0.0);
-    float rimScale = uRefractRim.z;
-    float specScalar = 0.0;
     // An exactly zero lip makes the costly specular terms irrelevant.
     // Keep sub-threshold nonzero values because they can move a dithered channel
     // across an 8-bit code value.
     if (outerLip > 0.0) {
+        float keyAlign = max(dot(n2, uLightDirs.xy), 0.0);
+        float rimScale = uRefractRim.z;
         // Asymmetric dual-arc studio lighting sculpted toward curved corners/end-caps,
         // using pre-rotated lighting directions computed on CPU.
         float bounceAlign = max(dot(n2, uLightDirs.zw), 0.0);
@@ -332,20 +335,18 @@ void main() {
             (slowGlintA * 0.08 + slowGlintB * 0.03) * curvedArcWeight
         ) * rimScale + neckBand * 0.24;
 
-        specScalar = outerLip * outerSpec;
-    }
-
-    // Pure achromatic crystal rim light (zero pink/blue plastic tint), gently
-    // conducting real underlying bubble/photo colors via Total Internal Reflection.
-    vec3 rimLightTint = mix(
-        vec3(0.96, 0.96, 0.96),
-        clamp(vibrantRefract * 1.45 + vec3(0.42), vec3(0.0), vec3(1.25)),
-        0.48 * envWeight
-    );
-    glassColor += rimLightTint * specScalar * uToneParams.x;
-    if (uToneParams.z > 0.5) {
-        // A soft shadow at the unlit edge keeps the rim visible on pale solids.
-        glassColor *= 1.0 - 0.09 * outerLip * (1.0 - keyAlign) * rimScale;
+        float specScalar = outerLip * outerSpec;
+        // Achromatic rim light carries the refracted backdrop's color.
+        vec3 rimLightTint = mix(
+            vec3(0.96, 0.96, 0.96),
+            clamp(vibrantRefract * 1.45 + vec3(0.42), vec3(0.0), vec3(1.25)),
+            0.48 * envWeight
+        );
+        glassColor += rimLightTint * specScalar * uToneParams.x;
+        if (lightTone) {
+            // A soft shadow at the unlit edge keeps the rim visible on pale solids.
+            glassColor *= 1.0 - 0.09 * outerLip * (1.0 - keyAlign) * rimScale;
+        }
     }
 
     // Subtle internal caustic bloom strictly inside the stretching liquid neck.

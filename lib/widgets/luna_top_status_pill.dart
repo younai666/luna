@@ -145,7 +145,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     ]);
   }
 
-
   double _computeTargetWidth(TextScaler textScaler) {
     final name = widget.displayName.trim();
     if (widget.effectiveStatus != LunaTopPillStatus.idle) {
@@ -347,10 +346,6 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
         : widget.displayName.trim();
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
     final LunaTopPillStatus activeStatus = widget.effectiveStatus;
-    final activityIndicator = LunaTypingIndicator(
-      active: activeStatus == LunaTopPillStatus.typing,
-    );
-
     return AnimatedBuilder(
       animation: _paintListenable,
       builder: (BuildContext context, _) {
@@ -381,10 +376,14 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
         final double nameProgress = (morph / 0.44).clamp(0.0, 1.0);
         final double nameOpacity = 1.0 - nameProgress;
+        final double nameAlpha =
+            ui.Color.getAlphaFromOpacity(nameOpacity) / 255.0;
         final double nameScale = 1.0 - 0.12 * nameProgress;
 
         final double statusProgress = ((morph - 0.48) / 0.42).clamp(0.0, 1.0);
         final double statusOpacity = statusProgress;
+        final double statusAlpha =
+            ui.Color.getAlphaFromOpacity(statusOpacity) / 255.0;
         final double statusScale = 0.88 + 0.12 * statusProgress;
 
         final String semanticLabel = activeStatus == LunaTopPillStatus.idle
@@ -436,64 +435,67 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
                       alignment: Alignment.center,
                       children: <Widget>[
                         if (nameOpacity > 0.01)
-                          Opacity(
-                            opacity: nameOpacity,
-                            child: Transform.scale(
-                              scale: nameScale,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16.0,
-                                ),
-                                child: Text(
-                                  safeName,
-                                  maxLines: 1,
-                                  softWrap: false,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: _nameTextStyle.copyWith(
-                                    color: foreground,
+                          Transform.scale(
+                            scale: nameScale,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16.0,
+                              ),
+                              child: Text(
+                                safeName,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: _nameTextStyle.copyWith(
+                                  color: foreground.withValues(
+                                    alpha: foreground.a * nameAlpha,
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         if (statusOpacity > 0.01)
-                          Opacity(
-                            opacity: statusOpacity,
-                            child: Transform.scale(
-                              scale: statusScale,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16.0,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: <Widget>[
-                                    Flexible(
-                                      child: AnimatedSwitcher(
-                                        duration: const Duration(
-                                          milliseconds: 220,
+                          Transform.scale(
+                            scale: statusScale,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16.0,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: <Widget>[
+                                  Flexible(
+                                    child: AnimatedSwitcher(
+                                      duration: const Duration(
+                                        milliseconds: 220,
+                                      ),
+                                      child: FittedBox(
+                                        key: ValueKey<String>(
+                                          LunaTopStatusLiquidPill.typingLabel,
                                         ),
-                                        child: FittedBox(
-                                          key: ValueKey<String>(
-                                            LunaTopStatusLiquidPill.typingLabel,
-                                          ),
-                                          fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            LunaTopStatusLiquidPill.typingLabel,
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            style: _statusTextStyle.copyWith(
-                                              color: foreground,
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(
+                                          LunaTopStatusLiquidPill.typingLabel,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          style: _statusTextStyle.copyWith(
+                                            color: foreground.withValues(
+                                              alpha: foreground.a * statusAlpha,
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 5.0),
-                                    activityIndicator,
-                                  ],
-                                ),
+                                  ),
+                                  const SizedBox(width: 5.0),
+                                  LunaTypingIndicator(
+                                    active:
+                                        activeStatus ==
+                                        LunaTopPillStatus.typing,
+                                    opacity: statusAlpha,
+                                  ),
+                                ],
                               ),
                             ),
                           ),

@@ -22,6 +22,10 @@ Color _sendFill(WidgetTester tester) {
   return (disk.decoration! as BoxDecoration).color!;
 }
 
+Finder _glyph(LunaGlyph glyph) => find.byWidgetPredicate(
+  (widget) => widget is LunaGlyph && widget.drawsSameGlyph(glyph),
+);
+
 void main() {
   testWidgets(
     'send tint eases both ways and switches direction without jumping',
@@ -47,10 +51,10 @@ void main() {
       final send = find.byKey(LiquidGlassInputBar.sendButtonKey);
       final arrow = find.descendant(
         of: send,
-        matching: find.byType(LunaUpArrowGlyph),
+        matching: _glyph(const LunaGlyph.upArrow()),
       );
       final idle = _sendFill(tester);
-      final idleGlyph = tester.widget<LunaUpArrowGlyph>(arrow).color;
+      final idleGlyph = tester.widget<LunaGlyph>(arrow).color;
       final tappable = tester.widget<GestureDetector>(
         find.descendant(of: send, matching: find.byType(GestureDetector)),
       );
@@ -59,12 +63,12 @@ void main() {
       controller.text = 'Ready';
       await tester.pump();
       expect(_sendFill(tester), idle);
-      expect(tester.widget<LunaUpArrowGlyph>(arrow).color, idleGlyph);
+      expect(tester.widget<LunaGlyph>(arrow).color, idleGlyph);
       await tester.pump(const Duration(milliseconds: 48));
       final halfway = _sendFill(tester);
       expect(halfway, allOf(isNot(idle), isNot(LunaColors.sakuraPink)));
       expect(
-        tester.widget<LunaUpArrowGlyph>(arrow).color,
+        tester.widget<LunaGlyph>(arrow).color,
         allOf(isNot(idleGlyph), isNot(LunaColors.pureWhite)),
       );
 
@@ -93,7 +97,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(_sendFill(tester), idle);
-      expect(tester.widget<LunaUpArrowGlyph>(arrow).color, idleGlyph);
+      expect(tester.widget<LunaGlyph>(arrow).color, idleGlyph);
     },
   );
   testWidgets('empty send leaves the composer menu open', (tester) async {

@@ -3,7 +3,7 @@
 ///
 /// Rust already parses and strips silent directives (`[[PACE:...]]`, `[[REACT:...]]`,
 /// `[[STATUS:...]]`, `[[WEB_SEARCH:...]]`, `[[GEN_IMAGE:...]]`,
-/// `[[GEN_GIF:...]]`, `[[REMEMBER:...]]`) with broad format tolerance. This utility guarantees
+/// `[[GEN_GIF:...]]`, `[[REMEMBER:...]]`, `[[FORGET:...]]`) with broad format tolerance. This utility guarantees
 /// that:
 /// 1. No malformed/partial directive or `[用户发送了一张图片]` placeholder can
 ///    ever leak into a rendered chat bubble.
@@ -31,19 +31,22 @@ class LunaDirectiveSanitizer {
   static final RegExp _directiveClose = RegExp(r'[ \t]*[\]】］]{1,2}\x60?');
   static final RegExp _contextClose = RegExp(r'[ \t]*[\]】］]+\x60?');
 
-  static final RegExp _rememberStart = RegExp(
-    r'\x60?[\[【［]{2}[ \t]*REM(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?(?=[ \t\]:：】］\x60\r\n]|$)|\x60?[\[【［][ \t]*REMEMBER[ \t]*[:：]|^[ \t\x60]*REMEMBER[ \t]*[:：]',
+  static final RegExp _memoryDirectiveStart = RegExp(
+    r'\x60?[\[【［]{2}[ \t]*(?:REM(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?|FOR(?:G(?:E(?:T)?)?)?)(?=[ \t\]:：】］\x60\r\n]|$)|\x60?[\[【［][ \t]*(?:REMEMBER|FORGET)[ \t]*[:：]|^[ \t\x60]*(?:REMEMBER|FORGET)[ \t]*[:：]',
     caseSensitive: false,
     multiLine: true,
   );
 
-  static final RegExp _hasRemember = RegExp(r'rem', caseSensitive: false);
+  static final RegExp _hasMemoryDirective = RegExp(
+    r'rem|for',
+    caseSensitive: false,
+  );
 
-  static String _stripRemember(String raw) {
-    if (!_hasRemember.hasMatch(raw)) return raw;
+  static String _stripMemoryDirectives(String raw) {
+    if (!_hasMemoryDirective.hasMatch(raw)) return raw;
     StringBuffer? clean;
     var copied = 0;
-    for (final match in _rememberStart.allMatches(raw)) {
+    for (final match in _memoryDirectiveStart.allMatches(raw)) {
       if (match.start < copied) continue;
       var end = match.end;
       var nested = false;
@@ -56,6 +59,7 @@ class LunaDirectiveSanitizer {
       final header = match[0]!.trimLeft().replaceFirst('`', '');
       final bracketed = _isBracketOpener(header.codeUnitAt(0));
       if (!bracketed &&
+          !header.toUpperCase().startsWith('FORGET') &&
           !header.startsWith('REMEMBER') &&
           !raw.substring(match.end, end).contains('|') &&
           !raw.substring(match.end, end).contains('｜')) {
@@ -465,7 +469,7 @@ class LunaDirectiveSanitizer {
       cleaned = raw;
     } else {
       final afterContext = stripRecallDirectives(
-        _stripRemember(stripRequestContext(raw)),
+        _stripMemoryDirectives(stripRequestContext(raw)),
       );
       final afterMedia = _stripBalancedDirectives(
         afterContext,

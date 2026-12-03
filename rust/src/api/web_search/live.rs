@@ -174,3 +174,46 @@ async fn live_free_search_engine_timings() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "Real public network acceptance for expanded no-key sources"]
+async fn live_free_search_expanded_sources() {
+    reset_engine_health_for_test();
+    let cases = [
+        "萌娘百科 初音未来",
+        "GitHub rust-lang/rust 最新 release",
+        "PyPI requests 最新版本",
+        "npm vue 最新版本",
+        "crates.io serde 最新版本",
+        "美元兑日元汇率",
+        "Wikipedia Ada Lovelace",
+    ];
+    let mut completed = 0;
+    for case in cases {
+        let hits = live_lookup(case).await;
+        if hits.iter().any(|hit| {
+            matches!(
+                hit.source,
+                "moe_wiki"
+                    | "wikipedia_summary"
+                    | "github_releases"
+                    | "pypi"
+                    | "npm"
+                    | "crates_io"
+                    | "frankfurter"
+            )
+        }) {
+            completed += 1;
+        }
+    }
+    assert_eq!(completed, cases.len());
+    for (engine, keywords) in [
+        (SearchEngine::Gdelt, "recent international news climate change"),
+        (SearchEngine::Reddit, "Reddit rustlang"),
+    ] {
+        let query = SearchQuery { keywords: keywords.into(), exact_subject: None, platform: None, refresh: true };
+        let started = Instant::now();
+        let outcome = run_single_engine(engine, &query, started + SEARCH_REQUEST_BUDGET).await;
+        println!("{engine:?} returned {:?} in {} ms", outcome.map(|(_, hits)| hits.len()), started.elapsed().as_millis());
+    }
+}

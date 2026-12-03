@@ -3,6 +3,7 @@ package com.luna.luna
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -92,6 +93,7 @@ class MainActivity : FlutterActivity() {
         private const val VAULT_BOUND_KEY_SET_VERSION: Byte = 3
         private const val MAX_KEY_SET_BYTES = 256 * 1024
         private val vaultLock = Any()
+        private val backgroundLock = Any()
         private val controlCharacters = Regex("[\\p{Cntrl}]")
         private val invalidExtensionCharacters = Regex("[^a-z0-9]")
         private val invalidStemCharacters = Regex("[^A-Za-z0-9_-]")
@@ -106,7 +108,8 @@ class MainActivity : FlutterActivity() {
     private var pendingPhotoSave: Pair<String, MethodChannel.Result>? = null
     private var pendingLogExport: Pair<ByteArray, MethodChannel.Result>? = null
     private var pendingUpdatePermission: Pair<String, MethodChannel.Result>? = null
-    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val vaultExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val mediaExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val fileSequence = AtomicInteger(0)
 
     @Volatile
@@ -164,15 +167,15 @@ class MainActivity : FlutterActivity() {
         }
         val (version, abi) = match.destructured
         val apk = File(File(cacheDir, UPDATE_DIR), name)
-        ioExecutor.execute {
+        executeIo(mediaExecutor) {
             try {
                 if (!apk.isFile) {
                     postSuccess(result, "missing")
-                    return@execute
+                    return@executeIo
                 }
                 if (!canReplaceInstalledApk(apk, version, abi)) {
                     postSuccess(result, "incompatible")
-                    return@execute
+                    return@executeIo
                 }
                 runOnUiThread {
                     if (isActivityDestroyed) return@runOnUiThread
@@ -270,7 +273,7 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGS", "Missing photo path.", null)
                         return@setMethodCallHandler
                     }
-                    ioExecutor.execute {
+                    executeIo(mediaExecutor) {
                         try {
                             val encoded = encodePhotoForVision(path)
                             postSuccess(
@@ -322,7 +325,7 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGS", "Missing generated image base64.", null)
                         return@setMethodCallHandler
                     }
-                    ioExecutor.execute {
+                    executeIo(mediaExecutor) {
                         try {
                             val saved = saveGeneratedMediaFile(b64, mime, isSprite)
                             postSuccess(
@@ -350,11 +353,11 @@ class MainActivity : FlutterActivity() {
             VAULT_CHANNEL
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getStorageDir" -> runVaultOperation(
+                "getStorageDir" -> runChannelOperation(
                     result, "STORAGE_DIR_FAILED", "Failed to resolve storage directory."
                 ) { filesDir.absolutePath }
 
-                "loadAgreementVersion" -> runVaultOperation(
+                "loadAgreementVersion" -> runChannelOperation(
                     result, "AGREEMENT_READ_FAILED", "Failed to read agreement version."
                 ) {
                     val file = File(vaultDirectory(), AGREEMENT_VERSION_FILE)
@@ -366,7 +369,7 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGS", "Invalid agreement version.", null)
                         return@setMethodCallHandler
                     }
-                    runVaultOperation(result, "AGREEMENT_WRITE_FAILED", "Failed to save agreement version.") {
+                    runChannelOperation(result, "AGREEMENT_WRITE_FAILED", "Failed to save agreement version.") {
                         saveAgreementVersion(version)
                         true
                     }
@@ -383,12 +386,12 @@ class MainActivity : FlutterActivity() {
                             result.error("INVALID_ARGS", "Missing key set.", null)
                             return@setMethodCallHandler
                         }
-                        runVaultOperation(result, "VAULT_WRITE_FAILED", "Failed to secure API key.") {
+                        runChannelOperation(result, "VAULT_WRITE_FAILED", "Failed to secure API key.") {
                             saveSecretEncrypted(secret, slot)
                             true
                         }
                     } else {
-                        runVaultOperation(result, "VAULT_READ_FAILED", "Failed to unlock API key.") {
+                        runChannelOperation(result, "VAULT_READ_FAILED", "Failed to unlock API key.") {
                             val entry = loadSecretDecrypted(slot)
                             if (entry == null) emptyMap<String, Any>()
                             else mapOf("version" to entry.first.toInt(), "value" to entry.second)
@@ -396,7 +399,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "clearPhotoCache" -> {
-                    runVaultOperation(result, "CACHE_CLEAR_FAILED", "Failed to clear cache.") {
+                    runChannelOperation(result, "CACHE_CLEAR_FAILED", "Failed to clear cache.", mediaExecutor) {
                         val (deletedCount, freedBytes) = clearPickedPhotosCache()
                         mapOf("deletedCount" to deletedCount, "freedBytes" to freedBytes)
                     }
@@ -408,8 +411,10 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGS", "Invalid background image arguments.", null)
                         return@setMethodCallHandler
                     }
-                    runVaultOperation(result, "BG_SAVE_FAILED", "Failed to save background.") {
-                        persistBackgroundImageFile(sourcePath, slot).absolutePath
+                    runChannelOperation(result, "BG_SAVE_FAILED", "Failed to save background.", mediaExecutor) {
+                        synchronized(backgroundLock) {
+                            persistBackgroundImageFile(sourcePath, slot).absolutePath
+                        }
                     }
                 }
                 "clearBackgroundImage" -> {
@@ -419,12 +424,22 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     val onlyPath = call.argument<String>("onlyPath")
-                    runVaultOperation(result, "BG_CLEAR_FAILED", "Failed to clear background.") {
-                        deleteBackgroundImageSlot(slot, onlyPath)
-                        true
+                    runChannelOperation(result, "BG_CLEAR_FAILED", "Failed to clear background.", mediaExecutor) {
+                        synchronized(backgroundLock) {
+                            deleteBackgroundImageSlot(slot, onlyPath)
+                            true
+                        }
                     }
                 }
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun executeIo(executor: ExecutorService, operation: () -> Unit) {
+        if (!isActivityDestroyed && !executor.isShutdown) {
+            executor.execute {
+                if (!isActivityDestroyed) operation()
             }
         }
     }
@@ -441,17 +456,22 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun runVaultOperation(
+    private fun runChannelOperation(
         result: MethodChannel.Result,
         errorCode: String,
         failureMessage: String,
+        executor: ExecutorService = vaultExecutor,
         operation: () -> Any
     ) {
-        ioExecutor.execute {
+        executeIo(executor) {
             try {
-                // Activity recreation can overlap workers that share the same files.
-                val value = synchronized(vaultLock) {
-                    if (isActivityDestroyed) return@execute
+                val value = if (executor === vaultExecutor) {
+                    // Activity recreation can overlap workers that share vault files.
+                    synchronized(vaultLock) {
+                        if (isActivityDestroyed) return@executeIo
+                        operation()
+                    }
+                } else {
                     operation()
                 }
                 postSuccess(result, value)
@@ -667,21 +687,31 @@ class MainActivity : FlutterActivity() {
         scheduleSilentCacheMaintenance()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        // FlutterActivity forwards the signal to the renderer and Dart image cache.
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            scheduleSilentCacheMaintenance()
+        }
+    }
+
     private fun scheduleSilentCacheMaintenance() {
-        if (isActivityDestroyed || ioExecutor.isShutdown) return
         try {
-            ioExecutor.execute {
+            executeIo(mediaExecutor) {
                 val photoDir = File(cacheDir, PICKED_PHOTOS_DIR)
                 if (photoDir.isDirectory) {
                     prunePickedPhotosCache(photoDir, keepFile = null)
                 }
-                // Share the vault lock so a recreated Activity cannot delete an active temp.
-                synchronized(vaultLock) {
+                // A recreated Activity may still have a writer for either directory.
+                synchronized(backgroundLock) {
                     File(filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
                         if (file.extension == "tmp" && "_bg_" in file.name && file.isFile) {
                             file.delete()
                         }
                     }
+                }
+                synchronized(vaultLock) {
                     vaultDirectory().listFiles()?.forEach { file ->
                         val name = file.name
                         if (name.endsWith(".tmp") &&
@@ -719,7 +749,8 @@ class MainActivity : FlutterActivity() {
             pendingLogExport = null
             callback.error("EXPORT_LOG", "Export request was interrupted.", null)
         }
-        ioExecutor.shutdownNow()
+        vaultExecutor.shutdownNow()
+        mediaExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -791,7 +822,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun saveOriginalToGallery(path: String, result: MethodChannel.Result) {
-        ioExecutor.execute {
+        executeIo(mediaExecutor) {
             try {
                 val source = resolveAllowedMediaFile(path)
                 val extension = source.extension.lowercase(Locale.ROOT)
@@ -811,7 +842,7 @@ class MainActivity : FlutterActivity() {
     private fun exportDiagnostics(data: ByteArray, result: MethodChannel.Result) {
         val filename = "Luna-logs-${System.currentTimeMillis()}.txt"
         if (Build.VERSION.SDK_INT >= 29) {
-            ioExecutor.execute {
+            executeIo(mediaExecutor) {
                 try {
                     writeSharedFile(MediaStore.Downloads.EXTERNAL_CONTENT_URI, filename, "text/plain", Environment.DIRECTORY_DOWNLOADS) {
                         it.write(data)
@@ -883,7 +914,7 @@ class MainActivity : FlutterActivity() {
             if (target == null) {
                 callback.success(null)
             } else {
-                ioExecutor.execute {
+                executeIo(mediaExecutor) {
                     try {
                         val out = contentResolver.openOutputStream(target) ?: error("Could not open destination.")
                         out.use { it.write(bytes) }
@@ -906,7 +937,7 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        ioExecutor.execute {
+        executeIo(mediaExecutor) {
             try {
                 val picked = copyUriToCache(uri)
                 postSuccess(
@@ -1105,11 +1136,13 @@ class MainActivity : FlutterActivity() {
                 val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
                 scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) decoded.recycle()
             }
-            val out = ByteArrayOutputStream(64 * 1024)
+            val out = object : ByteArrayOutputStream(64 * 1024) {
+                fun toBase64(): String = Base64.encodeToString(buf, 0, count, Base64.NO_WRAP)
+            }
             scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, out)
-            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-            return Pair("image/jpeg", b64)
+            return Pair("image/jpeg", out.toBase64())
         } finally {
             if (scaled !== decoded && !scaled.isRecycled) {
                 scaled.recycle()

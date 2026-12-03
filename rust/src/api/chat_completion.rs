@@ -10,7 +10,7 @@ use crate::api::web_search::{current_date_ymd, format_silent_search_context, sea
 use crate::chat_time::{parse_message_time, MessageTime};
 use crate::memory::{
     asks_about_chat, asks_to_remember, dialogue_context, now_ms, DialogueContext, RecallQuery,
-    Store, RECENT_QUERY_MESSAGES,
+    ForgetTarget, Store, RECENT_QUERY_MESSAGES,
 };
 use crate::request_tasks;
 
@@ -358,39 +358,46 @@ async fn complete_chat(
     let history_recall = asks_about_chat(query);
     let prefers_english = query.is_ascii();
     let local_offset = device_time.as_ref().map(|(_, time)| *time.offset());
-    let remember_request = asks_to_remember(query);
-    let source_at = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()))
-        .map_or_else(now_ms, |time| time.timestamp_millis());
+    let forget_request = ForgetTarget::from_request(query);
+    let remember_request = forget_request.is_none() && asks_to_remember(query);
+    let source_time = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()));
+    let source_at = source_time.map_or_else(now_ms, |time| time.timestamp_millis());
     let selected_at = device_time.as_ref().map_or_else(now_ms, |(_, time)| time.timestamp_millis());
-    let recall_query = RecallQuery::new(history_recall, recent_memory_messages(&clean_turns))
-        .with_current_text(query, local_offset, source_at.max(selected_at));
     let card_id = active_card.id;
-    let recall_card = card_id.clone();
-    let recall_day = today.clone();
-    let mut memory_task = tokio::task::spawn_blocking(move || {
-        dialogue_context(
-            &recall_card,
-            conversation_id.as_deref(),
-            retained_start,
-            &recall_day,
-            recall_query,
-            request_id,
-        )
-    });
-    let (memory, mut memory_unavailable) =
-        match tokio::time::timeout(MEMORY_READ_BUDGET, &mut memory_task).await {
+    let (memory, mut memory_unavailable) = if forget_request.is_some() {
+        (DialogueContext::default(), false)
+    } else {
+        let recall_query = RecallQuery::new(history_recall, recent_memory_messages(&clean_turns))
+            .with_current_text(query, local_offset, source_at.max(selected_at));
+        let recall_card = card_id.clone();
+        let recall_day = today.clone();
+        let deadline = Instant::now() + MEMORY_READ_BUDGET;
+        let mut memory_task = tokio::task::spawn_blocking(move || {
+            dialogue_context(
+                &recall_card,
+                conversation_id.as_deref(),
+                retained_start,
+                &recall_day,
+                recall_query,
+                request_id,
+                deadline,
+            )
+        });
+        match tokio::time::timeout_at(deadline.into(), &mut memory_task).await {
             Ok(Ok(Ok(context))) => (context, false),
             _ => {
                 memory_task.abort();
                 (DialogueContext::default(), true)
             }
-        };
+        }
+    };
     let reply_targets = ReplyTargets::new(
         &clean_turns,
         interaction_context.single_user_message_id.as_deref(),
     );
     let quote_catalog = reply_targets.catalog(&clean_turns);
-    let lookup = search_grounding::plan(&clean_turns);
+    let memory_command = forget_request.is_some() || remember_request;
+    let lookup = (!memory_command).then(|| search_grounding::plan(&clean_turns)).flatten();
     let mut searched = lookup.is_some();
     let time_gap = time_context.and_then(directives::time_gap_note);
     let current_note = runtime_context_note(
@@ -400,6 +407,24 @@ async fn complete_chat(
         None,
         time_gap.as_ref(),
     );
+
+    let memory_instruction = if let Some(target) = &forget_request {
+        Some(serde_json::json!({
+            "forget_target": target.text(),
+            "memory_action": "原样复制 forget_target，另起一行输出 [[FORGET:目标原文]]。只复制这个目标。"
+        }))
+    } else if remember_request {
+        Some(serde_json::json!({
+            "memory_action": "本轮有明确的记忆请求。对已确认的相关人物、事实或约定可输出 [[REMEMBER:topic|fact]]。相对日期保留用户原词，已有明确日期照录。"
+        }))
+    } else {
+        None
+    };
+    let current_note = if let Some(serde_json::Value::Object(action)) = memory_instruction {
+        Some(append_runtime_context(current_note.as_deref(), action))
+    } else {
+        current_note
+    };
 
     let chat = ChatModel {
         protocol: provider.protocol,
@@ -431,7 +456,7 @@ async fn complete_chat(
             let first = chat
                 .complete(&full_system, &clean_turns, current_note.as_deref())
                 .await;
-            let lookup = if history_recall {
+            let lookup = if history_recall || memory_command {
                 None
             } else {
                 first.as_ref().ok().and_then(|(_, raw)| {
@@ -439,7 +464,7 @@ async fn complete_chat(
                         .web_search_query
                         .as_deref()
                         .filter(|_| !search_grounding::lookup_suppressed(&clean_turns))
-                        .and_then(search_grounding::from_directive)
+                        .and_then(|raw| search_grounding::from_directive(raw, query))
                 })
             };
             if let Some(lookup) = lookup {
@@ -479,6 +504,30 @@ async fn complete_chat(
                 }
                 .into();
             }
+            if let Some(target) = forget_request {
+                let authorized = parsed.forget.as_deref().is_some_and(|value| target.authorizes(value));
+                let archived = if authorized {
+                    let user_text = query.to_owned();
+                    let committed = tokio::task::spawn_blocking({
+                        let card_id = card_id.clone();
+                        let today = today.clone();
+                        move || match ForgetTarget::from_request(&user_text) {
+                            Some(target) => Store::current()?.forget(&card_id, &target, &today, source_at, request_id),
+                            None => Ok(false),
+                        }
+                    }).await;
+                    memory_unavailable |= !matches!(committed, Ok(Ok(_)));
+                    matches!(committed, Ok(Ok(true)))
+                } else {
+                    false
+                };
+                parsed = directives::extract_silent_directives(match (archived, prefers_english) {
+                    (true, true) => "I archived that memory.",
+                    (true, false) => "那条记忆已经归档。",
+                    (false, true) => "I couldn't confirm which memory to archive.",
+                    (false, false) => "没有找到能确认的对应记忆。",
+                });
+            }
             if !parsed.has_delivery() {
                 let mut reply =
                     err_reply(status_code, latency_ms, "模型返回内容为空", model, effort);
@@ -486,11 +535,11 @@ async fn complete_chat(
                 return reply;
             }
             if remember_request {
-                parsed.remember.retain(|note| note.matches_request(query));
                 if !parsed.remember.is_empty() {
-                    let user_text: String = query.chars().take(240).collect();
+                    let user_text: String = query.chars().take(500).collect();
+                    let source_day = source_time.map_or(today, |time| time.date_naive().to_string());
                     let committed = tokio::task::spawn_blocking(move || {
-                        Store::current()?.remember(&card_id, parsed.remember, &user_text, &today, source_at, request_id)
+                        Store::current()?.remember(&card_id, parsed.remember, &user_text, &source_day, source_at, request_id)
                     }).await;
                     memory_unavailable |= !matches!(committed, Ok(Ok(())));
                 }
@@ -717,6 +766,18 @@ fn runtime_context_note(
             serde_json::Value::Object(context)
         )
     })
+}
+
+fn append_runtime_context(
+    note: Option<&str>,
+    action: serde_json::Map<String, serde_json::Value>,
+) -> String {
+    let mut context: serde_json::Map<String, serde_json::Value> = note
+        .and_then(|note| note.strip_prefix("[[LUNA_CONTEXT:")?.strip_suffix("]]"))
+        .and_then(|body| serde_json::from_str(body).ok())
+        .unwrap_or_default();
+    context.extend(action);
+    format!("[[{}:{}]]", directives::RUNTIME_CONTEXT_TAG, serde_json::Value::Object(context))
 }
 
 #[flutter_rust_bridge::frb(ignore)]

@@ -118,7 +118,9 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
             search_command(&turn.content).target().is_some() || is_meme_question(&turn.content)
         });
     let realtime = looks_like_high_confidence_realtime_query(user);
-    if command.is_none() && !meme && !correcting_search && (!realtime || !latest.images.is_empty())
+    let named_reference = user.starts_with("萌娘百科") || user.starts_with("维基百科")
+        || user.get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case("wikipedia "));
+    if command.is_none() && !meme && !correcting_search && (!(realtime || named_reference) || !latest.images.is_empty())
     {
         return None;
     }
@@ -172,7 +174,7 @@ pub(super) fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
         .find_map(|line| leading_topic(line).then(|| subject(line)).flatten())
     {
         (merged, None)
-    } else if realtime && !meme {
+    } else if (realtime || named_reference) && !meme {
         (user.to_owned(), None)
     } else if !latest.images.is_empty() {
         return None;
@@ -219,9 +221,21 @@ pub(crate) fn query_for_live_test(turns: &[ChatTurnInput]) -> Option<SearchQuery
     }
 }
 
-pub(super) fn from_directive(raw: &str) -> Option<Lookup> {
+pub(super) fn from_directive(raw: &str, current: &str) -> Option<Lookup> {
+    // A model continuation can select a public subject the user actually typed.
+    // Search engines never receive terms sourced only from the persona or memory.
+    let fold = |text: &str| -> String {
+        text.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    };
+    if private_search_text(current) || private_search_text(raw) {
+        return None;
+    }
     let platform = find_platform(raw);
     let target = subject(raw)?;
+    let topic = fold(&target);
+    if topic.chars().count() < 2 || !fold(current).contains(&topic) {
+        return None;
+    }
     let strict = platform.is_some() || is_meme_question(raw) || compact_topic(&target);
     make_query(&target, platform, strict, false).map(Lookup::Search)
 }
@@ -232,6 +246,9 @@ fn make_query(
     strict: bool,
     refresh: bool,
 ) -> Option<SearchQuery> {
+    if private_search_text(target) {
+        return None;
+    }
     let strict = strict && !is_weather_query(target) && !is_international_news(target);
     let keywords = if strict {
         sanitize_search_query(target)
@@ -389,18 +406,44 @@ fn corrected_subject(text: &str) -> Option<String> {
 }
 
 fn correction_clue(text: &str) -> Option<&str> {
-    if !text.contains("搜错") && !text.contains("再搜") {
+    let lower = text.to_ascii_lowercase();
+    if !["搜错", "查错", "再搜", "重新查", "search again", "wrong result", "double-check"]
+        .iter().any(|marker| lower.contains(marker))
+    {
         return None;
     }
     clauses(text).find_map(|part| {
-        let clue = part.strip_prefix("这是")?.strip_suffix("那一套")?;
-        (clue.chars().count() >= 2 && clue.chars().count() <= 14).then_some(clue)
+        let lower = part.to_ascii_lowercase();
+        let prefix = ["这是", "它是", "线索是", "关键词是", "说的是", "context:", "clue:", "keyword:", "it's from "]
+            .iter().find(|prefix| lower.starts_with(**prefix))?;
+        let clue = part[prefix.len()..].trim();
+        let clue = ["那一套", "那一类", "那种", "那个", "的梗"]
+            .iter().find_map(|suffix| clue.strip_suffix(suffix)).unwrap_or(clue).trim();
+        (compact_topic(clue) && !private_search_text(clue)).then_some(clue)
     })
+}
+
+fn private_search_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["我的住址", "家庭住址", "我住在", "我的地址", "我的手机号", "我的电话号码",
+        "身份证号", "我的密码", "门禁编号", "聊天记录", "我跟你说过", "my address",
+        "my password", "my phone number", "my api key", "our chat history", "private conversation"]
+        .iter().any(|marker| lower.contains(marker))
+        || text.contains(['\r', '\n'])
+        || text.contains("[[")
+        || text.contains("［［")
+        || text.contains("【【")
+        || text.split_whitespace().any(|word| {
+            word.starts_with("sk-") && word.len() >= 20
+                || word.contains('@') && word.split_once('@').is_some_and(|(local, domain)| {
+                    !local.is_empty() && domain.contains('.')
+                })
+        })
 }
 
 fn leading_topic(text: &str) -> bool {
     let first = clauses(text).next().unwrap_or_default();
-    (is_meme_question(text)
+    !private_search_text(first) && (is_meme_question(text)
         || looks_like_high_confidence_realtime_query(text)
         || compact_topic(first))
         && ![
@@ -957,7 +1000,7 @@ mod tests {
         let planned = query(&[turn("user", "近期外网 Anthropic AI 热点新闻")]);
         assert!(planned.keywords.contains("Anthropic"));
         assert!(planned.exact_subject.is_none());
-        let Some(Lookup::Search(planned)) = from_directive("最近AI新闻") else {
+        let Some(Lookup::Search(planned)) = from_directive("最近AI新闻", "最近AI新闻怎么样？") else {
             panic!("expected news query")
         };
         assert!(planned.exact_subject.is_none());

@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::history::{block_messages, history, usable_threads};
 use super::{
-    dirty_role, index_terms, next_note_id, retire_note, touch_vault, valid_day, DbResult, Store,
+    dirty_role, next_note_id, retire_note, touch_vault, valid_day, DbResult, Store,
 };
 use crate::memory::evidence::normalize;
 use crate::memory::model::{
@@ -10,9 +10,25 @@ use crate::memory::model::{
 };
 use crate::memory::{BLOCK_TURNS, OBSERVER_DEBOUNCE_MS, REFLECTOR_THRESHOLD, RETAIN_TURNS};
 
-const MIN_BLOCK_CHARS: usize = 72;
-
 impl Store {
+    pub(in crate::memory) fn observer_delay(
+        &self,
+        conversation: &str,
+        card: &str,
+        at: i64,
+    ) -> DbResult<u64> {
+        let changed: Option<i64> = self.connect()?.query_row(
+            "SELECT changed_at_ms FROM conversations
+             WHERE conversation_id=?1 AND card_id=?2 AND deleted=0",
+            params![conversation, card],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(changed.map_or(0, |changed| {
+            let elapsed = at.saturating_sub(changed).max(0);
+            OBSERVER_DEBOUNCE_MS.saturating_sub(elapsed).max(0) as u64
+        }))
+    }
+
     pub(in crate::memory) fn prepare_observer(
         &self,
         conversation: &str,
@@ -54,7 +70,7 @@ impl Store {
         let topics = {
             let mut query = snapshot.prepare_cached(
                 "SELECT topic,content FROM observations
-                WHERE card_id=?1 AND state='active' AND (expires_on IS NULL OR expires_on>=?2)
+                WHERE card_id=?1 AND state='active' AND manually_archived=0 AND (expires_on IS NULL OR expires_on>=?2)
                 ORDER BY pinned DESC, updated_at_ms DESC LIMIT 40",
             )?;
             let topics = query
@@ -240,7 +256,10 @@ fn next_boundary(
     ready: u32,
     threshold: u32,
 ) -> DbResult<Option<u32>> {
-    let (first_end, last_end): (Option<u32>, Option<u32>) = tx.query_row(
+    if start >= ready {
+        return Ok(None);
+    }
+    let (batch_end, tail_start): (Option<u32>, Option<u32>) = tx.query_row(
         "SELECT
             (SELECT position FROM chat_messages WHERE conversation_id=?1 AND starts_turn=1
              AND position>=?2 AND position<?3 ORDER BY position LIMIT 1 OFFSET ?4),
@@ -249,39 +268,33 @@ fn next_boundary(
         params![conversation, start, ready, BLOCK_TURNS, RETAIN_TURNS - 1],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let Some(first_end) = first_end else {
-        return Ok(None);
-    };
-    if let Some(last_end) = last_end.filter(|&end| end >= first_end) {
-        // Grow a short block by whole turns, up to the start of the retained tail.
-        let mut query = tx.prepare_cached(
-            "SELECT position,starts_turn,CASE WHEN recalled=0 THEN substr(content,1,5000) ELSE '' END
-             FROM chat_messages WHERE conversation_id=?1 AND position>=?2 AND position<=?3
-             ORDER BY position",
-        )?;
-        let mut rows = query.query(params![conversation, start, last_end])?;
-        let mut missing = MIN_BLOCK_CHARS;
-        while let Some(row) = rows.next()? {
-            let position: u32 = row.get(0)?;
-            if position >= first_end && row.get::<_, bool>(1)? && missing == 0 {
-                return Ok(Some(position));
-            }
-            if position == last_end {
-                break;
-            }
-            if missing != 0 {
-                let text = row.get_ref(2)?.as_str()?;
-                missing -= text
-                    .chars()
-                    .filter(|ch| ch.is_alphanumeric())
-                    .take(missing)
-                    .count();
-            }
+    if let Some(end) = batch_end.filter(|end| tail_start.is_some_and(|tail| *end <= tail)) {
+        return Ok(Some(end));
+    }
+
+    // A smaller block is eligible under token pressure regardless of turn count.
+    // Leave headroom for the following exchange, preserving whole turns where they fit.
+    let threshold = u64::from(threshold);
+    let target = threshold * 2 / 3;
+    let mut query = tx.prepare_cached(
+        "SELECT position,starts_turn,CASE WHEN recalled=0 THEN
+             length(CAST(content AS BLOB))/4 + length(content)/4 + 6 + image_count*256 ELSE 0 END
+         FROM chat_messages WHERE conversation_id=?1 AND position>=?2 AND position<?3
+         ORDER BY position DESC",
+    )?;
+    let mut rows = query.query(params![conversation, start, ready])?;
+    let mut retained = 0u64;
+    let mut boundary = ready;
+    while let Some(row) = rows.next()? {
+        retained += row.get::<_, u64>(2)?;
+        if retained >= threshold {
+            return Ok(Some(batch_end.map_or(boundary, |end| end.min(boundary))));
+        }
+        if retained <= target && row.get::<_, bool>(1)? {
+            boundary = row.get(0)?;
         }
     }
-    let tokens: u64 = tx.query_row("SELECT coalesce(sum(length(CAST(content AS BLOB))/4 + length(content)/4 + 6 + image_count*256),0)
-        FROM chat_messages WHERE conversation_id=?1 AND position>=?2 AND position<?3", params![conversation,start,ready], |row| row.get(0))?;
-    Ok((tokens >= u64::from(threshold)).then_some(first_end))
+    Ok(None)
 }
 
 fn expire_notes(tx: &Connection, card: &str, today: &str, at: i64) -> DbResult<(u32, bool)> {
@@ -320,7 +333,7 @@ fn insert_observation(
     tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,state,superseded_by,
                 created_at_ms,updated_at_ms,source_conversation,source_message,source_at_ms,expires_on,engaged_on,manually_archived)
                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?11,?15,?16,?17)",
-        params![plan.card_id,id,note.key,note.text,normalize(&note.text),index_terms(&note.text),note.importance,pinned,state,
+        params![plan.card_id,id,note.key,note.text,normalize(&note.text),note.terms,note.importance,pinned,state,
             superseded_by,note.sent_at_ms,at,plan.conversation_id,note.message_id,note.expires_on,plan.today,manually_archived])?;
     Ok(())
 }

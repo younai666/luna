@@ -7,7 +7,7 @@ use crate::api::chat_completion::complete_memory_json;
 use crate::request_tasks;
 
 use super::model::{ModelCall, Reflected};
-use super::{now_ms, Store, OBSERVER_DEBOUNCE_MS};
+use super::{now_ms, Store};
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 enum Job {
@@ -51,10 +51,22 @@ pub(crate) async fn observe(
         return Ok(MemoryMaintenanceDto::default());
     };
     request_tasks::run(request, async {
-        // Requests are submitted after an index append; wait off the UI thread.
-        tokio::time::sleep(Duration::from_millis(OBSERVER_DEBOUNCE_MS as u64)).await;
+        let (store, delay) = tokio::task::spawn_blocking({
+            let conversation = conversation.clone();
+            let card = card.clone();
+            move || {
+                let store = Store::current()?;
+                let delay = store.observer_delay(&conversation, &card, now_ms())?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((store, delay))
+            }
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         let selected = tokio::task::spawn_blocking(move || {
-            let store = Store::current()?;
             let threshold = crate::api::provider_config::memory_context_threshold();
             let plan = store.prepare_observer(&conversation, &card, &today, now_ms(), threshold)?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>((store, plan))

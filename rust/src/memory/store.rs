@@ -7,7 +7,7 @@ use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -20,7 +20,7 @@ use crate::request_tasks;
 
 use super::evidence::{
     absolute_dates, date, is_commitment, is_noise, normalize, search_terms, unresolved_time,
-    RememberNote,
+    ForgetTarget, RememberNote,
 };
 use super::{now_ms, IMPRESSION_LIMIT};
 use activation::{utc_day, ActivityClock};
@@ -37,6 +37,7 @@ pub(crate) struct Store {
 
 pub(super) struct PooledConnection {
     connection: Option<Connection>,
+    read_limited: bool,
     pool: Arc<Mutex<Vec<Connection>>>,
 }
 
@@ -61,6 +62,9 @@ impl Drop for PooledConnection {
         };
         if !connection.is_autocommit() {
             return;
+        }
+        if self.read_limited {
+            connection.progress_handler(0, None::<fn() -> bool>);
         }
         let mut pool = self.pool.lock().unwrap_or_else(|error| error.into_inner());
         if pool.len() < 4 {
@@ -98,6 +102,10 @@ impl Store {
     }
 
     pub(crate) fn current() -> DbResult<Self> {
+        Self::current_with_deadline(None)
+    }
+
+    fn current_with_deadline(deadline: Option<Instant>) -> DbResult<Self> {
         static CURRENT: Mutex<Option<Store>> = Mutex::new(None);
         let root = storage_dir_clone().ok_or("记忆存储尚未初始化")?;
         let path = root.join("memory.sqlite3");
@@ -108,7 +116,7 @@ impl Store {
             }
         }
         let store = Self::new(path);
-        store.initialize(&root)?;
+        store.initialize(&root, deadline)?;
         let mut current = CURRENT.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(existing) = current.as_ref().filter(|existing| existing.path == store.path) {
             return Ok(existing.clone());
@@ -120,14 +128,14 @@ impl Store {
     #[cfg(test)]
     pub(super) fn at(root: &Path) -> DbResult<Self> {
         let store = Self::new(root.join("memory.sqlite3"));
-        store.initialize(root)?;
+        store.initialize(root, None)?;
         Ok(store)
     }
 
-    fn initialize(&self, root: &Path) -> DbResult<()> {
+    fn initialize(&self, root: &Path, deadline: Option<Instant>) -> DbResult<()> {
         const SCHEMA_VERSION: i64 = 3;
         fs::create_dir_all(root)?;
-        let mut connection = Self::configure(Connection::open(&self.path)?)?;
+        let mut connection = Self::configure(Connection::open(&self.path)?, deadline)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == SCHEMA_VERSION {
             return Ok(());
@@ -162,8 +170,12 @@ impl Store {
         Ok(())
     }
 
-    fn configure(connection: Connection) -> DbResult<Connection> {
-        connection.busy_timeout(Duration::from_secs(3))?;
+    fn configure(connection: Connection, deadline: Option<Instant>) -> DbResult<Connection> {
+        if let Some(deadline) = deadline {
+            Self::limit_read(&connection, deadline)?;
+        } else {
+            connection.busy_timeout(Duration::from_secs(3))?;
+        }
         connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA synchronous = NORMAL;
@@ -173,24 +185,48 @@ impl Store {
         Ok(connection)
     }
 
+    fn limit_read(connection: &Connection, deadline: Instant) -> DbResult<()> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("记忆读取超时".into());
+        }
+        connection.busy_timeout(remaining.min(Duration::from_millis(12)))?;
+        connection.progress_handler(256, Some(move || Instant::now() >= deadline));
+        Ok(())
+    }
+
     fn connect(&self) -> DbResult<PooledConnection> {
+        self.connect_with_deadline(None)
+    }
+
+    fn connect_with_deadline(&self, deadline: Option<Instant>) -> DbResult<PooledConnection> {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err("记忆读取超时".into());
+        }
         let cached = {
             let mut pool = self.pool.lock().unwrap_or_else(|error| error.into_inner());
             pool.pop()
         };
         let connection = match cached {
             Some(connection) => {
-                // Restore the default lock wait in case a caller lowered it (e.g. recall).
-                connection.busy_timeout(Duration::from_secs(3))?;
+                if let Some(deadline) = deadline {
+                    Self::limit_read(&connection, deadline)?;
+                } else {
+                    connection.busy_timeout(Duration::from_secs(3))?;
+                }
                 connection
             }
-            None => Self::configure(Connection::open_with_flags(
-                &self.path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?)?,
+            None => Self::configure(
+                Connection::open_with_flags(
+                    &self.path,
+                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?,
+                deadline,
+            )?,
         };
         Ok(PooledConnection {
             connection: Some(connection),
+            read_limited: deadline.is_some(),
             pool: Arc::clone(&self.pool),
         })
     }
@@ -407,7 +443,7 @@ impl Store {
             }
             let mut changed = false;
             let mut invalidate = false;
-            for note in notes {
+            for note in notes.into_iter().filter_map(|note| note.grounded(user_text, today)) {
                 let normalized = normalize(&note.fact);
                 let current: Option<(String, String, String, bool, i64, bool, bool)> = tx.query_row(
                     "SELECT note_id,topic,normalized,pinned,source_at_ms,explicit,manually_archived FROM observations
@@ -441,9 +477,9 @@ impl Store {
                 }
                 tx.execute(
                     "INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,
-                        created_at_ms,updated_at_ms,source_at_ms,engaged_on,explicit)
-                     VALUES(?1,?2,?3,?4,?5,?6,5,?7,?8,?9,?8,?10,1)",
-                    params![card,id,note.topic,note.fact,normalized,note.request_terms(user_text),pinned,source_at,at,today],
+                        created_at_ms,updated_at_ms,source_at_ms,engaged_on,explicit,expires_on)
+                     VALUES(?1,?2,?3,?4,?5,?6,5,?7,?8,?9,?8,?10,1,?11)",
+                    params![card,id,note.topic,note.fact,normalized,note.request_terms(user_text),pinned,source_at,at,today,note.expires_on],
                 )?;
                 changed = true;
             }
@@ -452,6 +488,81 @@ impl Store {
                 dirty_role(tx, card, at, 0, invalidate)?;
             }
             Ok(())
+        })
+    }
+
+    pub(crate) fn forget(
+        &self,
+        card: &str,
+        target: &ForgetTarget<'_>,
+        today: &str,
+        source_at: i64,
+        request: Option<u32>,
+    ) -> DbResult<bool> {
+        valid_day(today)?;
+        let at = now_ms();
+        self.write(request, |tx| {
+            let mut query = tx.prepare_cached(
+                "SELECT o.note_id,o.topic,o.content FROM observations o JOIN role_memory r USING(card_id)
+                 WHERE o.card_id=?1 AND o.state='active' AND o.manually_archived=0
+                   AND o.source_at_ms<=?2 AND r.deleted=0
+                   AND (r.cleared_at_ms=0 OR r.cleared_at_ms<?2)",
+            )?;
+            let rows = query.query_map(params![card, source_at], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })?;
+            let mut matched = None;
+            for row in rows {
+                let (id, topic, text) = row?;
+                if target.matches(&topic) || target.matches(&text) {
+                    if matched.is_some() {
+                        return Ok(false);
+                    }
+                    matched = Some(id);
+                }
+            }
+            let Some(id) = matched else { return Ok(false) };
+            tx.execute(
+                "UPDATE observations SET manually_archived=1,pinned=0,updated_at_ms=?3
+                 WHERE card_id=?1 AND note_id=?2",
+                params![card, id, at],
+            )?;
+            // Explicit notes have no history message ID. Associate the indexed
+            // source, when present, using the original user message timestamp.
+            tx.execute(
+                "INSERT OR IGNORE INTO repeated_evidence(card_id,note_id,conversation_id,message_id)
+                 SELECT o.card_id,o.note_id,c.conversation_id,m.message_id
+                 FROM observations o JOIN conversations c USING(card_id)
+                 JOIN chat_messages m USING(conversation_id)
+                 WHERE o.card_id=?1 AND o.note_id=?2 AND o.explicit=1 AND o.source_at_ms>0
+                   AND m.sent_at_ms=o.source_at_ms AND m.is_user=1",
+                params![card,id],
+            )?;
+            let histories = {
+                let mut query = tx.prepare_cached(
+                    "SELECT conversation_id,retained_start,rolling_summary FROM conversations
+                     WHERE card_id=?1 AND deleted=0 AND rolling_summary<>'[]'",
+                )?;
+                let rows = query.query_map([card], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?, row.get::<_, String>(2)?))
+                })?.collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
+            for (conversation, retained, summary) in histories {
+                let mut threads = history::usable_threads(tx, &conversation, card, &summary, today, retained)?;
+                threads.retain(|thread| !target.matches(&thread.text));
+                let updated = serde_json::to_string(&threads)?;
+                if updated != summary {
+                    tx.execute(
+                        "UPDATE conversations SET rolling_summary=?2 WHERE conversation_id=?1",
+                        params![conversation, updated],
+                    )?;
+                }
+            }
+            // A running Observer could otherwise restore a thread from its old snapshot.
+            tx.execute("UPDATE role_memory SET epoch=epoch+1 WHERE card_id=?1", [card])?;
+            dirty_role(tx, card, at, 1, true)?;
+            Ok(true)
         })
     }
 
@@ -621,6 +732,31 @@ fn valid_day(value: &str) -> DbResult<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_deadline_interrupts_sql_and_releases_the_connection() {
+        let root = std::env::temp_dir().join(next_test_root());
+        fs::create_dir(&root).unwrap();
+        let store = Store::at(&root).unwrap();
+        let start = Instant::now();
+        let limited = store
+            .connect_with_deadline(Some(start + Duration::from_millis(30)))
+            .unwrap();
+        let error = limited.query_row(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000)
+             SELECT sum(x) FROM n",
+            [],
+            |row| row.get::<_, i64>(0),
+        ).unwrap_err();
+        assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::OperationInterrupted));
+        drop(limited);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        let normal = store.connect().unwrap();
+        assert_eq!(normal.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        drop(normal);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn schema_upgrade_preserves_notes_and_rejects_future_versions() {

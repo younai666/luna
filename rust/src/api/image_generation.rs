@@ -624,15 +624,10 @@ fn extract_chat_image_result(
                 .and_then(|u| u.get("url"))
                 .and_then(Value::as_str)
                 .or_else(|| item.get("url").and_then(Value::as_str));
-            if let Some(raw_url) = url {
-                if let Some((mime, b64)) = parse_data_image_uri(raw_url) {
-                    return Ok((status, mime, b64));
-                }
-                if raw_url.starts_with("https://") {
-                    let (mime, b64) =
-                        download_image_as_base64(client, raw_url).map_err(|e| (status, e))?;
-                    return Ok((status, mime, b64));
-                }
+            if let Some((mime, b64)) =
+                extract_image_from_url(client, url).map_err(|e| (status, e))?
+            {
+                return Ok((status, mime, b64));
             }
         }
     }
@@ -644,15 +639,10 @@ fn extract_chat_image_result(
                 .get("image_url")
                 .and_then(|u| u.get("url"))
                 .and_then(Value::as_str);
-            if let Some(raw_url) = url {
-                if let Some((mime, b64)) = parse_data_image_uri(raw_url) {
-                    return Ok((status, mime, b64));
-                }
-                if raw_url.starts_with("https://") {
-                    let (mime, b64) =
-                        download_image_as_base64(client, raw_url).map_err(|e| (status, e))?;
-                    return Ok((status, mime, b64));
-                }
+            if let Some((mime, b64)) =
+                extract_image_from_url(client, url).map_err(|e| (status, e))?
+            {
+                return Ok((status, mime, b64));
             }
             if let Some(text) = part.get("text").and_then(Value::as_str) {
                 if let Some(found) = extract_image_from_text_payload(client, text)
@@ -674,6 +664,22 @@ fn extract_chat_image_result(
     }
 
     Err((status, "未能从 Chat 生图响应中提取图片".to_string()))
+}
+
+fn extract_image_from_url(
+    client: &reqwest::Client,
+    url: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    let Some(url) = url else {
+        return Ok(None);
+    };
+    if let Some(image) = parse_data_image_uri(url) {
+        return Ok(Some(image));
+    }
+    if url.starts_with("https://") {
+        return download_image_as_base64(client, url).map(Some);
+    }
+    Ok(None)
 }
 
 fn extract_image_from_text_payload(

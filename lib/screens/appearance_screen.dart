@@ -333,7 +333,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                       semanticsLabel: '恢复默认外观',
                       onTap: _resetDefaults,
                       child: Builder(
-                        builder: (context) => LunaRefreshGlyph(
+                        builder: (context) => LunaGlyph.refresh(
                           color: LunaBackdropStyle.glassForegroundOf(context),
                         ),
                       ),
@@ -406,7 +406,7 @@ class _AppearancePreview extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    LunaAppearanceGlyph(
+                    LunaGlyph.appearance(
                       color: LunaBackdropStyle.glassForegroundOf(context),
                       size: 20,
                     ),
@@ -553,10 +553,10 @@ class _AppearanceColorRow extends StatelessWidget {
             !field.swatches.any((swatch) => swatch.argb == selectedColor));
     final isBackground = imageButtonKey != null;
     final glyph = switch (field) {
-      _ColorField.accent => LunaSparkleStarGlyph(size: 18, color: foreground),
+      _ColorField.accent => LunaGlyph.sparkleStar(size: 18, color: foreground),
       _ColorField.chatBackground || _ColorField.settingsBackground =>
-        LunaPhotoGlyph(size: 18, color: foreground),
-      _ => LunaBubbleGlyph(size: 18, color: foreground),
+        LunaGlyph.photo(size: 18, color: foreground),
+      _ => LunaGlyph.bubble(size: 18, color: foreground),
     };
     return Padding(
       padding: const EdgeInsets.fromLTRB(17, 11, 12, 12),
@@ -589,7 +589,7 @@ class _AppearanceColorRow extends StatelessWidget {
                       ),
                       color: foreground,
                       onPressed: onClearImage,
-                      icon: LunaTrashGlyph(size: 16, color: foreground),
+                      icon: LunaGlyph.trash(size: 16, color: foreground),
                     ),
                   TextButton(
                     key: imageButtonKey,
@@ -629,7 +629,7 @@ class _AppearanceColorRow extends StatelessWidget {
                       foreground: foreground,
                       selected: customSelected,
                       fill: customSelected ? Color(selectedColor) : null,
-                      icon: LunaAppearanceGlyph(
+                      icon: LunaGlyph.appearance(
                         size: 19,
                         color: customSelected
                             ? LunaColors.onFill(Color(selectedColor))

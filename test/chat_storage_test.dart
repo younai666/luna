@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -57,6 +58,16 @@ void main() {
   tearDown(() async {
     LunaChatStorage.resetForTest();
     await storage.delete(recursive: true);
+  });
+
+  test('history writes the same JSON UTF-8 bytes', () async {
+    const text = '草稿🌙\n\u0000"\\\ud800';
+    expect(await LunaChatStorage.save(_snapshot(text)), isTrue);
+    final bytes = await history.readAsBytes();
+    final decoded = jsonDecode(utf8.decode(bytes));
+    expect(bytes, utf8.encode(jsonEncode(decoded)));
+    final restored = (await LunaChatStorage.load())!;
+    expect(restored.messagesByConversation['chat_1']!.single.text, text);
   });
 
   test(

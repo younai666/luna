@@ -304,7 +304,7 @@ fn parse_dns_answers(reader: impl Read, port: u16) -> Vec<SocketAddr> {
         .collect()
 }
 
-fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProviderDnsError> {
+fn resolve_host(host: &str, port: u16, allow_vpn_fake_ip: bool) -> Result<Vec<SocketAddr>, ProviderDnsError> {
     let ip: IpAddr = match Host::parse(host).map_err(|_| ProviderDnsError::Restricted)? {
         Host::Domain(host) => {
             let loopback = loopback_or_public(Host::Domain(host.as_str()))
@@ -313,7 +313,7 @@ fn resolve_host(host: &str, port: u16) -> Result<Vec<SocketAddr>, ProviderDnsErr
                 .to_socket_addrs()
                 .map(|addrs| addrs.collect())
                 .unwrap_or_default();
-            return select_addresses(system_addrs, loopback, vpn_handles_fake_ip(), || {
+            return select_addresses(system_addrs, loopback, allow_vpn_fake_ip && vpn_handles_fake_ip(), || {
                 https_dns_lookup(&host, port)
             });
         }
@@ -332,19 +332,30 @@ pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr
         .rsplit_once(':')
         .ok_or(ProviderDnsError::Restricted)?;
     let port = port.parse().map_err(|_| ProviderDnsError::Restricted)?;
-    resolve_host(host, port).map_err(Into::into)
+    resolve_host(host, port, true).map_err(Into::into)
 }
 
 pub(crate) struct ProviderDns;
 
 impl reqwest::dns::Resolve for ProviderDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            let addrs =
-                tokio::task::spawn_blocking(move || resolve_host(name.as_str(), 0)).await??;
-            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
-        })
+        resolve_http_host(name, true)
     }
+}
+
+pub(crate) struct PublicWebDns;
+
+impl reqwest::dns::Resolve for PublicWebDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        resolve_http_host(name, false)
+    }
+}
+
+fn resolve_http_host(name: reqwest::dns::Name, allow_vpn_fake_ip: bool) -> reqwest::dns::Resolving {
+    Box::pin(async move {
+        let addrs = tokio::task::spawn_blocking(move || resolve_host(name.as_str(), 0, allow_vpn_fake_ip)).await??;
+        Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+    })
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use super::{
 use crate::api::provider_config::strip_thinking_blocks;
 use crate::api::web_search::sanitize_search_query;
 use crate::chat_time::{parse_message_time, MessageGap, MessageTime};
-use crate::memory::RememberNote;
+use crate::memory::{ForgetTarget, RememberNote};
 use chrono::TimeDelta;
 use serde::Serialize;
 use serde_json::Value;
@@ -23,6 +23,7 @@ pub(super) const DIALOGUE_QUOTES_GUIDANCE: &str = concat!(
     "speaker 区分用户和角色。scope 为 same_day 或 recent_conversation 时说明实际范围。"
 );
 const REMEMBER_TAG: &str = "REMEMBER";
+const FORGET_TAG: &str = "FORGET";
 
 const PACE_TAG: &str = "PACE";
 const REACTION_TAG: &str = "REACT";
@@ -501,6 +502,7 @@ enum DirectiveKind {
     Status,
     Recall,
     Remember,
+    Forget,
     WebSearch,
     GenImage,
     GenGif,
@@ -541,20 +543,21 @@ fn match_directive_header(after_open: &str) -> Option<(DirectiveKind, usize)> {
     None
 }
 
-fn remember_header(after_open: &str, open_count: usize) -> Option<usize> {
+fn memory_header(after_open: &str, open_count: usize) -> Option<(DirectiveKind, usize)> {
     let rest = trim_horizontal_start(after_open);
-    let label = rest
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .next()?;
+    let label = rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()?;
     let suffix = trim_horizontal_start(&rest[label.len()..]);
-    ((label.eq_ignore_ascii_case(REMEMBER_TAG)
-        && (open_count >= 2 || suffix.starts_with([':', '：'])))
-        || ((3..REMEMBER_TAG.len()).contains(&label.len())
-            && is_partial_marker(label, suffix, open_count, REMEMBER_TAG)))
-    .then_some(after_open.len() - suffix.len())
+    [(REMEMBER_TAG, DirectiveKind::Remember), (FORGET_TAG, DirectiveKind::Forget)]
+        .into_iter()
+        .find_map(|(tag, kind)| {
+            ((label.eq_ignore_ascii_case(tag)
+                && (open_count >= 2 || suffix.starts_with([':', '：'])))
+                || ((3..tag.len()).contains(&label.len())
+                    && is_partial_marker(label, suffix, open_count, tag)))
+                .then_some((kind, after_open.len() - suffix.len()))
+        })
 }
-
-fn remember_payload(body: &str) -> (&str, &str) {
+fn memory_payload(body: &str) -> (&str, &str) {
     let same_line = body.find(['\r', '\n', ']', '】', '］']).unwrap_or(body.len());
     let rest = &body[same_line..];
     let end = if rest.starts_with(['\r', '\n']) {
@@ -574,7 +577,7 @@ fn remember_payload(body: &str) -> (&str, &str) {
     (&body[..end], &body[end..end + closing_len])
 }
 
-fn strip_bare_remember_commands(text: &str) -> Cow<'_, str> {
+fn strip_bare_memory_commands(text: &str) -> Cow<'_, str> {
     let mut keep_from = 0;
     let mut clean = String::new();
     let mut after_line = 0;
@@ -582,13 +585,14 @@ fn strip_bare_remember_commands(text: &str) -> Cow<'_, str> {
         let start = after_line;
         after_line += line.len();
         let trimmed = trim_horizontal_start(line).trim_start_matches('`');
-        let Some(label) = trimmed.get(..REMEMBER_TAG.len()) else {
-            continue;
-        };
-        if label.eq_ignore_ascii_case(REMEMBER_TAG)
-            && trim_horizontal_start(&trimmed[label.len()..])
-                .strip_prefix([':', '：'])
-                .is_some_and(|payload| label == REMEMBER_TAG || payload.contains(['|', '｜']))
+        if [REMEMBER_TAG, FORGET_TAG].iter().any(|&tag| {
+            trimmed.get(..tag.len()).is_some_and(|label| {
+                label.eq_ignore_ascii_case(tag)
+                    && trim_horizontal_start(&trimmed[tag.len()..])
+                        .strip_prefix([':', '：'])
+                        .is_some_and(|payload| tag == FORGET_TAG || label == tag || payload.contains(['|', '｜']))
+            })
+        })
         {
             clean.push_str(&text[keep_from..start]);
             keep_from = after_line;
@@ -601,8 +605,8 @@ fn strip_bare_remember_commands(text: &str) -> Cow<'_, str> {
     Cow::Owned(clean)
 }
 
-fn strip_remember_echoes(text: &str) -> Cow<'_, str> {
-    let text = strip_bare_remember_commands(text);
+fn strip_memory_echoes(text: &str) -> Cow<'_, str> {
+    let text = strip_bare_memory_commands(text);
     let mut copied = 0;
     let mut scan = text.as_ref();
     let mut clean = String::new();
@@ -611,11 +615,11 @@ fn strip_remember_echoes(text: &str) -> Cow<'_, str> {
         let tag = &text[start..];
         scan = tag.trim_start_matches(OPEN);
         let count = tag[..tag.len() - scan.len()].chars().count();
-        let Some(header) = remember_header(scan, count) else {
+        let Some((_, header)) = memory_header(scan, count) else {
             continue;
         };
         let after = &scan[header..];
-        let (payload, closer) = remember_payload(after);
+        let (payload, closer) = memory_payload(after);
         scan = &after[payload.len() + closer.len()..];
         let prefix = &text[copied..start];
         if let Some(unquoted) = prefix.strip_suffix('`') {
@@ -633,7 +637,7 @@ fn strip_remember_echoes(text: &str) -> Cow<'_, str> {
     Cow::Owned(clean)
 }
 
-fn first_close_outside_remember(line: &str) -> Option<usize> {
+fn first_close_outside_memory(line: &str) -> Option<usize> {
     let mut rest = line;
     while let Some(mark) = rest.find(|ch| OPEN.contains(&ch) || CLOSE.contains(&ch)) {
         let tag = &rest[mark..];
@@ -646,9 +650,9 @@ fn first_close_outside_remember(line: &str) -> Option<usize> {
         }
         rest = tag.trim_start_matches(OPEN);
         let open_count = tag[..tag.len() - rest.len()].chars().count();
-        if let Some(header) = remember_header(rest, open_count) {
+        if let Some((_, header)) = memory_header(rest, open_count) {
             rest = &rest[header..];
-            let (body, closer) = remember_payload(rest);
+            let (body, closer) = memory_payload(rest);
             rest = &rest[body.len() + closer.len()..];
         }
     }
@@ -762,8 +766,8 @@ fn is_fake_media_placeholder_token(inner: &str) -> bool {
 
 pub(super) fn strip_request_context(raw: &str) -> Cow<'_, str> {
     match strip_context(raw).0 {
-        Cow::Borrowed(text) => strip_remember_echoes(text),
-        Cow::Owned(text) => Cow::Owned(strip_remember_echoes(&text).into_owned()),
+        Cow::Borrowed(text) => strip_memory_echoes(text),
+        Cow::Owned(text) => Cow::Owned(strip_memory_echoes(&text).into_owned()),
     }
 }
 
@@ -1284,6 +1288,7 @@ pub(super) struct ParsedSilentDirectives {
     pub(super) web_search_query: Option<String>,
     pub(super) recall: Option<recall::RecallSplit>,
     pub(super) remember: Vec<RememberNote>,
+    pub(super) forget: Option<String>,
     pub(super) ai_quote_slot: Option<usize>,
     pub(super) typing_rhythm: ReplyTypingRhythm,
 }
@@ -1301,8 +1306,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let (quote_slot, typing_rhythm) = leading_reply_headers(raw);
     // Strip echoes before parsing other tags so their payloads cannot inherit the note.
     let (without_request_context, markers) = strip_context(raw);
-    let without_bare_remember = strip_bare_remember_commands(&without_request_context);
-    let raw = without_bare_remember.as_ref();
+    let without_bare_memory = strip_bare_memory_commands(&without_request_context);
+    let raw = without_bare_memory.as_ref();
     let mut visible = String::with_capacity(raw.len());
     let mut post_visible = String::new();
     let mut seen_image_directive = false;
@@ -1313,6 +1318,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let mut recall_offset = None;
     let mut recall_count = 0;
     let mut remember = Vec::<RememberNote>::new();
+    let mut forget = None;
+    let mut forget_seen = false;
     let mut cursor = 0usize;
 
     while cursor < raw.len() {
@@ -1332,7 +1339,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         let open_count = opening.chars().count();
         let matched = recall::header_len(after_open, open_count >= 2)
             .map(|len| (DirectiveKind::Recall, len))
-            .or_else(|| remember_header(after_open, open_count).map(|len| (DirectiveKind::Remember, len)))
+            .or_else(|| memory_header(after_open, open_count))
             .or_else(|| match_directive_header(after_open));
         let Some((kind, header_len)) = matched else {
             // Not a known silent directive — preserve opening bracket verbatim and advance.
@@ -1387,8 +1394,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 let closing = consume_closing_brackets(&after_header[end..], usize::MAX);
                 ("", payload_start + end + closing)
             }
-            DirectiveKind::Remember => {
-                let (body, closing) = remember_payload(after_header);
+            DirectiveKind::Remember | DirectiveKind::Forget => {
+                let (body, closing) = memory_payload(after_header);
                 let next = payload_start + body.len() + closing.len();
                 let complete = !had_leading_backtick
                     && open_count == 2
@@ -1406,7 +1413,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
             DirectiveKind::Status | DirectiveKind::WebSearch => {
                 let line_end = after_header.find('\n').unwrap_or(after_header.len());
                 let same_line = &after_header[..line_end];
-                if let Some(rel_close) = first_close_outside_remember(same_line) {
+                if let Some(rel_close) = first_close_outside_memory(same_line) {
                     let payload = &same_line[..rel_close];
                     let close_len = consume_closing_brackets(&after_header[rel_close..], 2);
                     (payload, payload_start + rel_close + close_len)
@@ -1436,6 +1443,14 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                     remember.extend(RememberNote::parse(payload_raw));
                 }
             }
+            DirectiveKind::Forget => {
+                forget = if forget_seen {
+                    None
+                } else {
+                    ForgetTarget::selector(payload_raw).map(|target| target.text().to_owned())
+                };
+                forget_seen = true;
+            }
             DirectiveKind::Recall => {
                 recall_count += 1;
                 if *recall_line.get_or_insert_with(|| recall::first_command_line(raw))
@@ -1450,7 +1465,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 }
             }
             DirectiveKind::WebSearch => {
-                let clean_q = sanitize_search_query(&strip_remember_echoes(payload_raw));
+                let clean_q = sanitize_search_query(&strip_memory_echoes(payload_raw));
                 if !clean_q.is_empty() {
                     web_search_query = Some(clean_q);
                 }
@@ -1499,6 +1514,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         web_search_query,
         recall,
         remember,
+        forget,
         ai_quote_slot: quote_slot.filter(|_| markers.quote == 1),
         typing_rhythm: if markers.pace == 1 {
             typing_rhythm
@@ -1510,7 +1526,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
 
 fn clean_image_directive(raw: &str, is_gif: bool) -> Option<ImageGenDirectiveDto> {
     let mut directive = parse_image_directive_json(raw, is_gif)?;
-    if let Cow::Owned(clean) = strip_remember_echoes(&directive.prompt) {
+    if let Cow::Owned(clean) = strip_memory_echoes(&directive.prompt) {
         directive.prompt = clean.trim().to_owned();
     }
     (!directive.prompt.is_empty()).then_some(directive)
@@ -1752,6 +1768,29 @@ mod tests {
         );
         assert!(parsed.recall.is_none());
         assert_eq!(parsed.visible_text, "你先别着急\n我们慢慢说");
+    }
+
+    #[test]
+    fn forget_accepts_one_complete_command_and_scrubs_all_echoes() {
+        let parsed = extract_silent_directives("正文\n［［ forget ：青色玻璃珠］］\n后句");
+        assert_eq!(parsed.forget.as_deref(), Some("青色玻璃珠"));
+        assert_eq!(parsed.visible_text, "正文\n后句");
+        assert_eq!(
+            sanitize_assistant_history_content("正文\n[[FORGET:青色玻璃珠]]\n[[FOR"),
+            "正文"
+        );
+        for command in [
+            "`[[FORGET:青色玻璃珠]]`",
+            "[FORGET:青色玻璃珠]",
+            "FORGET:青色玻璃珠",
+            "[[FORGET:青色玻璃珠",
+            "[[FORGET:\n青色玻璃珠]]",
+            "[[FORGET:青色玻璃珠]][[FORGET:红色玻璃珠]]",
+        ] {
+            let parsed = extract_silent_directives(&format!("正文\n{command}"));
+            assert!(parsed.forget.is_none(), "{command}");
+            assert_eq!(parsed.visible_text, "正文", "{command}");
+        }
     }
 
     #[test]

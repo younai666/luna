@@ -265,7 +265,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                       ),
                                       child: Row(
                                         children: <Widget>[
-                                          const LunaMemoryGlyph(
+                                          const LunaGlyph.memory(
                                             size: 19.5,
                                             color: LunaColors.pureWhite,
                                           ),
@@ -287,7 +287,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                             ),
                                           ),
                                           const SizedBox(width: 6.0),
-                                          const LunaChevronRightGlyph(
+                                          const LunaGlyph.chevronRight(
                                             size: 15.5,
                                           ),
                                         ],
@@ -320,7 +320,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                       ),
                                       child: Row(
                                         children: <Widget>[
-                                          const LunaPersonaGlyph(size: 19.5),
+                                          const LunaGlyph.persona(size: 19.5),
                                           const SizedBox(width: 12.0),
                                           const Text(
                                             '角色名称',
@@ -370,7 +370,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                       ),
                                       child: Row(
                                         children: <Widget>[
-                                          const LunaSparkleStarGlyph(
+                                          const LunaGlyph.sparkleStar(
                                             size: 18.5,
                                             color: LunaColors.pureWhite,
                                           ),
@@ -424,7 +424,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                       ),
                                       child: Row(
                                         children: <Widget>[
-                                          const LunaInfoGlyph(size: 18.5),
+                                          const LunaGlyph.info(size: 18.5),
                                           const SizedBox(width: 12.0),
                                           const Text(
                                             '角色简介',
@@ -489,7 +489,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                   children: <Widget>[
                                     const Row(
                                       children: <Widget>[
-                                        LunaNewChatGlyph(size: 18.5),
+                                        LunaGlyph.newChat(size: 18.5),
                                         SizedBox(width: 11.0),
                                         Text(
                                           '核心人设',
@@ -548,7 +548,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                   children: <Widget>[
                                     const Row(
                                       children: <Widget>[
-                                        LunaSparkleStarGlyph(
+                                        LunaGlyph.sparkleStar(
                                           size: 18.5,
                                           color: LunaColors.pureWhite,
                                         ),
@@ -615,7 +615,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                         children: <Widget>[
                                           const Row(
                                             children: <Widget>[
-                                              LunaCustomizeGlyph(size: 18.5),
+                                              LunaGlyph.customize(size: 18.5),
                                               SizedBox(width: 11.0),
                                               Text(
                                                 '高级自定义指令',
@@ -671,7 +671,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                         children: <Widget>[
                                           const Row(
                                             children: <Widget>[
-                                              LunaShieldGlyph(size: 18.5),
+                                              LunaGlyph.shield(size: 18.5),
                                               SizedBox(width: 11.0),
                                               Text(
                                                 '个人备注',
@@ -739,7 +739,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                                             mainAxisAlignment:
                                                 MainAxisAlignment.center,
                                             children: <Widget>[
-                                              LunaTrashGlyph(
+                                              LunaGlyph.trash(
                                                 size: 17.5,
                                                 color: Color(0xFFC96873),
                                               ),
@@ -782,7 +782,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                       motion: LiquidButtonMotion.composeJelly,
                       semanticsLabel: '保存角色卡',
                       onTap: _handleSave,
-                      child: const LunaCheckGlyph(
+                      child: const LunaGlyph.check(
                         size: 20.0,
                         color: LunaColors.pureWhite,
                       ),

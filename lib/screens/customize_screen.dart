@@ -132,7 +132,7 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                                 ),
                                 child: Row(
                                   children: <Widget>[
-                                    const LunaCustomizeGlyph(
+                                    const LunaGlyph.customize(
                                       size: 20.0,
                                       color: LunaColors.pureWhite,
                                     ),
@@ -161,7 +161,7 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 8.0),
-                                    const LunaChevronRightGlyph(
+                                    const LunaGlyph.chevronRight(
                                       size: 14.5,
                                       color: Color(0x66FFFFFF),
                                     ),
@@ -190,7 +190,7 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                                 ),
                                 child: Row(
                                   children: <Widget>[
-                                    const LunaPhotoGlyph(
+                                    const LunaGlyph.photo(
                                       size: 20.0,
                                       color: LunaColors.pureWhite,
                                     ),
@@ -219,7 +219,7 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 8.0),
-                                    const LunaChevronRightGlyph(
+                                    const LunaGlyph.chevronRight(
                                       size: 14.5,
                                       color: Color(0x66FFFFFF),
                                     ),
@@ -349,12 +349,11 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   void _connectionTestChanged() => setState(() {});
 
-  EndpointValidationDto _validateBaseUrl() =>
-      validateModelEndpoint(
-        _protocol,
-        _baseUrlController,
-        LunaRustBridge.validateEndpoint,
-      );
+  EndpointValidationDto _validateBaseUrl() => validateModelEndpoint(
+    _protocol,
+    _baseUrlController,
+    LunaRustBridge.validateEndpoint,
+  );
 
   void _handleBaseUrlChanged() {
     final EndpointValidationDto next = _validateBaseUrl();
@@ -444,14 +443,24 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
         saved.baseUrl == _endpointCheck.normalizedBaseUrl;
   }
 
-  Future<bool> _persistCurrentConfig({bool showToast = true}) async {
+  EndpointValidationDto? _validatedEndpoint() {
+    final check = _validateBaseUrl();
+    return confirmModelEndpoint(
+          context,
+          check,
+          onInvalid: () => setState(() => _endpointCheck = check),
+        )
+        ? check
+        : null;
+  }
+
+  Future<bool> _persistCurrentConfig({
+    bool showToast = true,
+    EndpointValidationDto? validatedEndpoint,
+  }) async {
     if (_isSaving) return false;
-    final EndpointValidationDto check = _validateBaseUrl();
-    if (!check.isValid) {
-      setState(() => _endpointCheck = check);
-      showLunaToast(context, check.errorMessage, isError: true);
-      return false;
-    }
+    final check = validatedEndpoint ?? _validatedEndpoint();
+    if (check == null) return false;
 
     setState(() => _isSaving = true);
     try {
@@ -504,27 +513,40 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     }
   }
 
-  Future<void> _handleFetchModels() async {
-    if (_isFetchingModels || _isSaving) return;
+  ({
+    ApiProtocol protocol,
+    String baseUrl,
+    bool savedEndpoint,
+    String? overrideKey,
+    Future<bool>? pendingSave,
+  })?
+  _prepareEndpointRequest() {
     _haptic();
     FocusManager.instance.primaryFocus?.unfocus();
-
-    final EndpointValidationDto check = _validateBaseUrl();
-    if (!check.isValid) {
-      setState(() => _endpointCheck = check);
-      showLunaToast(context, check.errorMessage, isError: true);
-      return;
-    }
+    final check = _validatedEndpoint();
+    if (check == null) return null;
 
     final protocol = _protocol;
-    final baseUrl = check.normalizedBaseUrl;
-    final bool savedEndpoint = _matchesSavedEndpoint;
-    final String? overrideKey = savedEndpoint
-        ? null
-        : _apiKeyController.text.trim();
-    if (savedEndpoint && (_apiKeyController.text.trim().isNotEmpty || _dirty)) {
-      if (!await _persistCurrentConfig(showToast: false) || !mounted) return;
-    }
+    final savedEndpoint = _matchesSavedEndpoint;
+    final enteredKey = _apiKeyController.text.trim();
+    return (
+      protocol: protocol,
+      baseUrl: check.normalizedBaseUrl,
+      savedEndpoint: savedEndpoint,
+      overrideKey: savedEndpoint ? null : enteredKey,
+      pendingSave: savedEndpoint && (enteredKey.isNotEmpty || _dirty)
+          ? _persistCurrentConfig(showToast: false, validatedEndpoint: check)
+          : null,
+    );
+  }
+
+  Future<void> _handleFetchModels() async {
+    if (_isFetchingModels || _isSaving) return;
+    final request = _prepareEndpointRequest();
+    if (request == null) return;
+    final (:protocol, :baseUrl, :savedEndpoint, :overrideKey, :pendingSave) =
+        request;
+    if (pendingSave != null && (!await pendingSave || !mounted)) return;
 
     setState(() => _isFetchingModels = true);
     _spinController.repeat();
@@ -540,14 +562,12 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
         return;
       }
       if (result.ok) {
-        final remoteIds = result.models.map((model) => model.id).toSet();
         setState(() {
-          _models = [
-            ..._models.where(
-              (model) => model.isManual && !remoteIds.contains(model.id),
-            ),
-            ...result.models,
-          ];
+          _models = mergeModelCatalog(
+            _models,
+            result.models,
+            preferManual: false,
+          );
           if (_primaryModel.isEmpty && result.primaryModel.isNotEmpty) {
             _primaryModel = result.primaryModel;
           }
@@ -574,25 +594,11 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   Future<void> _handleTestConnection() async {
     if (_isTestingConnection || _isSaving) return;
-    _haptic();
-    FocusManager.instance.primaryFocus?.unfocus();
-
-    final EndpointValidationDto check = _validateBaseUrl();
-    if (!check.isValid) {
-      setState(() => _endpointCheck = check);
-      showLunaToast(context, check.errorMessage, isError: true);
-      return;
-    }
-
-    final protocol = _protocol;
-    final baseUrl = check.normalizedBaseUrl;
-    final bool savedEndpoint = _matchesSavedEndpoint;
-    final String? overrideKey = savedEndpoint
-        ? null
-        : _apiKeyController.text.trim();
-    if (savedEndpoint && (_apiKeyController.text.trim().isNotEmpty || _dirty)) {
-      if (!await _persistCurrentConfig(showToast: false) || !mounted) return;
-    }
+    final request = _prepareEndpointRequest();
+    if (request == null) return;
+    final (:protocol, :baseUrl, savedEndpoint: _, :overrideKey, :pendingSave) =
+        request;
+    if (pendingSave != null && (!await pendingSave || !mounted)) return;
 
     setState(() => _isTestingConnection = true);
     try {
@@ -738,7 +744,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                       children: <Widget>[
                                         const Row(
                                           children: <Widget>[
-                                            LunaProtocolGlyph(size: 19.0),
+                                            LunaGlyph.protocol(size: 19.0),
                                             SizedBox(width: 12.0),
                                             Text(
                                               'API 协议',
@@ -785,7 +791,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                       children: <Widget>[
                                         Row(
                                           children: <Widget>[
-                                            const LunaGlobeLinkGlyph(
+                                            const LunaGlyph.globeLink(
                                               size: 19.0,
                                             ),
                                             const SizedBox(width: 12.0),
@@ -917,7 +923,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                       children: <Widget>[
                                         Row(
                                           children: <Widget>[
-                                            const LunaContextGlyph(size: 19.0),
+                                            const LunaGlyph.context(size: 19.0),
                                             const SizedBox(width: 12.0),
                                             const Text(
                                               '上下文长度',
@@ -1005,7 +1011,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                     ),
                                     child: Row(
                                       children: <Widget>[
-                                        const LunaCustomizeGlyph(size: 18.5),
+                                        const LunaGlyph.customize(size: 18.5),
                                         const SizedBox(width: 12.0),
                                         const Text(
                                           '上下文阈值',
@@ -1109,7 +1115,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                       children: <Widget>[
                                         RotationTransition(
                                           turns: _spinController,
-                                          child: const LunaRefreshGlyph(
+                                          child: const LunaGlyph.refresh(
                                             size: 18.0,
                                           ),
                                         ),
@@ -1149,7 +1155,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                       mainAxisAlignment:
                                           MainAxisAlignment.center,
                                       children: <Widget>[
-                                        LunaPulseBoltGlyph(
+                                        LunaGlyph.pulseBolt(
                                           size: 18.0,
                                           color: _isTestingConnection
                                               ? const Color(0xBBFFFFFF)
@@ -1308,7 +1314,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                         motion: LiquidButtonMotion.composeJelly,
                         semanticsLabel: '保存配置',
                         onTap: () => _persistCurrentConfig(),
-                        child: const LunaCheckGlyph(
+                        child: const LunaGlyph.check(
                           size: 20.0,
                           color: LunaColors.pureWhite,
                         ),
@@ -1374,10 +1380,6 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
   static const double _emptyCapsuleWidth = 176.0;
   static const double _modelRowHeight = 46.0;
   static const double _maxListDropletHeight = 236.0;
-
-
-
-
 
   double _targetDropletHeight() {
     if (widget.models.isEmpty) {
@@ -1570,7 +1572,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
             height: 55.0,
             child: _DropletTriggerRow(
               rowKey: CustomizeScreen.primaryModelRowKey,
-              icon: const LunaSparkleStarGlyph(
+              icon: const LunaGlyph.sparkleStar(
                 size: 19.5,
                 color: LunaColors.pureWhite,
                 filled: true,
@@ -1587,7 +1589,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
             height: 55.0,
             child: _DropletTriggerRow(
               rowKey: CustomizeScreen.modelCatalogRowKey,
-              icon: const LunaCatalogGlyph(size: 18.5),
+              icon: const LunaGlyph.catalog(size: 18.5),
               title: '模型目录',
               value: '${widget.models.length}',
               isExpanded: widget.activeMode == ModelDropletMode.catalog,
@@ -1604,7 +1606,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      const LunaThinkingGlyph(size: 18.5),
+                      const LunaGlyph.thinking(size: 18.5),
                       const SizedBox(width: 12.0),
                       const Text(
                         '思考强度',
@@ -1667,7 +1669,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: <Widget>[
-              const LunaRefreshGlyph(size: 16.5, color: LunaColors.pureWhite),
+              const LunaGlyph.refresh(size: 16.5, color: LunaColors.pureWhite),
               const SizedBox(width: 8.0),
               Text(
                 widget.isFetching ? '获取中' : label,
@@ -1709,7 +1711,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
                 padding: const EdgeInsets.symmetric(horizontal: 16.0),
                 child: Row(
                   children: <Widget>[
-                    LunaSparkleStarGlyph(
+                    LunaGlyph.sparkleStar(
                       size: 15.0,
                       color: selected
                           ? Color(
@@ -1736,7 +1738,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
                       ),
                     ),
                     if (selected)
-                      LunaCheckGlyph(size: 16.0, color: widget.accent),
+                      LunaGlyph.check(size: 16.0, color: widget.accent),
                     if (showDelete)
                       GestureDetector(
                         behavior: HitTestBehavior.opaque,
@@ -1747,7 +1749,7 @@ class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
                             top: 6.0,
                             bottom: 6.0,
                           ),
-                          child: LunaTrashGlyph(
+                          child: LunaGlyph.trash(
                             size: 14.5,
                             color: Color(0x66FFFFFF),
                           ),
@@ -1829,7 +1831,7 @@ class _DropletTriggerRow extends StatelessWidget {
                 turns: isExpanded ? 0.25 : 0.0,
                 duration: const Duration(milliseconds: 240),
                 curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                child: const LunaChevronRightGlyph(size: 15.0),
+                child: const LunaGlyph.chevronRight(size: 15.0),
               ),
             ],
           ),

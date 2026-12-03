@@ -187,11 +187,11 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                         ),
                       ),
                       AnimatedOpacity(
-                        opacity: selected ? 1 : 0,
+                        opacity: selected ? 1.0 : 0.0,
                         duration: MediaQuery.disableAnimationsOf(context)
                             ? Duration.zero
                             : const Duration(milliseconds: 130),
-                        child: const LunaCheckGlyph(
+                        child: const LunaGlyph.check(
                           size: 16,
                           color: Colors.white,
                         ),
@@ -206,7 +206,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
             IconButton(
               tooltip: '删除密钥',
               onPressed: _editable ? () => _confirmRemove(keys, index) : null,
-              icon: const LunaTrashGlyph(size: 16, color: Color(0x88FFFFFF)),
+              icon: const LunaGlyph.trash(size: 16, color: Color(0x88FFFFFF)),
             ),
         ],
       ),
@@ -267,7 +267,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                 onPressed: _editable
                     ? () => setState(() => _obscure = !_obscure)
                     : null,
-                icon: LunaEyeGlyph(
+                icon: LunaGlyph.eye(
                   size: 17,
                   obscured: _obscure,
                   color: const Color(0x99FFFFFF),
@@ -281,7 +281,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                   onPressed: _editable && value.text.trim().isNotEmpty
                       ? _save
                       : null,
-                  icon: LunaPlusGlyph(
+                  icon: LunaGlyph.plus(
                     size: 17,
                     color: _editable && value.text.trim().isNotEmpty
                         ? Colors.white
@@ -337,7 +337,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                           padding: const EdgeInsets.symmetric(horizontal: 18),
                           child: Row(
                             children: [
-                              const LunaKeyGlyph(size: 19),
+                              const LunaGlyph.key(size: 19),
                               const SizedBox(width: 12),
                               const Text('API 密钥', style: _labelStyle),
                               const SizedBox(width: 12),
@@ -362,7 +362,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                               const SizedBox(width: 10),
                               Transform.rotate(
                                 angle: math.pi * (1 + progress) / 2,
-                                child: const LunaChevronRightGlyph(size: 15),
+                                child: const LunaGlyph.chevronRight(size: 15),
                               ),
                             ],
                           ),

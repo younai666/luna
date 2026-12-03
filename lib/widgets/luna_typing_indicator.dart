@@ -4,9 +4,14 @@ import 'package:flutter/widgets.dart';
 import 'package:luna/theme/luna_theme.dart';
 
 class LunaTypingIndicator extends StatefulWidget {
-  const LunaTypingIndicator({super.key, required this.active});
+  const LunaTypingIndicator({
+    super.key,
+    required this.active,
+    this.opacity = 1,
+  });
 
   final bool active;
+  final double opacity;
 
   @override
   State<LunaTypingIndicator> createState() => _LunaTypingIndicatorState();
@@ -70,6 +75,7 @@ class _LunaTypingIndicatorState extends State<LunaTypingIndicator>
           phase: _reduceMotion ? null : _phase,
           textDirection: Directionality.of(context),
           color: LunaBackdropStyle.glassForegroundOf(context),
+          opacity: widget.opacity,
         ),
       ),
     );
@@ -81,11 +87,13 @@ class _TypingHighlightPainter extends CustomPainter {
     required this.phase,
     required this.textDirection,
     required this.color,
+    required this.opacity,
   }) : super(repaint: phase);
 
   final Animation<double>? phase;
   final TextDirection textDirection;
   final Color color;
+  final double opacity;
   final Paint _paint = Paint();
 
   @override
@@ -111,7 +119,7 @@ class _TypingHighlightPainter extends CustomPainter {
         Rect.fromCenter(center: center, width: 2.8 + 1.4 * glow, height: 2.4),
         const Radius.circular(1.2),
       );
-      _paint.color = color.withValues(alpha: 0.30 + 0.42 * glow);
+      _paint.color = color.withValues(alpha: (0.30 + 0.42 * glow) * opacity);
       canvas.drawRRect(shape, _paint);
     }
   }
@@ -120,5 +128,6 @@ class _TypingHighlightPainter extends CustomPainter {
   bool shouldRepaint(covariant _TypingHighlightPainter oldDelegate) =>
       oldDelegate.phase != phase ||
       oldDelegate.textDirection != textDirection ||
-      oldDelegate.color != color;
+      oldDelegate.color != color ||
+      oldDelegate.opacity != opacity;
 }

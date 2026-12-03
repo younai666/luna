@@ -16,6 +16,10 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
+class _InputRepaintNotifier extends ChangeNotifier {
+  void tick() => notifyListeners();
+}
+
 /// Payload emitted when the user taps the Sakura Pink send button.
 @immutable
 class LunaOutgoingMessage {
@@ -139,7 +143,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     velocity: 0.02,
   );
 
-
   late final TextEditingController _internalController;
   late final FocusNode _internalFocusNode;
   // Keeps the EditableText state alive without losing keyboard/cursor when
@@ -158,17 +161,19 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   // Smooth focus rim elevation transition.
   late final AnimationController _focusController;
   // Liquid-flowing secondary mini-capsule open/close choreography.
-  late final AnimationController _menuController;
+  AnimationController? _menuController;
+  Animation<double>? _menuOpacity;
   // Bespoke upward liquid-launch boost for the Sakura Pink send button.
   late final AnimationController _sendLaunchController;
   // Coupled liquid eject recoil on the typing bar when launching a message.
-  late final AnimationController _ejectController;
+  AnimationController? _ejectController;
   // Decaying capillary surface ripple on tap/toggle/send impulses.
-  late final AnimationController _rippleController;
+  AnimationController? _rippleController;
   // Silky upward float-out ghost text so multiline -> single-line collapse
   // glides like liquid honey instead of hard-cutting to a hollow empty box.
-  late final AnimationController _ghostSendController;
+  AnimationController? _ghostSendController;
 
+  final _InputRepaintNotifier _transientRepaint = _InputRepaintNotifier();
   final ValueNotifier<Offset?> _touchNotifier = ValueNotifier<Offset?>(null);
 
   bool _isMenuOpen = false;
@@ -178,6 +183,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   bool _ejectWasMultiline = false;
   String? _ghostSendText;
   int _menuAnimGen = 0;
+
+  void _notifyTransient() => _transientRepaint.tick();
 
   int _nextPhotoId = 0;
   final List<_AttachedPhotoEntry> _attachedPhotos = <_AttachedPhotoEntry>[];
@@ -213,9 +220,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   void _pauseTransientAnimations() {
     _sheenBasePhase = _currentSheenRadians();
     _sheenController.stop();
-    if (_menuController.isAnimating) {
+    if (_menuController case final controller? when controller.isAnimating) {
       _menuAnimGen++;
-      _menuController.value = _isMenuOpen ? 1.0 : 0.0;
+      controller.value = _isMenuOpen ? 1.0 : 0.0;
     }
     if (_pressController.isAnimating) {
       _pressController.value = 0.0;
@@ -223,34 +230,49 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     if (_sendLaunchController.isAnimating) {
       _sendLaunchController.value = 0.0;
     }
-    if (_ejectController.isAnimating) {
-      _ejectController.value = 0.0;
+    if (_ejectController case final controller? when controller.isAnimating) {
+      controller.value = 0.0;
     }
-    if (_rippleController.isAnimating) {
-      _rippleController.value = 0.0;
+    if (_rippleController case final controller? when controller.isAnimating) {
+      controller.value = 0.0;
     }
-    if (_ghostSendController.isAnimating) {
-      _ghostSendController.value = 0.0;
+    if (_ghostSendController case final controller?
+        when controller.isAnimating) {
+      controller.value = 0.0;
       _ghostSendText = null;
     }
   }
 
   void _triggerRipple() {
     if (!mounted || !_tickersEnabled || !_isAppActive) return;
-    _rippleController.forward(from: 0.0);
+    final ripple = _rippleController ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 520),
+    )..addListener(_notifyTransient);
+    ripple.forward(from: 0.0);
   }
 
   void _openMenu() {
+    if (_menuController == null) {
+      setState(() {
+        _menuController = AnimationController.unbounded(vsync: this)
+          ..addListener(_notifyTransient);
+        _menuOpacity = _menuController!.drive(
+          const Animatable<double>.fromCallback(_photoMenuOpacity),
+        );
+      });
+    }
+    final menu = _menuController!;
     setState(() => _isMenuOpen = true);
     widget.onMenuOpenChanged?.call(true);
     if (!_tickersEnabled || !_isAppActive) {
       _menuAnimGen++;
-      _menuController.value = 1.0;
+      menu.value = 1.0;
       return;
     }
     final int gen = ++_menuAnimGen;
-    final double start = _menuController.value.clamp(0.0, 1.06);
-    _menuController
+    final double start = menu.value.clamp(0.0, 1.06);
+    menu
         .animateWith(
           SpringSimulation(
             _menuOpenSpring,
@@ -264,9 +286,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
           if (mounted &&
               gen == _menuAnimGen &&
               _isMenuOpen &&
-              !_menuController.isAnimating &&
-              (_menuController.value - 1.0).abs() < 0.02) {
-            _menuController.value = 1.0;
+              !menu.isAnimating &&
+              (menu.value - 1.0).abs() < 0.02) {
+            menu.value = 1.0;
           }
         });
     _wakeSheen();
@@ -275,9 +297,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   /// Smoothly retracts the secondary liquid mini-capsule back into the typing bar.
   void closeMenu() {
-    if (!_isMenuOpen &&
-        _menuController.value <= 0.0 &&
-        !_menuController.isAnimating) {
+    final menu = _menuController;
+    if (menu == null) return;
+    if (!_isMenuOpen && menu.value <= 0.0 && !menu.isAnimating) {
       return;
     }
     if (_isMenuOpen) {
@@ -286,16 +308,16 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     }
     if (!_tickersEnabled || !_isAppActive) {
       _menuAnimGen++;
-      _menuController.value = 0.0;
+      menu.value = 0.0;
       return;
     }
     final int gen = ++_menuAnimGen;
-    final double start = _menuController.value.clamp(0.0, 1.06);
+    final double start = menu.value.clamp(0.0, 1.06);
     if (start <= 0.001) {
-      _menuController.value = 0.0;
+      menu.value = 0.0;
       return;
     }
-    _menuController
+    menu
         .animateWith(
           SpringSimulation(
             _menuCloseSpring,
@@ -309,9 +331,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
           if (mounted &&
               gen == _menuAnimGen &&
               !_isMenuOpen &&
-              !_menuController.isAnimating &&
-              _menuController.value.abs() < 0.02) {
-            _menuController.value = 0.0;
+              !menu.isAnimating &&
+              menu.value.abs() < 0.02) {
+            menu.value = 0.0;
           }
         });
     _wakeSheen();
@@ -386,10 +408,27 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     _ejectWasMultiline = wasMultilineOrExpanded;
     if (_tickersEnabled && _isAppActive) {
       _sendLaunchController.forward(from: 0.0);
-      _ejectController.forward(from: 0.0);
+      if (_ejectController == null) {
+        setState(() {
+          _ejectController = AnimationController(
+            vsync: this,
+            duration: const Duration(milliseconds: 360),
+          )..addListener(_notifyTransient);
+        });
+      }
+      _ejectController!.forward(from: 0.0);
       if (wasMultilineOrExpanded && text.isNotEmpty) {
         setState(() => _ghostSendText = rawText);
-        _ghostSendController.forward(from: 0.0);
+        final ghost = _ghostSendController ??=
+            AnimationController(
+              vsync: this,
+              duration: const Duration(milliseconds: 210),
+            )..addStatusListener((status) {
+              if (status == AnimationStatus.completed && mounted) {
+                setState(() => _ghostSendText = null);
+              }
+            });
+        ghost.forward(from: 0.0);
       }
     }
     if (submit == null) {
@@ -428,34 +467,10 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       duration: const Duration(milliseconds: 280),
     );
 
-    _menuController = AnimationController.unbounded(vsync: this, value: 0.0);
-
     _sendLaunchController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 380),
     );
-
-    _ejectController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 360),
-    );
-
-    _rippleController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 520),
-    );
-
-    _ghostSendController =
-        AnimationController(
-          vsync: this,
-          duration: const Duration(milliseconds: 210),
-        )..addStatusListener((AnimationStatus status) {
-          if (status == AnimationStatus.completed &&
-              mounted &&
-              _ghostSendText != null) {
-            setState(() => _ghostSendText = null);
-          }
-        });
 
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _reportVisibleHeightIfChanged(),
@@ -465,10 +480,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       _sheenController,
       _pressController,
       _focusController,
-      _menuController,
       _sendLaunchController,
-      _ejectController,
-      _rippleController,
+      _transientRepaint,
       _touchNotifier,
     ]);
 
@@ -509,7 +522,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       _handleFocusChange();
     }
   }
-
 
   void _handleFocusChange() {
     if (_effectiveFocusNode.hasFocus) {
@@ -575,11 +587,12 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     _sheenController.dispose();
     _pressController.dispose();
     _focusController.dispose();
-    _menuController.dispose();
+    _menuController?.dispose();
     _sendLaunchController.dispose();
-    _ejectController.dispose();
-    _rippleController.dispose();
-    _ghostSendController.dispose();
+    _ejectController?.dispose();
+    _rippleController?.dispose();
+    _ghostSendController?.dispose();
+    _transientRepaint.dispose();
     _touchNotifier.dispose();
     super.dispose();
   }
@@ -632,7 +645,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     return _LiquidPlusButton(
       key: LiquidGlassInputBar.plusButtonKey,
       size: _buttonSize,
-      animation: _menuController,
+      animation: _menuController ?? kAlwaysDismissedAnimation,
       onTap: _toggleMenu,
     );
   }
@@ -662,12 +675,12 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     final double timeRadians = _currentSheenRadians();
     final double press = _pressController.value;
     final double focus = _focusController.value;
-    final double menuT = _menuController.value;
+    final double menuT = _menuController?.value ?? 0.0;
     final double sendT = _sendLaunchController.value.clamp(0.0, 1.0);
     final double launchFlare = (sendT > 0.001 && sendT < 0.999)
         ? math.sin(sendT * math.pi) * (1.0 - sendT * 0.45)
         : 0.0;
-    final double rippleT = _rippleController.value.clamp(0.0, 1.0);
+    final double rippleT = (_rippleController?.value ?? 0.0).clamp(0.0, 1.0);
     final double rippleEnv = (rippleT > 0.001 && rippleT < 0.999)
         ? math.sin(rippleT * math.pi) * math.exp(-rippleT * 2.2)
         : 0.0;
@@ -716,10 +729,13 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final double activeBarRadius = _hasPhotos ? _expandedBarRadius : _barRadius;
 
+    final eject = _ejectController ?? kAlwaysDismissedAnimation;
+    final menu = _menuController ?? kAlwaysDismissedAnimation;
+    final menuOpacity = _menuOpacity ?? kAlwaysDismissedAnimation;
     return AnimatedBuilder(
-      animation: _ejectController,
+      animation: eject,
       builder: (BuildContext context, Widget? child) {
-        final double t = _ejectController.value;
+        final double t = eject.value;
         if (t <= 0.0005 || t >= 0.9995) return child!;
         final double u = math.pow(t, 0.55).toDouble();
         final double wave =
@@ -821,7 +837,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                                 Positioned.fill(
                                   child: IgnorePointer(
                                     child: AnimatedBuilder(
-                                      animation: _ghostSendController,
+                                      animation: _ghostSendController!,
                                       builder:
                                           (
                                             BuildContext context,
@@ -830,7 +846,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                                             final double gt = Curves
                                                 .easeOutCubic
                                                 .transform(
-                                                  _ghostSendController.value
+                                                  _ghostSendController!.value
                                                       .clamp(0.0, 1.0),
                                                 );
                                             final double opacity = (1.0 - gt)
@@ -838,8 +854,11 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                                             if (opacity <= 0.005) {
                                               return const SizedBox.shrink();
                                             }
-                                            return Opacity(
-                                              opacity: opacity,
+                                            return FadeTransition(
+                                              opacity:
+                                                  AlwaysStoppedAnimation<
+                                                    double
+                                                  >(opacity),
                                               child: Transform.translate(
                                                 offset: Offset(0.0, -16.0 * gt),
                                                 child: child,
@@ -893,13 +912,10 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
             width: _menuWidth,
             height: _menuHeight,
             child: AnimatedBuilder(
-              animation: _menuController,
+              animation: menu,
               builder: (BuildContext context, Widget? child) {
-                final double rawT = _menuController.value.clamp(0.0, 1.06);
-                final double clampedT = rawT.clamp(0.0, 1.0);
-                final double contentOpacity = Curves.easeOutCubic.transform(
-                  ((clampedT - 0.16) / 0.46).clamp(0.0, 1.0),
-                );
+                final double rawT = menu.value.clamp(0.0, 1.06);
+                final double contentOpacity = menuOpacity.value;
                 if (contentOpacity <= 0.001 && !_isMenuOpen) {
                   return const SizedBox.shrink();
                 }
@@ -925,15 +941,13 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
                 return IgnorePointer(
                   ignoring: !_isMenuOpen,
-                  child: Opacity(
-                    opacity: contentOpacity,
-                    child: Transform.translate(
-                      offset: Offset(rideX, rideY),
-                      child: Transform.scale(
-                        scale: scale,
-                        alignment: Alignment.center,
-                        child: child,
-                      ),
+                  child: FadeTransition(
+                    opacity: menuOpacity,
+                    child: Transform(
+                      alignment: Alignment.center,
+                      transform: Matrix4.diagonal3Values(scale, scale, 1)
+                        ..setTranslationRaw(rideX, rideY, 0),
+                      child: child,
                     ),
                   ),
                 );
@@ -1148,6 +1162,10 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
 /// Computes synchronized geometry for both the main typing bar and the
 /// liquid-flowing secondary mini-capsule across animation progress `0.0 -> 1.0`.
+double _photoMenuOpacity(double progress) => Curves.easeOutCubic.transform(
+  ((progress.clamp(0.0, 1.0) - 0.16) / 0.46).clamp(0.0, 1.0),
+);
+
 class _LiquidMorphFrame {
   const _LiquidMorphFrame({
     required this.barRect,
@@ -1306,7 +1324,7 @@ class _LiquidPlusButton extends StatelessWidget {
                       animation.value.clamp(0.0, 1.06) * (math.pi / 4.0);
                   return Transform.rotate(angle: angle, child: child);
                 },
-                child: LunaPlusGlyph(size: 18.0, color: foreground),
+                child: LunaGlyph.plus(size: 18.0, color: foreground),
               ),
             ),
           ),
@@ -1382,7 +1400,7 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
                   );
                   return AnimatedBuilder(
                     animation: widget.launchAnimation,
-                    child: LunaUpArrowGlyph(
+                    child: LunaGlyph.upArrow(
                       size: 18.0,
                       color: Color.lerp(
                         const Color(0x70FFFFFF),
@@ -1431,8 +1449,10 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
                               ),
                             ),
                             child: Center(
-                              child: Opacity(
-                                opacity: arrowOpacity,
+                              child: FadeTransition(
+                                opacity: AlwaysStoppedAnimation<double>(
+                                  arrowOpacity,
+                                ),
                                 child: Transform.translate(
                                   offset: Offset(0.0, arrowY),
                                   child: arrow,
@@ -1480,7 +1500,7 @@ class _PhotoActionCapsuleContent extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               mainAxisSize: MainAxisSize.max,
               children: <Widget>[
-                LunaPhotoGlyph(size: 19.0, color: foreground),
+                LunaGlyph.photo(size: 19.0, color: foreground),
                 const SizedBox(width: 9.0),
                 Text(
                   '照片',
@@ -1517,7 +1537,7 @@ class _AttachedPhotoCard extends StatelessWidget {
   final VoidCallback onRemove;
 
   static Widget _fallbackGlyph() =>
-      const Center(child: LunaPhotoGlyph(size: 26.0));
+      const Center(child: LunaGlyph.photo(size: 26.0));
 
   @override
   Widget build(BuildContext context) {
@@ -1527,8 +1547,8 @@ class _AttachedPhotoCard extends StatelessWidget {
       curve: Curves.easeOutBack,
       builder: (BuildContext context, double value, Widget? child) {
         final double clampedOpacity = value.clamp(0.0, 1.0);
-        return Opacity(
-          opacity: clampedOpacity,
+        return FadeTransition(
+          opacity: AlwaysStoppedAnimation<double>(clampedOpacity),
           child: Transform.scale(
             scale: 0.84 + 0.16 * value,
             alignment: Alignment.bottomLeft,
@@ -1589,7 +1609,7 @@ class _AttachedPhotoCard extends StatelessWidget {
                       child: Center(
                         child: Transform.rotate(
                           angle: math.pi / 4.0,
-                          child: const LunaPlusGlyph(size: 11.5),
+                          child: const LunaGlyph.plus(size: 11.5),
                         ),
                       ),
                     ),

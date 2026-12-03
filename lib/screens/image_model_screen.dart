@@ -106,12 +106,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     super.dispose();
   }
 
-  EndpointValidationDto _validateBaseUrl() =>
-      validateModelEndpoint(
-        _protocol,
-        _baseUrlController,
-        LunaRustBridge.validateImageEndpoint,
-      );
+  EndpointValidationDto _validateBaseUrl() => validateModelEndpoint(
+    _protocol,
+    _baseUrlController,
+    LunaRustBridge.validateImageEndpoint,
+  );
 
   void _handleBaseUrlChanged() {
     final next = _validateBaseUrl();
@@ -131,13 +130,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   Future<void> _saveConfig() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isSaving) return;
-    if (!_endpointCheck.isValid) {
-      showLunaToast(context, _endpointCheck.errorMessage, isError: true);
-      return;
-    }
+    if (!confirmModelEndpoint(context, _endpointCheck)) return;
 
     setState(() => _isSaving = true);
     try {
+      final enteredKey = _apiKeyController.text.trim();
       final ImageProviderConfigDto saved =
           await LunaRustBridge.saveImageConfiguration(
             protocol: _protocol,
@@ -145,9 +142,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
             primaryModel: _primaryModel,
             models: _models,
             quality: _quality,
-            newApiKey: _apiKeyController.text.trim().isEmpty
-                ? null
-                : _apiKeyController.text.trim(),
+            newApiKey: enteredKey.isEmpty ? null : enteredKey,
           );
       if (!mounted) return;
       _apiKeyController.clear();
@@ -171,10 +166,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   Future<void> _fetchModels() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isFetchingModels) return;
-    if (!_endpointCheck.isValid) {
-      showLunaToast(context, _endpointCheck.errorMessage, isError: true);
-      return;
-    }
+    if (!confirmModelEndpoint(context, _endpointCheck)) return;
 
     final protocol = _protocol;
     final baseUrl = _endpointCheck.normalizedBaseUrl;
@@ -193,14 +185,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
         return;
       }
       if (res.ok) {
-        final List<ModelCatalogEntry> merged = <ModelCatalogEntry>[
-          ..._models.where((ModelCatalogEntry m) => m.isManual),
-          ...res.models.where(
-            (ModelCatalogEntry remote) => !_models.any(
-              (ModelCatalogEntry m) => m.id == remote.id && m.isManual,
-            ),
-          ),
-        ];
+        final merged = mergeModelCatalog(
+          _models,
+          res.models,
+          preferManual: true,
+        );
         setState(() {
           _models = merged;
           if (_primaryModel.isEmpty && merged.isNotEmpty) {
@@ -225,10 +214,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   Future<void> _testConnection() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isTestingConnection) return;
-    if (!_endpointCheck.isValid) {
-      showLunaToast(context, _endpointCheck.errorMessage, isError: true);
-      return;
-    }
+    if (!confirmModelEndpoint(context, _endpointCheck)) return;
 
     setState(() => _isTestingConnection = true);
     try {
@@ -488,7 +474,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                         ),
                                       ),
                                       if (selected)
-                                        LunaCheckGlyph(
+                                        LunaGlyph.check(
                                           size: 16.0,
                                           color: Color(
                                             LunaRustBridge
@@ -506,7 +492,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                           },
                                           child: const Padding(
                                             padding: EdgeInsets.only(left: 8.0),
-                                            child: LunaTrashGlyph(
+                                            child: LunaGlyph.trash(
                                               size: 15.0,
                                               color: Color(0x78FFFFFF),
                                             ),
@@ -623,7 +609,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               children: <Widget>[
                                 const Row(
                                   children: <Widget>[
-                                    LunaProtocolGlyph(size: 19.0),
+                                    LunaGlyph.protocol(size: 19.0),
                                     SizedBox(width: 12.0),
                                     Text(
                                       '生图协议',
@@ -663,7 +649,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                             ),
                             child: Row(
                               children: <Widget>[
-                                const LunaGlobeLinkGlyph(size: 19.0),
+                                const LunaGlyph.globeLink(size: 19.0),
                                 const SizedBox(width: 12.0),
                                 const Text(
                                   'API 地址',
@@ -742,7 +728,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               ),
                               child: Row(
                                 children: <Widget>[
-                                  const LunaSparkleStarGlyph(
+                                  const LunaGlyph.sparkleStar(
                                     size: 19.5,
                                     color: LunaColors.pureWhite,
                                   ),
@@ -774,7 +760,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                     ),
                                   ),
                                   const SizedBox(width: 6.0),
-                                  const LunaChevronRightGlyph(
+                                  const LunaGlyph.chevronRight(
                                     size: 14.0,
                                     color: Color(0x66FFFFFF),
                                   ),
@@ -797,7 +783,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               ),
                               child: Row(
                                 children: <Widget>[
-                                  const LunaCatalogGlyph(size: 19.0),
+                                  const LunaGlyph.catalog(size: 19.0),
                                   const SizedBox(width: 12.0),
                                   const Text(
                                     '模型目录',
@@ -816,7 +802,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                     ),
                                   ),
                                   const SizedBox(width: 6.0),
-                                  const LunaChevronRightGlyph(
+                                  const LunaGlyph.chevronRight(
                                     size: 14.0,
                                     color: Color(0x66FFFFFF),
                                   ),
@@ -839,7 +825,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               children: <Widget>[
                                 Row(
                                   children: <Widget>[
-                                    const LunaPhotoGlyph(size: 19.0),
+                                    const LunaGlyph.photo(size: 19.0),
                                     const SizedBox(width: 12.0),
                                     const Text(
                                       '生图质量',
@@ -916,7 +902,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                                         child: child,
                                       );
                                     },
-                                    child: const LunaRefreshGlyph(
+                                    child: const LunaGlyph.refresh(
                                       size: 18.0,
                                       color: LunaColors.pureWhite,
                                     ),
@@ -951,7 +937,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: <Widget>[
-                                  const LunaPulseBoltGlyph(
+                                  const LunaGlyph.pulseBolt(
                                     size: 18.0,
                                     color: LunaColors.pureWhite,
                                   ),
@@ -995,7 +981,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                   motion: LiquidButtonMotion.composeJelly,
                   semanticsLabel: '保存生图配置',
                   onTap: _saveConfig,
-                  child: const LunaCheckGlyph(
+                  child: const LunaGlyph.check(
                     size: 20.0,
                     color: LunaColors.pureWhite,
                   ),

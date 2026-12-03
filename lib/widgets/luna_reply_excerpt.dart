@@ -50,7 +50,7 @@ class LunaReplyExcerpt extends StatelessWidget {
                   errorBuilder: (_, _, _) => ColoredBox(
                     color: foreground.withAlpha(0x1C),
                     child: Center(
-                      child: LunaPhotoGlyph(size: 14, color: foreground),
+                      child: LunaGlyph.photo(size: 14, color: foreground),
                     ),
                   ),
                 ),

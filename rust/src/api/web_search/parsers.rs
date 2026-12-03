@@ -166,6 +166,8 @@ pub(super) fn unwrap_search_link(raw: &str) -> String {
     let raw = raw.trim();
     let url = if raw.starts_with("//") {
         format!("https:{raw}")
+    } else if raw.starts_with("/link?url=") {
+        format!("https://www.baidu.com{raw}")
     } else if raw.starts_with("/l/?") {
         format!("https://duckduckgo.com{raw}")
     } else {

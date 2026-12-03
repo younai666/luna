@@ -319,6 +319,34 @@ void main() {
     },
   );
 
+  test(
+    'a failed history read leaves the preloaded draft file intact',
+    () async {
+      const original =
+          '{"chat/chat_1":{"revision":7,"text":"Keep this draft"}}';
+      await manifest.parent.create(recursive: true);
+      await manifest.writeAsString(original);
+      final history = Completer<LunaChatHistorySnapshot?>();
+      final drafts = LunaComposerDrafts();
+      final restore = expectLater(
+        drafts.restore(history.future),
+        throwsStateError,
+      );
+      history.completeError(StateError('History unavailable'));
+      await restore;
+      expect(drafts[_chat], isNull);
+
+      drafts.update(
+        _chat,
+        text: 'Unscoped edit',
+        quoteId: null,
+        photos: const [],
+      );
+      await drafts.flush();
+      expect(await manifest.readAsString(), original);
+    },
+  );
+
   test('restore drops an evicted photo and recalled or deleted quote IDs independently', () async {
     final drafts = LunaComposerDrafts();
     await drafts.restore(_history());

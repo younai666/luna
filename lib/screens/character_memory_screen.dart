@@ -293,7 +293,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
             child: Row(
               children: [
-                const LunaTrashGlyph(size: 17, color: _muted),
+                const LunaGlyph.trash(size: 17, color: _muted),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
@@ -365,7 +365,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                 onPressed: vault == null || busy
                     ? null
                     : () => _editImpression(vault),
-                icon: const LunaNewChatGlyph(size: 17, color: _muted),
+                icon: const LunaGlyph.newChat(size: 17, color: _muted),
               ),
               IconButton(
                 key: CharacterMemoryScreen.refreshSummaryKey,
@@ -394,7 +394,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                           semanticsLabel: '正在整理核心印象',
                         ),
                       )
-                    : const LunaRefreshGlyph(size: 17, color: _muted),
+                    : const LunaGlyph.refresh(size: 17, color: _muted),
               ),
             ],
           ),
@@ -467,13 +467,13 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                 onPressed: busy
                     ? null
                     : () => _setArchived(vault, entry, false),
-                icon: const LunaPulseBoltGlyph(size: 17, color: _muted),
+                icon: const LunaGlyph.pulseBolt(size: 17, color: _muted),
               ),
             if (entry.activation != MemoryActivation.archived)
               IconButton(
                 tooltip: '归档记忆',
                 onPressed: busy ? null : () => _setArchived(vault, entry, true),
-                icon: const LunaArchiveGlyph(size: 17, color: _muted),
+                icon: const LunaGlyph.archive(size: 17, color: _muted),
               ),
             IconButton(
               tooltip: entry.pinned ? '取消置顶' : '星标置顶',
@@ -492,7 +492,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                         ),
                       );
                     },
-              icon: LunaSparkleStarGlyph(
+              icon: LunaGlyph.sparkleStar(
                 size: 17,
                 color: entry.pinned ? LunaColors.pureWhite : _muted,
                 filled: entry.pinned,
@@ -559,7 +559,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         IconButton(
           tooltip: '删除这段语境',
           onPressed: busy ? null : () => _removeBackground(vault, background),
-          icon: const LunaTrashGlyph(size: 17, color: _muted),
+          icon: const LunaGlyph.trash(size: 17, color: _muted),
         ),
       ],
     ),
@@ -732,7 +732,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                               motion: LiquidButtonMotion.composeJelly,
                               semanticsLabel: '新增记忆',
                               onTap: () => _editEntry(vault),
-                              child: LunaPlusGlyph(
+                              child: LunaGlyph.plus(
                                 size: 19,
                                 color: busy ? _muted : LunaColors.pureWhite,
                               ),
@@ -807,7 +807,7 @@ class _MemoryRolePickerState extends State<_MemoryRolePicker> {
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       child: Row(
                         children: [
-                          const LunaSparkleStarGlyph(
+                          const LunaGlyph.sparkleStar(
                             size: 19,
                             color: LunaColors.pureWhite,
                             filled: true,
@@ -829,7 +829,7 @@ class _MemoryRolePickerState extends State<_MemoryRolePicker> {
                             duration: duration,
                             curve: Curves.easeOutCubic,
                             turns: _open ? .25 : 0,
-                            child: const LunaChevronRightGlyph(size: 15),
+                            child: const LunaGlyph.chevronRight(size: 15),
                           ),
                         ],
                       ),
@@ -865,7 +865,7 @@ class _MemoryRolePickerState extends State<_MemoryRolePicker> {
                                 selected: selected.id == card.id,
                                 selectedTileColor: const Color(0x0CFFFFFF),
                                 trailing: selected.id == card.id
-                                    ? const LunaCheckGlyph(
+                                    ? const LunaGlyph.check(
                                         size: 16,
                                         color: LunaColors.pureWhite,
                                       )
@@ -1004,7 +1004,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
                           HapticFeedback.selectionClick();
                           setState(() => _pinned = !_pinned);
                         },
-                        icon: LunaSparkleStarGlyph(
+                        icon: LunaGlyph.sparkleStar(
                           size: 16,
                           color: _pinned ? LunaColors.pureWhite : _muted,
                           filled: _pinned,

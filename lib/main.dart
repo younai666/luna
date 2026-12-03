@@ -201,6 +201,8 @@ class _LunaHomePageState extends State<LunaHomePage>
       <LunaConversationSummary>[];
   final Map<String, List<LunaChatMessage>> _messagesByConversation =
       <String, List<LunaChatMessage>>{};
+  List<LunaChatMessage>? _quoteIndexedMessages;
+  Map<String, LunaChatMessage> _quoteSources = const {};
   Future<void>? _memoryReconciliation;
   final Map<String, int> _memoryRequests = {};
   final Set<String> _queuedMaintenance = {};
@@ -232,12 +234,19 @@ class _LunaHomePageState extends State<LunaHomePage>
   Completer<void>? _segmentDeliveryCompleter;
   LunaChatMessage? _recallPreview;
   ({String messageId, String emoji})? _reactionPreview;
+  ({
+    List<LunaChatMessage> source,
+    LunaChatMessage? recall,
+    ({String messageId, String emoji})? reaction,
+    List<LunaChatMessage> visible,
+  })?
+  _feedProjection;
   final _interactionRandom = math.Random();
 
   bool _sidebarTargetOpen = false;
   bool _isPhotoMenuOpen = false;
   bool _shouldInterceptBack = false;
-  bool _suppressFeedEntranceOnce = false;
+  bool _restoredFeed = false;
   final _topPillStatus = ValueNotifier(LunaTopPillStatus.idle);
   late final _typingRhythm = LunaTypingRhythm(_setAiTyping);
   int _sidebarAnimGen = 0;
@@ -293,19 +302,13 @@ class _LunaHomePageState extends State<LunaHomePage>
     LunaRustBridge.personaLibrary.addListener(_handleComposerRoleChanged);
     _sidebarController = AnimationController.unbounded(vsync: this, value: 0.0)
       ..addListener(_syncBackInterception);
-    _historyReady = _hydratePersistedChatHistory()
-        .then<void>(
-          (_) {},
-          onError: (Object error, StackTrace trace) {
-            LunaDiagnostics.record(LunaEvent.storageFailed);
-            if (!mounted) return;
-            setState(() => _historyLoadFailed = true);
-            showLunaToast(context, '聊天记录暂时无法读取，请重启后重试', isError: true);
-          },
-        )
-        .whenComplete(() {
-          if (mounted) setState(() => _historyHydrated = true);
-        });
+    _historyReady = _hydratePersistedChatHistory();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _encodedPhotoCache.clear();
+    _encodedPhotoCacheBytes = 0;
   }
 
   @override
@@ -361,39 +364,44 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   Future<void> _hydratePersistedChatHistory() async {
-    final (saved, _) = await (
+    final history = (
       LunaChatStorage.load(),
       !kIsWeb && Platform.isAndroid
           ? LunaRustBridge.ensureAppearanceReady()
           : Future<void>.value(),
-    ).wait;
-    if (!mounted) return;
-    await _composerDrafts.restore(saved);
+    ).wait.then((result) => result.$1);
+    final LunaChatHistorySnapshot? saved;
+    try {
+      await _composerDrafts.restore(history);
+      saved = await history;
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      if (!mounted) return;
+      setState(() {
+        _historyLoadFailed = true;
+        _historyHydrated = true;
+      });
+      showLunaToast(context, '聊天记录暂时无法读取，请重启后重试', isError: true);
+      return;
+    }
     if (!mounted) return;
     if (saved != null) {
       _memoryReconciliation = _reconcileMemory(saved.conversations);
       _runDetached(_backfillMemory(saved), LunaEvent.memoryFailed);
     }
-    if (saved == null || saved.isEmpty) {
-      setState(() => _activateComposerScope(keepText: _editedBeforeRestore));
-      return;
-    }
     setState(() {
-      _suppressFeedEntranceOnce = true;
-      // Sends and new-chat actions wait for this single initial snapshot, so
-      // restored sequence numbers are known before allocating any new ID.
-      _conversations.addAll(saved.conversations);
-      _resortConversations();
-      _messagesByConversation.addAll(saved.messagesByConversation);
-      _conversationSeq = saved.conversationSeq;
-      _messageSeq = saved.messageSeq;
-      _activeConversationId = saved.activeConversationId;
-      _activateComposerScope(keepText: _editedBeforeRestore);
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _suppressFeedEntranceOnce) {
-        setState(() => _suppressFeedEntranceOnce = false);
+      if (saved != null && !saved.isEmpty) {
+        _restoredFeed = true;
+        // Restore sequence numbers before any action can allocate a new ID.
+        _conversations.addAll(saved.conversations);
+        _resortConversations();
+        _messagesByConversation.addAll(saved.messagesByConversation);
+        _conversationSeq = saved.conversationSeq;
+        _messageSeq = saved.messageSeq;
+        _activeConversationId = saved.activeConversationId;
       }
+      _activateComposerScope(keepText: _editedBeforeRestore);
+      _historyHydrated = true;
     });
   }
 
@@ -607,16 +615,24 @@ class _LunaHomePageState extends State<LunaHomePage>
     _updateComposer(_composerDraft?.quoteId, _composerPhotos);
   }
 
-  LunaChatMessage? _quoteSource(String? id) => id == null
-      ? null
-      : _messagesByConversation[_activeConversationId]
-            ?.where(
-              (message) =>
-                  message.id == id &&
-                  !message.isRecalled &&
-                  !message.replyDeferred,
-            )
-            .firstOrNull;
+  LunaChatMessage? _quoteSource(String? id) {
+    if (id == null) {
+      _quoteIndexedMessages = null;
+      _quoteSources = const {};
+      return null;
+    }
+    final messages = _messagesByConversation[_activeConversationId];
+    if (!identical(messages, _quoteIndexedMessages)) {
+      _quoteSources = {
+        // Preserve the first eligible row if an imported history repeats an ID.
+        for (final message in (messages ?? const <LunaChatMessage>[]).reversed)
+          if (!message.isRecalled && !message.replyDeferred)
+            message.id: message,
+      };
+      _quoteIndexedMessages = messages;
+    }
+    return _quoteSources[id];
+  }
 
   void _quoteMessage(String id) {
     if (_quoteSource(id) == null) return;
@@ -713,6 +729,16 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   void _handleSelectConversation(String id) {
+    if (_historyLoadFailed) return;
+    if (!_historyHydrated) {
+      _runDetached(
+        _historyReady.then((_) {
+          if (mounted) _handleSelectConversation(id);
+        }),
+        LunaEvent.storageFailed,
+      );
+      return;
+    }
     if (_activeConversationId == id) {
       _closeSidebar();
       return;
@@ -1896,6 +1922,43 @@ class _LunaHomePageState extends State<LunaHomePage>
     return true;
   }
 
+  List<LunaChatMessage> _visibleFeedMessages(List<LunaChatMessage> messages) {
+    final recall = _recallPreview;
+    final reaction = _reactionPreview;
+    final cached = _feedProjection;
+    if (cached != null &&
+        identical(cached.source, messages) &&
+        identical(cached.recall, recall) &&
+        cached.reaction == reaction) {
+      return cached.visible;
+    }
+
+    // History lists are replaced on mutation. Keep that same list when there
+    // is nothing to project, and copy only when a message actually differs.
+    List<LunaChatMessage>? visible;
+    for (var i = 0; i < messages.length; i++) {
+      final message = messages[i];
+      final next = switch (message) {
+        _ when message.replyDeferred => null,
+        _ when recall?.id == message.id => recall,
+        _ when reaction?.messageId == message.id => message.copyWith(
+          reactionEmoji: reaction!.emoji,
+        ),
+        _ => message,
+      };
+      if (!identical(next, message)) visible ??= messages.sublist(0, i);
+      if (next != null) visible?.add(next);
+    }
+    final result = visible ?? messages;
+    _feedProjection = (
+      source: messages,
+      recall: recall,
+      reaction: reaction,
+      visible: result,
+    );
+    return result;
+  }
+
   @override
   Widget build(BuildContext context) {
     final EdgeInsets safePadding = MediaQuery.paddingOf(context);
@@ -1909,28 +1972,11 @@ class _LunaHomePageState extends State<LunaHomePage>
     final activeConversationId = _activeConversationId;
     final conversationCardId = _conversation(activeConversationId)
         ?.characterCardId;
-    final List<LunaChatMessage> activeMessages = _activeConversationId == null
-        ? const <LunaChatMessage>[]
-        : (_messagesByConversation[_activeConversationId] ??
-              const <LunaChatMessage>[]);
-
     final preview = _recallPreview;
-    final reactionPreview = _reactionPreview;
-    final feedMessages =
-        preview != null ||
-            reactionPreview != null ||
-            activeMessages.any((m) => m.replyDeferred)
-        ? <LunaChatMessage>[
-            for (final message in activeMessages)
-              if (!message.replyDeferred)
-                if (preview?.id == message.id)
-                  preview!
-                else if (reactionPreview?.messageId == message.id)
-                  message.copyWith(reactionEmoji: reactionPreview!.emoji)
-                else
-                  message,
-          ]
-        : activeMessages;
+    final feedMessages = _visibleFeedMessages(
+      _messagesByConversation[activeConversationId] ??
+          const <LunaChatMessage>[],
+    );
     final replySource = _quoteSource(_composerDraft?.quoteId);
 
     // Main chat stage notifies nested LiquidGlassBackdrop nodes during sidebar
@@ -1947,14 +1993,12 @@ class _LunaHomePageState extends State<LunaHomePage>
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: _dismissCanvasFocusAndMenu,
-                child: ValueListenableBuilder<PersonaLibraryDto>(
-                  valueListenable: LunaRustBridge.personaLibrary,
-                  builder: (context, _, _) => LunaChatFeed(
+                child: _ConversationDisplayName(
+                  cardId: conversationCardId,
+                  builder: (context, name) => LunaChatFeed(
                     conversationId: _activeConversationId,
                     conversationEntryMessageId: _conversationEntryMessageId,
-                    characterDisplayName: LunaRustBridge.displayNameFor(
-                      conversationCardId,
-                    ),
+                    characterDisplayName: name,
                     messages: feedMessages,
                     pendingRecallMessageId: preview?.id,
                     onReply: _quoteMessage,
@@ -1963,7 +2007,7 @@ class _LunaHomePageState extends State<LunaHomePage>
                         : (id) => _retryReply(activeConversationId, id),
                     replyPreviewVisible: replySource != null,
                     inputBarHeightListenable: _inputBarVisibleHeight,
-                    suppressNextEntranceAnimation: _suppressFeedEntranceOnce,
+                    suppressNextEntranceAnimation: _restoredFeed,
                   ),
                 ),
               ),
@@ -2015,7 +2059,7 @@ class _LunaHomePageState extends State<LunaHomePage>
               motion: LiquidButtonMotion.dropletSquish,
               semanticsLabel: '打开侧边栏',
               onTap: _openSidebar,
-              child: const LunaMenuBarsGlyph(size: 20.0),
+              child: const LunaGlyph.menuBars(size: 20.0),
             ),
           ),
 
@@ -2027,9 +2071,9 @@ class _LunaHomePageState extends State<LunaHomePage>
             right: 0.0,
             top: topButtonTop + 1.0,
             child: Center(
-              child: ValueListenableBuilder<PersonaLibraryDto>(
-                valueListenable: LunaRustBridge.personaLibrary,
-                builder: (BuildContext context, PersonaLibraryDto _, _) {
+              child: _ConversationDisplayName(
+                cardId: conversationCardId,
+                builder: (context, name) {
                   return ValueListenableBuilder<AppearanceConfigDto>(
                     valueListenable: LunaRustBridge.appearanceConfig,
                     builder:
@@ -2043,9 +2087,6 @@ class _LunaHomePageState extends State<LunaHomePage>
                           final double maxPillW = (screenW - 144.0).clamp(
                             164.0,
                             264.0,
-                          );
-                          final name = LunaRustBridge.displayNameFor(
-                            conversationCardId,
                           );
                           return ValueListenableBuilder<LunaTopPillStatus>(
                             valueListenable: _topPillStatus,
@@ -2080,7 +2121,7 @@ class _LunaHomePageState extends State<LunaHomePage>
               motion: LiquidButtonMotion.composeJelly,
               semanticsLabel: '新聊天',
               onTap: _startNewChat,
-              child: const LunaNewChatGlyph(size: 20.0),
+              child: const LunaGlyph.newChat(size: 20.0),
             ),
           ),
         ],
@@ -2156,6 +2197,49 @@ class _LunaHomePageState extends State<LunaHomePage>
 
 /// Isolates `MediaQuery.viewInsetsOf` rebuilds to only the bottom padding slot
 /// so soft-keyboard animations never rebuild `mainChatStage` or the sidebar.
+class _ConversationDisplayName extends StatefulWidget {
+  const _ConversationDisplayName({required this.cardId, required this.builder});
+
+  final String? cardId;
+  final Widget Function(BuildContext, String) builder;
+
+  @override
+  State<_ConversationDisplayName> createState() =>
+      _ConversationDisplayNameState();
+}
+
+class _ConversationDisplayNameState extends State<_ConversationDisplayName> {
+  late String _name = LunaRustBridge.displayNameFor(widget.cardId);
+
+  @override
+  void initState() {
+    super.initState();
+    LunaRustBridge.personaLibrary.addListener(_handlePersonaChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ConversationDisplayName oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cardId != widget.cardId) {
+      _name = LunaRustBridge.displayNameFor(widget.cardId);
+    }
+  }
+
+  void _handlePersonaChanged() {
+    final name = LunaRustBridge.displayNameFor(widget.cardId);
+    if (name != _name) setState(() => _name = name);
+  }
+
+  @override
+  void dispose() {
+    LunaRustBridge.personaLibrary.removeListener(_handlePersonaChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _name);
+}
+
 class _KeyboardAwareInputBarSlot extends StatelessWidget {
   const _KeyboardAwareInputBarSlot({required this.child});
 

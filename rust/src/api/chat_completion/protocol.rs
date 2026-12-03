@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use reqwest::{header::HeaderValue, Client};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -38,7 +36,7 @@ impl ChatModel<'_> {
     ) -> Reply {
         let wire_turns = build_provider_turns(self.protocol, turns, self.local_time, context);
         match self.protocol {
-            ApiProtocol::OpenAiCompatible => self.openai(system, wire_turns).await,
+            ApiProtocol::OpenAiCompatible => self.openai(system, wire_turns, None).await,
             ApiProtocol::Anthropic => self.anthropic(system, wire_turns).await,
             ApiProtocol::Gemini => self.gemini(system, wire_turns).await,
         }
@@ -50,31 +48,32 @@ impl ChatModel<'_> {
         input: &str,
         max_tokens: u32,
     ) -> Result<String, String> {
-        let payload = match self.protocol {
-            ApiProtocol::OpenAiCompatible => json!({"model":self.model,"messages":[
-                {"role":"system","content":system},{"role":"user","content":input}
-            ],"max_tokens":max_tokens,"stream":false}),
-            ApiProtocol::Anthropic => anthropic_payload(
-                self.model,
-                system,
-                vec![json!({"role":"user","content":input})],
-                max_tokens,
-            ),
+        let reply = match self.protocol {
+            ApiProtocol::OpenAiCompatible => {
+                self.openai(system, vec![json!({"role":"user","content":input})], Some(max_tokens)).await
+            }
+            ApiProtocol::Anthropic => {
+                let payload = anthropic_payload(
+                    self.model, system, vec![json!({"role":"user","content":input})], max_tokens,
+                );
+                self.post(&payload, false).await
+            }
             ApiProtocol::Gemini => {
                 let mut payload = gemini_payload(
                     system,
                     vec![json!({"role":"user","parts":[{"text":input}]})],
                 );
                 payload["generationConfig"] = json!({"maxOutputTokens":max_tokens});
-                payload
+                self.post(&payload, false).await
             }
         };
-        self.post(&payload, false)
-            .await
+        reply
             .map(|(_, reply)| reply)
-            .map_err(|(status, _)| {
+            .map_err(|(status, error)| {
                 if status == 0 {
                     "记忆整理网络请求失败".to_owned()
+                } else if status == 200 {
+                    format!("记忆整理响应无效：{error}")
                 } else {
                     format!("记忆整理请求失败（HTTP {status}）")
                 }
@@ -203,7 +202,7 @@ impl ChatModel<'_> {
         Ok((code, text))
     }
 
-    async fn openai(&self, system_prompt: &str, wire_messages: Vec<Value>) -> Reply {
+    async fn openai(&self, system_prompt: &str, wire_messages: Vec<Value>, max_tokens: Option<u32>) -> Reply {
         let (model, effort) = (self.model, self.effort);
         let wire_messages = openai_messages(system_prompt, wire_messages);
 
@@ -213,7 +212,7 @@ impl ChatModel<'_> {
             ReasoningEffort::XHigh | ReasoningEffort::Max => &[preferred, Some("high"), None],
             _ => &[preferred, None],
         };
-        let mut stream = self
+        let mut stream = max_tokens.is_none() && self
             .reply_targets
             .is_some_and(|targets| !targets.is_empty());
         let mut payload = serde_json::Map::from_iter([
@@ -221,6 +220,9 @@ impl ChatModel<'_> {
             ("messages".to_string(), Value::Array(wire_messages)),
             ("stream".to_string(), Value::Bool(stream)),
         ]);
+        if let Some(max_tokens) = max_tokens {
+            payload.insert("max_tokens".into(), max_tokens.into());
+        }
         let mut attempt = 0;
         let mut rejected_efforts = [false; 3];
         loop {
@@ -575,6 +577,8 @@ fn extract_gemini_reply(root: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::api::chat_completion::{ChatImageInput, ChatMessageTimeInput, ReplyTargetInput};
     use std::io::Write;

@@ -170,7 +170,7 @@ class _LunaColorPaletteState extends State<_LunaColorPalette> {
                           key: const Key('luna_color_palette_apply'),
                           tooltip: '应用颜色',
                           onPressed: () => Navigator.of(context).pop(color),
-                          icon: LunaCheckGlyph(size: 19, color: foreground),
+                          icon: LunaGlyph.check(size: 19, color: foreground),
                         ),
                       ],
                     ),

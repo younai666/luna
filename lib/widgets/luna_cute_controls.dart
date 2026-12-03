@@ -488,7 +488,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                         motion: LiquidButtonMotion.dropletSquish,
                         semanticsLabel: '返回',
                         onTap: widget.onBack,
-                        child: LunaBackArrowGlyph(
+                        child: LunaGlyph.backArrow(
                           size: 20.0,
                           color: glassForeground,
                         ),
@@ -999,7 +999,7 @@ class _LunaCurrentPersonaDropletBarState
                         SizedBox(
                           width: 22.0,
                           child: Center(
-                            child: LunaSparkleStarGlyph(
+                            child: LunaGlyph.sparkleStar(
                               size: 19.5,
                               color: foreground,
                               filled: true,
@@ -1058,7 +1058,7 @@ class _LunaCurrentPersonaDropletBarState
                           turns: _isOpen ? 0.25 : 0.0,
                           duration: const Duration(milliseconds: 240),
                           curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                          child: LunaChevronRightGlyph(
+                          child: LunaGlyph.chevronRight(
                             size: 15.5,
                             color: foreground.withAlpha(0xAA),
                           ),
@@ -1092,7 +1092,7 @@ class _LunaCurrentPersonaDropletBarState
                     padding: const EdgeInsets.symmetric(horizontal: 18.0),
                     child: Row(
                       children: <Widget>[
-                        LunaSparkleStarGlyph(
+                        LunaGlyph.sparkleStar(
                           size: 15.0,
                           color: selected
                               ? foreground
@@ -1115,7 +1115,7 @@ class _LunaCurrentPersonaDropletBarState
                           ),
                         ),
                         if (selected)
-                          LunaCheckGlyph(size: 16.0, color: foreground),
+                          LunaGlyph.check(size: 16.0, color: foreground),
                       ],
                     ),
                   ),
@@ -1141,7 +1141,7 @@ class _LunaCurrentPersonaDropletBarState
                     padding: const EdgeInsets.symmetric(horizontal: 18.0),
                     child: Row(
                       children: <Widget>[
-                        LunaPlusGlyph(size: 15.0, color: foreground),
+                        LunaGlyph.plus(size: 15.0, color: foreground),
                         const SizedBox(width: 11.0),
                         Text(
                           '新建角色卡',

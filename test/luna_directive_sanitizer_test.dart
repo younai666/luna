@@ -82,6 +82,19 @@ void main() {
       expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(plain), plain);
     });
 
+    test('keeps forget selectors out of bubbles and saved assistant context', () {
+      const raw =
+          '正文[[FORGET:索引关键词]]\n'
+          '［［ forget ： 私密资料 ］］\n'
+          '[FORGET:错误引号]\n'
+          'forget:无括号标签\n'
+          '[[FORGET:\n多行目标]]\n'
+          '[[FOR\n后句。';
+      expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw), '正文\n后句。');
+      expect(LunaDirectiveSanitizer.assistantContextText(raw), '正文\n后句。');
+      expect(LunaDirectiveSanitizer.assistantContextText('正文\n[[FOR'), '正文');
+    });
+
     test('strips single-bracket, double-bracket, and malformed directives', () {
       const String raw =
           '那我再发一次，你仔细点看\n'

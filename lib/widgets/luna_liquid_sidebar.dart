@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/models/luna_chat_models.dart';
@@ -125,6 +126,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
   bool _chatMenuOpen = false;
   int _chatMenuGen = 0;
   bool _showArchived = false;
+  AnimationController? _archiveReveal;
   final GlobalKey _stackRootKey = GlobalKey();
 
   // Lazily-built history list + scroll-aware OLED edge fades (bit 1: content
@@ -515,7 +517,26 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
     _settingsSpinController.dispose();
     _pressureController.dispose();
     _chatMenuController.dispose();
+    _archiveReveal?.dispose();
     super.dispose();
+  }
+
+  void _toggleArchived() {
+    HapticFeedback.selectionClick();
+    final reveal = _archiveReveal ??= AnimationController(vsync: this)
+      ..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed && !_showArchived) {
+          setState(() {});
+        }
+      });
+    setState(() => _showArchived = !_showArchived);
+    const duration = Duration(milliseconds: 280);
+    const curve = Cubic(0.20, 0.96, 0.30, 1.0);
+    if (_showArchived) {
+      reveal.animateTo(1.0, duration: duration, curve: curve);
+    } else {
+      reveal.animateBack(0.0, duration: duration, curve: curve);
+    }
   }
 
   _LiquidWaveSpec _computeWaveSpec({
@@ -781,8 +802,8 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                     clipper: _LiquidWaveClipper(spec: spec, path: wavePath),
                     child: Align(
                       alignment: Alignment.topLeft,
-                      child: Opacity(
-                        opacity: contentOpacity,
+                      child: FadeTransition(
+                        opacity: AlwaysStoppedAnimation<double>(contentOpacity),
                         child: Transform.translate(
                           offset: Offset(contentSlideX, 0.0),
                           child: Transform(
@@ -876,8 +897,8 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                 left: targetLeft,
                 top: targetTop + dy,
                 width: menuWidth,
-                child: Opacity(
-                  opacity: opacity,
+                child: FadeTransition(
+                  opacity: AlwaysStoppedAnimation<double>(opacity),
                   child: Transform(
                     alignment: placeAbove
                         ? Alignment.bottomCenter
@@ -919,7 +940,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   _ChatMenuActionRow(
-                    icon: const LunaPinGlyph(
+                    icon: const LunaGlyph.pin(
                       size: 17.5,
                       color: LunaColors.pureWhite,
                     ),
@@ -932,7 +953,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                   ),
                   const LunaGlassCardDivider(),
                   _ChatMenuActionRow(
-                    icon: const LunaRenameGlyph(
+                    icon: const LunaGlyph.rename(
                       size: 17.5,
                       color: LunaColors.pureWhite,
                     ),
@@ -945,7 +966,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                   ),
                   const LunaGlassCardDivider(),
                   _ChatMenuActionRow(
-                    icon: const LunaArchiveGlyph(
+                    icon: const LunaGlyph.archive(
                       size: 17.5,
                       color: LunaColors.pureWhite,
                     ),
@@ -958,7 +979,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                   ),
                   const LunaGlassCardDivider(),
                   _ChatMenuActionRow(
-                    icon: const LunaTrashGlyph(
+                    icon: const LunaGlyph.trash(
                       size: 17.5,
                       color: _mutedDeleteRed,
                     ),
@@ -995,7 +1016,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
             child: Listener(
               behavior: HitTestBehavior.translucent,
               onPointerDown: _markExcludedPointer,
-              child: const LunaWordmark(height: 25.0),
+              child: const LunaGlyph.wordmark(height: 25.0),
             ),
           ),
 
@@ -1020,14 +1041,14 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                   children: <Widget>[
                     _SidebarNavRow(
                       itemKey: LunaLiquidSidebarOverlay.customizeItemKey,
-                      glyph: const LunaCustomizeGlyph(size: 20.0),
+                      glyph: const LunaGlyph.customize(size: 20.0),
                       label: '自定义',
                       onPointerDown: _markExcludedPointer,
                       onTap: widget.onCustomizeTap,
                     ),
                     _SidebarNavRow(
                       itemKey: LunaLiquidSidebarOverlay.personaItemKey,
-                      glyph: const LunaPersonaGlyph(
+                      glyph: const LunaGlyph.persona(
                         size: 20.0,
                         color: LunaColors.pureWhite,
                       ),
@@ -1144,7 +1165,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: <Widget>[
-                                      LunaNewChatGlyph(size: 19.0, color: fg),
+                                      LunaGlyph.newChat(size: 19.0, color: fg),
                                       const SizedBox(width: 9.0),
                                       Text(
                                         '聊天',
@@ -1208,7 +1229,7 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
                                   ),
                                 );
                               },
-                              child: const LunaSettingsGearGlyph(size: 27.0),
+                              child: const LunaGlyph.settingsGear(size: 27.0),
                             ),
                           ),
                         ),
@@ -1255,12 +1276,11 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
 
     final bool hasArchived = archivedList.isNotEmpty;
     final int activeCount = activeList.length;
-    final int itemCount = activeCount + (hasArchived ? 2 : 0);
+    final reveal = _archiveReveal;
+    final showArchiveList =
+        hasArchived && reveal != null && (_showArchived || reveal.isAnimating);
     const ValueKey<String> archivedToggleSlotKey = ValueKey<String>(
       '__luna_archived_toggle_slot',
-    );
-    const ValueKey<String> archivedSectionSlotKey = ValueKey<String>(
-      '__luna_archived_section_slot',
     );
 
     // Sync edge fades once the (re)built list has real scroll metrics.
@@ -1274,99 +1294,101 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
       });
     }
 
-    final Widget list = ListView.builder(
+    final Widget list = CustomScrollView(
       controller: _historyScrollController,
-      padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 4.0),
       physics: const BouncingScrollPhysics(),
-      itemCount: itemCount,
-      findChildIndexCallback: (Key key) {
-        if (key == archivedToggleSlotKey) {
-          return hasArchived ? activeCount : null;
-        }
-        if (key == archivedSectionSlotKey) {
-          return hasArchived ? activeCount + 1 : null;
-        }
-        if (key is ValueKey<String>) {
-          return activeIndexById[key.value];
-        }
-        return null;
-      },
-      itemBuilder: (BuildContext context, int index) {
-        if (index < activeCount) {
-          return _buildConversationRow(activeList[index]);
-        }
-        if (index == activeCount) {
-          return Column(
-            key: archivedToggleSlotKey,
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              const SizedBox(height: 8.0),
-              Listener(
-                behavior: HitTestBehavior.translucent,
-                onPointerDown: _markExcludedPointer,
-                child: InkWell(
-                  key: LunaLiquidSidebarOverlay.archivedToggleKey,
-                  borderRadius: BorderRadius.circular(12.0),
-                  splashColor: const Color(0x16FFFFFF),
-                  highlightColor: const Color(0x0EFFFFFF),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    setState(() => _showArchived = !_showArchived);
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14.0,
-                      vertical: 10.0,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        const LunaArchiveGlyph(
-                          size: 15.5,
-                          color: Color(0x78FFFFFF),
-                        ),
-                        const SizedBox(width: 9.0),
-                        Text(
-                          '已归档 (${archivedList.length})',
-                          style: const TextStyle(
-                            color: Color(0x78FFFFFF),
-                            fontSize: 13.0,
-                            fontWeight: FontWeight.w500,
+      semanticChildCount:
+          activeCount +
+          (hasArchived ? 1 : 0) +
+          (_showArchived ? archivedList.length : 0),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 4.0),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              SliverList.builder(
+                itemCount: activeCount + (hasArchived ? 1 : 0),
+                findChildIndexCallback: (key) => switch (key) {
+                  _ when key == archivedToggleSlotKey =>
+                    hasArchived ? activeCount : null,
+                  ValueKey<String>(:final value) => activeIndexById[value],
+                  _ => null,
+                },
+                itemBuilder: (context, index) {
+                  if (index < activeCount) {
+                    return _buildConversationRow(activeList[index]);
+                  }
+                  return Column(
+                    key: archivedToggleSlotKey,
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      const SizedBox(height: 8.0),
+                      Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: _markExcludedPointer,
+                        child: InkWell(
+                          key: LunaLiquidSidebarOverlay.archivedToggleKey,
+                          borderRadius: BorderRadius.circular(12.0),
+                          splashColor: const Color(0x16FFFFFF),
+                          highlightColor: const Color(0x0EFFFFFF),
+                          onTap: _toggleArchived,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14.0,
+                              vertical: 10.0,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                const LunaGlyph.archive(
+                                  size: 15.5,
+                                  color: Color(0x78FFFFFF),
+                                ),
+                                const SizedBox(width: 9.0),
+                                Text(
+                                  '已归档 (${archivedList.length})',
+                                  style: const TextStyle(
+                                    color: Color(0x78FFFFFF),
+                                    fontSize: 13.0,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                const Spacer(),
+                                AnimatedRotation(
+                                  turns: _showArchived ? 0.25 : 0.0,
+                                  duration: const Duration(milliseconds: 260),
+                                  curve: const Cubic(0.20, 0.96, 0.30, 1.0),
+                                  child: const LunaGlyph.chevronRight(
+                                    size: 13.5,
+                                    color: Color(0x66FFFFFF),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        const Spacer(),
-                        AnimatedRotation(
-                          turns: _showArchived ? 0.25 : 0.0,
-                          duration: const Duration(milliseconds: 260),
-                          curve: const Cubic(0.20, 0.96, 0.30, 1.0),
-                          child: const LunaChevronRightGlyph(
-                            size: 13.5,
-                            color: Color(0x66FFFFFF),
-                          ),
-                        ),
-                      ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+              if (showArchiveList)
+                _ArchiveRevealSliver(
+                  progress: reveal,
+                  showRows: _showArchived,
+                  child: SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) =>
+                          _buildConversationRow(archivedList[index]),
+                      childCount: archivedList.length,
+                      semanticIndexOffset: activeCount + 1,
                     ),
                   ),
                 ),
-              ),
             ],
-          );
-        }
-        return AnimatedSize(
-          key: archivedSectionSlotKey,
-          duration: const Duration(milliseconds: 280),
-          curve: const Cubic(0.20, 0.96, 0.30, 1.0),
-          alignment: Alignment.topCenter,
-          child: _showArchived
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: archivedList
-                      .map(_buildConversationRow)
-                      .toList(growable: false),
-                )
-              : const SizedBox.shrink(),
-        );
-      },
+          ),
+        ),
+      ],
     );
 
     // Pure-black gradient slivers over the pure-black surface fade rows into
@@ -1417,6 +1439,113 @@ class _LunaLiquidSidebarOverlayState extends State<LunaLiquidSidebarOverlay>
       onLongPress: (BuildContext rowContext) =>
           _openChatActionMenu(item, rowContext),
     );
+  }
+}
+
+/// Reveals a lazy list from the top in the same viewport as the active rows.
+class _ArchiveRevealSliver extends SingleChildRenderObjectWidget {
+  const _ArchiveRevealSliver({
+    required this.progress,
+    required this.showRows,
+    required super.child,
+  });
+
+  final Animation<double> progress;
+  final bool showRows;
+
+  @override
+  _RenderArchiveRevealSliver createRenderObject(BuildContext context) =>
+      _RenderArchiveRevealSliver(progress, showRows);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderArchiveRevealSliver renderObject,
+  ) {
+    renderObject
+      ..progress = progress
+      ..showRows = showRows;
+  }
+}
+
+class _RenderArchiveRevealSliver extends RenderProxySliver {
+  _RenderArchiveRevealSliver(this._progress, this._showRows);
+
+  Animation<double> _progress;
+  bool _showRows;
+  double _fullExtent = 0;
+  Rect? _clip;
+
+  set progress(Animation<double> value) {
+    if (_progress == value) return;
+    if (attached) _progress.removeListener(markNeedsLayout);
+    _progress = value;
+    if (attached) _progress.addListener(markNeedsLayout);
+    markNeedsLayout();
+  }
+
+  set showRows(bool value) {
+    if (_showRows == value) return;
+    _showRows = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _progress.addListener(markNeedsLayout);
+  }
+
+  @override
+  void detach() {
+    _progress.removeListener(markNeedsLayout);
+    super.detach();
+  }
+
+  @override
+  void performLayout() {
+    if (_showRows) {
+      super.performLayout();
+      if (geometry!.scrollOffsetCorrection != null) return;
+      _fullExtent = geometry!.scrollExtent;
+      if (_progress.value == 1.0) {
+        _clip = null;
+        return;
+      }
+    }
+
+    final extent = _fullExtent * _progress.value;
+    final paint = calculatePaintOffset(constraints, from: 0, to: extent);
+    final cache = calculateCacheOffset(constraints, from: 0, to: extent);
+    _clip = _showRows
+        ? Rect.fromLTWH(0, 0, constraints.crossAxisExtent, paint)
+        : Rect.zero;
+    geometry = SliverGeometry(
+      scrollExtent: extent,
+      paintExtent: paint,
+      maxPaintExtent: extent,
+      cacheExtent: cache,
+      hitTestExtent: _showRows ? paint : 0.0,
+      hasVisualOverflow: _showRows,
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final clip = _clip;
+    if (clip == null) {
+      super.paint(context, offset);
+    } else if (_showRows && !clip.isEmpty) {
+      context.pushClipRect(needsCompositing, offset, clip, super.paint);
+    }
+  }
+
+  @override
+  Rect? describeApproximatePaintClip(RenderObject child) => _clip;
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    if (_showRows) super.visitChildrenForSemantics(visitor);
   }
 }
 
@@ -1683,6 +1812,37 @@ class _GlassIslandPainter extends CustomPainter {
 
 /// Tactile conversation history row with springy press-squish feedback and a
 /// smooth pure-monochrome OLED glass active highlight transition.
+mixin _SidebarRowPress<T extends StatefulWidget> on State<T>, TickerProvider {
+  late final AnimationController _press = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+
+  void _setPressed(bool pressed) {
+    _press.animateTo(
+      pressed ? 1.0 : 0.0,
+      duration: Duration(milliseconds: pressed ? 85 : 240),
+      curve: pressed ? Curves.easeOutCubic : Curves.elasticOut,
+    );
+  }
+
+  Widget _withPressScale(Widget child) => AnimatedBuilder(
+    animation: _press,
+    child: child,
+    builder: (context, child) => Transform.scale(
+      scale: 1.0 - 0.032 * _press.value,
+      alignment: Alignment.center,
+      child: child,
+    ),
+  );
+
+  @override
+  void dispose() {
+    _press.dispose();
+    super.dispose();
+  }
+}
+
 class _SidebarConversationRow extends StatefulWidget {
   const _SidebarConversationRow({
     super.key,
@@ -1705,11 +1865,7 @@ class _SidebarConversationRow extends StatefulWidget {
 }
 
 class _SidebarConversationRowState extends State<_SidebarConversationRow>
-    with TickerProviderStateMixin {
-  late final AnimationController _press = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 180),
-  );
+    with TickerProviderStateMixin, _SidebarRowPress<_SidebarConversationRow> {
   late final AnimationController _active = AnimationController(
     vsync: this,
     value: widget.isActive ? 1.0 : 0.0,
@@ -1728,17 +1884,8 @@ class _SidebarConversationRowState extends State<_SidebarConversationRow>
     }
   }
 
-  void _setPressed(bool pressed) {
-    _press.animateTo(
-      pressed ? 1.0 : 0.0,
-      duration: Duration(milliseconds: pressed ? 85 : 240),
-      curve: pressed ? Curves.easeOutCubic : Curves.elasticOut,
-    );
-  }
-
   @override
   void dispose() {
-    _press.dispose();
     _active.dispose();
     super.dispose();
   }
@@ -1753,16 +1900,8 @@ class _SidebarConversationRowState extends State<_SidebarConversationRow>
           return Listener(
             behavior: HitTestBehavior.translucent,
             onPointerDown: widget.onPointerDown,
-            child: AnimatedBuilder(
-              animation: _press,
-              builder: (BuildContext context, Widget? child) {
-                return Transform.scale(
-                  scale: 1.0 - 0.032 * _press.value,
-                  alignment: Alignment.center,
-                  child: child,
-                );
-              },
-              child: AnimatedBuilder(
+            child: _withPressScale(
+              AnimatedBuilder(
                 animation: _active,
                 builder: (BuildContext context, Widget? child) {
                   final double a = _active.value.clamp(0.0, 1.0);
@@ -1841,7 +1980,7 @@ class _SidebarConversationRowState extends State<_SidebarConversationRow>
                                     ? const Padding(
                                         key: ValueKey<String>('pin_on'),
                                         padding: EdgeInsets.only(left: 8.0),
-                                        child: LunaPinGlyph(
+                                        child: LunaGlyph.pin(
                                           size: 13.5,
                                           color: Color(0x78FFFFFF),
                                         ),
@@ -1963,41 +2102,14 @@ class _SidebarNavRow extends StatefulWidget {
 }
 
 class _SidebarNavRowState extends State<_SidebarNavRow>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _press = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 180),
-  );
-
-  void _setPressed(bool pressed) {
-    _press.animateTo(
-      pressed ? 1.0 : 0.0,
-      duration: Duration(milliseconds: pressed ? 85 : 240),
-      curve: pressed ? Curves.easeOutCubic : Curves.elasticOut,
-    );
-  }
-
-  @override
-  void dispose() {
-    _press.dispose();
-    super.dispose();
-  }
-
+    with SingleTickerProviderStateMixin, _SidebarRowPress<_SidebarNavRow> {
   @override
   Widget build(BuildContext context) {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: widget.onPointerDown,
-      child: AnimatedBuilder(
-        animation: _press,
-        builder: (BuildContext context, Widget? child) {
-          return Transform.scale(
-            scale: 1.0 - 0.032 * _press.value,
-            alignment: Alignment.center,
-            child: child,
-          );
-        },
-        child: Material(
+      child: _withPressScale(
+        Material(
           color: Colors.transparent,
           child: InkWell(
             key: widget.itemKey,

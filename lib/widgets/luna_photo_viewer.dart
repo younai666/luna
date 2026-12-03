@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_photo_actions.dart';
 
@@ -11,8 +12,7 @@ Future<void> showLunaPhotoViewer(
   String path,
   Object heroTag,
 ) {
-  final media = MediaQuery.of(context);
-  final reducedMotion = media.disableAnimations;
+  final reducedMotion = MediaQuery.disableAnimationsOf(context);
   return Navigator.of(context).push<void>(
     PageRouteBuilder<void>(
       opaque: false,
@@ -47,6 +47,7 @@ class _PhotoViewer extends StatefulWidget {
 
 class _PhotoViewerState extends State<_PhotoViewer>
     with SingleTickerProviderStateMixin {
+  static const double _maxZoom = 4;
   final TransformationController _transform = TransformationController();
   late final AnimationController _zoom;
   Animation<Matrix4>? _matrix;
@@ -108,7 +109,7 @@ class _PhotoViewerState extends State<_PhotoViewer>
             child: InteractiveViewer(
               transformationController: _transform,
               onInteractionStart: (_) => _zoom.stop(),
-              maxScale: 4,
+              maxScale: _maxZoom,
               child: Center(
                 child: LunaPhotoActions(
                   path: widget.path,
@@ -119,12 +120,12 @@ class _PhotoViewerState extends State<_PhotoViewer>
                       createRectTween: (begin, end) =>
                           MaterialRectCenterArcTween(begin: begin, end: end),
                       child: RepaintBoundary(
-                        child: Image.file(
-                          File(widget.path),
+                        child: Image(
+                          image: LunaOriginalFileImage(File(widget.path)),
                           fit: BoxFit.contain,
                           gaplessPlayback: true,
                           errorBuilder: (_, _, _) =>
-                              const Center(child: LunaPhotoGlyph(size: 32)),
+                              const Center(child: LunaGlyph.photo(size: 32)),
                         ),
                       ),
                     ),

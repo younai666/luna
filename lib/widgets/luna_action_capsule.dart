@@ -27,6 +27,11 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
     vsync: this,
     value: 1,
   );
+  late final _opacity = _bloom.drive(
+    Animatable<double>.fromCallback(
+      (progress) => ((progress - .04) / .32).clamp(0.0, 1.0),
+    ),
+  );
   bool _started = false;
 
   @override
@@ -75,61 +80,62 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
     return Positioned(
       left: left.toDouble(),
       top: top,
-      child: AnimatedBuilder(
-        animation: _bloom,
-        builder: (context, child) {
-          final stretch = _bloom.value.clamp(0.0, 1.12);
-          final progress = _bloom.value.clamp(0.0, 1.0);
-          return Opacity(
-            opacity: ((progress - .04) / .32).clamp(0.0, 1.0),
-            child: Transform.translate(
-              offset: Offset(0, 12 * (1 - progress)),
-              child: Transform(
-                alignment: Alignment.bottomCenter,
-                transform: Matrix4.diagonal3Values(
-                  lerpDouble(.68, 1, stretch)!,
-                  lerpDouble(.42, 1, stretch)!,
-                  1,
-                ),
-                child: child,
-              ),
-            ),
-          );
-        },
-        child: Material(
-          type: MaterialType.transparency,
-          child: LiquidGlassCard(
-            borderRadius: 20,
-            rimIntensity: .72,
-            frostStrength: .38,
-            rimAngleRad: -.22,
-            child: SizedBox(
-              width: width,
-              height: height,
-              child: Row(
-                children: [
-                  for (final (index, action) in widget.actions.indexed) ...[
-                    if (index > 0)
-                      Container(width: .75, height: 15, color: Colors.white12),
-                    Expanded(
-                      child: GestureDetector(
-                        key: action.key,
-                        behavior: HitTestBehavior.opaque,
-                        onTap: action.onTap,
-                        child: Center(
-                          child: Text(
-                            action.label,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
+      child: FadeTransition(
+        opacity: _opacity,
+        child: AnimatedBuilder(
+          animation: _bloom,
+          builder: (context, child) {
+            final stretch = _bloom.value.clamp(0.0, 1.12);
+            final progress = _bloom.value.clamp(0.0, 1.0);
+            return Transform(
+              alignment: Alignment.bottomCenter,
+              transform: Matrix4.diagonal3Values(
+                lerpDouble(.68, 1, stretch)!,
+                lerpDouble(.42, 1, stretch)!,
+                1,
+              )..setTranslationRaw(0, 12 * (1 - progress), 0),
+              child: child,
+            );
+          },
+          child: Material(
+            type: MaterialType.transparency,
+            child: LiquidGlassCard(
+              borderRadius: 20,
+              rimIntensity: .72,
+              frostStrength: .38,
+              rimAngleRad: -.22,
+              child: SizedBox(
+                width: width,
+                height: height,
+                child: Row(
+                  children: [
+                    for (final (index, action) in widget.actions.indexed) ...[
+                      if (index > 0)
+                        Container(
+                          width: .75,
+                          height: 15,
+                          color: Colors.white12,
+                        ),
+                      Expanded(
+                        child: GestureDetector(
+                          key: action.key,
+                          behavior: HitTestBehavior.opaque,
+                          onTap: action.onTap,
+                          child: Center(
+                            child: Text(
+                              action.label,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),

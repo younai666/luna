@@ -44,10 +44,10 @@ Finder _findAiBubbles() => find.byWidgetPredicate((Widget w) {
 });
 
 void _expectWhiteSparkle(WidgetTester tester, Key rowKey) {
-  final sparkle = tester.widget<LunaSparkleStarGlyph>(
+  final sparkle = tester.widget<LunaGlyph>(
     find.descendant(
       of: find.byKey(rowKey),
-      matching: find.byType(LunaSparkleStarGlyph),
+      matching: _glyph(const LunaGlyph.sparkleStar()),
     ),
   );
   expect(sparkle.color, LunaColors.pureWhite);
@@ -122,6 +122,10 @@ const List<int> _kOnePixelPng = <int>[
   0x60,
   0x82,
 ];
+
+Finder _glyph(LunaGlyph glyph) => find.byWidgetPredicate(
+  (widget) => widget is LunaGlyph && widget.drawsSameGlyph(glyph),
+);
 
 void main() {
   final messenger =
@@ -239,7 +243,7 @@ void main() {
         find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
         findsOneWidget,
       );
-      expect(find.byType(LunaWordmark), findsOneWidget);
+      expect(_glyph(const LunaGlyph.wordmark()), findsOneWidget);
       expect(
         find.byKey(LunaLiquidSidebarOverlay.customizeItemKey),
         findsOneWidget,
@@ -267,7 +271,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('设置'), findsNothing);
-      expect(find.byType(LunaSettingsGearGlyph), findsOneWidget);
+      expect(_glyph(const LunaGlyph.settingsGear()), findsOneWidget);
       expect(find.bySemanticsLabel('设置'), findsOneWidget);
       final Rect chatPillRect = tester.getRect(
         find.byKey(LunaLiquidSidebarOverlay.newChatPillKey),
@@ -1154,9 +1158,9 @@ void main() {
 
     final check = find.descendant(
       of: find.byKey(CustomizeScreen.dropletCapsuleKey),
-      matching: find.byType(LunaCheckGlyph),
+      matching: _glyph(const LunaGlyph.check()),
     );
-    expect(tester.widget<LunaCheckGlyph>(check).color, LunaColors.sakuraPink);
+    expect(tester.widget<LunaGlyph>(check).color, LunaColors.sakuraPink);
 
     LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
       presetId: lunaDefaultAppearance.presetId,
@@ -1170,7 +1174,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(tester.widget<LunaCheckGlyph>(check).color, const Color(0xFF5BB8FF));
+    expect(tester.widget<LunaGlyph>(check).color, const Color(0xFF5BB8FF));
   });
 
   testWidgets(
@@ -1199,8 +1203,9 @@ void main() {
       _expectWhiteSparkle(tester, SettingsScreen.currentPersonaKey);
 
       // Verify Settings `自定义` glyph is pure white matching sidebar.
-      final LunaCustomizeGlyph customizeIcon = tester
-          .widget<LunaCustomizeGlyph>(find.byType(LunaCustomizeGlyph));
+      final LunaGlyph customizeIcon = tester.widget<LunaGlyph>(
+        _glyph(const LunaGlyph.customize()),
+      );
       expect(customizeIcon.color, LunaColors.pureWhite);
 
       // Open Persona screen, confirm unified 当前人设 selector & no 开场白, save name, and pop back.
@@ -1275,10 +1280,10 @@ void main() {
       await tester.tap(find.byKey(CustomizeScreen.textModelEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(CustomizeScreen.textScreenKey), findsOneWidget);
-      final LunaCheckGlyph saveCheck = tester.widget<LunaCheckGlyph>(
+      final LunaGlyph saveCheck = tester.widget<LunaGlyph>(
         find.descendant(
           of: find.byKey(CustomizeScreen.saveButtonKey),
-          matching: find.byType(LunaCheckGlyph),
+          matching: _glyph(const LunaGlyph.check()),
         ),
       );
       expect(saveCheck.color, LunaColors.pureWhite);
@@ -1287,8 +1292,8 @@ void main() {
         220.0,
         scrollable: find.byType(Scrollable).first,
       );
-      final LunaPulseBoltGlyph boltIcon = tester.widget<LunaPulseBoltGlyph>(
-        find.byType(LunaPulseBoltGlyph),
+      final LunaGlyph boltIcon = tester.widget<LunaGlyph>(
+        _glyph(const LunaGlyph.pulseBolt()),
       );
       expect(boltIcon.color, LunaColors.pureWhite);
 
