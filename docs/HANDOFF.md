@@ -2,7 +2,9 @@
 
 ## Local development checkpoint
 
-The current December 1, 2026 local development checkpoint on `main` builds above `dfd1379` (`fefb46c`, tagged `v1.0.1-beta.5`) with a full-stack security, reliability, zero-cost optimization, and HTTP stack deduplication pass:
+The December 3, 2026 Beta 6 refresh fixes Liquid Glass cards that could drift away from their clip and text during scrolling or when another card expanded. `RenderLiquidGlassBackdrop` replaces the retained filter layer when shader uniforms change and reuses it while they match. `LiquidGlassBackdrop` listens to the nearest scroll position alongside explicit transform scopes. The API key island notifies sibling backdrops on each animation tick. See [verification](DEV_SUMMARY.md#verification).
+
+The December 1, 2026 checkpoint followed the Beta 5 documentation commit `dfd1379` with a security, reliability, performance, and HTTP consolidation pass.
 
 - **HTTP & dependency unification**: Removed `ureq` cleanly from `rust/Cargo.toml`; unified DoH lookup, provider probing/catalogs, streaming chat, image generation (150s per-request timeout), and GitHub updater requests onto reused `reqwest::Client` pools with shared helpers in `provider_config.rs` and merged 4-hop entry/redirect validation in `app_update.rs`.
 - **Rust & storage safety**: Added RAII `ActiveGuard` cleanup in `request_tasks::run`, capped `OpenAiStream::output` (`MAX_OUTPUT_BYTES`) with first-line-only BOM stripping, added Unix `0o600` + dir `sync_all` in `atomic_file.rs`, eliminated the `.bak` rename primary-missing window in `luna_chat_storage.dart`, and enforced case-insensitive domain suffix checks alongside narrowed IPv6 Fake-IP pools in `provider_endpoint.rs`.
@@ -11,9 +13,9 @@ The current December 1, 2026 local development checkpoint on `main` builds above
 
 This checkpoint passed `flutter analyze --no-pub`, all **133** Flutter tests, and **147** Rust tests (`--locked`, five opt-in network tests skipped), plus an isolated Android `x86_64` Release build (`com.luna.luna.validation`, `25.0 MB`) verified end-to-end on the Pixel 9 emulator (live text/image provider probes, 5-turn streaming chat with zero leaked directives, SQLite memory write/re-read persistence, `SurfaceFlinger` scroll pacing at 60 Hz / `17.34 ms` avg frame delta, and in-app update check). Keep synthetic fixtures and provider credentials only in the isolated emulator profile. See [verification](DEV_SUMMARY.md#verification).
 
-## Published Beta 6 target
+## Beta 6 release
 
-**Beta 6** is `1.0.1-beta.6+4007` (`v1.0.1-beta.6`), superseding Beta 5 (`1.0.1-beta.5+4006`, built from `fefb46c`). Existing Beta 4 (`1.0.1-beta.4+4005` / `1.0.0-beta.4+4004`) and Beta 5 (`1.0.1-beta.5+4006`) installations can update in place via **Settings → Check for updates** or by installing the matching signed ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with `SHA256SUMS.txt` verification and web/CDN rate-limit fallback. Publish signed assets through the repository **Publish GitHub APKs** workflow (`v1.0.1-beta.6`). See the [releases page](https://github.com/younai666/luna/releases) and [verification](DEV_SUMMARY.md#verification).
+The December 3 refresh is `1.0.1-beta.6+4009` under `v1.0.1-beta.6`. Beta 4 (`4004` or `4005`) and Beta 5 (`4006`) installations can upgrade via **Settings → Check for updates** or install the matching signed APK. Beta 6 (`4007` or `4008`) users should download the matching APK and install it over the existing app because discovery compares semantic versions from release tags. All three ABI APKs use the same version code and the original Beta signing certificate. Verify downloads against `SHA256SUMS.txt`. See the [Beta 6 release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.6).
 
 ## Where to work
 
@@ -44,7 +46,7 @@ To install a separate emulator test build, set `LUNA_LOCAL_TEST_SIGNING=true` an
 
 ## GitHub release channel
 
-Keep `com.luna.luna.beta` and the original Beta signing certificate pinned in `android/github-release.properties`. Increase both `versionName` and `versionCode` for an in-app update. The client discovers a newer semantic version by its GitHub tag and expects the APK names to match that tag. Use the same version code for every ABI.
+Keep `com.luna.luna.beta` and the original Beta signing certificate pinned in `android/github-release.properties`. Increase both `versionName` and `versionCode` for an in-app update. For a rebuild under the same tag, increase `versionCode` so Android accepts an in-place installation. The client discovers a newer semantic version by its GitHub tag and expects the APK names to match that tag. Use the same version code for every ABI.
 
 | Local environment | Ignored `android/key.properties` | GitHub Actions secret |
 | --- | --- | --- |
@@ -62,4 +64,4 @@ flutter build apk --release --no-pub --split-per-abi --target-platform android-a
 python tool/prepare_github_release.py v1.0.1-beta.6
 ```
 
-Use the intended tag in both verifier commands. Publish all three verified APKs and `SHA256SUMS.txt` from `build/github-release/`. For a new release through CI, run **Publish GitHub APKs** from `main` with the existing tag and the four signing secrets. Confirm the public assets and test the update from the previous official build. Android asks for install confirmation and requests this source's install permission when needed.
+Use the intended tag in both verifier commands. To refresh an existing release, replace all three verified APKs together with `SHA256SUMS.txt` from `build/github-release/` and point the release tag at the commit used to build them. For a new release through CI, run **Publish GitHub APKs** from `main` with the existing tag and the four signing secrets. Confirm the public assets and test the update from the previous official build. Android asks for install confirmation and requests this source's install permission when needed.

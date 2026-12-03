@@ -485,6 +485,49 @@ void main() {
     },
   );
 
+  testWidgets('a glass backdrop repaints in an unscoped scroll view', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    int paints = 0;
+    await _pump(
+      tester,
+      Scaffold(
+        body: SingleChildScrollView(
+          controller: controller,
+          child: Column(
+            children: [
+              const SizedBox(height: 100),
+              RepaintBoundary(
+                child: LiquidGlassBackdrop(
+                  shader: null,
+                  dpr: 1,
+                  geometryBuilder: (size) {
+                    paints++;
+                    return LiquidGlassGeometry(
+                      barRect: Offset.zero & size,
+                      barRadius: 20,
+                    );
+                  },
+                  child: const SizedBox(width: 140, height: 75),
+                ),
+              ),
+              const SizedBox(height: 800),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(paints, greaterThan(0));
+    final initialPaints = paints;
+
+    controller.jumpTo(40);
+    await tester.pump();
+
+    expect(paints, greaterThan(initialPaints));
+  });
+
   testWidgets('chat message and quote text follow their actual bubble fill', (
     tester,
   ) async {

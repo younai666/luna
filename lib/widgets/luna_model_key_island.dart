@@ -51,7 +51,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     fontSize: 14,
   );
 
-  late final _motion = AnimationController.unbounded(vsync: this, value: 0);
+  late final AnimationController _motion;
   final _keyFocus = FocusNode();
   bool _open = false;
   bool _busy = false;
@@ -64,6 +64,8 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   @override
   void initState() {
     super.initState();
+    _motion = AnimationController.unbounded(vsync: this, value: 0)
+      ..addListener(LiquidGlassFastMotion.notifyLayoutShift);
     unawaited(_load());
   }
 
@@ -79,7 +81,9 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   @override
   void dispose() {
     _keyFocus.dispose();
-    _motion.dispose();
+    _motion
+      ..removeListener(LiquidGlassFastMotion.notifyLayoutShift)
+      ..dispose();
     super.dispose();
   }
 

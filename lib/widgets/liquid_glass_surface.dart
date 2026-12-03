@@ -312,6 +312,15 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
   final LiquidGlassGeometryBuilder geometryBuilder;
   final Listenable? repaint;
 
+  List<Listenable> _ancestorRepaintsOf(BuildContext context) {
+    final List<Listenable> repaints = LiquidGlassTransformScope.allOf(context);
+    final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+    if (position != null && !repaints.contains(position)) {
+      repaints.add(position);
+    }
+    return repaints;
+  }
+
   @override
   RenderLiquidGlassBackdrop createRenderObject(BuildContext context) {
     return RenderLiquidGlassBackdrop(
@@ -320,7 +329,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       geometryBuilder: geometryBuilder,
       repaint: repaint,
       tone: LunaBackdropStyle.glassToneOf(context),
-      ancestorRepaints: LiquidGlassTransformScope.allOf(context),
+      ancestorRepaints: _ancestorRepaintsOf(context),
       fastPredicates: LiquidGlassTransformScope.fastPredicatesOf(context),
     );
   }
@@ -336,7 +345,7 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
       ..geometryBuilder = geometryBuilder
       ..repaint = repaint
       ..tone = LunaBackdropStyle.glassToneOf(context)
-      ..ancestorRepaints = LiquidGlassTransformScope.allOf(context)
+      ..ancestorRepaints = _ancestorRepaintsOf(context)
       ..fastPredicates = LiquidGlassTransformScope.fastPredicatesOf(context);
   }
 }
@@ -502,7 +511,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
 
   final Float64List _pendingUniforms = Float64List(_uniformCount);
 
-  ui.ImageFilter _resolveShaderFilter(
+  (ui.ImageFilter, bool) _resolveShaderFilter(
     ui.FragmentShader shader,
     LiquidGlassGeometry g,
   ) {
@@ -662,7 +671,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
       }
     }
     if (unchanged) {
-      return _cachedFilter!;
+      return (_cachedFilter!, true);
     }
 
     for (int i = 0; i < _uniformCount; i++) {
@@ -673,7 +682,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     _lastShader = shader;
     final ui.ImageFilter filter = ui.ImageFilter.shader(shader);
     _cachedFilter = filter;
-    return filter;
+    return (filter, false);
   }
 
   @override
@@ -688,12 +697,19 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     final ui.FragmentShader? activeShader = _shader;
 
     if (activeShader != null && ui.ImageFilter.isShaderFilterSupported) {
-      final ui.ImageFilter filter = _resolveShaderFilter(activeShader, g);
-      final BackdropFilterLayer backdropLayer =
-          (_backdropLayerHandle.layer ?? BackdropFilterLayer())
-            ..filter = filter
-            ..blendMode = BlendMode.srcOver;
-      _backdropLayerHandle.layer = backdropLayer;
+      final (ui.ImageFilter filter, bool unchanged) = _resolveShaderFilter(
+        activeShader,
+        g,
+      );
+      // Filters backed by the same shader compare equal even when its uniforms
+      // move. A new layer forces the updated uniforms into the scene.
+      if (!unchanged || _backdropLayerHandle.layer == null) {
+        _backdropLayerHandle.layer = BackdropFilterLayer(
+          filter: filter,
+          blendMode: BlendMode.srcOver,
+        );
+      }
+      final BackdropFilterLayer backdropLayer = _backdropLayerHandle.layer!;
 
       _clipLayerHandle.layer = context.pushClipRect(
         needsCompositing,
