@@ -366,6 +366,17 @@ class LunaDirectiveSanitizer {
     caseSensitive: false,
   );
 
+  // Bracketed tags and bare QREF can start at the first character. For a
+  // colon or closer, the lookbehind checks the character before punctuation.
+  static final _storedDirectiveSyntax = RegExp(
+    r'[\[【［Qq]|[:：\]】］](?<=[A-Za-z\s].)',
+  );
+
+  static String restoreAssistantText(String raw) =>
+      _storedDirectiveSyntax.hasMatch(raw)
+      ? stripRecallDirectives(stripRequestContext(raw))
+      : raw;
+
   static String stripRecallDirectives(String raw) {
     if (!_possibleRecall.hasMatch(raw)) return raw;
     final clean = raw

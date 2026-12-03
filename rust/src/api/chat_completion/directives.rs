@@ -272,10 +272,21 @@ fn mentions_calendar_time(text: &str) -> bool {
         })
 }
 
+include!(concat!(env!("OUT_DIR"), "/reaction_emojis.rs"));
+
 fn is_valid_reaction_emoji(candidate: &str) -> bool {
     // Match the complete Unicode emoji, including any joiners and modifiers.
     // The fully qualified form keeps bare punctuation in text presentation out.
-    candidate.len() <= 36 && emojis::get(candidate).is_some_and(|emoji| emoji.as_str() == candidate)
+    candidate.len() <= 36
+        && EMOJI_OFFSETS
+            .binary_search_by(|&offset| {
+                let sequence = EMOJI_TEXT[usize::from(offset)..]
+                    .split_once('\n')
+                    .expect("generated emoji separator")
+                    .0;
+                sequence.cmp(candidate)
+            })
+            .is_ok()
 }
 
 fn parse_image_directive_value(val: &Value, is_gif: bool) -> Option<ImageGenDirectiveDto> {

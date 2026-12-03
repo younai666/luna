@@ -185,7 +185,7 @@ class RustBuilder {
     final hasRustup = Rustup.executablePath() != null;
     final buildEnv = await _buildEnvironment();
     if (!environment.configuration.isDebug && environment.isAndroid) {
-      _remapAndroidReleasePaths(buildEnv);
+      _configureAndroidRelease(buildEnv);
     }
     runCommand(
       hasRustup ? 'rustup' : 'cargo',
@@ -199,13 +199,15 @@ class RustBuilder {
     );
   }
 
-  void _remapAndroidReleasePaths(Map<String, String> buildEnv) {
+  void _configureAndroidRelease(Map<String, String> buildEnv) {
     const key = 'CARGO_ENCODED_RUSTFLAGS';
     final home = Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
     final cargoHome = Platform.environment['CARGO_HOME'] ??
         (home == null ? null : path.join(home, '.cargo'));
     final flags = <String>[
       if (buildEnv[key]?.isNotEmpty ?? false) buildEnv[key]!,
+      // The Android loader supports packed relocations on every supported API.
+      '-Clink-arg=-Wl,--pack-dyn-relocs=android',
     ];
     void addRemap(String directory, String label) {
       final normalized = path.normalize(path.absolute(directory));

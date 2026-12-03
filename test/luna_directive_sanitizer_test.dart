@@ -20,6 +20,26 @@ void main() {
   });
 
   group('LunaDirectiveSanitizer.stripRequestContext', () {
+    test('history fast path preserves both legacy cleanup passes', () {
+      for (final raw in [
+        '普通的多语言消息🌙\nPlain text.',
+        '前句\r\n  `qReF_2\r\n后句',
+        '前句\nREACT】\n后句',
+        '前句：一段普通对白\nRECALL\u00a0：shy',
+        '前句\n  LOCAL_TIME ：2026-12-01T08:15:00',
+        '前句［RECALL：shy］【角色已撤回｜仅供续聊】历史',
+        '前句［［LUNA_CONTEXT：{"value":"隐藏"}］］后句',
+      ]) {
+        expect(
+          LunaDirectiveSanitizer.restoreAssistantText(raw),
+          LunaDirectiveSanitizer.stripRecallDirectives(
+            LunaDirectiveSanitizer.stripRequestContext(raw),
+          ),
+          reason: raw,
+        );
+      }
+    });
+
     test('returns ordinary prose with directive-like words intact', () {
       for (final original in [
         '你好。',

@@ -174,624 +174,538 @@ class _PersonaScreenState extends State<PersonaScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final EdgeInsets safe = MediaQuery.paddingOf(context);
-    final double headerClearance = safe.top + 82.0;
-
     return ValueListenableBuilder<PersonaLibraryDto>(
       valueListenable: LunaRustBridge.personaLibrary,
       builder: (BuildContext context, PersonaLibraryDto library, _) {
-        return Scaffold(
-          key: PersonaScreen.screenKey,
-          backgroundColor: LunaColors.pureBlack,
-          body: LunaPageBackdrop(
-            isChat: false,
-            child: Stack(
+        return LunaSettingsPage(
+          screenKey: PersonaScreen.screenKey,
+          controller: _scrollController,
+          bottomPadding: 36.0,
+          onBackgroundTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+          header: LunaGlassPageHeader(
+            title: '人设',
+            backButtonKey: PersonaScreen.backButtonKey,
+            backRimAngleRad: -0.30,
+            onBack: () => Navigator.of(context).maybePop(),
+            trailing: lunaSettingsSaveButton(
+              key: PersonaScreen.saveButtonKey,
+              semanticsLabel: '保存角色卡',
+              onTap: _handleSave,
+            ),
+          ),
+          children: [
+            // Unified global character card selector (`当前人设`), matching Settings
+            LunaCurrentPersonaDropletBar(
+              barKey: PersonaScreen.currentPersonaKey,
+              rimAngleRad: 0.28,
+              onCardSelected: (CharacterCardDto picked) {
+                if (!mounted) return;
+                setState(() => _loadCardIntoControllers(picked));
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  LiquidGlassFastMotion.notifyLayoutShift();
+                });
+              },
+              onCreateNewCard: _createNewCard,
+            ),
+
+            const SizedBox(height: 14.0),
+
+            // Per-character isolated Memory Vault & Summary entry (`记忆摘要`)
+            ValueListenableBuilder<CharacterMemoryVaultDto>(
+              valueListenable: LunaRustBridge.activeCharacterMemory,
+              builder:
+                  (BuildContext context, CharacterMemoryVaultDto vault, _) {
+                    final int count = vault.entries
+                        .where((entry) => entry.active)
+                        .length;
+                    final String trailing = count > 0
+                        ? '$count 条'
+                        : (vault.summary.trim().isNotEmpty ? '已记录' : '暂无');
+                    return LiquidGlassCard(
+                      borderRadius: 26.0,
+                      rimIntensity: 0.60,
+                      frostStrength: 0.38,
+                      rimAngleRad: 0.44,
+                      interactive: true,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        FocusManager.instance.primaryFocus?.unfocus();
+                        Navigator.of(context).push<void>(
+                          LunaGlassPageRoute<void>(
+                            builder: (_) => const CharacterMemoryScreen(),
+                          ),
+                        );
+                      },
+                      child: Padding(
+                        key: PersonaScreen.memorySummaryEntryKey,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18.0,
+                          vertical: 16.0,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            const LunaGlyph.memory(
+                              size: 19.5,
+                              color: LunaColors.pureWhite,
+                            ),
+                            const SizedBox(width: 12.0),
+                            const Text(
+                              '记忆摘要',
+                              style: TextStyle(
+                                color: LunaColors.pureWhite,
+                                fontSize: 15.2,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const Spacer(),
+                            Text(
+                              trailing,
+                              style: const TextStyle(
+                                color: Color(0x78FFFFFF),
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            const SizedBox(width: 6.0),
+                            const LunaGlyph.chevronRight(size: 15.5),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+            ),
+
+            const SizedBox(height: 16.0),
+
+            // Single stable form card stack (avoids duplicating 8 BackdropFilter
+            // glass cards simultaneously during card switches for silky 120Hz motion).
+            Column(
               children: <Widget>[
-                Positioned.fill(
-                  child: LiquidGlassTransformScope(
-                    repaint: _scrollController,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () =>
-                          FocusManager.instance.primaryFocus?.unfocus(),
-                      child: ListView(
-                        controller: _scrollController,
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
-                        ),
-                        padding: EdgeInsets.fromLTRB(
+                // Card 1: 角色名称 & 角色简介
+                LiquidGlassCard(
+                  borderRadius: 26.0,
+                  rimIntensity: 0.60,
+                  frostStrength: 0.38,
+                  rimAngleRad: -0.40,
+                  child: Column(
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          18.0,
+                          13.0,
                           16.0,
-                          headerClearance,
-                          16.0,
-                          safe.bottom + 36.0,
+                          13.0,
                         ),
+                        child: Row(
+                          children: <Widget>[
+                            const LunaGlyph.persona(size: 19.5),
+                            const SizedBox(width: 12.0),
+                            const Text(
+                              '角色名称',
+                              style: TextStyle(
+                                color: LunaColors.pureWhite,
+                                fontSize: 15.0,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 14.0),
+                            Expanded(
+                              child: TextField(
+                                contextMenuBuilder: buildLunaTextMenu,
+                                key: PersonaScreen.nameFieldKey,
+                                controller: _nameController,
+                                textAlign: TextAlign.end,
+                                style: const TextStyle(
+                                  color: LunaColors.primaryText,
+                                  fontSize: 14.5,
+                                ),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  border: InputBorder.none,
+                                  contentPadding: EdgeInsets.symmetric(
+                                    vertical: 4.0,
+                                  ),
+                                  hintText: 'Luna',
+                                  hintStyle: TextStyle(
+                                    color: Color(0x4AFFFFFF),
+                                    fontSize: 14.0,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const LunaGlassCardDivider(indent: 50.0),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          18.0,
+                          13.0,
+                          16.0,
+                          13.0,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            const LunaGlyph.sparkleStar(
+                              size: 18.5,
+                              color: LunaColors.pureWhite,
+                            ),
+                            const SizedBox(width: 12.0),
+                            const Text(
+                              '备注名称',
+                              style: TextStyle(
+                                color: LunaColors.pureWhite,
+                                fontSize: 15.0,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 14.0),
+                            Expanded(
+                              child: TextField(
+                                contextMenuBuilder: buildLunaTextMenu,
+                                key: PersonaScreen.remarkNameFieldKey,
+                                controller: _remarkNameController,
+                                textAlign: TextAlign.end,
+                                style: const TextStyle(
+                                  color: LunaColors.primaryText,
+                                  fontSize: 14.5,
+                                ),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  border: InputBorder.none,
+                                  contentPadding: EdgeInsets.symmetric(
+                                    vertical: 4.0,
+                                  ),
+                                  hintText: '留空则显示角色名称…',
+                                  hintStyle: TextStyle(
+                                    color: Color(0x4AFFFFFF),
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const LunaGlassCardDivider(indent: 50.0),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          18.0,
+                          13.0,
+                          16.0,
+                          13.0,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            const LunaGlyph.info(size: 18.5),
+                            const SizedBox(width: 12.0),
+                            const Text(
+                              '角色简介',
+                              style: TextStyle(
+                                color: LunaColors.pureWhite,
+                                fontSize: 15.0,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 14.0),
+                            Expanded(
+                              child: TextField(
+                                contextMenuBuilder: buildLunaTextMenu,
+                                key: PersonaScreen.descriptionFieldKey,
+                                controller: _descriptionController,
+                                textAlign: TextAlign.end,
+                                style: const TextStyle(
+                                  color: LunaColors.primaryText,
+                                  fontSize: 14.0,
+                                ),
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  border: InputBorder.none,
+                                  contentPadding: EdgeInsets.symmetric(
+                                    vertical: 4.0,
+                                  ),
+                                  hintText: '一句话概括角色定位…',
+                                  hintStyle: TextStyle(
+                                    color: Color(0x4AFFFFFF),
+                                    fontSize: 13.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 16.0),
+
+                // Card 2: 核心人设设定 (Character Setting)
+                LiquidGlassCard(
+                  borderRadius: 26.0,
+                  rimIntensity: 0.60,
+                  frostStrength: 0.38,
+                  rimAngleRad: 0.64,
+                  padding: const EdgeInsets.fromLTRB(18.0, 16.0, 18.0, 16.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Row(
                         children: <Widget>[
-                          // Unified global character card selector (`当前人设`), matching Settings
-                          LunaCurrentPersonaDropletBar(
-                            barKey: PersonaScreen.currentPersonaKey,
-                            rimAngleRad: 0.28,
-                            onCardSelected: (CharacterCardDto picked) {
-                              if (!mounted) return;
-                              setState(() => _loadCardIntoControllers(picked));
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                LiquidGlassFastMotion.notifyLayoutShift();
-                              });
-                            },
-                            onCreateNewCard: _createNewCard,
-                          ),
-
-                          const SizedBox(height: 14.0),
-
-                          // Per-character isolated Memory Vault & Summary entry (`记忆摘要`)
-                          ValueListenableBuilder<CharacterMemoryVaultDto>(
-                            valueListenable:
-                                LunaRustBridge.activeCharacterMemory,
-                            builder:
-                                (
-                                  BuildContext context,
-                                  CharacterMemoryVaultDto vault,
-                                  _,
-                                ) {
-                                  final int count = vault.entries
-                                      .where((entry) => entry.active)
-                                      .length;
-                                  final String trailing = count > 0
-                                      ? '$count 条'
-                                      : (vault.summary.trim().isNotEmpty
-                                            ? '已记录'
-                                            : '暂无');
-                                  return LiquidGlassCard(
-                                    borderRadius: 26.0,
-                                    rimIntensity: 0.60,
-                                    frostStrength: 0.38,
-                                    rimAngleRad: 0.44,
-                                    interactive: true,
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      FocusManager.instance.primaryFocus
-                                          ?.unfocus();
-                                      Navigator.of(context).push<void>(
-                                        LunaGlassPageRoute<void>(
-                                          builder: (_) =>
-                                              const CharacterMemoryScreen(),
-                                        ),
-                                      );
-                                    },
-                                    child: Padding(
-                                      key: PersonaScreen.memorySummaryEntryKey,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 18.0,
-                                        vertical: 16.0,
-                                      ),
-                                      child: Row(
-                                        children: <Widget>[
-                                          const LunaGlyph.memory(
-                                            size: 19.5,
-                                            color: LunaColors.pureWhite,
-                                          ),
-                                          const SizedBox(width: 12.0),
-                                          const Text(
-                                            '记忆摘要',
-                                            style: TextStyle(
-                                              color: LunaColors.pureWhite,
-                                              fontSize: 15.2,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const Spacer(),
-                                          Text(
-                                            trailing,
-                                            style: const TextStyle(
-                                              color: Color(0x78FFFFFF),
-                                              fontSize: 13.5,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6.0),
-                                          const LunaGlyph.chevronRight(
-                                            size: 15.5,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  );
-                                },
-                          ),
-
-                          const SizedBox(height: 16.0),
-
-                          // Single stable form card stack (avoids duplicating 8 BackdropFilter
-                          // glass cards simultaneously during card switches for silky 120Hz motion).
-                          Column(
-                            children: <Widget>[
-                              // Card 1: 角色名称 & 角色简介
-                              LiquidGlassCard(
-                                borderRadius: 26.0,
-                                rimIntensity: 0.60,
-                                frostStrength: 0.38,
-                                rimAngleRad: -0.40,
-                                child: Column(
-                                  children: <Widget>[
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        18.0,
-                                        13.0,
-                                        16.0,
-                                        13.0,
-                                      ),
-                                      child: Row(
-                                        children: <Widget>[
-                                          const LunaGlyph.persona(size: 19.5),
-                                          const SizedBox(width: 12.0),
-                                          const Text(
-                                            '角色名称',
-                                            style: TextStyle(
-                                              color: LunaColors.pureWhite,
-                                              fontSize: 15.0,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 14.0),
-                                          Expanded(
-                                            child: TextField(
-                                              contextMenuBuilder:
-                                                  buildLunaTextMenu,
-                                              key: PersonaScreen.nameFieldKey,
-                                              controller: _nameController,
-                                              textAlign: TextAlign.end,
-                                              style: const TextStyle(
-                                                color: LunaColors.primaryText,
-                                                fontSize: 14.5,
-                                              ),
-                                              decoration: const InputDecoration(
-                                                isDense: true,
-                                                border: InputBorder.none,
-                                                contentPadding:
-                                                    EdgeInsets.symmetric(
-                                                      vertical: 4.0,
-                                                    ),
-                                                hintText: 'Luna',
-                                                hintStyle: TextStyle(
-                                                  color: Color(0x4AFFFFFF),
-                                                  fontSize: 14.0,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const LunaGlassCardDivider(indent: 50.0),
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        18.0,
-                                        13.0,
-                                        16.0,
-                                        13.0,
-                                      ),
-                                      child: Row(
-                                        children: <Widget>[
-                                          const LunaGlyph.sparkleStar(
-                                            size: 18.5,
-                                            color: LunaColors.pureWhite,
-                                          ),
-                                          const SizedBox(width: 12.0),
-                                          const Text(
-                                            '备注名称',
-                                            style: TextStyle(
-                                              color: LunaColors.pureWhite,
-                                              fontSize: 15.0,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 14.0),
-                                          Expanded(
-                                            child: TextField(
-                                              contextMenuBuilder:
-                                                  buildLunaTextMenu,
-                                              key: PersonaScreen
-                                                  .remarkNameFieldKey,
-                                              controller: _remarkNameController,
-                                              textAlign: TextAlign.end,
-                                              style: const TextStyle(
-                                                color: LunaColors.primaryText,
-                                                fontSize: 14.5,
-                                              ),
-                                              decoration: const InputDecoration(
-                                                isDense: true,
-                                                border: InputBorder.none,
-                                                contentPadding:
-                                                    EdgeInsets.symmetric(
-                                                      vertical: 4.0,
-                                                    ),
-                                                hintText: '留空则显示角色名称…',
-                                                hintStyle: TextStyle(
-                                                  color: Color(0x4AFFFFFF),
-                                                  fontSize: 13.5,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const LunaGlassCardDivider(indent: 50.0),
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        18.0,
-                                        13.0,
-                                        16.0,
-                                        13.0,
-                                      ),
-                                      child: Row(
-                                        children: <Widget>[
-                                          const LunaGlyph.info(size: 18.5),
-                                          const SizedBox(width: 12.0),
-                                          const Text(
-                                            '角色简介',
-                                            style: TextStyle(
-                                              color: LunaColors.pureWhite,
-                                              fontSize: 15.0,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 14.0),
-                                          Expanded(
-                                            child: TextField(
-                                              contextMenuBuilder:
-                                                  buildLunaTextMenu,
-                                              key: PersonaScreen
-                                                  .descriptionFieldKey,
-                                              controller:
-                                                  _descriptionController,
-                                              textAlign: TextAlign.end,
-                                              style: const TextStyle(
-                                                color: LunaColors.primaryText,
-                                                fontSize: 14.0,
-                                              ),
-                                              decoration: const InputDecoration(
-                                                isDense: true,
-                                                border: InputBorder.none,
-                                                contentPadding:
-                                                    EdgeInsets.symmetric(
-                                                      vertical: 4.0,
-                                                    ),
-                                                hintText: '一句话概括角色定位…',
-                                                hintStyle: TextStyle(
-                                                  color: Color(0x4AFFFFFF),
-                                                  fontSize: 13.5,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              const SizedBox(height: 16.0),
-
-                              // Card 2: 核心人设设定 (Character Setting)
-                              LiquidGlassCard(
-                                borderRadius: 26.0,
-                                rimIntensity: 0.60,
-                                frostStrength: 0.38,
-                                rimAngleRad: 0.64,
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  16.0,
-                                  18.0,
-                                  16.0,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    const Row(
-                                      children: <Widget>[
-                                        LunaGlyph.newChat(size: 18.5),
-                                        SizedBox(width: 11.0),
-                                        Text(
-                                          '核心人设',
-                                          style: TextStyle(
-                                            color: LunaColors.pureWhite,
-                                            fontSize: 15.0,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 11.0),
-                                    TextField(
-                                      contextMenuBuilder: buildLunaTextMenu,
-                                      key: PersonaScreen.promptFieldKey,
-                                      controller: _settingController,
-                                      minLines: 5,
-                                      maxLines: 12,
-                                      keyboardType: TextInputType.multiline,
-                                      style: const TextStyle(
-                                        color: LunaColors.primaryText,
-                                        fontSize: 14.2,
-                                        height: 1.5,
-                                      ),
-                                      decoration: const InputDecoration(
-                                        isDense: true,
-                                        border: InputBorder.none,
-                                        contentPadding: EdgeInsets.zero,
-                                        hintText: '身份、性格、背景故事、与你的关系…',
-                                        hintStyle: TextStyle(
-                                          color: Color(0x4AFFFFFF),
-                                          fontSize: 13.8,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              const SizedBox(height: 16.0),
-
-                              // Card 3: 对话风格与称呼 (Operit otherContentChat)
-                              LiquidGlassCard(
-                                borderRadius: 26.0,
-                                rimIntensity: 0.60,
-                                frostStrength: 0.38,
-                                rimAngleRad: -0.82,
-                                padding: const EdgeInsets.fromLTRB(
-                                  18.0,
-                                  16.0,
-                                  18.0,
-                                  16.0,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    const Row(
-                                      children: <Widget>[
-                                        LunaGlyph.sparkleStar(
-                                          size: 18.5,
-                                          color: LunaColors.pureWhite,
-                                        ),
-                                        SizedBox(width: 11.0),
-                                        Text(
-                                          '对话风格与称呼',
-                                          style: TextStyle(
-                                            color: LunaColors.pureWhite,
-                                            fontSize: 15.0,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 10.0),
-                                    TextField(
-                                      contextMenuBuilder: buildLunaTextMenu,
-                                      key: PersonaScreen.chatStyleFieldKey,
-                                      controller: _chatStyleController,
-                                      minLines: 2,
-                                      maxLines: 6,
-                                      keyboardType: TextInputType.multiline,
-                                      style: const TextStyle(
-                                        color: LunaColors.primaryText,
-                                        fontSize: 14.0,
-                                        height: 1.45,
-                                      ),
-                                      decoration: const InputDecoration(
-                                        isDense: true,
-                                        border: InputBorder.none,
-                                        contentPadding: EdgeInsets.zero,
-                                        hintText: '自称、对你的称呼、口癖、情绪节奏…',
-                                        hintStyle: TextStyle(
-                                          color: Color(0x4AFFFFFF),
-                                          fontSize: 13.5,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              const SizedBox(height: 16.0),
-
-                              // Card 4: 高级指令 + 个人备注 (Operit advancedCustomPrompt + marks)
-                              LiquidGlassCard(
-                                borderRadius: 26.0,
-                                rimIntensity: 0.60,
-                                frostStrength: 0.38,
-                                rimAngleRad: 0.94,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        18.0,
-                                        15.0,
-                                        18.0,
-                                        14.0,
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: <Widget>[
-                                          const Row(
-                                            children: <Widget>[
-                                              LunaGlyph.customize(size: 18.5),
-                                              SizedBox(width: 11.0),
-                                              Text(
-                                                '高级自定义指令',
-                                                style: TextStyle(
-                                                  color: LunaColors.pureWhite,
-                                                  fontSize: 15.0,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 9.0),
-                                          TextField(
-                                            contextMenuBuilder:
-                                                buildLunaTextMenu,
-                                            key: PersonaScreen
-                                                .advancedPromptFieldKey,
-                                            controller: _advancedController,
-                                            minLines: 2,
-                                            maxLines: 6,
-                                            keyboardType:
-                                                TextInputType.multiline,
-                                            style: const TextStyle(
-                                              color: LunaColors.primaryText,
-                                              fontSize: 14.0,
-                                              height: 1.45,
-                                            ),
-                                            decoration: const InputDecoration(
-                                              isDense: true,
-                                              border: InputBorder.none,
-                                              contentPadding: EdgeInsets.zero,
-                                              hintText: '扮演边界、禁止事项或额外系统引导词…',
-                                              hintStyle: TextStyle(
-                                                color: Color(0x4AFFFFFF),
-                                                fontSize: 13.5,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const LunaGlassCardDivider(indent: 50.0),
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        18.0,
-                                        14.0,
-                                        18.0,
-                                        15.0,
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: <Widget>[
-                                          const Row(
-                                            children: <Widget>[
-                                              LunaGlyph.shield(size: 18.5),
-                                              SizedBox(width: 11.0),
-                                              Text(
-                                                '个人备注',
-                                                style: TextStyle(
-                                                  color: LunaColors.pureWhite,
-                                                  fontSize: 15.0,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 9.0),
-                                          TextField(
-                                            contextMenuBuilder:
-                                                buildLunaTextMenu,
-                                            key: PersonaScreen.marksFieldKey,
-                                            controller: _marksController,
-                                            minLines: 1,
-                                            maxLines: 4,
-                                            keyboardType:
-                                                TextInputType.multiline,
-                                            style: const TextStyle(
-                                              color: LunaColors.primaryText,
-                                              fontSize: 14.0,
-                                              height: 1.45,
-                                            ),
-                                            decoration: const InputDecoration(
-                                              isDense: true,
-                                              border: InputBorder.none,
-                                              contentPadding: EdgeInsets.zero,
-                                              hintText: '仅本地记录，不会发给模型…',
-                                              hintStyle: TextStyle(
-                                                color: Color(0x4AFFFFFF),
-                                                fontSize: 13.5,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-
-                              AnimatedSize(
-                                duration: const Duration(milliseconds: 280),
-                                curve: const Cubic(0.20, 0.96, 0.30, 1.0),
-                                child: _editingIsDefault
-                                    ? const SizedBox.shrink()
-                                    : Padding(
-                                        padding: const EdgeInsets.only(
-                                          top: 16.0,
-                                        ),
-                                        child: LiquidGlassCard(
-                                          borderRadius: 24.0,
-                                          rimIntensity: 0.60,
-                                          frostStrength: 0.38,
-                                          rimAngleRad: -0.52,
-                                          interactive: true,
-                                          onTap: _deleteCurrentCard,
-                                          padding: const EdgeInsets.symmetric(
-                                            vertical: 14.0,
-                                          ),
-                                          child: const Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            children: <Widget>[
-                                              LunaGlyph.trash(
-                                                size: 17.5,
-                                                color: Color(0xFFC96873),
-                                              ),
-                                              SizedBox(width: 8.0),
-                                              Text(
-                                                '删除此角色卡',
-                                                style: TextStyle(
-                                                  color: Color(0xFFC96873),
-                                                  fontSize: 14.5,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                            ],
+                          LunaGlyph.newChat(size: 18.5),
+                          SizedBox(width: 11.0),
+                          Text(
+                            '核心人设',
+                            style: TextStyle(
+                              color: LunaColors.pureWhite,
+                              fontSize: 15.0,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ],
                       ),
-                    ),
+                      const SizedBox(height: 11.0),
+                      TextField(
+                        contextMenuBuilder: buildLunaTextMenu,
+                        key: PersonaScreen.promptFieldKey,
+                        controller: _settingController,
+                        minLines: 5,
+                        maxLines: 12,
+                        keyboardType: TextInputType.multiline,
+                        style: const TextStyle(
+                          color: LunaColors.primaryText,
+                          fontSize: 14.2,
+                          height: 1.5,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                          hintText: '身份、性格、背景故事、与你的关系…',
+                          hintStyle: TextStyle(
+                            color: Color(0x4AFFFFFF),
+                            fontSize: 13.8,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
 
-                Positioned(
-                  left: 0.0,
-                  right: 0.0,
-                  top: 0.0,
-                  child: LunaGlassPageHeader(
-                    title: '人设',
-                    backButtonKey: PersonaScreen.backButtonKey,
-                    backRimAngleRad: -0.30,
-                    onBack: () => Navigator.of(context).maybePop(),
-                    trailing: LiquidGlassCircleButton(
-                      key: PersonaScreen.saveButtonKey,
-                      size: 46.0,
-                      rimIntensity: 0.68,
-                      rimAngleRad: 0.52,
-                      motion: LiquidButtonMotion.composeJelly,
-                      semanticsLabel: '保存角色卡',
-                      onTap: _handleSave,
-                      child: const LunaGlyph.check(
-                        size: 20.0,
-                        color: LunaColors.pureWhite,
+                const SizedBox(height: 16.0),
+
+                // Card 3: 对话风格与称呼 (Operit otherContentChat)
+                LiquidGlassCard(
+                  borderRadius: 26.0,
+                  rimIntensity: 0.60,
+                  frostStrength: 0.38,
+                  rimAngleRad: -0.82,
+                  padding: const EdgeInsets.fromLTRB(18.0, 16.0, 18.0, 16.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Row(
+                        children: <Widget>[
+                          LunaGlyph.sparkleStar(
+                            size: 18.5,
+                            color: LunaColors.pureWhite,
+                          ),
+                          SizedBox(width: 11.0),
+                          Text(
+                            '对话风格与称呼',
+                            style: TextStyle(
+                              color: LunaColors.pureWhite,
+                              fontSize: 15.0,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 10.0),
+                      TextField(
+                        contextMenuBuilder: buildLunaTextMenu,
+                        key: PersonaScreen.chatStyleFieldKey,
+                        controller: _chatStyleController,
+                        minLines: 2,
+                        maxLines: 6,
+                        keyboardType: TextInputType.multiline,
+                        style: const TextStyle(
+                          color: LunaColors.primaryText,
+                          fontSize: 14.0,
+                          height: 1.45,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                          hintText: '自称、对你的称呼、口癖、情绪节奏…',
+                          hintStyle: TextStyle(
+                            color: Color(0x4AFFFFFF),
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
+                ),
+
+                const SizedBox(height: 16.0),
+
+                // Card 4: 高级指令 + 个人备注 (Operit advancedCustomPrompt + marks)
+                LiquidGlassCard(
+                  borderRadius: 26.0,
+                  rimIntensity: 0.60,
+                  frostStrength: 0.38,
+                  rimAngleRad: 0.94,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          18.0,
+                          15.0,
+                          18.0,
+                          14.0,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            const Row(
+                              children: <Widget>[
+                                LunaGlyph.customize(size: 18.5),
+                                SizedBox(width: 11.0),
+                                Text(
+                                  '高级自定义指令',
+                                  style: TextStyle(
+                                    color: LunaColors.pureWhite,
+                                    fontSize: 15.0,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 9.0),
+                            TextField(
+                              contextMenuBuilder: buildLunaTextMenu,
+                              key: PersonaScreen.advancedPromptFieldKey,
+                              controller: _advancedController,
+                              minLines: 2,
+                              maxLines: 6,
+                              keyboardType: TextInputType.multiline,
+                              style: const TextStyle(
+                                color: LunaColors.primaryText,
+                                fontSize: 14.0,
+                                height: 1.45,
+                              ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.zero,
+                                hintText: '扮演边界、禁止事项或额外系统引导词…',
+                                hintStyle: TextStyle(
+                                  color: Color(0x4AFFFFFF),
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const LunaGlassCardDivider(indent: 50.0),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          18.0,
+                          14.0,
+                          18.0,
+                          15.0,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            const Row(
+                              children: <Widget>[
+                                LunaGlyph.shield(size: 18.5),
+                                SizedBox(width: 11.0),
+                                Text(
+                                  '个人备注',
+                                  style: TextStyle(
+                                    color: LunaColors.pureWhite,
+                                    fontSize: 15.0,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 9.0),
+                            TextField(
+                              contextMenuBuilder: buildLunaTextMenu,
+                              key: PersonaScreen.marksFieldKey,
+                              controller: _marksController,
+                              minLines: 1,
+                              maxLines: 4,
+                              keyboardType: TextInputType.multiline,
+                              style: const TextStyle(
+                                color: LunaColors.primaryText,
+                                fontSize: 14.0,
+                                height: 1.45,
+                              ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.zero,
+                                hintText: '仅本地记录，不会发给模型…',
+                                hintStyle: TextStyle(
+                                  color: Color(0x4AFFFFFF),
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 280),
+                  curve: const Cubic(0.20, 0.96, 0.30, 1.0),
+                  child: _editingIsDefault
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 16.0),
+                          child: LiquidGlassCard(
+                            borderRadius: 24.0,
+                            rimIntensity: 0.60,
+                            frostStrength: 0.38,
+                            rimAngleRad: -0.52,
+                            interactive: true,
+                            onTap: _deleteCurrentCard,
+                            padding: const EdgeInsets.symmetric(vertical: 14.0),
+                            child: const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: <Widget>[
+                                LunaGlyph.trash(
+                                  size: 17.5,
+                                  color: Color(0xFFC96873),
+                                ),
+                                SizedBox(width: 8.0),
+                                Text(
+                                  '删除此角色卡',
+                                  style: TextStyle(
+                                    color: Color(0xFFC96873),
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                 ),
               ],
             ),
-          ),
+          ],
         );
       },
     );

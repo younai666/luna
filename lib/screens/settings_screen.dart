@@ -175,9 +175,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final EdgeInsets safe = MediaQuery.paddingOf(context);
-    final double headerClearance = safe.top + 82.0;
-
     return ValueListenableBuilder<ProviderConfigDto>(
       valueListenable: LunaRustBridge.providerConfig,
       builder: (BuildContext context, ProviderConfigDto provider, _) {
@@ -187,219 +184,161 @@ class _SettingsScreenState extends State<SettingsScreen> {
             return ValueListenableBuilder<ImmersiveModeConfigDto>(
               valueListenable: LunaRustBridge.immersiveConfig,
               builder: (BuildContext context, ImmersiveModeConfigDto imm, _) {
-                return Scaffold(
-                  key: SettingsScreen.screenKey,
-                  backgroundColor: LunaColors.pureBlack,
-                  body: LunaPageBackdrop(
-                    isChat: false,
-                    adaptiveGlass: true,
-                    child: Stack(
-                      children: <Widget>[
-                        Positioned.fill(
-                          child: LiquidGlassTransformScope(
-                            repaint: _scrollController,
-                            child: ListView(
-                              controller: _scrollController,
-                              physics: const BouncingScrollPhysics(
-                                parent: AlwaysScrollableScrollPhysics(),
-                              ),
-                              padding: EdgeInsets.fromLTRB(
-                                16.0,
-                                headerClearance,
-                                16.0,
-                                safe.bottom + 32.0,
-                              ),
-                              children: <Widget>[
-                                // Island 1: `自定义` + `人设` + `沉浸模式` sharing one Liquid Glass island
-                                LiquidGlassCard(
-                                  borderRadius: 26.0,
-                                  rimIntensity: 0.62,
-                                  frostStrength: 0.38,
-                                  rimAngleRad: -0.38,
-                                  rimSpread: -0.06,
-                                  child: Column(
-                                    children: <Widget>[
-                                      _SettingsRow(
-                                        rowKey:
-                                            SettingsScreen.customizeEntryKey,
-                                        icon: (color) => LunaGlyph.customize(
-                                          size: 20.0,
-                                          color: color,
-                                        ),
-                                        title: '自定义',
-                                        trailingText: provider.primaryModel,
-                                        onTap: () => _pushScreen(
-                                          const CustomizeScreen(),
-                                        ),
-                                      ),
-                                      const LunaGlassCardDivider(indent: 52.0),
-                                      _SettingsRow(
-                                        rowKey: SettingsScreen.personaEntryKey,
-                                        icon: (color) => LunaGlyph.persona(
-                                          size: 20.0,
-                                          color: color,
-                                        ),
-                                        title: '人设',
-                                        trailingText: persona.name,
-                                        onTap: () =>
-                                            _pushScreen(const PersonaScreen()),
-                                      ),
-                                      const LunaGlassCardDivider(indent: 52.0),
-                                      _SettingsRow(
-                                        rowKey:
-                                            SettingsScreen.immersiveEntryKey,
-                                        icon: (color) =>
-                                            LunaGlyph.immersiveHeart(
-                                              size: 20.0,
-                                              color: color,
-                                            ),
-                                        title: '沉浸模式',
-                                        trailingText: imm.enabled ? '已开启' : '',
-                                        onTap: () => _pushScreen(
-                                          const ImmersiveModeScreen(),
-                                        ),
-                                      ),
-                                      const LunaGlassCardDivider(indent: 52.0),
-                                      ValueListenableBuilder<
-                                        CharacterMemoryVaultDto
-                                      >(
-                                        valueListenable: LunaRustBridge
-                                            .activeCharacterMemory,
-                                        builder:
-                                            (
-                                              BuildContext context,
-                                              CharacterMemoryVaultDto vault,
-                                              _,
-                                            ) {
-                                              final int n =
-                                                  vault.entries.length;
-                                              return _SettingsRow(
-                                                rowKey: SettingsScreen
-                                                    .memoryEntryKey,
-                                                icon: (color) =>
-                                                    LunaGlyph.memory(
-                                                      size: 19.5,
-                                                      color: color,
-                                                    ),
-                                                title: '记忆摘要',
-                                                trailingText: n > 0
-                                                    ? '$n 条'
-                                                    : '',
-                                                onTap: () => _pushScreen(
-                                                  const CharacterMemoryScreen(),
-                                                ),
-                                              );
-                                            },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-
-                                const SizedBox(height: 16.0),
-
-                                // Global Character Card quick selector (`当前人设`) below the Persona island
-                                const LunaCurrentPersonaDropletBar(
-                                  barKey: SettingsScreen.currentPersonaKey,
-                                  rimAngleRad: 0.28,
-                                ),
-
-                                const SizedBox(height: 18.0),
-
-                                // Capsule 2: `外观`
-                                LiquidGlassCard(
-                                  borderRadius: 26.0,
-                                  rimIntensity: 0.60,
-                                  frostStrength: 0.40,
-                                  rimAngleRad: 0.64,
-                                  rimSpread: 0.04,
-                                  child: _SettingsRow(
-                                    rowKey: SettingsScreen.appearanceEntryKey,
-                                    icon: (color) => LunaGlyph.appearance(
-                                      size: 20.0,
+                return LunaSettingsPage(
+                  screenKey: SettingsScreen.screenKey,
+                  controller: _scrollController,
+                  adaptiveGlass: true,
+                  header: LunaGlassPageHeader(
+                    title: '设置',
+                    backButtonKey: SettingsScreen.backButtonKey,
+                    backRimAngleRad: -0.32,
+                    onBack: () => Navigator.of(context).maybePop(),
+                  ),
+                  children: [
+                    // Island 1: `自定义` + `人设` + `沉浸模式` sharing one Liquid Glass island
+                    LiquidGlassCard(
+                      borderRadius: 26.0,
+                      rimIntensity: 0.62,
+                      frostStrength: 0.38,
+                      rimAngleRad: -0.38,
+                      rimSpread: -0.06,
+                      child: Column(
+                        children: <Widget>[
+                          _SettingsRow(
+                            rowKey: SettingsScreen.customizeEntryKey,
+                            icon: (color) =>
+                                LunaGlyph.customize(size: 20.0, color: color),
+                            title: '自定义',
+                            trailingText: provider.primaryModel,
+                            onTap: () => _pushScreen(const CustomizeScreen()),
+                          ),
+                          const LunaGlassCardDivider(indent: 52.0),
+                          _SettingsRow(
+                            rowKey: SettingsScreen.personaEntryKey,
+                            icon: (color) =>
+                                LunaGlyph.persona(size: 20.0, color: color),
+                            title: '人设',
+                            trailingText: persona.name,
+                            onTap: () => _pushScreen(const PersonaScreen()),
+                          ),
+                          const LunaGlassCardDivider(indent: 52.0),
+                          _SettingsRow(
+                            rowKey: SettingsScreen.immersiveEntryKey,
+                            icon: (color) => LunaGlyph.immersiveHeart(
+                              size: 20.0,
+                              color: color,
+                            ),
+                            title: '沉浸模式',
+                            trailingText: imm.enabled ? '已开启' : '',
+                            onTap: () =>
+                                _pushScreen(const ImmersiveModeScreen()),
+                          ),
+                          const LunaGlassCardDivider(indent: 52.0),
+                          ValueListenableBuilder<CharacterMemoryVaultDto>(
+                            valueListenable:
+                                LunaRustBridge.activeCharacterMemory,
+                            builder:
+                                (
+                                  BuildContext context,
+                                  CharacterMemoryVaultDto vault,
+                                  _,
+                                ) {
+                                  final int n = vault.entries.length;
+                                  return _SettingsRow(
+                                    rowKey: SettingsScreen.memoryEntryKey,
+                                    icon: (color) => LunaGlyph.memory(
+                                      size: 19.5,
                                       color: color,
                                     ),
-                                    title: '外观',
-                                    onTap: () =>
-                                        _pushScreen(const AppearanceScreen()),
-                                  ),
-                                ),
+                                    title: '记忆摘要',
+                                    trailingText: n > 0 ? '$n 条' : '',
+                                    onTap: () => _pushScreen(
+                                      const CharacterMemoryScreen(),
+                                    ),
+                                  );
+                                },
+                          ),
+                        ],
+                      ),
+                    ),
 
-                                const SizedBox(height: 18.0),
+                    const SizedBox(height: 16.0),
 
-                                LiquidGlassCard(
-                                  borderRadius: 26.0,
-                                  rimIntensity: 0.56,
-                                  frostStrength: 0.40,
-                                  rimAngleRad: -0.98,
-                                  rimSpread: 0.08,
-                                  child: Column(
-                                    children: [
-                                      _SettingsRow(
-                                        rowKey: const Key(
-                                          'luna_settings_update',
-                                        ),
-                                        icon: (color) => Icon(
-                                          Icons.system_update_alt_rounded,
-                                          color: color,
-                                          size: 20,
-                                        ),
-                                        title: '检查更新',
-                                        trailingText: _checking ? '检查中…' : null,
-                                        onTap: _checkUpdate,
-                                      ),
-                                      const LunaGlassCardDivider(),
-                                      _SettingsRow(
-                                        rowKey: const Key(
-                                          'luna_settings_diagnostics',
-                                        ),
-                                        icon: (color) => Icon(
-                                          Icons.receipt_long_outlined,
-                                          color: color,
-                                          size: 20,
-                                        ),
-                                        title: '全局日志',
-                                        onTap: () => _pushScreen(
-                                          const LunaDiagnosticsScreen(),
-                                        ),
-                                      ),
-                                      const LunaGlassCardDivider(),
-                                      FutureBuilder<LunaAppInfo?>(
-                                        future: _appInfo,
-                                        builder: (_, snapshot) => _SettingsRow(
-                                          rowKey: SettingsScreen.aboutRowKey,
-                                          icon: (color) => LunaGlyph.info(
-                                            size: 20,
-                                            color: color,
-                                          ),
-                                          title: '关于 Luna',
-                                          trailingText: snapshot.data == null
-                                              ? null
-                                              : 'v${snapshot.data!.version}',
-                                          onTap: _showAboutSheet,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                    // Global Character Card quick selector (`当前人设`) below the Persona island
+                    const LunaCurrentPersonaDropletBar(
+                      barKey: SettingsScreen.currentPersonaKey,
+                      rimAngleRad: 0.28,
+                    ),
+
+                    const SizedBox(height: 18.0),
+
+                    // Capsule 2: `外观`
+                    LiquidGlassCard(
+                      borderRadius: 26.0,
+                      rimIntensity: 0.60,
+                      frostStrength: 0.40,
+                      rimAngleRad: 0.64,
+                      rimSpread: 0.04,
+                      child: _SettingsRow(
+                        rowKey: SettingsScreen.appearanceEntryKey,
+                        icon: (color) =>
+                            LunaGlyph.appearance(size: 20.0, color: color),
+                        title: '外观',
+                        onTap: () => _pushScreen(const AppearanceScreen()),
+                      ),
+                    ),
+
+                    const SizedBox(height: 18.0),
+
+                    LiquidGlassCard(
+                      borderRadius: 26.0,
+                      rimIntensity: 0.56,
+                      frostStrength: 0.40,
+                      rimAngleRad: -0.98,
+                      rimSpread: 0.08,
+                      child: Column(
+                        children: [
+                          _SettingsRow(
+                            rowKey: const Key('luna_settings_update'),
+                            icon: (color) => Icon(
+                              Icons.system_update_alt_rounded,
+                              color: color,
+                              size: 20,
+                            ),
+                            title: '检查更新',
+                            trailingText: _checking ? '检查中…' : null,
+                            onTap: _checkUpdate,
+                          ),
+                          const LunaGlassCardDivider(),
+                          _SettingsRow(
+                            rowKey: const Key('luna_settings_diagnostics'),
+                            icon: (color) => Icon(
+                              Icons.receipt_long_outlined,
+                              color: color,
+                              size: 20,
+                            ),
+                            title: '全局日志',
+                            onTap: () =>
+                                _pushScreen(const LunaDiagnosticsScreen()),
+                          ),
+                          const LunaGlassCardDivider(),
+                          FutureBuilder<LunaAppInfo?>(
+                            future: _appInfo,
+                            builder: (_, snapshot) => _SettingsRow(
+                              rowKey: SettingsScreen.aboutRowKey,
+                              icon: (color) =>
+                                  LunaGlyph.info(size: 20, color: color),
+                              title: '关于 Luna',
+                              trailingText: snapshot.data == null
+                                  ? null
+                                  : 'v${snapshot.data!.version}',
+                              onTap: _showAboutSheet,
                             ),
                           ),
-                        ),
-
-                        Positioned(
-                          left: 0.0,
-                          right: 0.0,
-                          top: 0.0,
-                          child: LunaGlassPageHeader(
-                            title: '设置',
-                            backButtonKey: SettingsScreen.backButtonKey,
-                            backRimAngleRad: -0.32,
-                            onBack: () => Navigator.of(context).maybePop(),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 );
               },
             );

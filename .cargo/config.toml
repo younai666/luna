@@ -1,0 +1,4 @@
+[env]
+# Luna's schemas use FTS5 and JSON. Keep those, WAL and the migration support,
+# and omit the unused extensions enabled by the bundled SQLite build.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_DBSTAT_VTAB -USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_RTREE -USQLITE_SOUNDEX -DSQLITE_OMIT_LOAD_EXTENSION"

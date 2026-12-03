@@ -1311,6 +1311,7 @@ class MainActivity : FlutterActivity() {
 
         val pixels = IntArray(frameW * frameH)
         val indices = ByteArray(frameW * frameH)
+        val lzwTable = IntArray(8192)
 
         val frame = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(frame)
@@ -1355,7 +1356,7 @@ class MainActivity : FlutterActivity() {
                 out.write(0x00) // no local color table
 
                 // LZW Image Data (minCodeSize = 8)
-                writeGifLzw8(out, indices)
+                writeGifLzw8(out, indices, lzwTable)
             }
         } finally {
             frame.recycle()
@@ -1369,7 +1370,7 @@ class MainActivity : FlutterActivity() {
         out.write((value ushr 8) and 0xFF)
     }
 
-    private fun writeGifLzw8(out: OutputStream, indices: ByteArray) {
+    private fun writeGifLzw8(out: OutputStream, indices: ByteArray, table: IntArray) {
         val minCodeSize = 8
         val clearCode = 256
         val eoiCode = 257
@@ -1399,41 +1400,37 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // Open-addressed hash table for fast GIF LZW dictionary (max 4096 entries).
-        val tableSize = 8192
-        val keys = IntArray(tableSize) { -1 }
-        val vals = IntArray(tableSize)
+        // Each slot packs a 20-bit prefix/pixel key and its 12-bit code.
+        // Dictionary codes start at 258, so zero marks an unused slot.
+        val slotMask = table.size - 1
         var nextCode = eoiCode + 1
         var codeWidth = minCodeSize + 1
 
         fun resetDict() {
-            Arrays.fill(keys, -1)
+            table.fill(0)
             nextCode = eoiCode + 1
             codeWidth = minCodeSize + 1
         }
 
+        resetDict()
         emitCode(clearCode, codeWidth)
         if (indices.isNotEmpty()) {
             var prefix = indices[0].toInt() and 0xFF
             for (i in 1 until indices.size) {
                 val k = indices[i].toInt() and 0xFF
                 val key = (prefix shl 8) or k
-                var slot = ((key * 2654435761L).toInt() ushr 19) and (tableSize - 1)
-                var found = -1
-                while (keys[slot] != -1) {
-                    if (keys[slot] == key) {
-                        found = vals[slot]
-                        break
-                    }
-                    slot = (slot + 1) and (tableSize - 1)
+                var slot = (key * 2654435761L).toInt() ushr 19
+                var entry = table[slot]
+                while (entry != 0 && entry ushr 12 != key) {
+                    slot = (slot + 1) and slotMask
+                    entry = table[slot]
                 }
-                if (found != -1) {
-                    prefix = found
+                if (entry != 0) {
+                    prefix = entry and 4095
                 } else {
                     emitCode(prefix, codeWidth)
                     if (nextCode < 4096) {
-                        keys[slot] = key
-                        vals[slot] = nextCode++
+                        table[slot] = (key shl 12) or nextCode++
                         if (nextCode > (1 shl codeWidth) && codeWidth < 12) {
                             codeWidth++
                         }

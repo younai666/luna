@@ -54,6 +54,7 @@ class LunaChatStorage {
   static const String _historyFileName = 'chat_history.json';
   static final RegExp _unsafePathCharacter = RegExp(r'[^a-zA-Z0-9._-]');
   static final RegExp _pathSeparator = RegExp(r'[/\\]');
+  static final _historyDecoder = utf8.decoder.fuse(json.decoder);
 
   static String? _cachedStorageDir;
   static Future<String?>? _resolvingStorageDir;
@@ -263,7 +264,7 @@ class LunaChatStorage {
       rethrow;
     }
     try {
-      final decoded = jsonDecode(utf8.decode(raw));
+      final decoded = _historyDecoder.convert(raw);
       if (decoded is! Map<String, dynamic> || decoded['version'] is! int) {
         throw const FormatException('Invalid chat history structure.');
       }
@@ -366,10 +367,17 @@ class LunaChatStorage {
 
     try {
       target.parent.createSync(recursive: true);
-      tmp.writeAsBytesSync(
-        JsonUtf8Encoder().convert(_encodeSnapshot(snapshot)),
-        flush: true,
-      );
+      final file = tmp.openSync(mode: FileMode.write);
+      try {
+        JsonUtf8Encoder(
+          null,
+          _encodeHistoryValue,
+          64 * 1024,
+        ).startChunkedConversion(_HistoryFileSink(file)).add(snapshot);
+        file.flushSync();
+      } finally {
+        file.closeSync();
+      }
       if (!discardBackup && target.existsSync()) {
         // Stage and promote the backup first so the primary file never
         // disappears in the gap between two renames.
@@ -452,75 +460,49 @@ class LunaChatStorage {
     }
   }
 
-  static Map<String, Object?> _encodeSnapshot(
-    LunaChatHistorySnapshot snapshot,
-  ) {
-    final Map<String, Object?> messagesJson = <String, Object?>{};
-    snapshot.messagesByConversation.forEach((
-      String convId,
-      List<LunaChatMessage> list,
-    ) {
-      messagesJson[convId] = list
-          .map(
-            (LunaChatMessage m) => <String, Object?>{
-              'id': m.id,
-              'sender': m.isUser ? 'user' : 'ai',
-              'text': m.text,
-              if (m.sentAtMs != null) 'sentAtMs': m.sentAtMs,
-              if (m.sentAtOffsetMinutes != null)
-                'sentAtOffsetMinutes': m.sentAtOffsetMinutes,
-              if (m.localDate != null) 'localDate': m.localDate,
-              if (m.replyToMessageId != null)
-                'replyToMessageId': m.replyToMessageId,
-              if (m.replyGroupId != null) 'replyGroupId': m.replyGroupId,
-              if (m.interjectedDuringReplyId != null)
-                'interjectedDuringReplyId': m.interjectedDuringReplyId,
-              if (m.replyTurnId != null) 'replyTurnId': m.replyTurnId,
-              if (m.replyState != null) 'replyState': m.replyState!.name,
-              if (m.replyDeferred) 'replyDeferred': true,
-              if (m.recall case final recall?)
-                'recall': <String, Object>{
-                  'text': recall.text,
-                  'atMs': recall.atMs,
-                },
-              if (m.reactionEmoji != null && m.reactionEmoji!.trim().isNotEmpty)
-                'reactionEmoji': m.reactionEmoji,
-              if (m.photos.isNotEmpty)
-                'photos': m.photos
-                    .map(
-                      (LunaPickedPhoto p) => <String, String>{
-                        'path': p.path,
-                        'name': p.name,
-                      },
-                    )
-                    .toList(growable: false),
-            },
-          )
-          .toList(growable: false);
-    });
-
-    return <String, Object?>{
+  // Let the encoder walk the immutable lists and create one record at a time.
+  static Object _encodeHistoryValue(Object? value) => switch (value) {
+    LunaChatHistorySnapshot snapshot => {
       'version': _schemaVersion,
       'activeConversationId': snapshot.activeConversationId,
       'conversationSeq': snapshot.conversationSeq,
       'messageSeq': snapshot.messageSeq,
       if (snapshot.sentComposerDrafts.isNotEmpty)
         'sentComposerDrafts': snapshot.sentComposerDrafts,
-      'conversations': snapshot.conversations
-          .map(
-            (LunaConversationSummary c) => <String, Object?>{
-              'id': c.id,
-              'title': c.title,
-              'isPinned': c.isPinned,
-              'isArchived': c.isArchived,
-              if (c.characterCardId != null)
-                'characterCardId': c.characterCardId,
-            },
-          )
-          .toList(growable: false),
-      'messagesByConversation': messagesJson,
-    };
-  }
+      'conversations': snapshot.conversations,
+      'messagesByConversation': snapshot.messagesByConversation,
+    },
+    LunaConversationSummary c => {
+      'id': c.id,
+      'title': c.title,
+      'isPinned': c.isPinned,
+      'isArchived': c.isArchived,
+      if (c.characterCardId != null) 'characterCardId': c.characterCardId,
+    },
+    LunaChatMessage m => {
+      'id': m.id,
+      'sender': m.isUser ? 'user' : 'ai',
+      'text': m.text,
+      if (m.sentAtMs != null) 'sentAtMs': m.sentAtMs,
+      if (m.sentAtOffsetMinutes != null)
+        'sentAtOffsetMinutes': m.sentAtOffsetMinutes,
+      if (m.localDate != null) 'localDate': m.localDate,
+      if (m.replyToMessageId != null) 'replyToMessageId': m.replyToMessageId,
+      if (m.replyGroupId != null) 'replyGroupId': m.replyGroupId,
+      if (m.interjectedDuringReplyId != null)
+        'interjectedDuringReplyId': m.interjectedDuringReplyId,
+      if (m.replyTurnId != null) 'replyTurnId': m.replyTurnId,
+      if (m.replyState != null) 'replyState': m.replyState!.name,
+      if (m.replyDeferred) 'replyDeferred': true,
+      if (m.recall case final recall?)
+        'recall': {'text': recall.text, 'atMs': recall.atMs},
+      if (m.reactionEmoji != null && m.reactionEmoji!.trim().isNotEmpty)
+        'reactionEmoji': m.reactionEmoji,
+      if (m.photos.isNotEmpty) 'photos': m.photos,
+    },
+    LunaPickedPhoto p => {'path': p.path, 'name': p.name},
+    _ => throw JsonUnsupportedObjectError(value),
+  };
 
   static LunaChatHistorySnapshot _decodeSnapshot(Map<String, dynamic> map) {
     final List<LunaConversationSummary> conversations =
@@ -575,28 +557,10 @@ class LunaChatStorage {
               : LunaMessageSender.user;
           final String rawText = entry['text'] as String? ?? '';
           final String text = sender == LunaMessageSender.ai
-              ? LunaDirectiveSanitizer.stripRecallDirectives(
-                  LunaDirectiveSanitizer.stripRequestContext(rawText),
-                )
+              ? LunaDirectiveSanitizer.restoreAssistantText(rawText)
               : rawText;
-          final String? reactionRaw = entry['reactionEmoji'] as String?;
-          final String? reaction =
-              (reactionRaw != null && reactionRaw.trim().isNotEmpty)
-              ? reactionRaw.trim()
-              : null;
-
-          final List<LunaPickedPhoto> photos = <LunaPickedPhoto>[];
-          final Object? rawPhotos = entry['photos'];
-          if (rawPhotos is List<Object?>) {
-            for (final Object? p in rawPhotos) {
-              if (p is! Map<Object?, Object?>) continue;
-              final String path = (p['path'] as String? ?? '').trim();
-              final String name = (p['name'] as String? ?? '').trim();
-              if (path.isNotEmpty) {
-                photos.add(LunaPickedPhoto(path: path, name: name));
-              }
-            }
-          }
+          final reaction = (entry['reactionEmoji'] as String?)?.trim();
+          final photos = _decodePhotos(entry['photos']);
 
           final rawSentAt = entry['sentAtMs'];
           final sentAtMs =
@@ -652,9 +616,7 @@ class LunaChatStorage {
                 case {'text': final String text, 'atMs': final int atMs}
                 when text.trim().isNotEmpty && atMs >= 0) {
               recall = (
-                text: LunaDirectiveSanitizer.stripRecallDirectives(
-                  LunaDirectiveSanitizer.stripRequestContext(text),
-                ),
+                text: LunaDirectiveSanitizer.restoreAssistantText(text),
                 atMs: atMs,
               );
             }
@@ -677,8 +639,8 @@ class LunaChatStorage {
                   replyTo is String && replyTo.isNotEmpty && replyTo != id
                   ? replyTo
                   : null,
-              photos: List<LunaPickedPhoto>.unmodifiable(photos),
-              reactionEmoji: reaction,
+              photos: photos,
+              reactionEmoji: reaction == '' ? null : reaction,
               replyGroupId: replyGroupId,
               interjectedDuringReplyId:
                   replyState != null &&
@@ -729,4 +691,32 @@ class LunaChatStorage {
     if (!value.startsWith(prefix)) return null;
     return int.tryParse(value.substring(prefix.length));
   }
+
+  static List<LunaPickedPhoto> _decodePhotos(Object? rawPhotos) {
+    if (rawPhotos is! List<Object?> || rawPhotos.isEmpty) return const [];
+    final photos = <LunaPickedPhoto>[];
+    for (final p in rawPhotos) {
+      if (p is! Map<Object?, Object?>) continue;
+      final path = (p['path'] as String? ?? '').trim();
+      final name = (p['name'] as String? ?? '').trim();
+      if (path.isNotEmpty) photos.add(LunaPickedPhoto(path: path, name: name));
+    }
+    return List.unmodifiable(photos);
+  }
+}
+
+class _HistoryFileSink extends ByteConversionSink {
+  _HistoryFileSink(this.file);
+
+  final RandomAccessFile file;
+
+  @override
+  void add(List<int> chunk) => file.writeFromSync(chunk);
+
+  @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) =>
+      file.writeFromSync(chunk, start, end);
+
+  @override
+  void close() {}
 }

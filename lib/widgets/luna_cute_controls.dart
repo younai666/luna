@@ -15,6 +15,88 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
+class LunaSettingsPage extends StatelessWidget {
+  const LunaSettingsPage({
+    super.key,
+    required this.screenKey,
+    required this.controller,
+    required this.header,
+    required this.children,
+    this.repaint,
+    this.onBackgroundTap,
+    this.bottomPadding = 32.0,
+    this.adaptiveGlass = false,
+  });
+
+  final Key screenKey;
+  final ScrollController controller;
+  final LunaGlassPageHeader header;
+  final List<Widget> children;
+  final Listenable? repaint;
+  final VoidCallback? onBackgroundTap;
+  final double bottomPadding;
+  final bool adaptiveGlass;
+
+  @override
+  Widget build(BuildContext context) {
+    final safe = MediaQuery.paddingOf(context);
+    final list = ListView(
+      controller: controller,
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        16.0,
+        safe.top + 82.0,
+        16.0,
+        safe.bottom + bottomPadding,
+      ),
+      children: children,
+    );
+    return Scaffold(
+      key: screenKey,
+      backgroundColor: LunaColors.pureBlack,
+      body: LunaPageBackdrop(
+        isChat: false,
+        adaptiveGlass: adaptiveGlass,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: LiquidGlassTransformScope(
+                repaint: repaint ?? controller,
+                child: onBackgroundTap == null
+                    ? list
+                    : GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: onBackgroundTap,
+                        child: list,
+                      ),
+              ),
+            ),
+            Positioned(left: 0, right: 0, top: 0, child: header),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+LiquidGlassCircleButton lunaSettingsSaveButton({
+  required Key key,
+  required String semanticsLabel,
+  required VoidCallback onTap,
+}) => LiquidGlassCircleButton(
+  key: key,
+  size: 46.0,
+  rimIntensity: 0.68,
+  rimAngleRad: 0.52,
+  rimSpread: 0.06,
+  motion: LiquidButtonMotion.composeJelly,
+  semanticsLabel: semanticsLabel,
+  onTap: onTap,
+  child: const LunaGlyph.check(size: 20.0, color: LunaColors.pureWhite),
+);
+
 /// Renders either the user's custom chat or settings backdrop (solid color or
 /// persisted wallpaper image with a gentle dark readability scrim).
 class LunaPageBackdrop extends StatelessWidget {
