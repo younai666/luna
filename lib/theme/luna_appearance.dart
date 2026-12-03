@@ -4,9 +4,9 @@ import 'package:luna/theme/luna_theme.dart';
 const lunaDefaultAppearance = AppearanceConfigDto(
   presetId: 'custom_colors',
   accentColor: 0xFFF973A8,
-  chatBgColor: LunaColors.defaultBackgroundArgb,
+  chatBgColor: LunaColors.warmIvoryArgb,
   chatBgImagePath: '',
-  settingsBgColor: LunaColors.defaultBackgroundArgb,
+  settingsBgColor: LunaColors.warmIvoryArgb,
   settingsBgImagePath: '',
   userBubbleColor: LunaColors.defaultUserBubbleArgb,
   aiBubbleColor: LunaColors.defaultAiBubbleArgb,

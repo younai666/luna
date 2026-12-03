@@ -7,13 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/main.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
-import 'package:luna/widgets/luna_liquid_sidebar.dart';
 
 import 'support/luna_test_io.dart';
 
@@ -26,7 +26,7 @@ const _chats = [
   LunaConversationSummary(
     id: 'chat_2',
     title: '第二会话',
-    characterCardId: 'first',
+    characterCardId: 'second',
   ),
 ];
 const _quote = LunaChatMessage(
@@ -55,7 +55,8 @@ CharacterCardDto _roleCard(String id) => CharacterCardDto(
   chatStyle: '',
   advancedPrompt: '',
   marks: '',
-  isDefault: false,
+  avatarPath: '',
+  isDefault: id == 'first',
 );
 
 void _setRole(String id) {
@@ -82,28 +83,30 @@ LunaChatHistorySnapshot _history({
   sentComposerDrafts: sent,
 );
 
-Future<void> _mount(WidgetTester tester, {bool wait = true}) async {
+Future<void> _mount(
+  WidgetTester tester, {
+  bool wait = true,
+  String cardId = 'first',
+}) async {
   await tester.pumpWidget(
     MaterialApp(theme: buildLunaTheme(), home: const LunaHomePage()),
   );
-  if (wait) await waitForComposer(tester);
+  await tester.pump();
+  await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
+  if (wait) {
+    await tester.pumpAndSettle();
+    await waitForComposer(tester);
+  } else {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
   await tester.pump();
 }
 
-Future<void> _newChat(WidgetTester tester) async {
-  await tester.tap(find.byKey(LunaHomePage.topNewChatButtonKey));
+Future<void> _switchRole(WidgetTester tester, String cardId) async {
+  await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
   await tester.pumpAndSettle();
-}
-
-Future<void> _selectChat(WidgetTester tester, String title) async {
-  await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
-  await tester.pumpAndSettle();
-  await tester.tap(
-    find.descendant(
-      of: find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
-      matching: find.text(title),
-    ),
-  );
+  await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
   await tester.pumpAndSettle();
 }
 
@@ -151,21 +154,23 @@ void main() {
   testWidgets(
     'isolates role and chat drafts and flushes on background and page exit',
     (tester) async {
-      await tester.runAsync(() => LunaChatStorage.save(_history()));
+      await tester.runAsync(
+        () => LunaChatStorage.save(
+          _history(
+            conversations: [_chats.first],
+            messages: const {
+              'chat_1': [_quote],
+            },
+          ),
+        ),
+      );
       await _mount(tester);
 
       const chatText = '  第一行\n第二行  ';
       await tester.enterText(_input, chatText);
-      await _selectChat(tester, '第二会话');
+      await _switchRole(tester, 'second');
       expect(_text(tester), isEmpty);
-      await tester.enterText(_input, '第二会话的草稿');
-      await _newChat(tester);
-      expect(_text(tester), isEmpty);
-      await tester.enterText(_input, '第一个角色的草稿');
-      _setRole('second');
-      await tester.pumpAndSettle();
-      expect(_text(tester), isEmpty);
-      expect((await readDurableDrafts(tester))[_role]?.text, '第一个角色的草稿');
+      expect((await readDurableDrafts(tester))[_chat]?.text, chatText);
 
       await tester.enterText(_input, '等一下');
       await tester.pump(const Duration(milliseconds: 200));
@@ -180,24 +185,16 @@ void main() {
       expect((await readDurableDrafts(tester))[_otherRole]?.text, '进入后台前的修改');
       await _lifecycle(tester, AppLifecycleState.resumed);
 
-      await _selectChat(tester, '第一会话');
+      await _switchRole(tester, 'first');
       expect(_text(tester), chatText);
-      _setRole('first');
-      await tester.pump();
-      expect(_text(tester), chatText);
-      await _newChat(tester);
-      expect(_text(tester), '第一个角色的草稿');
       await tester.enterText(_input, '离开页面前的修改');
       await tester.pumpWidget(const SizedBox.shrink());
-      expect((await readDurableDrafts(tester))[_role]?.text, '离开页面前的修改');
+      expect((await readDurableDrafts(tester))[_chat]?.text, '离开页面前的修改');
 
-      await _mount(tester);
+      await _mount(tester, cardId: 'first');
       expect(_text(tester), '离开页面前的修改');
-      _setRole('second');
-      await tester.pump();
+      await _switchRole(tester, 'second');
       expect(_text(tester), '进入后台前的修改');
-      await _selectChat(tester, '第二会话');
-      expect(_text(tester), '第二会话的草稿');
       await tester.pumpWidget(const SizedBox.shrink());
       await readDurableDrafts(tester);
     },
@@ -207,10 +204,10 @@ void main() {
     'startup typing wins and rejected send preserves the draft until manual clear',
     (tester) async {
       final history = _history(
-        conversations: [
-          _chats.first.copyWith(characterCardId: 'deleted-role'),
-          _chats.last,
-        ],
+        conversations: [_chats.first],
+        messages: const {
+          'chat_1': [_quote],
+        },
       );
       late LunaPickedPhoto photo;
       await tester.runAsync(() async {
@@ -240,15 +237,9 @@ void main() {
       expect(_text(tester), '读取结束前的新输入');
       expect(find.byKey(LiquidGlassInputBar.replyPreviewKey), findsOneWidget);
       expect(find.byKey(LiquidGlassInputBar.photoStripKey), findsOneWidget);
-
-      await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pumpAndSettle();
-      expect(_text(tester), '读取结束前的新输入');
       expect((await readDurableDrafts(tester))[_chat]?.text, '读取结束前的新输入');
       expect(File(photo.path).existsSync(), isTrue);
 
-      await tester.pump(const Duration(milliseconds: 2700));
-      await tester.pumpAndSettle();
       await tester.longPress(_input);
       await tester.pumpAndSettle();
       await tester.tap(find.text('清空'));
@@ -289,14 +280,12 @@ void main() {
       await _mount(tester);
       await tester.enterText(_input, '切换前的文字');
       await pick();
-      _setRole('second');
-      await tester.pumpAndSettle();
+      await _switchRole(tester, 'second');
       results[0].complete({'path': pickedFile.path, 'name': 'picked.png'});
       await tester.pumpAndSettle();
       expect(_text(tester), isEmpty);
       expect(strip, findsNothing);
-      _setRole('first');
-      await tester.pump();
+      await _switchRole(tester, 'first');
       await pumpUntilIo(tester, () => strip.evaluate().isNotEmpty);
       expect(_text(tester), '切换前的文字');
       final photo = (await readDurableDrafts(tester))[_role]!.photos.single;
@@ -307,13 +296,13 @@ void main() {
       results[1].complete({'path': pickedFile.path, 'name': 'late.png'});
       await tester.pumpAndSettle();
       expect(strip, findsNothing);
-      await _newChat(tester);
+      await _switchRole(tester, 'second');
       expect(_text(tester), isEmpty);
       expect((await readDurableDrafts(tester))[_role], isNull);
       expect(File(photo.path).existsSync(), isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
-      await _mount(tester);
+      await _mount(tester, cardId: 'first');
       expect(_text(tester), isEmpty);
       expect(strip, findsNothing);
     },

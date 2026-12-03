@@ -320,6 +320,15 @@ impl Store {
         })
     }
 
+    pub(crate) fn count_entries(&self, card_id: &str) -> DbResult<u32> {
+        let count = self.connect()?.query_row(
+            "SELECT count(*) FROM observations WHERE card_id=?1",
+            [card_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     pub(crate) fn vault(
         &self,
         card_id: &str,

@@ -51,7 +51,12 @@ enum LunaEvent {
   final bool warning;
 }
 
-typedef LunaLogEntry = ({DateTime time, LunaEvent event});
+typedef LunaLogEntry = ({
+  DateTime time,
+  LunaEvent event,
+  int? statusCode,
+  int? latencyMs,
+});
 
 /// Bounded, app-private diagnostics. Callers can only record known events, so
 /// provider payloads, credentials, media names and paths cannot enter this log.
@@ -94,7 +99,7 @@ class LunaDiagnostics {
         if (old is! List<dynamic>) return;
         final entries = <LunaLogEntry>[];
         for (final row in old.whereType<List<dynamic>>()) {
-          if (row.length != 2 || row[0] is! int || row[1] is! String) continue;
+          if (row.length < 2 || row[0] is! int || row[1] is! String) continue;
           final event = LunaEvent.values
               .where((event) => event.name == row[1])
               .firstOrNull;
@@ -102,6 +107,8 @@ class LunaDiagnostics {
             entries.add((
               time: DateTime.fromMillisecondsSinceEpoch(row[0] as int),
               event: event,
+              statusCode: row.length > 2 ? _statusCode(row[2]) : null,
+              latencyMs: row.length > 3 ? _latency(row[3]) : null,
             ));
           }
         }
@@ -149,8 +156,22 @@ class LunaDiagnostics {
         },
       };
 
-  static void record(LunaEvent event) {
-    _publish([(time: DateTime.now(), event: event), ..._entries.value]);
+  static int? _statusCode(Object? value) =>
+      value is int && value >= 100 && value <= 599 ? value : null;
+
+  static int? _latency(Object? value) =>
+      value is int && value >= 0 ? value : null;
+
+  static void record(LunaEvent event, {int? statusCode, int? latencyMs}) {
+    _publish([
+      (
+        time: DateTime.now(),
+        event: event,
+        statusCode: _statusCode(statusCode),
+        latencyMs: _latency(latencyMs),
+      ),
+      ..._entries.value,
+    ]);
     _scheduleSave();
   }
 
@@ -187,7 +208,12 @@ class LunaDiagnostics {
         await temporary.writeAsString(
           jsonEncode([
             for (final entry in snapshot)
-              [entry.time.millisecondsSinceEpoch, entry.event.name],
+              [
+                entry.time.millisecondsSinceEpoch,
+                entry.event.name,
+                entry.statusCode,
+                entry.latencyMs,
+              ],
           ]),
         );
         await temporary.rename(file.path);

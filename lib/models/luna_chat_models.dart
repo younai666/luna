@@ -134,6 +134,11 @@ class LunaConversationSummary {
   final bool isPinned;
   final bool isArchived;
 
+  String characterCardIdOr(String defaultId) {
+    final id = characterCardId;
+    return id == null || id.trim().isEmpty ? defaultId : id;
+  }
+
   LunaConversationSummary copyWith({
     String? title,
     String? characterCardId,

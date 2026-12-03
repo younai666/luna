@@ -27,8 +27,8 @@ const _accentSwatches = <_Swatch>[
 ];
 
 const _backgroundSwatches = <_Swatch>[
-  (argb: LunaColors.defaultBackgroundArgb, label: '默认深色'),
   (argb: LunaColors.warmIvoryArgb, label: '暖象牙白'),
+  (argb: LunaColors.defaultBackgroundArgb, label: '深色'),
 ];
 
 const _bubbleSwatches = <_Swatch>[

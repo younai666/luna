@@ -52,10 +52,10 @@ impl Drop for Flight {
     }
 }
 
-async fn ask(call: ModelCall) -> Result<String, String> {
+async fn ask(card: &str, call: ModelCall) -> Result<String, String> {
     static BACKGROUND: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _permit = BACKGROUND.acquire().await.map_err(|_| "后台整理已停止")?;
-    complete_memory_json(call.system, call.data.to_string(), call.max_tokens).await
+    complete_memory_json(card, call.system, call.data.to_string(), call.max_tokens).await
 }
 
 pub(crate) async fn observe(
@@ -113,11 +113,12 @@ async fn observe_once(
     if delay > 0 {
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
+    let model_card = card.clone();
     let selected = tokio::task::spawn_blocking(move || {
         let at = now_ms();
         let through = match observation {
             Observation::Scheduled { flush_tail } => {
-                let threshold = crate::api::provider_config::memory_context_threshold();
+                let threshold = crate::api::provider_config::memory_context_threshold(&card)?;
                 if let Some(plan) =
                     store.prepare_observer(&conversation, &card, &today, at, threshold)?
                 {
@@ -138,7 +139,7 @@ async fn observe_once(
     };
     let input = plan.input();
     let result = if let Some(call) = input.call() {
-        input.validate(&ask(call).await?)?
+        input.validate(&ask(&model_card, call).await?)?
     } else {
         input.preserve()
     };
@@ -225,6 +226,7 @@ async fn reflect_once(
     let Some(_flight) = Flight::acquire(Job::Reflect(card.clone()), force).await else {
         return Ok(false);
     };
+    let model_card = card.clone();
     let (store, plan) = tokio::task::spawn_blocking(move || {
         let store = Store::current()?;
         let plan = store.prepare_reflector(&card, &today, now_ms(), idle, force)?;
@@ -243,7 +245,7 @@ async fn reflect_once(
             retire: Vec::new(),
         }
     } else if allow_remote {
-        plan.validate(&ask(plan.call()).await?)?
+        plan.validate(&ask(&model_card, plan.call()).await?)?
     } else {
         return Ok(false);
     };

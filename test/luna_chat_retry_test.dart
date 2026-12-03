@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/main.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
@@ -17,7 +18,6 @@ import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
-import 'package:luna/widgets/luna_liquid_sidebar.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
@@ -194,7 +194,43 @@ LunaTopPillStatus _pillStatus(WidgetTester tester) => tester
     .widget<LunaTopStatusLiquidPill>(find.byType(LunaTopStatusLiquidPill))
     .effectiveStatus;
 
-Future<void> _mount(WidgetTester tester, _ChatFixture fixture) async {
+CharacterCardDto _extraRole(String id, String name) => CharacterCardDto(
+  id: id,
+  name: name,
+  remarkName: '',
+  description: '',
+  characterSetting: '',
+  openingStatement: '',
+  chatStyle: '',
+  advancedPrompt: '',
+  marks: '',
+  avatarPath: '',
+  isDefault: false,
+);
+
+void _withTwoRoles(String secondId, String secondName) {
+  final original = LunaRustBridge.personaLibrary.value;
+  final defaultCard = original.cards.first;
+  LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
+    activeCardId: defaultCard.id,
+    cards: [defaultCard, _extraRole(secondId, secondName)],
+  );
+  addTearDown(() => LunaRustBridge.personaLibrary.value = original);
+}
+
+Future<void> _switchToRole(WidgetTester tester, String cardId) async {
+  await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
+  await tester.pumpAndSettle();
+  await waitForComposer(tester);
+}
+
+Future<void> _mount(
+  WidgetTester tester,
+  _ChatFixture fixture, {
+  String? cardId,
+}) async {
   await tester.runAsync(() async {
     final loading = LunaChatStorage.load();
     await tester.pumpWidget(
@@ -205,6 +241,10 @@ Future<void> _mount(WidgetTester tester, _ChatFixture fixture) async {
     );
     await loading;
   });
+  await tester.pumpAndSettle();
+  final targetCardId = cardId ?? LunaRustBridge.activeCharacterCard.id;
+  await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(targetCardId)));
+  await tester.pumpAndSettle();
   await waitForComposer(tester);
   await tester.pumpAndSettle();
 }
@@ -278,6 +318,7 @@ void main() {
         reasoningEffort: ReasoningEffort.off,
       );
       addTearDown(() => LunaRustBridge.providerConfig.value = original);
+      _withTwoRoles('other_role', '另一个角色');
       final saved = await tester.runAsync(
         () => LunaChatStorage.save(
           const LunaChatHistorySnapshot(
@@ -287,7 +328,11 @@ void main() {
                 title: 'previous conversation',
                 characterCardId: 'luna_default',
               ),
-              LunaConversationSummary(id: 'next', title: 'other conversation'),
+              LunaConversationSummary(
+                id: 'next',
+                title: 'other conversation',
+                characterCardId: 'other_role',
+              ),
             ],
             messagesByConversation: {
               'old': [
@@ -316,14 +361,11 @@ void main() {
         File('${storage.path}/luna_core/chat_history.json'),
       );
       addTearDown(LunaRustBridge.useMockMemoryApi(memory));
-      await _mount(tester, _ChatFixture());
+      await _mount(tester, _ChatFixture(), cardId: 'luna_default');
       await pumpUntilIo(tester, () => memory.observers.length == 1);
       final first = memory.observerCalls.single;
       expect(first.flushTail, isFalse);
-      await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('other conversation'));
-      await tester.pumpAndSettle();
+      await _switchToRole(tester, 'other_role');
       expect(_feedMessages(tester).single.text, 'Other conversation message');
       expect(memory.cancelled.contains(first.request), isFalse);
       const completed = MemoryMaintenanceDto(
@@ -1325,15 +1367,15 @@ void main() {
   testWidgets(
     'switching chats clears a typing extension and preserves the unsent draft',
     (tester) async {
+      _withTwoRoles('other_role', '另一个角色');
       final fixture = _ChatFixture();
-      await _mount(tester, fixture);
+      await _mount(tester, fixture, cardId: 'luna_default');
       await _send(tester, '切换前发送', waitForMerge: false);
       await tester.pump(const Duration(seconds: 2));
       await tester.enterText(find.byType(TextField), '切换前草稿');
       await tester.pump(const Duration(milliseconds: 300));
       expect(fixture.calls, isEmpty);
-      await tester.tap(find.byKey(LunaHomePage.topNewChatButtonKey));
-      await tester.pumpAndSettle();
+      await _switchToRole(tester, 'other_role');
       await _send(tester, '新对话');
       expect(fixture.calls.single.messages.single.content, '新对话');
       fixture.calls.single.result.complete(_reply(['好！']));
@@ -1345,8 +1387,9 @@ void main() {
   testWidgets(
     'switching chats isolates stale results and keeps one retry for a merge window',
     (tester) async {
+      _withTwoRoles('other_role', '另一个角色');
       final fixture = _ChatFixture();
-      await _mount(tester, fixture);
+      await _mount(tester, fixture, cardId: 'luna_default');
       await _send(tester, '合并的第一句', waitForMerge: false);
       await tester.pump(const Duration(milliseconds: 150));
       await _send(tester, '合并的第二句', waitForMerge: false);
@@ -1361,8 +1404,7 @@ void main() {
       );
       expect(fixture.calls.single.timeContext!.isFirstTurn, isTrue);
 
-      await tester.tap(find.byKey(LunaHomePage.topNewChatButtonKey));
-      await tester.pumpAndSettle();
+      await _switchToRole(tester, 'other_role');
       await _send(tester, '另一会话');
       expect(fixture.calls, hasLength(2));
       expect(fixture.calls[1].timeContext!.isFirstTurn, isTrue);
@@ -1376,15 +1418,7 @@ void main() {
       expect(find.text('当前会话正常回复'), findsOneWidget);
       expect(find.text('上一会话迟到的回复'), findsNothing);
 
-      await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.descendant(
-          of: find.byKey(LunaLiquidSidebarOverlay.sidebarPanelKey),
-          matching: find.text('合并的第一句'),
-        ),
-      );
-      await tester.pumpAndSettle();
+      await _switchToRole(tester, 'luna_default');
       expect(_retry('msg_1'), findsNothing);
       expect(_retry('msg_2'), findsOneWidget);
       expect(find.text('上一会话迟到的回复'), findsNothing);

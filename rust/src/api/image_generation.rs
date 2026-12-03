@@ -78,11 +78,14 @@ pub fn generate_luna_image(
     is_gif: bool,
     reference_image: Option<ChatImageInput>,
     api_key_override: Option<String>,
+    card_id: Option<String>,
 ) -> GeneratedImageResultDto {
-    let (cfg, secret) = image_request_config(api_key_override.map(zeroize::Zeroizing::new));
+    let Some((cfg, secret)) = image_request_config(card_id.as_deref(), api_key_override.map(zeroize::Zeroizing::new)) else {
+        return err_img(0, 0, "该会话的角色卡已删除", String::new());
+    };
     let model = sanitize_model_id(&cfg.primary_model);
     if model.is_empty() {
-        return err_img(0, 0, "请先在自定义 -> 生图模型中选择模型", model);
+        return err_img(0, 0, "请先在角色的生图模型设置中选择模型", model);
     }
 
     let endpoint = normalize_and_validate_image_endpoint(cfg.protocol, cfg.base_url);

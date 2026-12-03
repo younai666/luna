@@ -1,43 +1,25 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 
-/// Native iOS-caliber spring-physics fullscreen page transition for Luna:
-///
-/// - **True critically-damped `SpringSimulation`** (`stiffness: 320, damping: 33`)
-///   instead of stiff fixed Cubic ease-out — snappy initial launch, silky
-///   mid-glide, and zero sluggish crawl at settle.
-/// - **Synchronized dual-layer parallax**: the outgoing page smoothly glides
-///   `-26%` leftward under a soft depth veil while the incoming page sweeps in
-///   from the right, and both glide back in lockstep on pop or edge swipe.
-/// - **1-tap fast shader mode during active slide frames** via
-///   [LiquidGlassTransformScope.isFastTransition], slashing GPU backdrop taps
-///   by ~90% mid-transition so even multi-card Liquid Glass screens stay butter-smooth.
-/// - **Velocity-inheriting left-edge swipe-back**: releasing a swipe hands the
-///   user's real thumb velocity directly into the spring physics simulation.
+/// Fullscreen glass route with synchronized page parallax and edge-swipe
+/// velocity carried into the shared navigation spring.
 class LunaGlassPageRoute<T> extends PageRoute<T> {
-  LunaGlassPageRoute({
-    required this.builder,
-    super.settings,
-  });
+  LunaGlassPageRoute({required this.builder, super.settings});
 
   final WidgetBuilder builder;
 
-  // Critically-damped iOS-caliber navigation spring (zeta ~ 0.975):
-  // energetic zero-jerk launch, velvet mid-glide, zero sluggish tail crawl.
-  static const SpringDescription _navSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 360.0,
-    damping: 37.0,
-  );
-  static const Tolerance _springTol = Tolerance(
-    distance: 0.002,
-    velocity: 0.015,
-  );
+  double? _popVelocity;
+
+  bool get _reduceMotion {
+    final nav = navigator;
+    return nav != null &&
+        (MediaQuery.maybeDisableAnimationsOf(nav.context) ?? false);
+  }
 
   @override
   bool get opaque => true;
@@ -74,18 +56,27 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
   @override
   TickerFuture didPush() {
     super.didPush();
-    return controller!.animateWith(
-      SpringSimulation(_navSpring, 0.0, 1.0, 0.0, tolerance: _springTol),
+    return LunaGlassMotion.settle(
+      controller!,
+      1,
+      spring: LunaGlassMotion.navigation,
+      disableAnimations: _reduceMotion,
     );
   }
 
   @override
   bool didPop(T? result) {
-    final bool popped = super.didPop(result);
+    final velocity = _popVelocity ?? controller?.velocity;
+    _popVelocity = null;
+    final popped = super.didPop(result);
     if (popped && controller != null) {
-      final double start = controller!.value.clamp(0.0, 1.0);
-      controller!.animateBackWith(
-        SpringSimulation(_navSpring, start, 0.0, 0.0, tolerance: _springTol),
+      LunaGlassMotion.settle(
+        controller!,
+        0,
+        spring: LunaGlassMotion.navigation,
+        velocity: velocity,
+        reverse: true,
+        disableAnimations: _reduceMotion,
       );
     }
     return popped;
@@ -113,27 +104,15 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
         .clamp(-8.0, 8.0);
     final bool shouldPop = velocityPxPerSec > 320.0 || c.value < 0.58;
     if (shouldPop) {
-      final double currentVal = c.value.clamp(0.0, 1.0);
+      _popVelocity = normVel;
       navigator?.pop();
-      // Hand off real thumb velocity to the reverse pop spring (fires dismissed).
-      c.animateBackWith(
-        SpringSimulation(
-          _navSpring,
-          currentVal,
-          0.0,
-          math.min(normVel, -0.5),
-          tolerance: _springTol,
-        ),
-      );
     } else {
-      c.animateWith(
-        SpringSimulation(
-          _navSpring,
-          c.value.clamp(0.0, 1.0),
-          1.0,
-          math.max(normVel, 0.4),
-          tolerance: _springTol,
-        ),
+      LunaGlassMotion.settle(
+        c,
+        1,
+        spring: LunaGlassMotion.navigation,
+        velocity: normVel,
+        disableAnimations: _reduceMotion,
       );
     }
     navigator?.didStopUserGesture();
@@ -142,14 +121,11 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
   void _handleEdgeDragCancel() {
     final AnimationController? c = controller;
     if (c != null) {
-      c.animateWith(
-        SpringSimulation(
-          _navSpring,
-          c.value.clamp(0.0, 1.0),
-          1.0,
-          0.3,
-          tolerance: _springTol,
-        ),
+      LunaGlassMotion.settle(
+        c,
+        1,
+        spring: LunaGlassMotion.navigation,
+        disableAnimations: _reduceMotion,
       );
     }
     navigator?.didStopUserGesture();
@@ -210,21 +186,17 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
         final bool showIncomingShadow = t > 0.004 && t < 0.996;
         final bool showOutgoingDim = s > 0.004;
         final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);
-        final double edgeOpacity =
-            showIncomingShadow ? (math.sin(t * math.pi) * 0.85).clamp(0.0, 1.0) : 0.0;
+        final double edgeOpacity = showIncomingShadow
+            ? (math.sin(t * math.pi) * 0.85).clamp(0.0, 1.0)
+            : 0.0;
 
         return Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            Transform.translate(
-              offset: Offset(totalX, 0.0),
-              child: pageChild,
-            ),
+            Transform.translate(offset: Offset(totalX, 0.0), child: pageChild),
             if (showOutgoingDim)
               IgnorePointer(
-                child: ColoredBox(
-                  color: Color.fromRGBO(0, 0, 0, dimAlpha),
-                ),
+                child: ColoredBox(color: Color.fromRGBO(0, 0, 0, dimAlpha)),
               ),
             if (edgeOpacity > 0.01 && enterX > 0.5)
               Positioned(
@@ -258,10 +230,7 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
 /// parallax & soft OLED dimming whenever a fullscreen [LunaGlassPageRoute]
 /// glides over it (instead of sitting frozen behind the incoming route).
 class LunaRootRouteParallaxHost extends StatelessWidget {
-  const LunaRootRouteParallaxHost({
-    super.key,
-    required this.child,
-  });
+  const LunaRootRouteParallaxHost({super.key, required this.child});
 
   final Widget child;
 
@@ -285,20 +254,17 @@ class LunaRootRouteParallaxHost extends StatelessWidget {
         final double screenW = MediaQuery.sizeOf(context).width;
         final double shiftX = -s * screenW * 0.24;
         final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);
-        final Color bg = Color(LunaRustBridge.appearanceConfig.value.chatBgColor);
+        final Color bg = Color(
+          LunaRustBridge.appearanceConfig.value.chatBgColor,
+        );
         return ColoredBox(
           color: bg,
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              Transform.translate(
-                offset: Offset(shiftX, 0.0),
-                child: content,
-              ),
+              Transform.translate(offset: Offset(shiftX, 0.0), child: content),
               IgnorePointer(
-                child: ColoredBox(
-                  color: Color.fromRGBO(0, 0, 0, dimAlpha),
-                ),
+                child: ColoredBox(color: Color.fromRGBO(0, 0, 0, dimAlpha)),
               ),
             ],
           ),

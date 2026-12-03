@@ -3,6 +3,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 
 class LunaActionCapsule extends StatefulWidget {
@@ -77,6 +78,7 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
     final top = (preferredTop < minTop ? widget.anchor.dy + 34 : preferredTop)
         .clamp(minTop, maxTop);
 
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return Positioned(
       left: left.toDouble(),
       top: top,
@@ -114,7 +116,7 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
                         Container(
                           width: .75,
                           height: 15,
-                          color: Colors.white12,
+                          color: foreground.withValues(alpha: 0.14),
                         ),
                       Expanded(
                         child: GestureDetector(
@@ -124,8 +126,8 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
                           child: Center(
                             child: Text(
                               action.label,
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: foreground,
                                 fontSize: 14,
                                 fontWeight: FontWeight.w600,
                               ),

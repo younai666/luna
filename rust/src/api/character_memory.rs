@@ -107,6 +107,11 @@ pub fn load_character_memory(
     vault(&storage()?, &card_id, &today)
 }
 
+pub fn count_character_memory_entries(card_id: String) -> Result<u32, String> {
+    card_name(&card_id)?;
+    storage()?.count_entries(&card_id).map_err(|error| error.to_string())
+}
+
 pub fn add_or_update_memory_entry(
     card_id: String,
     entry_id: Option<String>,

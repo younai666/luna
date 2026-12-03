@@ -8,7 +8,7 @@ import 'chat_completion.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_base64_bytes`, `call_gemini_image`, `call_openai_chat_image`, `call_openai_images_edit`, `call_openai_images`, `decode_base64_bytes`, `download_image_as_base64`, `encode_downloaded_image`, `err_img`, `extract_chat_image_result`, `extract_image_from_text_payload`, `extract_markdown_or_https_url`, `extract_openai_image_result`, `format_image_http_error`, `parse_data_image_uri`, `post_image_json_request`, `sanitize_reference_image`, `sniff_mime_from_b64_prefix`, `sniff_mime_from_bytes`, `trim_image_base64`, `wrap_gif_sprite_prompt`
+// These functions are ignored because they are not marked as `pub`: `append_base64_bytes`, `call_gemini_image`, `call_openai_chat_image`, `call_openai_images_edit`, `call_openai_images`, `decode_base64_bytes`, `download_image_as_base64`, `encode_downloaded_image`, `err_img`, `extract_chat_image_result`, `extract_image_from_text_payload`, `extract_image_from_url`, `extract_markdown_or_https_url`, `extract_openai_image_result`, `format_image_http_error`, `parse_data_image_uri`, `post_image_json_request`, `sanitize_reference_image`, `sniff_mime_from_b64_prefix`, `sniff_mime_from_bytes`, `trim_image_base64`, `wrap_gif_sprite_prompt`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`
 
 /// Generates a static photo, image-to-image transformation, or 4-frame GIF sprite
@@ -19,11 +19,13 @@ Future<GeneratedImageResultDto> generateLunaImage({
   required bool isGif,
   ChatImageInput? referenceImage,
   String? apiKeyOverride,
+  String? cardId,
 }) => RustLib.instance.api.crateApiImageGenerationGenerateLunaImage(
   prompt: prompt,
   isGif: isGif,
   referenceImage: referenceImage,
   apiKeyOverride: apiKeyOverride,
+  cardId: cardId,
 );
 
 /// Result of a live autonomous image / img2img / animated GIF generation call.

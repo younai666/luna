@@ -38,6 +38,24 @@ class LunaChatHistorySnapshot {
   bool get isEmpty => conversations.isEmpty && messagesByConversation.isEmpty;
 }
 
+/// Outcome of consolidating legacy multi-conversation snapshots into a single
+/// continuous conversation stream per character card.
+@immutable
+class LunaChatMergeResult {
+  const LunaChatMergeResult({
+    required this.snapshot,
+    required this.changed,
+    required this.mergedSourceIdsByTarget,
+  });
+
+  final LunaChatHistorySnapshot snapshot;
+  final bool changed;
+
+  /// Maps each newly merged target conversation ID to the legacy conversation
+  /// IDs that were folded into it (oldest to newest).
+  final Map<String, List<String>> mergedSourceIdsByTarget;
+}
+
 /// Atomic permanent on-disk persistence for Luna's conversation history and
 /// conversation-owned photo/GIF attachments.
 ///
@@ -51,9 +69,11 @@ class LunaChatStorage {
   static const int _schemaVersion = 1;
   static const String _coreSubdir = 'luna_core';
   static const String _mediaSubdir = 'luna_chat_media';
+  static const String _avatarsSubdir = 'luna_avatars';
   static const String _historyFileName = 'chat_history.json';
   static final RegExp _unsafePathCharacter = RegExp(r'[^a-zA-Z0-9._-]');
   static final RegExp _pathSeparator = RegExp(r'[/\\]');
+  static final RegExp _avatarExt = RegExp(r'\.[a-zA-Z0-9]{1,8}$');
   static final _historyDecoder = utf8.decoder.fuse(json.decoder);
 
   static String? _cachedStorageDir;
@@ -120,6 +140,305 @@ class LunaChatStorage {
   ) => Directory(
     '$storageDir${Platform.pathSeparator}$_mediaSubdir${Platform.pathSeparator}${_sanitizeSegment(conversationId)}',
   );
+
+  static Directory _avatarsDir(String storageDir) =>
+      Directory('$storageDir${Platform.pathSeparator}$_avatarsSubdir');
+
+  /// Persists a user-picked avatar image into app-private permanent storage
+  /// under `<filesDir>/luna_avatars/`.
+  static Future<String> persistCharacterAvatar({
+    required String cardId,
+    required String sourcePath,
+  }) {
+    final cleanSource = sourcePath.trim();
+    if (cleanSource.isEmpty) return Future<String>.value('');
+    return _queueMediaOperation(
+      () => _persistCharacterAvatar(cardId, cleanSource),
+    );
+  }
+
+  static Future<String> _persistCharacterAvatar(
+    String cardId,
+    String sourcePath,
+  ) async {
+    final String? storageDir = await _resolveStorageDir();
+    if (storageDir == null) return sourcePath;
+    final Directory dir = _avatarsDir(storageDir);
+    try {
+      await dir.create(recursive: true);
+    } catch (_) {
+      return sourcePath;
+    }
+    final String prefix = '${dir.path}${Platform.pathSeparator}';
+    if (sourcePath.startsWith(prefix)) return sourcePath;
+    final File src = File(sourcePath);
+    if (!await src.exists()) return sourcePath;
+    final String ext =
+        _avatarExt.firstMatch(sourcePath)?.group(0)?.toLowerCase() ?? '.jpg';
+    final String fileName =
+        '${_sanitizeSegment(cardId)}_${DateTime.now().microsecondsSinceEpoch}$ext';
+    final File dest = File('$prefix$fileName');
+    await src.copy(dest.path);
+    return dest.path;
+  }
+
+  /// Safely deletes a previously persisted avatar only if it lives inside
+  /// Luna's private `luna_avatars/` directory.
+  static Future<void> deleteCharacterAvatar(String path) {
+    final clean = path.trim();
+    if (clean.isEmpty) return Future<void>.value();
+    return _queueMediaOperation(() => _deleteCharacterAvatar(clean));
+  }
+
+  static Future<void> _deleteCharacterAvatar(String path) async {
+    final String? storageDir = await _resolveStorageDir();
+    if (storageDir == null) return;
+    final Directory dir = _avatarsDir(storageDir);
+    if (!await dir.exists()) return;
+    try {
+      final String ownedRoot = await dir.resolveSymbolicLinks();
+      final File target = File(path);
+      if (!await target.exists()) return;
+      if (await target.parent.resolveSymbolicLinks() == ownedRoot) {
+        await target.delete();
+      }
+    } on FileSystemException {
+      // Ignore already-evicted or missing files.
+    }
+  }
+
+  /// Merges legacy multi-conversation histories so every character card owns at
+  /// most one continuous conversation thread, preserving chronological order,
+  /// media references, reply quotes, recall records, reactions, and pins.
+  static LunaChatMergeResult consolidateByCharacterCard(
+    LunaChatHistorySnapshot snapshot, {
+    required String defaultCardId,
+  }) {
+    if (snapshot.conversations.isEmpty) {
+      return LunaChatMergeResult(
+        snapshot: snapshot,
+        changed: false,
+        mergedSourceIdsByTarget: const {},
+      );
+    }
+
+    final Map<String, List<LunaConversationSummary>> byCard = {};
+    for (final conv in snapshot.conversations) {
+      final String cardId = conv.characterCardIdOr(defaultCardId);
+      (byCard[cardId] ??= <LunaConversationSummary>[]).add(conv);
+    }
+
+    var changed = false;
+    var nextConvSeq = snapshot.conversationSeq;
+    var nextMsgSeq = snapshot.messageSeq;
+    final List<LunaConversationSummary> consolidatedConvs = [];
+    final Map<String, List<LunaChatMessage>> consolidatedMsgs = {};
+    final Map<String, List<String>> mergedSourcesByTarget = {};
+    final Map<String, String> remappedConvId = {};
+
+    int? earliestMessageTime(String convId) {
+      final msgs = snapshot.messagesByConversation[convId];
+      if (msgs == null) return null;
+      int? earliest;
+      for (final m in msgs) {
+        final t = m.sentAtMs;
+        if (t != null && (earliest == null || t < earliest)) {
+          earliest = t;
+        }
+      }
+      return earliest;
+    }
+
+    int convOrderSeq(String convId) =>
+        _extractTrailingInt(convId, 'chat_') ?? 0;
+
+    for (final MapEntry(key: cardId, value: group) in byCard.entries) {
+      if (group.length == 1) {
+        final only = group.single;
+        final normalized =
+            only.characterCardId != cardId || only.isArchived
+            ? only.copyWith(characterCardId: cardId, isArchived: false)
+            : only;
+        if (normalized != only) changed = true;
+        consolidatedConvs.add(normalized);
+        consolidatedMsgs[normalized.id] =
+            snapshot.messagesByConversation[only.id] ??
+            const <LunaChatMessage>[];
+        remappedConvId[only.id] = normalized.id;
+        continue;
+      }
+
+      changed = true;
+      final List<({LunaConversationSummary conv, int origIndex})> indexed = [
+        for (var i = 0; i < group.length; i++) (conv: group[i], origIndex: i),
+      ];
+      indexed.sort((a, b) {
+        final ta = earliestMessageTime(a.conv.id);
+        final tb = earliestMessageTime(b.conv.id);
+        if (ta != null && tb != null && ta != tb) return ta.compareTo(tb);
+        if (ta != null && tb == null) return -1;
+        if (ta == null && tb != null) return 1;
+        final sa = convOrderSeq(a.conv.id);
+        final sb = convOrderSeq(b.conv.id);
+        if (sa != sb) return sa.compareTo(sb);
+        // Newer conversations were inserted at index 0, so reverse original order.
+        return b.origIndex.compareTo(a.origIndex);
+      });
+
+      final String mergedId = 'chat_${++nextConvSeq}';
+      final bool isPinned = group.any((c) => c.isPinned);
+      final List<LunaChatMessage> mergedMessages = [];
+      final Set<String> usedMessageIds = {};
+      final List<String> sourceIds = [];
+
+      for (final item in indexed) {
+        sourceIds.add(item.conv.id);
+        remappedConvId[item.conv.id] = mergedId;
+        final msgs =
+            snapshot.messagesByConversation[item.conv.id] ??
+            const <LunaChatMessage>[];
+        final Map<String, String> localIdRemap = {};
+        for (final msg in msgs) {
+          var targetId = msg.id;
+          if (!usedMessageIds.add(targetId)) {
+            targetId = 'msg_${++nextMsgSeq}';
+            usedMessageIds.add(targetId);
+            localIdRemap[msg.id] = targetId;
+          }
+          final String? rawReplyTo = msg.replyToMessageId;
+          final String? nextReplyTo = rawReplyTo == null
+              ? null
+              : (localIdRemap[rawReplyTo] ?? rawReplyTo);
+          if (targetId == msg.id && nextReplyTo == msg.replyToMessageId) {
+            mergedMessages.add(msg);
+          } else {
+            mergedMessages.add(
+              LunaChatMessage(
+                id: targetId,
+                sender: msg.sender,
+                text: msg.text,
+                photos: msg.photos,
+                reactionEmoji: msg.reactionEmoji,
+                sentAtMs: msg.sentAtMs,
+                sentAtOffsetMinutes: msg.sentAtOffsetMinutes,
+                localDate: msg.localDate,
+                recall: msg.recall,
+                replyToMessageId: nextReplyTo,
+                replyGroupId: msg.replyGroupId,
+                interjectedDuringReplyId: msg.interjectedDuringReplyId,
+                replyTurnId: msg.replyTurnId,
+                replyState: msg.replyState,
+                replyDeferred: msg.replyDeferred,
+              ),
+            );
+          }
+        }
+      }
+
+      final newestConv = indexed.last.conv;
+      consolidatedConvs.add(
+        LunaConversationSummary(
+          id: mergedId,
+          title: newestConv.title,
+          characterCardId: cardId,
+          isPinned: isPinned,
+          isArchived: false,
+        ),
+      );
+      consolidatedMsgs[mergedId] = List<LunaChatMessage>.unmodifiable(
+        mergedMessages,
+      );
+      mergedSourcesByTarget[mergedId] = List<String>.unmodifiable(sourceIds);
+    }
+
+    final String? nextActive = snapshot.activeConversationId == null
+        ? null
+        : (remappedConvId[snapshot.activeConversationId!] ??
+              snapshot.activeConversationId);
+    if (nextActive != snapshot.activeConversationId) changed = true;
+
+    return LunaChatMergeResult(
+      snapshot: LunaChatHistorySnapshot(
+        conversations: List<LunaConversationSummary>.unmodifiable(
+          consolidatedConvs,
+        ),
+        messagesByConversation: Map<String, List<LunaChatMessage>>.unmodifiable(
+          consolidatedMsgs,
+        ),
+        activeConversationId: nextActive,
+        conversationSeq: nextConvSeq,
+        messageSeq: nextMsgSeq,
+        sentComposerDrafts: snapshot.sentComposerDrafts,
+      ),
+      changed: changed,
+      mergedSourceIdsByTarget: Map<String, List<String>>.unmodifiable(
+        mergedSourcesByTarget,
+      ),
+    );
+  }
+
+  /// Copies media owned by legacy conversations folded during consolidation
+  /// into the merged conversation's media directory and returns an updated
+  /// snapshot pointing to the copied paths.
+  static Future<LunaChatHistorySnapshot> migrateMergedConversationMedia(
+    LunaChatMergeResult merged,
+  ) async {
+    if (merged.mergedSourceIdsByTarget.isEmpty) return merged.snapshot;
+    final String? storageDir = await _resolveStorageDir();
+    if (storageDir == null) return merged.snapshot;
+
+    final Map<String, List<LunaChatMessage>> updatedMsgs = Map.of(
+      merged.snapshot.messagesByConversation,
+    );
+    var anyUpdated = false;
+    for (final targetId in merged.mergedSourceIdsByTarget.keys) {
+      final msgs = updatedMsgs[targetId];
+      if (msgs == null || msgs.isEmpty) continue;
+      final List<LunaChatMessage> nextList = [];
+      var listChanged = false;
+      for (final msg in msgs) {
+        if (msg.photos.isEmpty) {
+          nextList.add(msg);
+          continue;
+        }
+        final copied = await persistConversationPhotos(
+          conversationId: targetId,
+          photos: msg.photos,
+        );
+        if (!listEquals(copied, msg.photos)) {
+          listChanged = true;
+          nextList.add(msg.copyWith(photos: copied));
+        } else {
+          nextList.add(msg);
+        }
+      }
+      if (listChanged) {
+        anyUpdated = true;
+        updatedMsgs[targetId] = List<LunaChatMessage>.unmodifiable(nextList);
+      }
+    }
+    if (!anyUpdated) return merged.snapshot;
+    return LunaChatHistorySnapshot(
+      conversations: merged.snapshot.conversations,
+      messagesByConversation: Map<String, List<LunaChatMessage>>.unmodifiable(
+        updatedMsgs,
+      ),
+      activeConversationId: merged.snapshot.activeConversationId,
+      conversationSeq: merged.snapshot.conversationSeq,
+      messageSeq: merged.snapshot.messageSeq,
+      sentComposerDrafts: merged.snapshot.sentComposerDrafts,
+    );
+  }
+
+  /// Removes legacy per-conversation media directories after a consolidated
+  /// snapshot has been durably committed to disk.
+  static Future<void> cleanupMergedConversationMedia(
+    Iterable<String> legacyConversationIds,
+  ) async {
+    for (final legacyId in legacyConversationIds) {
+      await deleteConversationMedia(legacyId);
+    }
+  }
 
   /// Promotes any photo/GIF currently living in volatile cache into permanent
   /// conversation-scoped storage under `<filesDir>/luna_chat_media/<convId>/`.
@@ -432,6 +751,35 @@ class LunaChatStorage {
     await LunaComposerDrafts._deleteOwnedPhotos(storageDir, [
       for (final message in deletedMessages) ...message.photos,
     ]);
+
+    // Also delete any remaining files inside luna_chat_media/ referenced by
+    // deletedMessages (for instance photos retained from earlier migrations).
+    final Directory mediaRoot = Directory(
+      '$storageDir${Platform.pathSeparator}$_mediaSubdir',
+    );
+    if (await mediaRoot.exists()) {
+      try {
+        final String ownedMediaRoot = await mediaRoot.resolveSymbolicLinks();
+        final String rootPrefix = '$ownedMediaRoot${Platform.pathSeparator}';
+        for (final LunaChatMessage message in deletedMessages) {
+          for (final LunaPickedPhoto photo in message.photos) {
+            if (photo.path.isEmpty) continue;
+            try {
+              final File file = File(photo.path);
+              if (!await file.exists()) continue;
+              final String resolved = await file.resolveSymbolicLinks();
+              if (resolved.startsWith(rootPrefix)) {
+                await file.delete();
+              }
+            } on FileSystemException {
+              // Ignore already-deleted files.
+            }
+          }
+        }
+      } on FileSystemException {
+        // Ignore if media root cannot be resolved.
+      }
+    }
 
     // The Android picker stores its temporary copies directly in cache/picked_photos.
     final String separator = Platform.pathSeparator;

@@ -1,32 +1,17 @@
-import 'dart:math' as math;
-
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 
 enum ModelDropletMode { closed, pickPrimary, catalog }
 
 mixin ModelDropletState<T extends StatefulWidget> on State<T>, TickerProvider {
-  static const _openSpring = SpringDescription(
-    mass: 1,
-    stiffness: 300,
-    damping: 21.5,
-  );
-  static const _closeSpring = SpringDescription(
-    mass: 1,
-    stiffness: 410,
-    damping: 33,
-  );
-  static const _tolerance = Tolerance(distance: 0.004, velocity: 0.02);
-
   @protected
   late final dropletController = AnimationController.unbounded(vsync: this);
   ModelDropletMode _mode = ModelDropletMode.closed;
   ModelDropletMode _renderedMode = ModelDropletMode.pickPrimary;
-  int _generation = 0;
 
   @protected
   ModelDropletMode get dropletMode => _mode;
@@ -34,8 +19,6 @@ mixin ModelDropletState<T extends StatefulWidget> on State<T>, TickerProvider {
   ModelDropletMode get renderedDropletMode => _renderedMode;
   @protected
   bool get isDropletOpen => _mode != ModelDropletMode.closed;
-  @protected
-  bool get retargetsOpenDroplet => false;
 
   @protected
   void toggleDroplet(ModelDropletMode target) {
@@ -45,49 +28,34 @@ mixin ModelDropletState<T extends StatefulWidget> on State<T>, TickerProvider {
       closeDroplet();
       return;
     }
-    final wasOpen = isDropletOpen;
+    if (_renderedMode != target && dropletController.value > .002) {
+      setState(() => _mode = target);
+      _animate(0).then((_) {
+        if (!mounted || _mode != target) return;
+        setState(() => _renderedMode = target);
+        _animate(1);
+      });
+      return;
+    }
     setState(() {
       _mode = target;
       _renderedMode = target;
     });
-    final start = dropletController.value.clamp(
-      0.0,
-      retargetsOpenDroplet ? 1.08 : 1.0,
-    );
-    _animate(
-      _openSpring,
-      retargetsOpenDroplet && wasOpen ? math.min(start, 0.72) : start,
-      1.0,
-      retargetsOpenDroplet ? (wasOpen ? 1.8 : 2.6) : 2.4,
-    );
+    _animate(1);
   }
 
   @protected
   void closeDroplet() {
-    if (!isDropletOpen && dropletController.value <= 0.001) return;
+    if (!isDropletOpen) return;
     setState(() => _mode = ModelDropletMode.closed);
-    _animate(_closeSpring, dropletController.value.clamp(0.0, 1.08), 0.0, -2.4);
+    _animate(0);
   }
 
-  void _animate(
-    SpringDescription spring,
-    double start,
-    double end,
-    double velocity,
-  ) {
-    final generation = ++_generation;
-    dropletController
-        .animateWith(
-          SpringSimulation(spring, start, end, velocity, tolerance: _tolerance),
-        )
-        .whenComplete(() {
-          if (mounted &&
-              generation == _generation &&
-              !dropletController.isAnimating) {
-            dropletController.value = end;
-          }
-        });
-  }
+  Future<void> _animate(double target) => LunaGlassMotion.settle(
+    dropletController,
+    target,
+    disableAnimations: MediaQuery.disableAnimationsOf(context),
+  );
 
   @override
   void dispose() {

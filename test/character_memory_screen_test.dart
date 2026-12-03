@@ -8,7 +8,6 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
-import 'package:luna/widgets/luna_cute_controls.dart';
 
 CharacterCardDto _role(String id, String name) => CharacterCardDto(
   id: id,
@@ -20,20 +19,9 @@ CharacterCardDto _role(String id, String name) => CharacterCardDto(
   chatStyle: '',
   advancedPrompt: '',
   marks: '',
+  avatarPath: '',
   isDefault: false,
 );
-
-Future<void> _selectRole(WidgetTester tester, String name) async {
-  await tester.tap(find.byKey(LunaCurrentPersonaDropletBar.defaultBarKey));
-  await tester.pumpAndSettle();
-  final option = find.descendant(
-    of: find.byKey(LunaCurrentPersonaDropletBar.dropletListKey),
-    matching: find.text(name),
-  );
-  await tester.ensureVisible(option);
-  await tester.tap(option);
-  await tester.pumpAndSettle();
-}
 
 class _MemoryApi extends RustLibApi {
   _MemoryApi(this.vault);
@@ -294,7 +282,15 @@ void main() {
     expect(find.text('更新后的星河印象。'), findsOneWidget);
     expect(find.text('已失效的笔记'), findsNothing);
 
-    await _selectRole(tester, second.name);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CharacterMemoryScreen(
+          key: ValueKey(second.id),
+          cardId: second.id,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
     expect(LunaRustBridge.activeCharacterCard.id, first.id);
     expect(find.text('周末练习烘焙'), findsOneWidget);
     expect(pinned, findsNothing);
@@ -315,7 +311,12 @@ void main() {
     await tester.tap(find.text('清空'));
     await tester.pumpAndSettle();
     expect(find.text('暂无记忆'), findsOneWidget);
-    await _selectRole(tester, first.name);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CharacterMemoryScreen(key: ValueKey(first.id), cardId: first.id),
+      ),
+    );
+    await tester.pumpAndSettle();
     expect(pinned, findsOneWidget);
   });
 

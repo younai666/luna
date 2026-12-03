@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
@@ -11,12 +10,14 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
 class LunaModelKeyIsland extends StatefulWidget {
   const LunaModelKeyIsland({
     super.key,
     required this.scope,
+    this.cardId,
     required this.controller,
     required this.fieldKey,
     this.enabled = true,
@@ -26,6 +27,7 @@ class LunaModelKeyIsland extends StatefulWidget {
   static const saveKey = Key('luna_model_keys_save');
 
   final LunaModelKeyScope scope;
+  final String? cardId;
   final TextEditingController controller;
   final Key fieldKey;
   final bool enabled;
@@ -36,18 +38,13 @@ class LunaModelKeyIsland extends StatefulWidget {
 
 class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     with SingleTickerProviderStateMixin {
-  static const _spring = SpringDescription(
-    mass: 1,
-    stiffness: 430,
-    damping: 38,
-  );
-  static const _labelStyle = TextStyle(
-    color: LunaColors.pureWhite,
+  TextStyle get _labelStyle => TextStyle(
+    color: LunaBackdropStyle.glassForegroundOf(context),
     fontSize: 15,
     fontWeight: FontWeight.w600,
   );
-  static const _previewStyle = TextStyle(
-    color: Color(0xBBFFFFFF),
+  TextStyle get _previewStyle => TextStyle(
+    color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0xBB),
     fontSize: 14,
   );
 
@@ -58,15 +55,21 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   bool _readFailed = false;
   bool _obscure = true;
 
+  late final _cardId = widget.cardId ?? LunaRustBridge.activeCharacterCard.id;
   bool get _isImage => widget.scope == LunaModelKeyScope.image;
   bool get _editable => widget.enabled && !_busy;
 
   @override
   void initState() {
     super.initState();
-    _motion = AnimationController.unbounded(vsync: this, value: 0)
-      ..addListener(LiquidGlassFastMotion.notifyLayoutShift);
+    _motion = AnimationController(vsync: this)
+      ..addListener(LiquidGlassFastMotion.notifyLayoutShift)
+      ..addStatusListener(_releaseClosedMenu);
     unawaited(_load());
+  }
+
+  void _releaseClosedMenu(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !_open) setState(() {});
   }
 
   Future<void> _load() async {
@@ -83,6 +86,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     _keyFocus.dispose();
     _motion
       ..removeListener(LiquidGlassFastMotion.notifyLayoutShift)
+      ..removeStatusListener(_releaseClosedMenu)
       ..dispose();
     super.dispose();
   }
@@ -95,14 +99,12 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
       _open = open;
       if (!open) _obscure = true;
     });
-    final target = open ? 1.0 : 0.0;
-    if (MediaQuery.disableAnimationsOf(context)) {
-      _motion.value = target;
-    } else {
-      _motion.animateWith(
-        SpringSimulation(_spring, _motion.value, target, _motion.velocity),
-      );
-    }
+    LunaGlassMotion.settle(
+      _motion,
+      open ? 1 : 0,
+      reverse: !open,
+      disableAnimations: MediaQuery.disableAnimationsOf(context),
+    );
   }
 
   Future<void> _edit(
@@ -115,8 +117,14 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     setState(() => _busy = true);
     try {
       await action();
-    } catch (_) {
-      if (mounted) showLunaToast(context, failure, isError: true);
+    } catch (error) {
+      if (mounted) {
+        showLunaToast(
+          context,
+          error is StateError ? error.message : failure,
+          isError: true,
+        );
+      }
       return;
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -131,7 +139,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     if (value.trim().isEmpty) return;
     await _edit(
       () async {
-        await LunaRustBridge.saveModelKey(widget.scope, value);
+        await LunaRustBridge.saveModelKey(widget.scope, _cardId, value);
         if (mounted && widget.controller.text == value) {
           widget.controller.clear();
         }
@@ -141,8 +149,8 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     );
   }
 
-  Future<void> _select(int? index) => _edit(
-    () => LunaRustBridge.selectModelKey(widget.scope, index),
+  Future<void> _select(String? slot) => _edit(
+    () => LunaRustBridge.selectModelKey(widget.scope, _cardId, slot),
     failure: '无法切换密钥',
     close: true,
   );
@@ -154,9 +162,14 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
       confirmLabel: '删除',
     );
     if (!mounted || !confirmed) return;
-    if (LunaRustBridge.modelKeySelection(widget.scope).value != keys) return;
+    final current = LunaRustBridge.modelKeySelection(widget.scope, _cardId);
+    if (!identical(current?.previews, keys.previews)) return;
     await _edit(
-      () => LunaRustBridge.removeModelKey(widget.scope, index),
+      () => LunaRustBridge.removeModelKey(
+        widget.scope,
+        _cardId,
+        keys.slotIds[index],
+      ),
       failure: '无法删除密钥',
     );
   }
@@ -173,7 +186,9 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
               selected: selected,
               button: true,
               child: InkWell(
-                onTap: _editable ? () => _select(index) : null,
+                onTap: _editable
+                    ? () => _select(index == null ? null : keys.slotIds[index])
+                    : null,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 18),
                   child: Row(
@@ -186,15 +201,16 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      AnimatedOpacity(
-                        opacity: selected ? 1.0 : 0.0,
-                        duration: MediaQuery.disableAnimationsOf(context)
-                            ? Duration.zero
-                            : const Duration(milliseconds: 130),
-                        child: const LunaGlyph.check(
-                          size: 16,
-                          color: Colors.white,
-                        ),
+                      SizedBox.square(
+                        dimension: 16,
+                        child: selected
+                            ? LunaGlyph.check(
+                                size: 16,
+                                color: LunaBackdropStyle.glassForegroundOf(
+                                  context,
+                                ),
+                              )
+                            : null,
                       ),
                     ],
                   ),
@@ -206,8 +222,14 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
             IconButton(
               tooltip: '删除密钥',
               onPressed: _editable ? () => _confirmRemove(keys, index) : null,
-              icon: const LunaGlyph.trash(size: 16, color: Color(0x88FFFFFF)),
-            ),
+              icon: LunaGlyph.trash(
+                size: 16,
+                color: LunaBackdropStyle.glassForegroundOf(context)
+                    .withAlpha(0x88),
+              ),
+            )
+          else
+            const SizedBox(width: 48),
         ],
       ),
     );
@@ -253,7 +275,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                   enableSuggestions: false,
                   textInputAction: TextInputAction.done,
                   style: _labelStyle,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
                     hintText: '输入新密钥',
@@ -270,7 +292,8 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                 icon: LunaGlyph.eye(
                   size: 17,
                   obscured: _obscure,
-                  color: const Color(0x99FFFFFF),
+                  color: LunaBackdropStyle.glassForegroundOf(context)
+                      .withAlpha(0x99),
                 ),
               ),
               ValueListenableBuilder<TextEditingValue>(
@@ -284,8 +307,9 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                   icon: LunaGlyph.plus(
                     size: 17,
                     color: _editable && value.text.trim().isNotEmpty
-                        ? Colors.white
-                        : Colors.white38,
+                        ? LunaBackdropStyle.glassForegroundOf(context)
+                        : LunaBackdropStyle.glassForegroundOf(context)
+                              .withAlpha(0x60),
                   ),
                 ),
               ),
@@ -298,10 +322,10 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
 
   @override
   Widget build(BuildContext context) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    return ValueListenableBuilder<LunaModelKeySelection?>(
-      valueListenable: LunaRustBridge.modelKeySelection(widget.scope),
-      builder: (context, keys, _) {
+    return ListenableBuilder(
+      listenable: LunaRustBridge.modelKeyPool(widget.scope),
+      builder: (context, _) {
+        final keys = LunaRustBridge.modelKeySelection(widget.scope, _cardId);
         final active = keys?.activeIndex;
         final preview = switch ((active, _readFailed)) {
           (final int index, _) => keys!.previews[index],
@@ -310,80 +334,50 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
         };
         return LiquidGlassTransformScope(
           repaint: _motion,
-          child: AnimatedBuilder(
-            animation: _motion,
-            child: _open || _motion.value > 0 ? _menu(keys) : null,
-            builder: (context, menu) {
-              final progress = _motion.value.clamp(0.0, 1.0);
-              return LiquidGlassCard(
-                borderRadius: 26 - 5 * progress,
-                rimIntensity: .65,
-                frostStrength: .39,
-                rimAngleRad: -.24,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    InkWell(
-                      key: LunaModelKeyIsland.toggleKey,
+          isFastTransition: () => _motion.isAnimating,
+          child: LiquidGlassCard(
+            borderRadius: 26,
+            rimIntensity: .65,
+            frostStrength: .39,
+            rimAngleRad: -.24,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  height: 52,
+                  child: Semantics(
+                    expanded: _open,
+                    child: LunaSettingsRow(
+                      rowKey: LunaModelKeyIsland.toggleKey,
+                      icon: (color) => LunaGlyph.key(size: 19, color: color),
+                      title: 'API 密钥',
+                      trailingText: preview,
+                      verticalPadding: 0,
+                      chevronProgress: _motion,
                       onTap: _editable
                           ? () {
                               HapticFeedback.selectionClick();
                               _expand(!_open);
                             }
                           : null,
-                      child: SizedBox(
-                        height: 52,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          child: Row(
-                            children: [
-                              const LunaGlyph.key(size: 19),
-                              const SizedBox(width: 12),
-                              const Text('API 密钥', style: _labelStyle),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: reducedMotion
-                                      ? Duration.zero
-                                      : const Duration(milliseconds: 150),
-                                  layoutBuilder: (current, previous) => Stack(
-                                    alignment: Alignment.centerRight,
-                                    children: [...previous, ?current],
-                                  ),
-                                  child: Text(
-                                    preview,
-                                    key: ValueKey(preview),
-                                    style: _previewStyle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Transform.rotate(
-                                angle: math.pi * (1 + progress) / 2,
-                                child: const LunaGlyph.chevronRight(size: 15),
-                              ),
-                            ],
-                          ),
-                        ),
+                    ),
+                  ),
+                ),
+                if (_open || !_motion.isDismissed)
+                  SizeTransition(
+                    sizeFactor: _motion,
+                    alignment: Alignment.topCenter,
+                    child: ExcludeSemantics(
+                      excluding: !_open,
+                      child: IgnorePointer(
+                        ignoring: !_open,
+                        child: RepaintBoundary(child: _menu(keys)),
                       ),
                     ),
-                    if (menu != null && progress > 0)
-                      ClipRect(
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          heightFactor: progress,
-                          child: ExcludeSemantics(
-                            excluding: !_open,
-                            child: IgnorePointer(ignoring: !_open, child: menu),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
+                  ),
+              ],
+            ),
           ),
         );
       },

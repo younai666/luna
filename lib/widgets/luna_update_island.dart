@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_updates.dart';
 import 'package:luna/src/rust/api/app_update.dart';
+import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 
@@ -279,6 +280,7 @@ class _UpdateIslandState extends State<_UpdateIsland> {
     final screenHeight = MediaQuery.sizeOf(context).height;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final progress = (_bytes / widget.release.size).clamp(0.0, 1.0);
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return PopScope(
       canPop: !_busy && !_installing,
       child: SafeArea(
@@ -301,19 +303,19 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text(
+                      Text(
                         'luna新版本更新啦！',
                         style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w600,
-                          color: Colors.white,
+                          color: foreground,
                         ),
                       ),
                       const SizedBox(height: 5),
                       Text(
                         'v${widget.info.version} → v${widget.release.version}',
-                        style: const TextStyle(
-                          color: Colors.white60,
+                        style: TextStyle(
+                          color: foreground.withValues(alpha: 0.62),
                           fontSize: 13,
                         ),
                       ),
@@ -322,8 +324,8 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                         child: SingleChildScrollView(
                           child: Text(
                             _notes.isEmpty ? '此版本没有发布说明。' : _notes,
-                            style: const TextStyle(
-                              color: Colors.white70,
+                            style: TextStyle(
+                              color: foreground.withValues(alpha: 0.76),
                               height: 1.5,
                               fontSize: 14,
                             ),
@@ -332,9 +334,12 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                       ),
                       if (!widget.info.canUpgrade) ...[
                         const SizedBox(height: 12),
-                        const Text(
+                        Text(
                           '当前安装属于其他渠道。可前往 GitHub 查看发布包。',
-                          style: TextStyle(color: Colors.white54, fontSize: 12),
+                          style: TextStyle(
+                            color: foreground.withValues(alpha: 0.56),
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                       const SizedBox(height: 14),
@@ -380,8 +385,8 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                                           _ =>
                                             '${(progress * 100).floor()}% · ${progress >= 1 ? '正在校验' : '正在下载'}',
                                         },
-                                    style: const TextStyle(
-                                      color: Colors.white70,
+                                    style: TextStyle(
+                                      color: foreground.withValues(alpha: 0.76),
                                       fontSize: 12,
                                     ),
                                   ),
@@ -431,8 +436,8 @@ class _UpdateIslandState extends State<_UpdateIsland> {
                       if (_phase == _Phase.offer && _detail != null)
                         Text(
                           _detail!,
-                          style: const TextStyle(
-                            color: Colors.white70,
+                          style: TextStyle(
+                            color: foreground.withValues(alpha: 0.76),
                             fontSize: 12,
                           ),
                         ),

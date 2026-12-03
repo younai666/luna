@@ -7,32 +7,50 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `anthropic_budget_tokens`, `api_key_mutex`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `block_on_http`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clone_text_key`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_api_key_mutex`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_runtime_key`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `TextRequestConfig`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`
+// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `anthropic_budget_tokens`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `binding`, `block_on_http`, `bound_slot`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clone_text_key`, `commit_state`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `finish_memory_deletion`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `key_pool`, `key`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `models_for_mut`, `models_for`, `new`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_card_models`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_model_key_binding`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CardModels`, `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `RuntimeKeyPool`, `TextRequestConfig`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`, `default`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
 Future<ProviderConfigDto> initStorage({required String dataDir}) =>
     RustLib.instance.api.crateApiProviderConfigInitStorage(dataDir: dataDir);
 
-/// Stores the active text credential in zeroizing runtime memory.
-void setRuntimeApiKey({required String apiKey}) =>
-    RustLib.instance.api.crateApiProviderConfigSetRuntimeApiKey(apiKey: apiKey);
+/// Hydrates one encrypted vault pool in zeroizing runtime memory.
+void setRuntimeModelKeys({
+  required bool image,
+  required List<String> slotIds,
+  required List<String> secrets,
+  String? legacySlot,
+}) => RustLib.instance.api.crateApiProviderConfigSetRuntimeModelKeys(
+  image: image,
+  slotIds: slotIds,
+  secrets: secrets,
+  legacySlot: legacySlot,
+);
 
-void clearRuntimeApiKey() =>
-    RustLib.instance.api.crateApiProviderConfigClearRuntimeApiKey();
+String? loadModelKeySlot({required String cardId, required bool image}) =>
+    RustLib.instance.api.crateApiProviderConfigLoadModelKeySlot(
+      cardId: cardId,
+      image: image,
+    );
 
-/// Stores the active image credential in zeroizing runtime memory.
-void setRuntimeImageApiKey({required String apiKey}) => RustLib.instance.api
-    .crateApiProviderConfigSetRuntimeImageApiKey(apiKey: apiKey);
-
-void clearRuntimeImageApiKey() =>
-    RustLib.instance.api.crateApiProviderConfigClearRuntimeImageApiKey();
+Future<void> bindModelKeySlot({
+  required String cardId,
+  required bool image,
+  String? slotId,
+}) => RustLib.instance.api.crateApiProviderConfigBindModelKeySlot(
+  cardId: cardId,
+  image: image,
+  slotId: slotId,
+);
 
 /// Loads current non-sensitive image-model configuration plus masked key state.
-ImageProviderConfigDto loadImageProviderConfig() =>
-    RustLib.instance.api.crateApiProviderConfigLoadImageProviderConfig();
+ImageProviderConfigDto loadImageProviderConfig({String? cardId}) => RustLib
+    .instance
+    .api
+    .crateApiProviderConfigLoadImageProviderConfig(cardId: cardId);
 
 /// Validates and atomically persists image-model configuration (never writes API keys).
 Future<ImageProviderConfigDto> saveImageProviderConfig({
@@ -41,12 +59,16 @@ Future<ImageProviderConfigDto> saveImageProviderConfig({
   required String primaryModel,
   required List<ModelCatalogEntry> models,
   required ImageQuality quality,
+  String? cardId,
+  String? keySlot,
 }) => RustLib.instance.api.crateApiProviderConfigSaveImageProviderConfig(
   protocol: protocol,
   baseUrl: baseUrl,
   primaryModel: primaryModel,
   models: models,
   quality: quality,
+  cardId: cardId,
+  keySlot: keySlot,
 );
 
 /// Validates and normalizes an image-generation provider base URL.
@@ -64,10 +86,12 @@ Future<FetchModelsResultDto> fetchImageModels({
   required ImageApiProtocol protocol,
   required String rawBaseUrl,
   String? apiKeyOverride,
+  String? cardId,
 }) => RustLib.instance.api.crateApiProviderConfigFetchImageModels(
   protocol: protocol,
   rawBaseUrl: rawBaseUrl,
   apiKeyOverride: apiKeyOverride,
+  cardId: cardId,
 );
 
 /// Probes connectivity and authentication for the configured image provider without
@@ -77,11 +101,13 @@ Future<ConnectionTestResultDto> testImageProviderConnection({
   required String rawBaseUrl,
   required String modelId,
   String? apiKeyOverride,
+  String? cardId,
 }) => RustLib.instance.api.crateApiProviderConfigTestImageProviderConnection(
   protocol: protocol,
   rawBaseUrl: rawBaseUrl,
   modelId: modelId,
   apiKeyOverride: apiKeyOverride,
+  cardId: cardId,
 );
 
 /// Returns the default base URL for the selected API protocol.
@@ -91,8 +117,8 @@ String defaultBaseUrlForProtocol({required ApiProtocol protocol}) => RustLib
     .crateApiProviderConfigDefaultBaseUrlForProtocol(protocol: protocol);
 
 /// Returns current provider configuration (without exposing raw secrets).
-ProviderConfigDto loadProviderConfig() =>
-    RustLib.instance.api.crateApiProviderConfigLoadProviderConfig();
+ProviderConfigDto loadProviderConfig({String? cardId}) => RustLib.instance.api
+    .crateApiProviderConfigLoadProviderConfig(cardId: cardId);
 
 /// Validates, normalizes, and atomically persists non-sensitive provider configuration.
 Future<ProviderConfigDto> saveProviderConfig({
@@ -103,6 +129,8 @@ Future<ProviderConfigDto> saveProviderConfig({
   required int contextLength,
   required int contextThreshold,
   required ReasoningEffort reasoningEffort,
+  String? cardId,
+  String? keySlot,
 }) => RustLib.instance.api.crateApiProviderConfigSaveProviderConfig(
   protocol: protocol,
   baseUrl: baseUrl,
@@ -111,22 +139,29 @@ Future<ProviderConfigDto> saveProviderConfig({
   contextLength: contextLength,
   contextThreshold: contextThreshold,
   reasoningEffort: reasoningEffort,
+  cardId: cardId,
+  keySlot: keySlot,
 );
 
 /// Adds or updates a manual model ID inside the persisted model catalog.
 Future<ProviderConfigDto> addManualModel({
   required String modelId,
   required bool setAsPrimary,
+  String? cardId,
 }) => RustLib.instance.api.crateApiProviderConfigAddManualModel(
   modelId: modelId,
   setAsPrimary: setAsPrimary,
+  cardId: cardId,
 );
 
 /// Removes a model from the persisted catalog (clears primary model if it matched).
-Future<ProviderConfigDto> removeCatalogModel({required String modelId}) =>
-    RustLib.instance.api.crateApiProviderConfigRemoveCatalogModel(
-      modelId: modelId,
-    );
+Future<ProviderConfigDto> removeCatalogModel({
+  required String modelId,
+  String? cardId,
+}) => RustLib.instance.api.crateApiProviderConfigRemoveCatalogModel(
+  modelId: modelId,
+  cardId: cardId,
+);
 
 /// Loads persisted non-sensitive settings for the Settings screen.
 AppSettingsDto loadAppSettings() =>
@@ -146,7 +181,7 @@ PersonaConfigDto loadPersonaConfig() =>
 PersonaLibraryDto loadPersonaLibrary() =>
     RustLib.instance.api.crateApiProviderConfigLoadPersonaLibrary();
 
-/// Creates or updates a structured roleplay character card (Operit-inspired) and activates it.
+/// Creates or updates a structured roleplay character card, optionally activating it.
 Future<PersonaLibraryDto> saveCharacterCard({
   required CharacterCardDto card,
   required bool setActive,
@@ -166,6 +201,10 @@ Future<PersonaLibraryDto> deleteCharacterCard({required String cardId}) =>
     RustLib.instance.api.crateApiProviderConfigDeleteCharacterCard(
       cardId: cardId,
     );
+
+/// Resume SQLite cleanup if the app stopped after committing a card deletion.
+Future<void> finishPendingCharacterDeletions() => RustLib.instance.api
+    .crateApiProviderConfigFinishPendingCharacterDeletions();
 
 /// Loads persisted global appearance configuration.
 AppearanceConfigDto loadAppearanceConfig() =>
@@ -193,10 +232,12 @@ Future<FetchModelsResultDto> fetchRemoteModels({
   required ApiProtocol protocol,
   required String baseUrl,
   String? apiKeyOverride,
+  String? cardId,
 }) => RustLib.instance.api.crateApiProviderConfigFetchRemoteModels(
   protocol: protocol,
   baseUrl: baseUrl,
   apiKeyOverride: apiKeyOverride,
+  cardId: cardId,
 );
 
 /// Executes a live end-to-end connection & authentication test against the configured API.
@@ -205,11 +246,13 @@ Future<ConnectionTestResultDto> testProviderConnection({
   required String baseUrl,
   required String primaryModel,
   String? apiKeyOverride,
+  String? cardId,
 }) => RustLib.instance.api.crateApiProviderConfigTestProviderConnection(
   protocol: protocol,
   baseUrl: baseUrl,
   primaryModel: primaryModel,
   apiKeyOverride: apiKeyOverride,
+  cardId: cardId,
 );
 
 /// Supported upstream LLM API wire protocols.
@@ -251,6 +294,7 @@ class AppSettingsDto {
           autoSaveDraft == other.autoSaveDraft;
 }
 
+/// Persisted accent, background and bubble colors, plus wallpaper paths.
 class AppearanceConfigDto {
   final String presetId;
   final int accentColor;
@@ -328,6 +372,9 @@ class CharacterCardDto {
 
   /// Private user notes — NEVER injected into LLM prompts (Operit `marks`).
   final String marks;
+
+  /// Optional local avatar image path for this character card.
+  final String avatarPath;
   final bool isDefault;
 
   const CharacterCardDto({
@@ -340,6 +387,7 @@ class CharacterCardDto {
     required this.chatStyle,
     required this.advancedPrompt,
     required this.marks,
+    required this.avatarPath,
     required this.isDefault,
   });
 
@@ -357,6 +405,7 @@ class CharacterCardDto {
       chatStyle.hashCode ^
       advancedPrompt.hashCode ^
       marks.hashCode ^
+      avatarPath.hashCode ^
       isDefault.hashCode;
 
   @override
@@ -373,6 +422,7 @@ class CharacterCardDto {
           chatStyle == other.chatStyle &&
           advancedPrompt == other.advancedPrompt &&
           marks == other.marks &&
+          avatarPath == other.avatarPath &&
           isDefault == other.isDefault;
 }
 

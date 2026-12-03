@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_secure_vault.dart';
@@ -30,6 +31,7 @@ class LunaRustBridge {
     chatStyle: '',
     advancedPrompt: '',
     marks: '',
+    avatarPath: '',
     isDefault: true,
   );
 
@@ -37,27 +39,34 @@ class LunaRustBridge {
 
   static bool _initialized = false;
   static bool _memoryStorageReady = false;
+  static bool _modelApiReady = false;
 
   static bool get hasMemoryStorage => _initialized && _memoryStorageReady;
   static Future<void>? _initInFlight;
   static final Completer<void> _appearanceReady = Completer<void>();
   static String _status = 'uninitialized';
 
-  // Reactive state shared across Home, Customize, Settings and Persona.
-  static final ValueNotifier<ProviderConfigDto> providerConfig =
-      ValueNotifier<ProviderConfigDto>(
-        const ProviderConfigDto(
-          protocol: ApiProtocol.openAiCompatible,
-          baseUrl: 'https://api.openai.com/v1',
-          primaryModel: '',
-          models: <ModelCatalogEntry>[],
-          hasApiKey: false,
-          apiKeyPreview: '',
-          contextLength: 262144,
-          contextThreshold: 209715,
-          reasoningEffort: ReasoningEffort.off,
+  static const _emptyText = ProviderConfigDto(
+    protocol: ApiProtocol.openAiCompatible,
+    baseUrl: 'https://api.openai.com/v1',
+    primaryModel: '',
+    models: <ModelCatalogEntry>[],
+    hasApiKey: false,
+    apiKeyPreview: '',
+    contextLength: 262144,
+    contextThreshold: 209715,
+    reasoningEffort: ReasoningEffort.off,
+  );
+  static final _textModels = <String, ValueNotifier<ProviderConfigDto>>{};
+  static ValueNotifier<ProviderConfigDto> textModelFor(String cardId) =>
+      _textModels.putIfAbsent(
+        cardId,
+        () => ValueNotifier(
+          _modelApiReady ? loadProviderConfig(cardId: cardId) : _emptyText,
         ),
       );
+  static ValueNotifier<ProviderConfigDto> get providerConfig =>
+      textModelFor(activeCharacterCard.id);
 
   static final ValueNotifier<AppSettingsDto> appSettings =
       ValueNotifier<AppSettingsDto>(
@@ -81,28 +90,39 @@ class LunaRustBridge {
         ),
       );
 
+  static String get defaultCharacterCardId => personaLibrary.value.cards
+      .firstWhere((card) => card.isDefault, orElse: () => _defaultCharacterCard)
+      .id;
+
   static final ValueNotifier<AppearanceConfigDto> appearanceConfig =
       ValueNotifier<AppearanceConfigDto>(lunaDefaultAppearance);
 
-  static final ValueNotifier<ConnectionTestResultDto?> lastConnectionTest =
-      ValueNotifier<ConnectionTestResultDto?>(null);
-
-  static final ValueNotifier<ImageProviderConfigDto> imageProviderConfig =
-      ValueNotifier<ImageProviderConfigDto>(
-        const ImageProviderConfigDto(
-          protocol: ImageApiProtocol.openAiImages,
-          baseUrl: 'https://api.openai.com/v1',
-          primaryModel: '',
-          models: <ModelCatalogEntry>[],
-          quality: ImageQuality.auto,
-          hasApiKey: false,
-          apiKeyPreview: '',
-          inheritsTextApiKey: false,
+  static const _emptyImage = ImageProviderConfigDto(
+    protocol: ImageApiProtocol.openAiImages,
+    baseUrl: 'https://api.openai.com/v1',
+    primaryModel: '',
+    models: <ModelCatalogEntry>[],
+    quality: ImageQuality.auto,
+    hasApiKey: false,
+    apiKeyPreview: '',
+    inheritsTextApiKey: false,
+  );
+  static final _imageModels = <String, ValueNotifier<ImageProviderConfigDto>>{};
+  static ValueNotifier<ImageProviderConfigDto> imageModelFor(String cardId) =>
+      _imageModels.putIfAbsent(
+        cardId,
+        () => ValueNotifier(
+          _modelApiReady
+              ? loadImageProviderConfig(cardId: cardId)
+              : _emptyImage,
         ),
       );
 
-  static final ValueNotifier<ConnectionTestResultDto?> lastImageConnectionTest =
-      ValueNotifier<ConnectionTestResultDto?>(null);
+  static final _connectionTests =
+      <String, ValueNotifier<ConnectionTestResultDto?>>{};
+  static ValueNotifier<ConnectionTestResultDto?> connectionTestFor(
+    String cardId,
+  ) => _connectionTests.putIfAbsent(cardId, () => ValueNotifier(null));
 
   static final ValueNotifier<CharacterMemoryVaultDto> activeCharacterMemory =
       ValueNotifier<CharacterMemoryVaultDto>(
@@ -123,114 +143,206 @@ class LunaRustBridge {
   static final _memoryRequests = <String, Set<int>>{};
   static Future<void> Function(String cardId)? syncHistoryBeforeMemoryRefresh;
 
-  static final _textModelKeys = LunaModelKeyStore(
-    LunaModelKeyScope.text,
-    onActiveKeyChanged: (key) => _applyModelKey(LunaModelKeyScope.text, key),
-  );
-  static final _imageModelKeys = LunaModelKeyStore(
-    LunaModelKeyScope.image,
-    onActiveKeyChanged: (key) => _applyModelKey(LunaModelKeyScope.image, key),
-  );
+  static final _textModelKeys = _createKeyStore(LunaModelKeyScope.text);
+  static final _imageModelKeys = _createKeyStore(LunaModelKeyScope.image);
+  static final _fallbackSlots = <(String, LunaModelKeyScope), String?>{};
+  static Future<void>? _roleWrites;
 
-  static LunaModelKeyStore _modelKeys(LunaModelKeyScope scope) =>
+  static LunaModelKeyStore _createKeyStore(LunaModelKeyScope scope) =>
+      LunaModelKeyStore(
+        scope,
+        onPoolChanged: (ids, keys, legacy) {
+          if (_modelApiReady) {
+            setRuntimeModelKeys(
+              image: scope == LunaModelKeyScope.image,
+              slotIds: ids,
+              secrets: keys,
+              legacySlot: legacy,
+            );
+          }
+        },
+      );
+
+  static LunaModelKeyStore modelKeyPool(LunaModelKeyScope scope) =>
       scope == LunaModelKeyScope.image ? _imageModelKeys : _textModelKeys;
 
-  static ValueListenable<LunaModelKeySelection?> modelKeySelection(
+  static Future<T> _writeRole<T>(Future<T> Function() write) {
+    final pending = _roleWrites;
+    final operation = pending == null
+        ? Future.sync(write)
+        : pending.then((_) => write());
+    late final Future<void> tail;
+    void release() {
+      if (identical(_roleWrites, tail)) _roleWrites = null;
+    }
+
+    tail = operation.then<void>(
+      (_) => release(),
+      onError: (Object _, StackTrace _) => release(),
+    );
+    _roleWrites = tail;
+    return operation;
+  }
+
+  static String? _keySlot(LunaModelKeyScope scope, String cardId) {
+    if (_modelApiReady) {
+      return loadModelKeySlot(
+        cardId: cardId,
+        image: scope == LunaModelKeyScope.image,
+      );
+    }
+    final key = (cardId, scope);
+    return _fallbackSlots.containsKey(key)
+        ? _fallbackSlots[key]
+        : modelKeyPool(scope).legacySlot;
+  }
+
+  static LunaModelKeySelection? modelKeySelection(
     LunaModelKeyScope scope,
-  ) => _modelKeys(scope).selection;
+    String cardId,
+  ) => modelKeyPool(scope).selectionFor(_keySlot(scope, cardId));
 
   static Future<void> loadModelKeys(LunaModelKeyScope scope) async {
     await ensureInitialized();
-    final store = _modelKeys(scope);
-    if (store.selection.value != null) return;
+    final store = modelKeyPool(scope);
+    if (store.isLoaded) return;
     try {
-      final key = await store.loadActiveKey();
-      if (!_initialized) _applyModelKey(scope, key);
+      await store.load();
+      for (final card in personaLibrary.value.cards) {
+        _refreshModels(card.id);
+      }
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.vaultFailed);
       rethrow;
     }
   }
 
-  static Future<void> saveModelKey(LunaModelKeyScope scope, String key) async {
+  static Future<void> saveModelKey(
+    LunaModelKeyScope scope,
+    String cardId,
+    String key,
+  ) => _writeRole(() async {
     await loadModelKeys(scope);
-    await _modelKeys(scope).add(key);
-  }
+    _requireCard(cardId);
+    final slot = await modelKeyPool(scope).add(key);
+    await _bindModelKey(scope, cardId, slot);
+  });
 
   static Future<void> selectModelKey(
     LunaModelKeyScope scope,
-    int? index,
-  ) async {
+    String cardId,
+    String? slot,
+  ) => _writeRole(() async {
     await loadModelKeys(scope);
-    await _modelKeys(scope).select(index);
-  }
+    _requireCard(cardId);
+    await _bindModelKey(scope, cardId, slot);
+  });
 
-  static Future<void> removeModelKey(LunaModelKeyScope scope, int index) async {
+  static Future<void> removeModelKey(
+    LunaModelKeyScope scope,
+    String cardId,
+    String slot,
+  ) => _writeRole(() async {
     await loadModelKeys(scope);
-    await _modelKeys(scope).remove(index);
-  }
-
-  static void _applyModelKey(LunaModelKeyScope scope, String? key) {
-    final isText = scope == LunaModelKeyScope.text;
-    final image = imageProviderConfig.value;
-    final imageUsesText = !image.hasApiKey || image.inheritsTextApiKey;
-    if (isText) lastConnectionTest.value = null;
-    if (!isText || imageUsesText) lastImageConnectionTest.value = null;
-
-    if (_initialized) {
-      if (isText) {
-        if (key == null) {
-          clearRuntimeApiKey();
-        } else {
-          setRuntimeApiKey(apiKey: key);
-        }
-        providerConfig.value = loadProviderConfig();
-      } else if (key == null) {
-        clearRuntimeImageApiKey();
-      } else {
-        setRuntimeImageApiKey(apiKey: key);
-      }
-      if (!isText || imageUsesText) {
-        imageProviderConfig.value = loadImageProviderConfig();
-      }
-      return;
+    _requireCard(cardId);
+    final store = modelKeyPool(scope);
+    if (personaLibrary.value.cards.any(
+      (card) => card.id != cardId && _keySlot(scope, card.id) == slot,
+    )) {
+      throw StateError('其他角色仍在使用此密钥');
     }
+    final wasSelected = _keySlot(scope, cardId) == slot;
+    await store.remove(slot);
+    if (wasSelected) {
+      try {
+        await _bindModelKey(scope, cardId, null);
+      } finally {
+        _refreshModels(cardId);
+      }
+    }
+  });
 
-    final current = providerConfig.value;
-    final preview = key == null ? '' : LunaModelKeyStore.mask(key);
+  static Future<String?> _prepareModelKey(
+    LunaModelKeyScope scope,
+    String? raw,
+  ) async {
+    final key = raw?.trim();
+    if (key == null || key.isEmpty) return null;
+    await loadModelKeys(scope);
+    return modelKeyPool(scope).add(key);
+  }
+
+  static Future<void> _bindModelKey(
+    LunaModelKeyScope scope,
+    String cardId,
+    String? slot,
+  ) async {
+    if (_modelApiReady) {
+      await bindModelKeySlot(
+        cardId: cardId,
+        image: scope == LunaModelKeyScope.image,
+        slotId: slot,
+      );
+      _refreshModels(cardId);
+    } else {
+      _fallbackSlots[(cardId, scope)] = slot;
+      _applyFallbackKey(cardId, scope);
+    }
+    if (scope == LunaModelKeyScope.text) connectionTestFor(cardId).value = null;
+    modelKeyPool(scope).bindingChanged();
+  }
+
+  static void _requireCard(String cardId) {
+    if (characterCard(cardId) == null) throw StateError('未找到对应的角色卡');
+  }
+
+  static void _refreshModels(String cardId) {
+    if (!_modelApiReady || characterCard(cardId) == null) return;
+    _textModels[cardId]?.value = loadProviderConfig(cardId: cardId);
+    _imageModels[cardId]?.value = loadImageProviderConfig(cardId: cardId);
+  }
+
+  static void _applyFallbackKey(String cardId, LunaModelKeyScope scope) {
+    final selection = modelKeySelection(scope, cardId);
+    final index = selection?.activeIndex;
+    final preview = index == null ? '' : selection!.previews[index];
+    final isText = scope == LunaModelKeyScope.text;
+    final text = textModelFor(cardId);
+    final current = text.value;
     if (isText) {
-      providerConfig.value = ProviderConfigDto(
+      text.value = ProviderConfigDto(
         protocol: current.protocol,
         baseUrl: current.baseUrl,
         primaryModel: current.primaryModel,
         models: current.models,
-        hasApiKey: key != null,
+        hasApiKey: index != null,
         apiKeyPreview: preview,
         contextLength: current.contextLength,
         contextThreshold: current.contextThreshold,
         reasoningEffort: current.reasoningEffort,
       );
     }
-    if (!isText || imageUsesText) {
-      final hasDedicated = !isText && key != null;
-      final text = providerConfig.value;
-      final inherits =
-          !hasDedicated &&
-          text.hasApiKey &&
-          _sameProviderOrigin(text.baseUrl, image.baseUrl);
-      imageProviderConfig.value = ImageProviderConfigDto(
-        protocol: image.protocol,
-        baseUrl: image.baseUrl,
-        primaryModel: image.primaryModel,
-        models: image.models,
-        quality: image.quality,
-        hasApiKey: hasDedicated || inherits,
-        apiKeyPreview: hasDedicated
-            ? preview
-            : (inherits ? text.apiKeyPreview : ''),
-        inheritsTextApiKey: inherits,
-      );
-    }
+    final image = imageModelFor(cardId);
+    final imageConfig = image.value;
+    final dedicated = isText
+        ? imageConfig.hasApiKey && !imageConfig.inheritsTextApiKey
+        : index != null;
+    final inherits =
+        !dedicated &&
+        text.value.hasApiKey &&
+        _sameProviderOrigin(text.value.baseUrl, imageConfig.baseUrl);
+    image.value = ImageProviderConfigDto(
+      protocol: imageConfig.protocol,
+      baseUrl: imageConfig.baseUrl,
+      primaryModel: imageConfig.primaryModel,
+      models: imageConfig.models,
+      quality: imageConfig.quality,
+      hasApiKey: dedicated || inherits,
+      apiKeyPreview: dedicated
+          ? (isText ? imageConfig.apiKeyPreview : preview)
+          : (inherits ? text.value.apiKeyPreview : ''),
+      inheritsTextApiKey: inherits,
+    );
   }
 
   static bool _sameProviderOrigin(String left, String right) {
@@ -267,8 +379,9 @@ class LunaRustBridge {
     return name.isEmpty ? 'Luna' : name;
   }
 
-  static bool get isLiveProviderReady {
-    final ProviderConfigDto cfg = providerConfig.value;
+  static bool isLiveProviderReadyFor(String cardId) {
+    if (characterCard(cardId) == null) return false;
+    final cfg = textModelFor(cardId).value;
     if (cfg.primaryModel.trim().isEmpty) return false;
     final EndpointValidationDto check = validateEndpoint(
       protocol: cfg.protocol,
@@ -278,8 +391,9 @@ class LunaRustBridge {
     return cfg.hasApiKey || check.isLoopback;
   }
 
-  static bool get isImageProviderReady {
-    final ImageProviderConfigDto cfg = imageProviderConfig.value;
+  static bool isImageProviderReadyFor(String cardId) {
+    if (characterCard(cardId) == null) return false;
+    final cfg = imageModelFor(cardId).value;
     if (cfg.primaryModel.trim().isEmpty) return false;
     final EndpointValidationDto check = validateImageEndpoint(
       protocol: cfg.protocol,
@@ -314,31 +428,33 @@ class LunaRustBridge {
   static Future<void> _performInit() async {
     try {
       await RustLib.init();
-      final secrets = (
-        _readVaultSecret(_textModelKeys.loadActiveKey),
-        _readVaultSecret(_imageModelKeys.loadActiveKey),
-      ).wait;
       final storageDir = await LunaSecureVault.getStorageDir();
       if (storageDir != null) {
         await initStorage(dataDir: storageDir);
         _memoryStorageReady = true;
       }
+      _modelApiReady = true;
+      final secrets = (
+        _readVault(_textModelKeys),
+        _readVault(_imageModelKeys),
+      ).wait;
       appearanceConfig.value = loadAppearanceConfig();
       appSettings.value = loadAppSettings();
       personaLibrary.value = loadPersonaLibrary();
       personaConfig.value = loadPersonaConfig();
       _appearanceReady.complete();
 
-      final (secret, imageSecret) = await secrets;
-      if (secret != null) setRuntimeApiKey(apiKey: secret);
-      if (imageSecret != null) setRuntimeImageApiKey(apiKey: imageSecret);
-      providerConfig.value = loadProviderConfig();
-      imageProviderConfig.value = loadImageProviderConfig();
+      await secrets;
+      for (final card in personaLibrary.value.cards) {
+        _refreshModels(card.id);
+      }
       _status = engineStatus();
       _initialized = true;
+      if (_memoryStorageReady) unawaited(_finishPendingCardDeletions());
       unawaited(_refreshActiveMemory());
       LunaDiagnostics.record(LunaEvent.engineReady);
     } catch (_) {
+      _modelApiReady = false;
       _status = 'unavailable';
       LunaDiagnostics.record(LunaEvent.engineFailed);
     } finally {
@@ -347,20 +463,25 @@ class LunaRustBridge {
     }
   }
 
-  static Future<String?> _readVaultSecret(
-    Future<String?> Function() read,
-  ) async {
+  static Future<void> _readVault(LunaModelKeyStore store) async {
     try {
-      return await read();
+      await store.load();
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.vaultFailed);
-      return null;
     }
   }
 
   static Future<void> _refreshActiveMemory() async {
     try {
       await loadMemoryVault();
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.memoryFailed);
+    }
+  }
+
+  static Future<void> _finishPendingCardDeletions() async {
+    try {
+      await finishPendingCharacterDeletions();
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.memoryFailed);
     }
@@ -465,6 +586,7 @@ class LunaRustBridge {
   /// Persists non-sensitive provider configuration in Rust and (if provided)
   /// encrypts the new API key inside Android Keystore + zeroized Rust memory.
   static Future<ProviderConfigDto> saveCustomizeConfig({
+    required String cardId,
     required ApiProtocol protocol,
     required String baseUrl,
     required String primaryModel,
@@ -473,10 +595,12 @@ class LunaRustBridge {
     int? contextThreshold,
     ReasoningEffort? reasoningEffort,
     String? newApiKey,
-  }) async {
+  }) => _writeRole(() async {
     await ensureInitialized();
+    _requireCard(cardId);
+    final provider = textModelFor(cardId);
 
-    final ProviderConfigDto prev = providerConfig.value;
+    final ProviderConfigDto prev = provider.value;
     final int effectiveCtxLen = (contextLength ?? prev.contextLength).clamp(
       4096,
       4194304,
@@ -485,11 +609,22 @@ class LunaRustBridge {
         .clamp(1024, effectiveCtxLen);
     final ReasoningEffort effectiveEffort =
         reasoningEffort ?? prev.reasoningEffort;
+    final check = validateEndpoint(
+      protocol: protocol,
+      rawBaseUrl: baseUrl.trim().isEmpty
+          ? protocolDefaultBaseUrl(protocol)
+          : baseUrl,
+    );
+    if (!check.isValid) throw StateError(check.errorMessage);
 
+    const scope = LunaModelKeyScope.text;
+    final slot = await _prepareModelKey(scope, newApiKey);
     if (_initialized) {
-      providerConfig.value = await saveProviderConfig(
+      provider.value = await saveProviderConfig(
+        keySlot: slot,
+        cardId: cardId,
         protocol: protocol,
-        baseUrl: baseUrl,
+        baseUrl: check.normalizedBaseUrl,
         primaryModel: primaryModel,
         models: models,
         contextLength: effectiveCtxLen,
@@ -497,12 +632,7 @@ class LunaRustBridge {
         reasoningEffort: effectiveEffort,
       );
     } else {
-      final check = _fallbackValidateEndpoint(
-        protocol,
-        baseUrl.trim().isEmpty ? protocolDefaultBaseUrl(protocol) : baseUrl,
-      );
-      if (!check.isValid) throw StateError(check.errorMessage);
-      providerConfig.value = ProviderConfigDto(
+      provider.value = ProviderConfigDto(
         protocol: protocol,
         baseUrl: check.normalizedBaseUrl,
         primaryModel: primaryModel.trim(),
@@ -514,37 +644,44 @@ class LunaRustBridge {
         reasoningEffort: effectiveEffort,
       );
     }
-    if (_initialized) {
-      imageProviderConfig.value = loadImageProviderConfig();
-    } else if (_imageModelKeys.selection.value?.activeIndex == null) {
-      _applyModelKey(LunaModelKeyScope.image, null);
+    if (_modelApiReady) {
+      _refreshModels(cardId);
+    } else {
+      _applyFallbackKey(cardId, LunaModelKeyScope.image);
     }
-    final key = newApiKey?.trim();
-    if (key != null && key.isNotEmpty) {
-      await saveModelKey(LunaModelKeyScope.text, key);
+    if (slot != null) {
+      if (_modelApiReady) {
+        connectionTestFor(cardId).value = null;
+        modelKeyPool(scope).bindingChanged();
+      } else {
+        await _bindModelKey(scope, cardId, slot);
+      }
     }
-    return providerConfig.value;
-  }
+    return provider.value;
+  });
 
   /// Adds a manual model entry into the persisted catalog.
   static Future<ProviderConfigDto> addManualCatalogModel({
+    required String cardId,
     required String modelId,
     bool setAsPrimary = false,
   }) async {
     await ensureInitialized();
+    final provider = textModelFor(cardId);
     final String clean = modelId.trim();
     if (clean.isEmpty) {
       throw Exception('模型 ID 不能为空');
     }
     if (_initialized) {
       final ProviderConfigDto next = await addManualModel(
+        cardId: cardId,
         modelId: clean,
         setAsPrimary: setAsPrimary,
       );
-      providerConfig.value = next;
+      provider.value = next;
       return next;
     }
-    final ProviderConfigDto prev = providerConfig.value;
+    final ProviderConfigDto prev = provider.value;
     final List<ModelCatalogEntry> updated = <ModelCatalogEntry>[
       if (!prev.models.any((ModelCatalogEntry m) => m.id == clean))
         ModelCatalogEntry(
@@ -568,19 +705,26 @@ class LunaRustBridge {
       contextThreshold: prev.contextThreshold,
       reasoningEffort: prev.reasoningEffort,
     );
-    providerConfig.value = next;
+    provider.value = next;
     return next;
   }
 
   /// Removes a model entry from the catalog.
-  static Future<ProviderConfigDto> deleteCatalogModel(String modelId) async {
+  static Future<ProviderConfigDto> deleteCatalogModel(
+    String cardId,
+    String modelId,
+  ) async {
     await ensureInitialized();
+    final provider = textModelFor(cardId);
     if (_initialized) {
-      final ProviderConfigDto next = await removeCatalogModel(modelId: modelId);
-      providerConfig.value = next;
+      final ProviderConfigDto next = await removeCatalogModel(
+        cardId: cardId,
+        modelId: modelId,
+      );
+      provider.value = next;
       return next;
     }
-    final ProviderConfigDto prev = providerConfig.value;
+    final ProviderConfigDto prev = provider.value;
     final List<ModelCatalogEntry> remaining = prev.models
         .where((ModelCatalogEntry m) => m.id != modelId)
         .toList(growable: false);
@@ -595,29 +739,32 @@ class LunaRustBridge {
       contextThreshold: prev.contextThreshold,
       reasoningEffort: prev.reasoningEffort,
     );
-    providerConfig.value = next;
+    provider.value = next;
     return next;
   }
 
   /// Fetches live models through Rust's TLS-hardened HTTP engine.
   static Future<FetchModelsResultDto> fetchModels({
+    required String cardId,
     required ApiProtocol protocol,
     required String baseUrl,
     String? apiKeyOverride,
   }) async {
     await ensureInitialized();
+    final provider = textModelFor(cardId);
     if (!_initialized) {
       return FetchModelsResultDto(
         ok: false,
         statusCode: 0,
         latencyMs: 0,
         fetchedCount: 0,
-        models: providerConfig.value.models,
-        primaryModel: providerConfig.value.primaryModel,
+        models: provider.value.models,
+        primaryModel: provider.value.primaryModel,
         message: 'Rust 核心尚未就绪，请在 Android 设备上运行以拉取实时模型列表',
       );
     }
     final FetchModelsResultDto result = await fetchRemoteModels(
+      cardId: cardId,
       protocol: protocol,
       baseUrl: baseUrl,
       apiKeyOverride:
@@ -626,13 +773,14 @@ class LunaRustBridge {
           : null,
     );
     if (result.ok) {
-      providerConfig.value = loadProviderConfig();
+      _refreshModels(cardId);
     }
     return result;
   }
 
   /// Runs a live connectivity & auth probe through Rust core.
   static Future<ConnectionTestResultDto> testConnection({
+    required String cardId,
     required ApiProtocol protocol,
     required String baseUrl,
     required String primaryModel,
@@ -648,10 +796,11 @@ class LunaRustBridge {
         message: 'Rust 网络引擎未加载',
         detail: '当前环境未挂载原生动态库，请在 Android 模拟器或真机中测试连接',
       );
-      lastConnectionTest.value = unavailable;
+      connectionTestFor(cardId).value = unavailable;
       return unavailable;
     }
     final ConnectionTestResultDto result = await testProviderConnection(
+      cardId: cardId,
       protocol: protocol,
       baseUrl: baseUrl,
       primaryModel: primaryModel,
@@ -660,7 +809,7 @@ class LunaRustBridge {
           ? apiKeyOverride.trim()
           : null,
     );
-    lastConnectionTest.value = result;
+    connectionTestFor(cardId).value = result;
     return result;
   }
 
@@ -690,8 +839,10 @@ class LunaRustBridge {
   static Future<PersonaLibraryDto> saveCharacterCardEntry(
     CharacterCardDto card, {
     bool setActive = true,
-  }) async {
+    bool existingOnly = false,
+  }) => _writeRole(() async {
     await ensureInitialized();
+    if (existingOnly) _requireCard(card.id);
     if (_initialized) {
       final PersonaLibraryDto lib = await saveCharacterCard(
         card: card,
@@ -718,6 +869,7 @@ class LunaRustBridge {
       chatStyle: card.chatStyle.trim(),
       advancedPrompt: card.advancedPrompt.trim(),
       marks: card.marks.trim(),
+      avatarPath: card.avatarPath.trim(),
       isDefault: card.isDefault,
     );
     final List<CharacterCardDto> nextCards = <CharacterCardDto>[];
@@ -731,6 +883,12 @@ class LunaRustBridge {
       }
     }
     if (!replaced) {
+      final template = prev.activeCardId;
+      for (final scope in LunaModelKeyScope.values) {
+        _fallbackSlots[(id, scope)] = _keySlot(scope, template);
+      }
+      textModelFor(id).value = textModelFor(template).value;
+      imageModelFor(id).value = imageModelFor(template).value;
       nextCards.add(clean);
     }
     final String nextActiveId = setActive ? id : prev.activeCardId;
@@ -739,59 +897,114 @@ class LunaRustBridge {
       cards: List<CharacterCardDto>.unmodifiable(nextCards),
     );
     return _publishFallbackPersona(nextLib);
-  }
+  });
 
   /// Switches active roleplay character card.
-  static Future<PersonaLibraryDto> selectCharacterCard(String cardId) async {
-    await ensureInitialized();
-    if (_initialized) {
-      final PersonaLibraryDto lib = await selectActiveCharacterCard(
-        cardId: cardId,
-      );
-      personaLibrary.value = lib;
-      personaConfig.value = loadPersonaConfig();
-      await _refreshActiveMemory();
-      return lib;
-    }
-    final PersonaLibraryDto prev = personaLibrary.value;
-    if (!prev.cards.any((CharacterCardDto c) => c.id == cardId)) {
-      return prev;
-    }
-    final PersonaLibraryDto nextLib = PersonaLibraryDto(
-      activeCardId: cardId,
-      cards: prev.cards,
+  static Future<PersonaLibraryDto> selectCharacterCard(String cardId) =>
+      _writeRole(() async {
+        await ensureInitialized();
+        if (_initialized) {
+          final PersonaLibraryDto lib = await selectActiveCharacterCard(
+            cardId: cardId,
+          );
+          personaLibrary.value = lib;
+          personaConfig.value = loadPersonaConfig();
+          await _refreshActiveMemory();
+          return lib;
+        }
+        final PersonaLibraryDto prev = personaLibrary.value;
+        if (!prev.cards.any((CharacterCardDto c) => c.id == cardId)) {
+          return prev;
+        }
+        final PersonaLibraryDto nextLib = PersonaLibraryDto(
+          activeCardId: cardId,
+          cards: prev.cards,
+        );
+        return _publishFallbackPersona(nextLib);
+      });
+
+  /// Creates a new character card with a unique display name and returns it.
+  static Future<CharacterCardDto> createCharacterCardEntry({
+    String? name,
+    bool setActive = false,
+  }) async {
+    final before = personaLibrary.value;
+    final beforeIds = {for (final c in before.cards) c.id};
+    final index = before.cards.length + 1;
+    final library = await saveCharacterCardEntry(
+      CharacterCardDto(
+        id: '',
+        name: (name == null || name.trim().isEmpty) ? '新角色 $index' : name.trim(),
+        remarkName: '',
+        description: '',
+        characterSetting: '',
+        openingStatement: '',
+        chatStyle: '',
+        advancedPrompt: '',
+        marks: '',
+        avatarPath: '',
+        isDefault: false,
+      ),
+      setActive: setActive,
     );
-    return _publishFallbackPersona(nextLib);
+    return library.cards.firstWhere(
+      (card) => !beforeIds.contains(card.id),
+      orElse: () => library.cards.last,
+    );
   }
 
   /// Deletes a non-default character card.
-  static Future<PersonaLibraryDto> deleteCharacterCardEntry(
-    String cardId,
-  ) async {
-    await ensureInitialized();
-    if (_initialized) {
-      if (characterCard(cardId)?.isDefault == false) {
-        cancelMemoryMaintenance(cardId: cardId);
-      }
-      final PersonaLibraryDto lib = await deleteCharacterCard(cardId: cardId);
-      personaLibrary.value = lib;
-      personaConfig.value = loadPersonaConfig();
-      await _refreshActiveMemory();
-      return lib;
-    }
-    final PersonaLibraryDto prev = personaLibrary.value;
-    final List<CharacterCardDto> remaining = prev.cards
-        .where((CharacterCardDto c) => c.id != cardId || c.isDefault)
-        .toList(growable: false);
-    final String nextActive = remaining.any((c) => c.id == prev.activeCardId)
-        ? prev.activeCardId
-        : remaining.first.id;
-    _fallbackMemoryVaults.remove(cardId);
-    final PersonaLibraryDto nextLib = PersonaLibraryDto(
-      activeCardId: nextActive,
-      cards: remaining,
-    );
-    return _publishFallbackPersona(nextLib);
+  static Future<PersonaLibraryDto> deleteCharacterCardEntry(String cardId) =>
+      _writeRole(() async {
+        await ensureInitialized();
+        final String? oldAvatarPath = characterCard(cardId)?.avatarPath;
+        if (_initialized) {
+          if (characterCard(cardId)?.isDefault == false) {
+            cancelMemoryMaintenance(cardId: cardId);
+          }
+          try {
+            return await deleteCharacterCard(cardId: cardId);
+          } finally {
+            // The card and model state are committed before SQLite cleanup.
+            final library = loadPersonaLibrary();
+            if (!library.cards.any((card) => card.id == cardId)) {
+              _forgetCardModels(cardId);
+              if (oldAvatarPath != null && oldAvatarPath.isNotEmpty) {
+                unawaited(LunaChatStorage.deleteCharacterAvatar(oldAvatarPath));
+              }
+            }
+            personaLibrary.value = library;
+            personaConfig.value = loadPersonaConfig();
+            await _refreshActiveMemory();
+          }
+        }
+        final PersonaLibraryDto prev = personaLibrary.value;
+        final List<CharacterCardDto> remaining = prev.cards
+            .where((CharacterCardDto c) => c.id != cardId || c.isDefault)
+            .toList(growable: false);
+        final String nextActive =
+            remaining.any((c) => c.id == prev.activeCardId)
+            ? prev.activeCardId
+            : remaining.firstWhere((card) => card.isDefault).id;
+        if (remaining.length != prev.cards.length) {
+          _fallbackMemoryVaults.remove(cardId);
+          _forgetCardModels(cardId);
+          if (oldAvatarPath != null && oldAvatarPath.isNotEmpty) {
+            unawaited(LunaChatStorage.deleteCharacterAvatar(oldAvatarPath));
+          }
+        }
+        final PersonaLibraryDto nextLib = PersonaLibraryDto(
+          activeCardId: nextActive,
+          cards: remaining,
+        );
+        return _publishFallbackPersona(nextLib);
+      });
+
+  static void _forgetCardModels(String cardId) {
+    _textModels.remove(cardId);
+    _imageModels.remove(cardId);
+    _connectionTests.remove(cardId);
+    _fallbackSlots.removeWhere((key, _) => key.$1 == cardId);
   }
 
   static PersonaLibraryDto _publishFallbackPersona(PersonaLibraryDto nextLib) {
@@ -858,14 +1071,17 @@ class LunaRustBridge {
   }
 
   static Future<ImageProviderConfigDto> saveImageConfiguration({
+    required String cardId,
     required ImageApiProtocol protocol,
     required String baseUrl,
     required String primaryModel,
     required List<ModelCatalogEntry> models,
     required ImageQuality quality,
     String? newApiKey,
-  }) async {
+  }) => _writeRole(() async {
     await ensureInitialized();
+    _requireCard(cardId);
+    final image = imageModelFor(cardId);
     final EndpointValidationDto check = validateImageEndpoint(
       protocol: protocol,
       rawBaseUrl: baseUrl,
@@ -874,8 +1090,12 @@ class LunaRustBridge {
       throw StateError(check.errorMessage);
     }
 
+    const scope = LunaModelKeyScope.image;
+    final slot = await _prepareModelKey(scope, newApiKey);
     if (_initialized) {
-      imageProviderConfig.value = await saveImageProviderConfig(
+      image.value = await saveImageProviderConfig(
+        keySlot: slot,
+        cardId: cardId,
         protocol: protocol,
         baseUrl: check.normalizedBaseUrl,
         primaryModel: primaryModel,
@@ -883,14 +1103,14 @@ class LunaRustBridge {
         quality: quality,
       );
     } else {
-      final current = imageProviderConfig.value;
-      final text = providerConfig.value;
+      final current = image.value;
+      final text = textModelFor(cardId).value;
       final hasDedicated = current.hasApiKey && !current.inheritsTextApiKey;
       final inherits =
           !hasDedicated &&
           text.hasApiKey &&
           _sameProviderOrigin(text.baseUrl, check.normalizedBaseUrl);
-      imageProviderConfig.value = ImageProviderConfigDto(
+      image.value = ImageProviderConfigDto(
         protocol: protocol,
         baseUrl: check.normalizedBaseUrl,
         primaryModel: primaryModel.trim(),
@@ -903,31 +1123,37 @@ class LunaRustBridge {
         inheritsTextApiKey: inherits,
       );
     }
-    final key = newApiKey?.trim();
-    if (key != null && key.isNotEmpty) {
-      await saveModelKey(LunaModelKeyScope.image, key);
+    if (slot != null) {
+      if (_modelApiReady) {
+        modelKeyPool(scope).bindingChanged();
+      } else {
+        await _bindModelKey(scope, cardId, slot);
+      }
     }
-    return imageProviderConfig.value;
-  }
+    return image.value;
+  });
 
   static Future<FetchModelsResultDto> fetchImageModelsList({
+    required String cardId,
     required ImageApiProtocol protocol,
     required String baseUrl,
     String? apiKeyOverride,
   }) async {
     await ensureInitialized();
+    final image = imageModelFor(cardId);
     if (!_initialized) {
       return FetchModelsResultDto(
         ok: false,
         statusCode: 0,
         latencyMs: 0,
         fetchedCount: 0,
-        models: imageProviderConfig.value.models,
-        primaryModel: imageProviderConfig.value.primaryModel,
+        models: image.value.models,
+        primaryModel: image.value.primaryModel,
         message: 'Rust 核心尚未在当前环境加载',
       );
     }
     return await fetchImageModels(
+      cardId: cardId,
       protocol: protocol,
       rawBaseUrl: baseUrl,
       apiKeyOverride: (apiKeyOverride ?? '').trim().isEmpty
@@ -937,6 +1163,7 @@ class LunaRustBridge {
   }
 
   static Future<ConnectionTestResultDto> testImageConnection({
+    required String cardId,
     required ImageApiProtocol protocol,
     required String baseUrl,
     required String modelId,
@@ -952,10 +1179,10 @@ class LunaRustBridge {
         message: 'Rust 核心未就绪',
         detail: '当前环境未加载本地 Rust 动态库',
       );
-      lastImageConnectionTest.value = unavailable;
       return unavailable;
     }
     final ConnectionTestResultDto res = await testImageProviderConnection(
+      cardId: cardId,
       protocol: protocol,
       rawBaseUrl: baseUrl,
       modelId: modelId,
@@ -963,20 +1190,21 @@ class LunaRustBridge {
           ? null
           : apiKeyOverride!.trim(),
     );
-    lastImageConnectionTest.value = res;
     return res;
   }
 
   static Future<GeneratedImageResultDto?> generateImage({
+    required String cardId,
     required String prompt,
     required bool isGif,
     ChatImageInput? referenceImage,
   }) async {
     await ensureInitialized();
-    if (!_initialized || !isImageProviderReady) {
+    if (!_initialized || !isImageProviderReadyFor(cardId)) {
       return null;
     }
     return generateLunaImage(
+      cardId: cardId,
       prompt: prompt,
       isGif: isGif,
       referenceImage: referenceImage,
@@ -997,7 +1225,7 @@ class LunaRustBridge {
     String? systemPromptOverride,
   }) async {
     await ensureInitialized();
-    if (!_initialized || !isLiveProviderReady) {
+    if (!_initialized || !isLiveProviderReadyFor(cardId)) {
       return null;
     }
     final result = await sendChatCompletion(
@@ -1081,6 +1309,15 @@ class LunaRustBridge {
   static String get _today =>
       formatDeviceLocalTime(DateTime.now()).substring(0, 10);
 
+  static Future<int> countMemoryEntries(String cardId) async {
+    await ensureInitialized();
+    _requireCard(cardId);
+    if (_modelApiReady && hasMemoryStorage) {
+      return countCharacterMemoryEntries(cardId: cardId);
+    }
+    return _fallbackMemoryVaults[cardId]?.entries.length ?? 0;
+  }
+
   static Future<MemoryCheckpointDto?> conversationMemoryCheckpoint({
     required String conversationId,
     required String cardId,
@@ -1135,7 +1372,7 @@ class LunaRustBridge {
       cardId: cardId,
       today: _today,
       idle: idle,
-      allowRemote: isLiveProviderReady,
+      allowRemote: isLiveProviderReadyFor(cardId),
       requestId: requestId,
     );
     if (changed && activeCharacterCard.id == cardId) {

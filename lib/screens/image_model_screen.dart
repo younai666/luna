@@ -12,6 +12,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 
 /// Fullscreen OLED Liquid Glass `生图模型` configuration screen.
@@ -24,7 +25,9 @@ import 'package:luna/widgets/luna_model_key_island.dart';
 /// - Context section omitted; animated GIF & img2img are silently supported
 ///   under the hood.
 class ImageModelConfigScreen extends StatefulWidget {
-  const ImageModelConfigScreen({super.key});
+  const ImageModelConfigScreen({super.key, this.cardId});
+
+  final String? cardId;
 
   static const Key screenKey = Key('luna_image_model_screen');
   static const Key backButtonKey = Key('luna_image_model_back');
@@ -55,6 +58,7 @@ class ImageModelConfigScreen extends StatefulWidget {
 class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     with TickerProviderStateMixin, ModelDropletState<ImageModelConfigScreen> {
   final ScrollController _scrollController = ScrollController();
+  late final _cardId = widget.cardId ?? LunaRustBridge.activeCharacterCard.id;
   late final TextEditingController _baseUrlController;
   late final TextEditingController _apiKeyController;
   late final AnimationController _spinController;
@@ -73,8 +77,8 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   @override
   void initState() {
     super.initState();
-    final ImageProviderConfigDto initial =
-        LunaRustBridge.imageProviderConfig.value;
+    final ImageProviderConfigDto initial = LunaRustBridge.imageModelFor(_cardId)
+        .value;
     _protocol = initial.protocol;
     _primaryModel = initial.primaryModel;
     _models = List<ModelCatalogEntry>.from(initial.models);
@@ -137,6 +141,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
       final enteredKey = _apiKeyController.text.trim();
       final ImageProviderConfigDto saved =
           await LunaRustBridge.saveImageConfiguration(
+            cardId: _cardId,
             protocol: _protocol,
             baseUrl: _baseUrlController.text,
             primaryModel: _primaryModel,
@@ -175,6 +180,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     try {
       final FetchModelsResultDto res =
           await LunaRustBridge.fetchImageModelsList(
+            cardId: _cardId,
             protocol: protocol,
             baseUrl: baseUrl,
             apiKeyOverride: _apiKeyController.text.trim(),
@@ -220,6 +226,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     try {
       final ConnectionTestResultDto res =
           await LunaRustBridge.testImageConnection(
+            cardId: _cardId,
             protocol: _protocol,
             baseUrl: _baseUrlController.text,
             modelId: _primaryModel,
@@ -233,20 +240,17 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     }
   }
 
-  Future<void> _showAddManualModelDialog() async {
-    final TextEditingController ctrl = TextEditingController();
-    final String? added = await showGeneralDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: '关闭',
-      barrierColor: const Color(0xBB000000),
-      transitionDuration: const Duration(milliseconds: 260),
-      pageBuilder: (BuildContext dialogContext, _, _) {
+  Future<void> _showAddManualModelDialog(BuildContext anchor) async {
+    final ctrl = TextEditingController();
+    final added = await showLunaGlassPopup<String>(
+      anchor,
+      builder: (context) {
         return Center(
           child: Dialog(
             backgroundColor: Colors.transparent,
             insetPadding: const EdgeInsets.symmetric(horizontal: 28.0),
             child: LiquidGlassCard(
+              fillOpacity: .88,
               borderRadius: 26.0,
               rimIntensity: 0.62,
               frostStrength: 0.42,
@@ -255,10 +259,10 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Text(
+                  Text(
                     '手动添加生图模型',
                     style: TextStyle(
-                      color: LunaColors.pureWhite,
+                      color: LunaBackdropStyle.glassForegroundOf(context),
                       fontSize: 16.0,
                       fontWeight: FontWeight.w700,
                     ),
@@ -270,7 +274,8 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                       vertical: 4.0,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0x14FFFFFF),
+                      color: LunaBackdropStyle.glassForegroundOf(context)
+                          .withAlpha(0x14),
                       borderRadius: BorderRadius.circular(16.0),
                     ),
                     child: TextField(
@@ -279,16 +284,17 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                       autofocus: true,
                       textInputAction: TextInputAction.done,
                       onSubmitted: (String v) =>
-                          Navigator.of(dialogContext).pop(v.trim()),
-                      style: const TextStyle(
-                        color: LunaColors.pureWhite,
+                          Navigator.of(context).pop(v.trim()),
+                      style: TextStyle(
+                        color: LunaBackdropStyle.glassForegroundOf(context),
                         fontSize: 14.5,
                       ),
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         border: InputBorder.none,
                         hintText: '例如 gpt-image-1 / gemini-2.5-flash-image',
                         hintStyle: TextStyle(
-                          color: Color(0x4AFFFFFF),
+                          color: LunaBackdropStyle.glassForegroundOf(context)
+                              .withAlpha(0xA8),
                           fontSize: 13.5,
                         ),
                       ),
@@ -300,18 +306,22 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                       Expanded(
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onTap: () => Navigator.of(dialogContext).pop(),
+                          onTap: () => Navigator.of(context).pop(),
                           child: Container(
                             height: 40.0,
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
-                              color: const Color(0x14FFFFFF),
+                              color: LunaBackdropStyle.glassForegroundOf(
+                                context,
+                              ).withAlpha(0x14),
                               borderRadius: BorderRadius.circular(20.0),
                             ),
-                            child: const Text(
+                            child: Text(
                               '取消',
                               style: TextStyle(
-                                color: Color(0xAAFFFFFF),
+                                color: LunaBackdropStyle.glassForegroundOf(
+                                  context,
+                                ).withAlpha(0xAA),
                                 fontSize: 14.0,
                               ),
                             ),
@@ -323,18 +333,22 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () =>
-                              Navigator.of(dialogContext).pop(ctrl.text.trim()),
+                              Navigator.of(context).pop(ctrl.text.trim()),
                           child: Container(
                             height: 40.0,
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
-                              color: const Color(0x28FFFFFF),
+                              color: LunaBackdropStyle.glassForegroundOf(
+                                context,
+                              ).withAlpha(0x28),
                               borderRadius: BorderRadius.circular(20.0),
                             ),
-                            child: const Text(
+                            child: Text(
                               '添加',
                               style: TextStyle(
-                                color: LunaColors.pureWhite,
+                                color: LunaBackdropStyle.glassForegroundOf(
+                                  context,
+                                ),
                                 fontSize: 14.0,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -352,7 +366,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
       },
     );
     ctrl.dispose();
-    if (added != null && added.isNotEmpty) {
+    if (mounted && added != null && added.isNotEmpty) {
       setState(() {
         if (!_models.any((ModelCatalogEntry m) => m.id == added)) {
           _models.insert(
@@ -370,169 +384,174 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     }
   }
 
-  Widget _buildDropletPanel() {
-    final bool isCatalog = renderedDropletMode == ModelDropletMode.catalog;
+  Widget _buildDropletPanel(BuildContext context) {
+    final isCatalog = renderedDropletMode == ModelDropletMode.catalog;
     return AnimatedBuilder(
       animation: dropletController,
-      builder: (BuildContext context, _) {
-        final double raw = dropletController.value;
-        final double t = raw.clamp(0.0, 1.0);
-        if (t <= 0.005) return const SizedBox.shrink();
-        final double opacity = ((t - 0.05) / 0.45).clamp(0.0, 1.0);
-        return ClipRect(
-          child: Align(
-            alignment: Alignment.topCenter,
-            heightFactor: t,
-            child: Opacity(
-              opacity: opacity,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14.0, 4.0, 14.0, 12.0),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF101012),
-                    borderRadius: BorderRadius.circular(18.0),
-                    border: Border.all(
-                      color: const Color(0x20FFFFFF),
-                      width: 0.75,
+      child: RepaintBoundary(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14.0, 4.0, 14.0, 12.0),
+          child: Container(
+            decoration: BoxDecoration(
+              color: LunaBackdropStyle.glassForegroundOf(context)
+                  .withAlpha(0x14),
+              borderRadius: BorderRadius.circular(18.0),
+              border: Border.all(
+                color: LunaBackdropStyle.glassForegroundOf(context)
+                    .withAlpha(0x20),
+                width: 0.75,
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (_models.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(14.0),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            '尚未拉取模型，可点击获取或手动添加',
+                            style: TextStyle(
+                              color: LunaBackdropStyle.glassForegroundOf(
+                                context,
+                              ).withAlpha(0x78),
+                              fontSize: 13.0,
+                            ),
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () => _showAddManualModelDialog(context),
+                          child: Text(
+                            '手动添加',
+                            style: TextStyle(
+                              color: Color(
+                                LunaRustBridge
+                                    .appearanceConfig
+                                    .value
+                                    .accentColor,
+                              ),
+                              fontSize: 13.0,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      if (_models.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.all(14.0),
-                          child: Row(
-                            children: <Widget>[
-                              const Expanded(
-                                child: Text(
-                                  '尚未拉取模型，可点击获取或手动添加',
-                                  style: TextStyle(
-                                    color: Color(0x78FFFFFF),
-                                    fontSize: 13.0,
+                  )
+                else ...<Widget>[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 220.0),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4.0),
+                      itemCount: _models.length,
+                      separatorBuilder: (_, _) => const LunaGlassCardDivider(),
+                      itemBuilder: (BuildContext ctx, int idx) {
+                        final ModelCatalogEntry entry = _models[idx];
+                        final bool selected = entry.id == _primaryModel;
+                        return InkWell(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() => _primaryModel = entry.id);
+                            closeDroplet();
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14.0,
+                              vertical: 11.0,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Text(
+                                    entry.id,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: selected
+                                          ? LunaBackdropStyle.glassForegroundOf(
+                                              context,
+                                            )
+                                          : LunaBackdropStyle.glassForegroundOf(
+                                              context,
+                                            ).withAlpha(0xC2),
+                                      fontSize: 14.0,
+                                      fontWeight: selected
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              GestureDetector(
-                                onTap: _showAddManualModelDialog,
-                                child: Text(
-                                  '手动添加',
-                                  style: TextStyle(
+                                if (selected)
+                                  LunaGlyph.check(
+                                    size: 16.0,
                                     color: Color(
                                       LunaRustBridge
                                           .appearanceConfig
                                           .value
                                           .accentColor,
                                     ),
-                                    fontSize: 13.0,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else ...<Widget>[
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 220.0),
-                          child: ListView.separated(
-                            shrinkWrap: true,
-                            padding: const EdgeInsets.symmetric(vertical: 4.0),
-                            itemCount: _models.length,
-                            separatorBuilder: (_, _) =>
-                                const LunaGlassCardDivider(),
-                            itemBuilder: (BuildContext ctx, int idx) {
-                              final ModelCatalogEntry entry = _models[idx];
-                              final bool selected = entry.id == _primaryModel;
-                              return InkWell(
-                                onTap: () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() => _primaryModel = entry.id);
-                                  closeDroplet();
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14.0,
-                                    vertical: 11.0,
-                                  ),
-                                  child: Row(
-                                    children: <Widget>[
-                                      Expanded(
-                                        child: Text(
-                                          entry.id,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: selected
-                                                ? LunaColors.pureWhite
-                                                : const Color(0xC2FFFFFF),
-                                            fontSize: 14.0,
-                                            fontWeight: selected
-                                                ? FontWeight.w600
-                                                : FontWeight.w400,
-                                          ),
-                                        ),
+                                  )
+                                else if (isCatalog)
+                                  GestureDetector(
+                                    onTap: () {
+                                      setState(() {
+                                        _models.removeAt(idx);
+                                      });
+                                    },
+                                    child: Padding(
+                                      padding: EdgeInsets.only(left: 8.0),
+                                      child: LunaGlyph.trash(
+                                        size: 15.0,
+                                        color:
+                                            LunaBackdropStyle.glassForegroundOf(
+                                              context,
+                                            ).withAlpha(0x78),
                                       ),
-                                      if (selected)
-                                        LunaGlyph.check(
-                                          size: 16.0,
-                                          color: Color(
-                                            LunaRustBridge
-                                                .appearanceConfig
-                                                .value
-                                                .accentColor,
-                                          ),
-                                        )
-                                      else if (isCatalog)
-                                        GestureDetector(
-                                          onTap: () {
-                                            setState(() {
-                                              _models.removeAt(idx);
-                                            });
-                                          },
-                                          child: const Padding(
-                                            padding: EdgeInsets.only(left: 8.0),
-                                            child: LunaGlyph.trash(
-                                              size: 15.0,
-                                              color: Color(0x78FFFFFF),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
+                                    ),
                                   ),
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                        const LunaGlassCardDivider(),
-                        InkWell(
-                          onTap: _showAddManualModelDialog,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 11.0),
-                            child: Center(
-                              child: Text(
-                                '+ 手动添加模型',
-                                style: TextStyle(
-                                  color: Color(
-                                    LunaRustBridge
-                                        .appearanceConfig
-                                        .value
-                                        .accentColor,
-                                  ),
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
-                    ],
+                        );
+                      },
+                    ),
                   ),
-                ),
-              ),
+                  const LunaGlassCardDivider(),
+                  InkWell(
+                    onTap: () => _showAddManualModelDialog(context),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 11.0),
+                      child: Center(
+                        child: Text(
+                          '+ 手动添加模型',
+                          style: TextStyle(
+                            color: Color(
+                              LunaRustBridge.appearanceConfig.value.accentColor,
+                            ),
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
+          ),
+        ),
+      ),
+      builder: (context, child) {
+        final t = dropletController.value.clamp(0.0, 1.0);
+        if (t <= .002) return const SizedBox.shrink();
+        return ClipRect(
+          child: Align(
+            alignment: Alignment.topCenter,
+            heightFactor: t,
+            child: child,
           ),
         );
       },
@@ -553,9 +572,12 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     );
 
     return LunaSettingsPage(
+      adaptiveGlass: true,
       screenKey: ImageModelConfigScreen.screenKey,
       controller: _scrollController,
       repaint: _pageTransformRepaint,
+      bottomPadding: 36,
+      isFastTransition: () => dropletController.isAnimating,
       header: LunaGlassPageHeader(
         title: '生图模型',
         backButtonKey: ImageModelConfigScreen.backButtonKey,
@@ -567,9 +589,10 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           onTap: _saveConfig,
         ),
       ),
-      children: [
+      buildChildren: (context) => [
         LunaModelKeyIsland(
           scope: LunaModelKeyScope.image,
+          cardId: _cardId,
           controller: _apiKeyController,
           fieldKey: ImageModelConfigScreen.apiKeyFieldKey,
           enabled: !_isSaving && !_isFetchingModels && !_isTestingConnection,
@@ -584,21 +607,24 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           rimAngleRad: -0.34,
           rimSpread: -0.04,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Padding(
                 padding: const EdgeInsets.fromLTRB(18.0, 16.0, 18.0, 14.0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    const Row(
+                    Row(
                       children: <Widget>[
-                        LunaGlyph.protocol(size: 19.0),
+                        LunaGlyph.protocol(
+                          color: LunaBackdropStyle.glassForegroundOf(context),
+                          size: 19.0,
+                        ),
                         SizedBox(width: 12.0),
                         Text(
                           '生图协议',
                           style: TextStyle(
-                            color: LunaColors.pureWhite,
+                            color: LunaBackdropStyle.glassForegroundOf(context),
                             fontSize: 15.5,
                             fontWeight: FontWeight.w500,
                           ),
@@ -629,12 +655,15 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                 ),
                 child: Row(
                   children: <Widget>[
-                    const LunaGlyph.globeLink(size: 19.0),
+                    LunaGlyph.globeLink(
+                      color: LunaBackdropStyle.glassForegroundOf(context),
+                      size: 19.0,
+                    ),
                     const SizedBox(width: 12.0),
-                    const Text(
+                    Text(
                       'API 地址',
                       style: TextStyle(
-                        color: LunaColors.pureWhite,
+                        color: LunaBackdropStyle.glassForegroundOf(context),
                         fontSize: 15.0,
                         fontWeight: FontWeight.w500,
                       ),
@@ -647,15 +676,17 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                         controller: _baseUrlController,
                         textAlign: TextAlign.right,
                         keyboardType: TextInputType.url,
-                        style: const TextStyle(
-                          color: Color(0xD8FFFFFF),
+                        style: TextStyle(
+                          color: LunaBackdropStyle.glassForegroundOf(context)
+                              .withAlpha(0xD8),
                           fontSize: 14.0,
                         ),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           border: InputBorder.none,
                           hintText: 'https://api.openai.com/v1',
                           hintStyle: TextStyle(
-                            color: Color(0x45FFFFFF),
+                            color: LunaBackdropStyle.glassForegroundOf(context)
+                                .withAlpha(0xA8),
                             fontSize: 13.5,
                           ),
                         ),
@@ -664,17 +695,25 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                   ],
                 ),
               ),
-              if (!_endpointCheck.isValid)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18.0, 0.0, 18.0, 10.0),
-                  child: Text(
-                    _endpointCheck.errorMessage,
-                    style: const TextStyle(
-                      color: Color(0xFFD6737D),
-                      fontSize: 12.0,
-                    ),
-                  ),
-                ),
+              LunaGlassReveal(
+                child: _endpointCheck.isValid
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          18.0,
+                          0.0,
+                          18.0,
+                          10.0,
+                        ),
+                        child: Text(
+                          _endpointCheck.errorMessage,
+                          style: TextStyle(
+                            color: lunaSettingsErrorColor(context),
+                            fontSize: 12.0,
+                          ),
+                        ),
+                      ),
+              ),
             ],
           ),
         ),
@@ -690,98 +729,38 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           rimAngleRad: 0.28,
           rimSpread: 0.04,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              InkWell(
-                key: ImageModelConfigScreen.primaryModelRowKey,
+              LunaSettingsRow(
+                rowKey: ImageModelConfigScreen.primaryModelRowKey,
+                icon: (color) =>
+                    LunaGlyph.sparkleStar(size: 19.5, color: color),
+                title: '选择生图模型',
+                trailingText: _primaryModel.isEmpty ? '未选择' : _primaryModel,
+                highlightValue: _primaryModel.isNotEmpty,
+                verticalPadding: 16,
+                chevronProgress:
+                    renderedDropletMode == ModelDropletMode.pickPrimary
+                    ? dropletController
+                    : null,
                 onTap: () => toggleDroplet(ModelDropletMode.pickPrimary),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18.0,
-                    vertical: 16.0,
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      const LunaGlyph.sparkleStar(
-                        size: 19.5,
-                        color: LunaColors.pureWhite,
-                      ),
-                      const SizedBox(width: 12.0),
-                      const Text(
-                        '选择生图模型',
-                        style: TextStyle(
-                          color: LunaColors.pureWhite,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(width: 10.0),
-                      Expanded(
-                        child: Text(
-                          _primaryModel.isEmpty ? '未选择' : _primaryModel,
-                          textAlign: TextAlign.right,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: _primaryModel.isEmpty
-                                ? const Color(0x66FFFFFF)
-                                : LunaColors.primaryText,
-                            fontSize: 14.0,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6.0),
-                      const LunaGlyph.chevronRight(
-                        size: 14.0,
-                        color: Color(0x66FFFFFF),
-                      ),
-                    ],
-                  ),
-                ),
               ),
               if (renderedDropletMode == ModelDropletMode.pickPrimary)
-                _buildDropletPanel(),
+                _buildDropletPanel(context),
               const LunaGlassCardDivider(),
-              InkWell(
-                key: ImageModelConfigScreen.modelCatalogRowKey,
+              LunaSettingsRow(
+                rowKey: ImageModelConfigScreen.modelCatalogRowKey,
+                icon: (color) => LunaGlyph.catalog(size: 19, color: color),
+                title: '模型目录',
+                trailingText: '${_models.length}',
+                verticalPadding: 16,
+                chevronProgress: renderedDropletMode == ModelDropletMode.catalog
+                    ? dropletController
+                    : null,
                 onTap: () => toggleDroplet(ModelDropletMode.catalog),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18.0,
-                    vertical: 16.0,
-                  ),
-                  child: Row(
-                    children: <Widget>[
-                      const LunaGlyph.catalog(size: 19.0),
-                      const SizedBox(width: 12.0),
-                      const Text(
-                        '模型目录',
-                        style: TextStyle(
-                          color: LunaColors.pureWhite,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '${_models.length}',
-                        style: const TextStyle(
-                          color: Color(0x8AFFFFFF),
-                          fontSize: 14.0,
-                        ),
-                      ),
-                      const SizedBox(width: 6.0),
-                      const LunaGlyph.chevronRight(
-                        size: 14.0,
-                        color: Color(0x66FFFFFF),
-                      ),
-                    ],
-                  ),
-                ),
               ),
               if (renderedDropletMode == ModelDropletMode.catalog)
-                _buildDropletPanel(),
+                _buildDropletPanel(context),
               const LunaGlassCardDivider(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(18.0, 15.0, 18.0, 16.0),
@@ -790,12 +769,15 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        const LunaGlyph.photo(size: 19.0),
+                        LunaGlyph.photo(
+                          color: LunaBackdropStyle.glassForegroundOf(context),
+                          size: 19.0,
+                        ),
                         const SizedBox(width: 12.0),
-                        const Text(
+                        Text(
                           '生图质量',
                           style: TextStyle(
-                            color: LunaColors.pureWhite,
+                            color: LunaBackdropStyle.glassForegroundOf(context),
                             fontSize: 15.5,
                             fontWeight: FontWeight.w500,
                           ),
@@ -803,8 +785,8 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                         const Spacer(),
                         Text(
                           LunaRustBridge.imageQualityLabel(_quality),
-                          style: const TextStyle(
-                            color: LunaColors.primaryText,
+                          style: TextStyle(
+                            color: LunaBackdropStyle.glassForegroundOf(context),
                             fontSize: 14.0,
                             fontWeight: FontWeight.w600,
                           ),
@@ -862,16 +844,16 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                             child: child,
                           );
                         },
-                        child: const LunaGlyph.refresh(
+                        child: LunaGlyph.refresh(
                           size: 18.0,
-                          color: LunaColors.pureWhite,
+                          color: LunaBackdropStyle.glassForegroundOf(context),
                         ),
                       ),
                       const SizedBox(width: 9.0),
                       Text(
                         _isFetchingModels ? '获取中…' : '获取模型',
-                        style: const TextStyle(
-                          color: LunaColors.pureWhite,
+                        style: TextStyle(
+                          color: LunaBackdropStyle.glassForegroundOf(context),
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -896,15 +878,15 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: <Widget>[
-                      const LunaGlyph.pulseBolt(
+                      LunaGlyph.pulseBolt(
                         size: 18.0,
-                        color: LunaColors.pureWhite,
+                        color: LunaBackdropStyle.glassForegroundOf(context),
                       ),
                       const SizedBox(width: 9.0),
                       Text(
                         _isTestingConnection ? '测试中…' : '测试连接',
-                        style: const TextStyle(
-                          color: LunaColors.pureWhite,
+                        style: TextStyle(
+                          color: LunaBackdropStyle.glassForegroundOf(context),
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
                         ),

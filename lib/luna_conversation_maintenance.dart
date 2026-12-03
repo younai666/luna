@@ -1,11 +1,11 @@
 part of 'main.dart';
 
-extension _LunaConversationMaintenance on _LunaHomePageState {
+extension _LunaConversationMaintenance on LunaChatEngine {
   Future<void> _reconcileMemory(
     List<LunaConversationSummary> conversations,
   ) async {
     await LunaRustBridge.ensureInitialized();
-    if (!mounted || !LunaRustBridge.hasMemoryStorage) return;
+    if (_disposed || !LunaRustBridge.hasMemoryStorage) return;
     try {
       await LunaRustBridge.reconcileStoredMemory([
         for (final conversation in conversations) conversation.id,
@@ -17,16 +17,17 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
 
   Future<void> _backfillMemory(LunaChatHistorySnapshot saved) async {
     await _memoryReconciliation;
-    if (!mounted || !LunaRustBridge.hasMemoryStorage) return;
+    if (_disposed || !LunaRustBridge.hasMemoryStorage) return;
     if (_activeConversationId case final String activeId) {
       _scheduleMaintenance(activeId);
     }
     for (final conversation in saved.conversations) {
-      if (!mounted) break;
+      if (_disposed) break;
       final id = conversation.id;
       final cardId = conversation.characterCardId;
       if (id == _activeConversationId ||
           cardId == null ||
+          LunaRustBridge.characterCard(cardId) == null ||
           !_maintaining.add(id)) {
         continue;
       }
@@ -39,14 +40,14 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
         if (_queuedMaintenance.containsKey(id)) _scheduleMaintenance(id);
       }
     }
-    if (!mounted) return;
+    if (_disposed) return;
     for (final card in LunaRustBridge.personaLibrary.value.cards) {
       _scheduleReflection(card.id);
     }
   }
 
   void _scheduleMaintenance(String conversationId, {bool flushTail = false}) {
-    if (!LunaRustBridge.hasMemoryStorage) return;
+    if (_disposed || !LunaRustBridge.hasMemoryStorage) return;
     if (_conversation(conversationId)?.characterCardId
         case final String cardId) {
       _scheduleReflection(cardId);
@@ -65,7 +66,7 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
     try {
       await _memoryReconciliation;
       ({String cardId, List<LunaChatMessage> history})? indexedForMore;
-      while (mounted) {
+      while (!_disposed) {
         final flushTail = _queuedMaintenance.remove(conversationId);
         if (flushTail == null) break;
         final previous = indexedForMore;
@@ -87,10 +88,10 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
           indexed = await _indexMemoryHistory(conversationId, cardId);
         }
         if (indexed == null ||
-            !mounted ||
+            _disposed ||
             _conversation(conversationId)?.characterCardId != cardId ||
             LunaRustBridge.characterCard(cardId) == null ||
-            !LunaRustBridge.isLiveProviderReady) {
+            !LunaRustBridge.isLiveProviderReadyFor(cardId)) {
           continue;
         }
         final request = LunaRustBridge.beginMemoryRequest(cardId);
@@ -102,7 +103,7 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
             requestId: request,
             flushTail: flushTail,
           );
-          if (!mounted ||
+          if (_disposed ||
               _conversation(conversationId)?.characterCardId != cardId ||
               LunaRustBridge.characterCard(cardId) == null) {
             continue;
@@ -124,7 +125,7 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
       }
     } finally {
       _maintaining.remove(conversationId);
-      if (mounted && _queuedMaintenance.containsKey(conversationId)) {
+      if (!_disposed && _queuedMaintenance.containsKey(conversationId)) {
         _scheduleMaintenance(conversationId);
       }
     }
@@ -153,7 +154,7 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
   Future<void> _syncHistoryForMemoryRefresh(String cardId) async {
     await _historyReady;
     await _memoryReconciliation;
-    if (!mounted ||
+    if (_disposed ||
         _historyLoadFailed ||
         !await LunaChatStorage.flushPending()) {
       throw StateError('无法同步对话历史，请稍后重试');
@@ -194,7 +195,7 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
     while (reset ||
         start < messages.length ||
         checkpoint!.timedCount < checkpoint.indexedCount) {
-      if (!mounted ||
+      if (_disposed ||
           _conversation(conversationId)?.characterCardId != cardId) {
         return null;
       }
@@ -309,7 +310,7 @@ extension _LunaConversationMaintenance on _LunaHomePageState {
       doNow ? Duration.zero : const Duration(seconds: 25),
       () {
         _reflectionTimers.remove(cardId);
-        if (!mounted || LunaRustBridge.characterCard(cardId) == null) return;
+        if (_disposed || LunaRustBridge.characterCard(cardId) == null) return;
         _runDetached(
           _reflectMemory(cardId, idle: !doNow),
           LunaEvent.memoryFailed,

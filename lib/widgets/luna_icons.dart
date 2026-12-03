@@ -216,6 +216,63 @@ class LunaGlyph extends StatelessWidget {
     Color color = LunaColors.pureWhite,
   }) : this._(_drawMemory, size: size, color: color, key: key);
 
+  const LunaGlyph.chatTab({
+    Key? key,
+    double size = 23.0,
+    Color? color,
+    bool filled = false,
+  }) : this._(
+         _drawChatTab,
+         variant: filled,
+         size: size,
+         color: color,
+         key: key,
+       );
+
+  const LunaGlyph.momentsTab({
+    Key? key,
+    double size = 23.0,
+    Color? color,
+    bool filled = false,
+  }) : this._(
+         _drawMomentsTab,
+         variant: filled,
+         size: size,
+         color: color,
+         key: key,
+       );
+
+  const LunaGlyph.meTab({
+    Key? key,
+    double size = 23.0,
+    Color? color,
+    bool filled = false,
+  }) : this._(
+         _drawMeTab,
+         variant: filled,
+         size: size,
+         color: color,
+         key: key,
+       );
+
+  const LunaGlyph.camera({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+  }) : this._(_drawCamera, size: size, color: color, key: key);
+
+  const LunaGlyph.addPerson({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+  }) : this._(_drawAddPerson, size: size, color: color, key: key);
+
+  const LunaGlyph.groupChat({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+  }) : this._(_drawGroupChat, size: size, color: color, key: key);
+
   @visibleForTesting
   bool drawsSameGlyph(LunaGlyph other) => _draw == other._draw;
 
@@ -1115,4 +1172,240 @@ void _drawMemory(Canvas canvas, Size size, Color color, bool _) {
     Offset(w * 0.56, h * 0.60),
     stroke,
   );
+}
+
+void _drawChatTab(Canvas canvas, Size size, Color color, bool filled) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.125,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+
+  // Cute plump rounded chat bubble with a soft bottom-left tail.
+  final Path bubble = Path()
+    ..moveTo(w * 0.50, h * 0.16)
+    ..cubicTo(w * 0.77, h * 0.16, w * 0.87, h * 0.31, w * 0.87, h * 0.49)
+    ..cubicTo(w * 0.87, h * 0.68, w * 0.74, h * 0.80, w * 0.50, h * 0.80)
+    ..cubicTo(w * 0.43, h * 0.80, w * 0.37, h * 0.79, w * 0.31, h * 0.77)
+    ..quadraticBezierTo(w * 0.21, h * 0.84, w * 0.16, h * 0.82)
+    ..quadraticBezierTo(w * 0.19, h * 0.75, w * 0.20, h * 0.69)
+    ..cubicTo(w * 0.15, h * 0.63, w * 0.13, h * 0.56, w * 0.13, h * 0.49)
+    ..cubicTo(w * 0.13, h * 0.31, w * 0.23, h * 0.16, w * 0.50, h * 0.16)
+    ..close();
+
+  if (filled) {
+    canvas.drawPath(bubble, _fill(color.withValues(alpha: color.a * 0.16)));
+  }
+  canvas.drawPath(bubble, stroke);
+
+  // Two cute rounded dots inside the bubble.
+  final Paint dot = _fill(color);
+  final double dotR = w * (filled ? 0.068 : 0.056);
+  canvas.drawCircle(Offset(w * 0.39, h * 0.49), dotR, dot);
+  canvas.drawCircle(Offset(w * 0.61, h * 0.49), dotR, dot);
+}
+
+void _drawMomentsTab(Canvas canvas, Size size, Color color, bool filled) {
+  final double w = size.width;
+  final double h = size.height;
+  final double cx = w * 0.5;
+  final double cy = h * 0.51;
+  final Paint stroke = _stroke(
+    color,
+    w * (filled ? 0.124 : 0.118),
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+
+  // Cute, plump, thick-rounded minimalist 5-petal sakura: wide pillowy petals
+  // with a soft, gentle curved sakura dimple at each tip (ZERO sharp corners
+  // or spiky notches), matching chatTab & meTab's cozy rounded geometry.
+  const int petals = 5;
+  const double step = 2.0 * math.pi / petals;
+  final double valleyR = w * 0.228;
+  final double cheekR = w * 0.468;
+  final double dimpleR = w * 0.372;
+  final double dimpleCtrlR = w * 0.422;
+
+  Offset polar(double angle, double radius) =>
+      Offset(cx + math.cos(angle) * radius, cy + math.sin(angle) * radius);
+
+  final Path sakura = Path();
+  for (int i = 0; i < petals; i++) {
+    final double centerA = i * step - math.pi * 0.5;
+    final double vStartA = centerA - step * 0.5;
+    final double vEndA = centerA + step * 0.5;
+
+    final Offset vStart = polar(vStartA, valleyR);
+    final Offset leftCheek = polar(centerA - step * 0.35, cheekR);
+    final Offset leftTip = polar(centerA - step * 0.14, dimpleCtrlR);
+    final Offset dimple = polar(centerA, dimpleR);
+    final Offset rightTip = polar(centerA + step * 0.14, dimpleCtrlR);
+    final Offset rightCheek = polar(centerA + step * 0.35, cheekR);
+    final Offset vEnd = polar(vEndA, valleyR);
+
+    if (i == 0) {
+      sakura.moveTo(vStart.dx, vStart.dy);
+    }
+    sakura.cubicTo(
+      leftCheek.dx,
+      leftCheek.dy,
+      leftTip.dx,
+      leftTip.dy,
+      dimple.dx,
+      dimple.dy,
+    );
+    sakura.cubicTo(
+      rightTip.dx,
+      rightTip.dy,
+      rightCheek.dx,
+      rightCheek.dy,
+      vEnd.dx,
+      vEnd.dy,
+    );
+  }
+  sakura.close();
+
+  if (filled) {
+    canvas.drawPath(sakura, _fill(color.withValues(alpha: color.a * 0.16)));
+  }
+  canvas.drawPath(sakura, stroke);
+
+  // Cozy plump sakura center dot matching chatTab's inner dots.
+  canvas.drawCircle(
+    Offset(cx, cy),
+    w * (filled ? 0.078 : 0.068),
+    _fill(color),
+  );
+}
+
+void _drawMeTab(Canvas canvas, Size size, Color color, bool filled) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * (filled ? 0.122 : 0.115),
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+
+  // Cute plump circular head with a crisp breathing gap above the shoulders
+  // so strokes never cross or double-blend when translucent.
+  final Offset headCenter = Offset(w * 0.50, h * 0.305);
+  final double headR = w * 0.148;
+  if (filled) {
+    canvas.drawCircle(
+      headCenter,
+      headR,
+      _fill(color.withValues(alpha: color.a * 0.16)),
+    );
+  }
+  canvas.drawCircle(headCenter, headR, stroke);
+
+  // Softly rounded closed pebble-dome shoulders matching chatTab's cute fullness.
+  final Path shoulders = Path()
+    ..moveTo(w * 0.26, h * 0.83)
+    ..quadraticBezierTo(w * 0.19, h * 0.83, w * 0.20, h * 0.76)
+    ..cubicTo(w * 0.22, h * 0.635, w * 0.34, h * 0.595, w * 0.50, h * 0.595)
+    ..cubicTo(w * 0.66, h * 0.595, w * 0.78, h * 0.635, w * 0.80, h * 0.76)
+    ..quadraticBezierTo(w * 0.81, h * 0.83, w * 0.74, h * 0.83)
+    ..close();
+  if (filled) {
+    canvas.drawPath(
+      shoulders,
+      _fill(color.withValues(alpha: color.a * 0.16)),
+    );
+  }
+  canvas.drawPath(shoulders, stroke);
+}
+
+void _drawCamera(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.12,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+
+  final Path body = Path()
+    ..moveTo(w * 0.24, h * 0.30)
+    ..lineTo(w * 0.34, h * 0.30)
+    ..lineTo(w * 0.40, h * 0.20)
+    ..lineTo(w * 0.60, h * 0.20)
+    ..lineTo(w * 0.66, h * 0.30)
+    ..lineTo(w * 0.76, h * 0.30)
+    ..quadraticBezierTo(w * 0.86, h * 0.30, w * 0.86, h * 0.41)
+    ..lineTo(w * 0.86, h * 0.70)
+    ..quadraticBezierTo(w * 0.86, h * 0.80, w * 0.76, h * 0.80)
+    ..lineTo(w * 0.24, h * 0.80)
+    ..quadraticBezierTo(w * 0.14, h * 0.80, w * 0.14, h * 0.70)
+    ..lineTo(w * 0.14, h * 0.41)
+    ..quadraticBezierTo(w * 0.14, h * 0.30, w * 0.24, h * 0.30)
+    ..close();
+  canvas.drawPath(body, stroke);
+  canvas.drawCircle(Offset(w * 0.50, h * 0.55), w * 0.14, stroke);
+}
+
+void _drawAddPerson(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.125,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+
+  // Cute plump head shifted slightly left to leave room for the crisp '+'.
+  canvas.drawCircle(Offset(w * 0.40, h * 0.31), w * 0.155, stroke);
+
+  // Softly rounded shoulders arc with clean breathing gap below the head.
+  final Path shoulders = Path()
+    ..moveTo(w * 0.14, h * 0.80)
+    ..cubicTo(w * 0.16, h * 0.63, w * 0.27, h * 0.59, w * 0.40, h * 0.59)
+    ..cubicTo(w * 0.53, h * 0.59, w * 0.64, h * 0.63, w * 0.66, h * 0.80);
+  canvas.drawPath(shoulders, stroke);
+
+  // Crisp rounded '+' on the right.
+  final double px = w * 0.79;
+  final double py = h * 0.44;
+  final double arm = w * 0.135;
+  canvas.drawLine(Offset(px - arm, py), Offset(px + arm, py), stroke);
+  canvas.drawLine(Offset(px, py - arm), Offset(px, py + arm), stroke);
+}
+
+void _drawGroupChat(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.125,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+
+  // Cute plump speech bubble matching chatTab's soft geometry.
+  final Path bubble = Path()
+    ..moveTo(w * 0.50, h * 0.17)
+    ..cubicTo(w * 0.77, h * 0.17, w * 0.87, h * 0.31, w * 0.87, h * 0.49)
+    ..cubicTo(w * 0.87, h * 0.67, w * 0.74, h * 0.79, w * 0.50, h * 0.79)
+    ..cubicTo(w * 0.43, h * 0.79, w * 0.37, h * 0.78, w * 0.31, h * 0.76)
+    ..quadraticBezierTo(w * 0.21, h * 0.83, w * 0.16, h * 0.81)
+    ..quadraticBezierTo(w * 0.19, h * 0.74, w * 0.20, h * 0.68)
+    ..cubicTo(w * 0.15, h * 0.62, w * 0.13, h * 0.56, w * 0.13, h * 0.49)
+    ..cubicTo(w * 0.13, h * 0.31, w * 0.23, h * 0.17, w * 0.50, h * 0.17)
+    ..close();
+  canvas.drawPath(bubble, stroke);
+
+  // Three cute mini dots symbolizing a lively multi-person group chat.
+  final Paint dot = _fill(color);
+  final double dotR = w * 0.052;
+  canvas.drawCircle(Offset(w * 0.35, h * 0.49), dotR, dot);
+  canvas.drawCircle(Offset(w * 0.50, h * 0.49), dotR, dot);
+  canvas.drawCircle(Offset(w * 0.65, h * 0.49), dotR, dot);
 }

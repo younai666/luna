@@ -288,12 +288,17 @@ async fn complete_chat(
     time_context: Option<ChatTimeContextDto>,
     request_id: Option<u32>,
 ) -> ChatReplyResultDto {
-    let (provider, secret) = text_request_config(api_key_override);
+    let Some((active_card, card_prompt)) = character_reply_context(card_id.as_deref()) else {
+        return err_reply(0, 0, "该会话的角色卡已删除", String::new(), ReasoningEffort::Off);
+    };
+    let Some((provider, secret)) = text_request_config(Some(&active_card.id), api_key_override) else {
+        return err_reply(0, 0, "该会话的角色卡已删除", String::new(), ReasoningEffort::Off);
+    };
     let effort = provider.reasoning_effort;
     let model = sanitize_model_id(&provider.primary_model);
 
     if model.is_empty() {
-        return err_reply(0, 0, "请先在自定义页面选择主模型", model, effort);
+        return err_reply(0, 0, "请先在角色的文本模型设置中选择主模型", model, effort);
     }
 
     let endpoint = normalize_and_validate_endpoint(provider.protocol, provider.base_url);
@@ -305,7 +310,7 @@ async fn complete_chat(
         return err_reply(
             0,
             0,
-            "缺少 API 密钥，请先在自定义页面填写并保存",
+            "缺少 API 密钥，请先在角色的文本模型设置中填写并保存",
             model,
             effort,
         );
@@ -320,10 +325,6 @@ async fn complete_chat(
             effort,
         );
     }
-    let Some((active_card, card_prompt)) = character_reply_context(card_id.as_deref())
-    else {
-        return err_reply(0, 0, "该会话的角色卡已删除", model, effort);
-    };
     let mut clean_turns: Vec<ChatTurnInput> =
         messages.into_iter().map(sanitize_chat_turn).collect();
     let has_content =
@@ -354,7 +355,7 @@ async fn complete_chat(
     let full_system = chat_system_with_card(
         &card_prompt,
         system_prompt_override.as_deref(),
-        is_image_provider_ready_internal(),
+        is_image_provider_ready_internal(&active_card.id),
     );
     let today = device_time
         .as_ref()
@@ -972,11 +973,12 @@ fn update_runtime_context(
 
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) async fn complete_memory_json(
+    card_id: &str,
     system: &str,
     user: String,
     max_tokens: u32,
 ) -> Result<String, String> {
-    let (provider, secret) = text_request_config(None);
+    let (provider, secret) = text_request_config(Some(card_id), None).ok_or("未找到对应的角色卡")?;
     let model = sanitize_model_id(&provider.primary_model);
     let endpoint = normalize_and_validate_endpoint(provider.protocol, provider.base_url);
     if !endpoint.is_valid {

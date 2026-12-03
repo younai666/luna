@@ -176,8 +176,10 @@ void main() {
         greaterThanOrEqualTo(4.5),
       );
     }
-    expect(lunaDefaultAppearance.chatBgColor, 0xFF0D0C0B);
-    expect(lunaDefaultAppearance.settingsBgColor, 0xFF0D0C0B);
+    expect(lunaDefaultAppearance.chatBgColor, LunaColors.warmIvoryArgb);
+    expect(lunaDefaultAppearance.settingsBgColor, LunaColors.warmIvoryArgb);
+    expect(lunaDefaultAppearance.userBubbleColor, LunaColors.defaultUserBubbleArgb);
+    expect(lunaDefaultAppearance.aiBubbleColor, LunaColors.defaultAiBubbleArgb);
   });
 
   testWidgets(
@@ -206,23 +208,23 @@ void main() {
       }
       final dark = LunaColors.defaultBackgroundArgb;
       final ivory = LunaColors.warmIvoryArgb;
-      expect(_selected(tester, _choice('chatBackground', dark)), isTrue);
-      expect(_pageBackground(tester), Color(dark));
-      expect(_systemIcons(tester), Brightness.light);
-
-      await _tap(tester, _choice('chatBackground', ivory));
-      expect(api.persisted.chatBgColor, ivory);
-      expect(_pageBackground(tester), Color(dark));
-      await _tap(tester, _choice('settingsBackground', ivory));
+      expect(_selected(tester, _choice('chatBackground', ivory)), isTrue);
       expect(_pageBackground(tester), Color(ivory));
       expect(_systemIcons(tester), Brightness.dark);
+
+      await _tap(tester, _choice('chatBackground', dark));
+      expect(api.persisted.chatBgColor, dark);
+      expect(_pageBackground(tester), Color(ivory));
+      await _tap(tester, _choice('settingsBackground', dark));
+      expect(_pageBackground(tester), Color(dark));
+      expect(_systemIcons(tester), Brightness.light);
       expect(
         tester.widget<Text>(find.text('外观')).style!.color,
-        LunaColors.ivoryForeground,
+        LunaColors.pureWhite,
       );
-      expect(_selected(tester, _choice('settingsBackground', ivory)), isTrue);
+      expect(_selected(tester, _choice('settingsBackground', dark)), isTrue);
       expect(api.writes.length, 2);
-      expect(api.persisted.chatBgColor, ivory);
+      expect(api.persisted.chatBgColor, dark);
 
       // Simulate restoring a palette from the previous version.
       final notifier = LunaRustBridge.appearanceConfig;
@@ -366,7 +368,7 @@ void main() {
       await _pump(tester, const SettingsScreen());
       expect(
         tester.widget<Text>(find.text('外观')).style!.color,
-        LunaColors.pureWhite,
+        LunaColors.ivoryForeground,
       );
 
       final notifier = LunaRustBridge.appearanceConfig;

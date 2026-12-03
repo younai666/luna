@@ -1,6 +1,7 @@
 import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
@@ -27,6 +28,86 @@ Finder _glyph(LunaGlyph glyph) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('settings rows pin chevrons with different titles and values', (
+    tester,
+  ) async {
+    const cardKey = Key('alignment-card');
+    const rows = <Key>[
+      Key('short-title'),
+      Key('long-title'),
+      Key('actions-row'),
+    ];
+    const titles = ['模型', '较长的自定义角色名称', 'Luna'];
+    const values = ['', 'a-model-with-a-long-name-that-must-truncate', '默认'];
+    for (final backdrop in [
+      LunaColors.pureBlack,
+      const Color(LunaColors.warmIvoryArgb),
+      const Color(0xFFA5C8BB),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            backgroundColor: backdrop,
+            body: Center(
+              child: LunaBackdropStyle(
+                solidColor: backdrop,
+                child: SizedBox(
+                  width: 288,
+                  child: LiquidGlassCard(
+                    key: cardKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < rows.length; i++)
+                          LunaSettingsRow(
+                            rowKey: rows[i],
+                            icon: (color) => LunaGlyph.persona(color: color),
+                            title: titles[i],
+                            trailingText: values[i],
+                            actions: i == 2
+                                ? [
+                                    IconButton(
+                                      onPressed: () {},
+                                      icon: const Icon(Icons.delete_outline),
+                                    ),
+                                  ]
+                                : const [],
+                            onTap: () {},
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = tester.getRect(find.byKey(cardKey));
+      for (var i = 0; i < rows.length; i++) {
+        final row = find.byKey(rows[i]);
+        final arrow = find.descendant(
+          of: row,
+          matching: _glyph(const LunaGlyph.chevronRight()),
+        );
+        final arrowRect = tester.getRect(arrow);
+        expect(tester.getSize(row).width, card.width);
+        expect(arrowRect.right, closeTo(card.right - 18, .01));
+        expect(tester.getTopLeft(find.text(titles[i])).dx, card.left + 52);
+        if (values[i].isNotEmpty) {
+          expect(
+            tester.getRect(find.text(values[i])).right,
+            closeTo(arrowRect.left - 6, .01),
+          );
+        }
+        final glyph = tester.widget<LunaGlyph>(arrow);
+        expect(LunaColors.isLight(glyph.color!), !LunaColors.isLight(backdrop));
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets(
     'send tint eases both ways and switches direction without jumping',
     (tester) async {
@@ -211,6 +292,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
     expect(find.text('检查更新失败'), findsOneWidget);
+  });
+
+  testWidgets('logs filter by category and copy one expanded event', (
+    tester,
+  ) async {
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    LunaDiagnostics.record(
+      LunaEvent.chatRateLimited,
+      statusCode: 429,
+      latencyMs: 32,
+    );
+    LunaDiagnostics.record(LunaEvent.updateFound);
+    await tester.pumpWidget(
+      MaterialApp(theme: buildLunaTheme(), home: const LunaDiagnosticsScreen()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部分类'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('对话'));
+    await tester.pumpAndSettle();
+    expect(find.text('发现新版本'), findsNothing);
+    await tester.tap(find.text('对话服务限流（HTTP 429）'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('耗时  32 ms'), findsOneWidget);
+    await tester.tap(find.text('复制本条'));
+    await tester.pumpAndSettle();
+    expect(copied, contains('HTTP  429'));
+    expect(copied, contains('耗时  32 ms'));
+    expect(copied, isNot(contains('发现新版本')));
   });
 
   testWidgets('floating feedback stays centered when replaced mid-exit', (

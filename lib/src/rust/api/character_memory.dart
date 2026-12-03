@@ -18,6 +18,11 @@ Future<CharacterMemoryVaultDto> loadCharacterMemory({
   today: today,
 );
 
+Future<int> countCharacterMemoryEntries({required String cardId}) => RustLib
+    .instance
+    .api
+    .crateApiCharacterMemoryCountCharacterMemoryEntries(cardId: cardId);
+
 Future<CharacterMemoryVaultDto> addOrUpdateMemoryEntry({
   required String cardId,
   String? entryId,

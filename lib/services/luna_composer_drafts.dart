@@ -209,6 +209,52 @@ class LunaComposerDrafts {
     return flush();
   }
 
+  Future<void> forgetRole(String cardId) {
+    final scope = roleScope(cardId);
+    final draft = this[scope];
+    if (draft != null) _retiredPhotos.addAll(draft.photos);
+    if (_entries.remove(scope) != null) _dirty = true;
+    _sent.remove(scope);
+    return flush();
+  }
+
+  /// Migrates unsent drafts from legacy merged conversations onto their new
+  /// unified target conversation scope (preferring the newest legacy draft).
+  Future<void> migrateMergedConversations(
+    Map<String, List<String>> mergedSourceIdsByTarget,
+  ) {
+    if (mergedSourceIdsByTarget.isEmpty) return Future<void>.value();
+    var touched = false;
+    for (final MapEntry(key: targetId, value: sources)
+        in mergedSourceIdsByTarget.entries) {
+      final targetScope = chatScope(targetId);
+      LunaComposerDraft? chosen;
+      for (final oldId in sources.reversed) {
+        final oldScope = chatScope(oldId);
+        final draft = this[oldScope];
+        if (draft != null && chosen == null) {
+          chosen = draft;
+        } else if (draft != null) {
+          _retiredPhotos.addAll(draft.photos);
+        }
+        if (_entries.remove(oldScope) != null) touched = true;
+        _sent.remove(oldScope);
+      }
+      if (chosen != null && this[targetScope] == null) {
+        _entries[targetScope] = (
+          revision: ++_revision,
+          text: chosen.text,
+          quoteId: chosen.quoteId,
+          photos: chosen.photos,
+        );
+        touched = true;
+      }
+    }
+    if (!touched) return Future<void>.value();
+    _dirty = true;
+    return flush();
+  }
+
   Future<void> flush() {
     _debounce?.cancel();
     _debounce = null;

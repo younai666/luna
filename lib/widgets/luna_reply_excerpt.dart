@@ -32,7 +32,9 @@ class LunaReplyExcerpt extends StatelessWidget {
     };
     final foreground =
         color ??
-        LunaColors.primaryText.withValues(alpha: inComposer ? 0.80 : 0.73);
+        LunaBackdropStyle.glassForegroundOf(
+          context,
+        ).withValues(alpha: inComposer ? 0.80 : 0.73);
     final double photoSize = inComposer ? 26 : 22;
     return Row(
       mainAxisSize: MainAxisSize.min,

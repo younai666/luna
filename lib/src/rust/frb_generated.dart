@@ -74,7 +74,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1292204388;
+  int get rustContentHash => 2079517580;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -89,6 +89,7 @@ abstract class RustLibApi extends BaseApi {
   Future<ProviderConfigDto> crateApiProviderConfigAddManualModel({
     required String modelId,
     required bool setAsPrimary,
+    String? cardId,
   });
 
   Future<CharacterMemoryVaultDto>
@@ -108,6 +109,12 @@ abstract class RustLibApi extends BaseApi {
   Future<AppearanceConfigDto>
   crateApiProviderConfigAppearanceConfigDtoDefault();
 
+  Future<void> crateApiProviderConfigBindModelKeySlot({
+    required String cardId,
+    required bool image,
+    String? slotId,
+  });
+
   void crateApiLunaCoreCancelLunaRequest({required int id});
 
   Future<CharacterCardDto> crateApiProviderConfigCharacterCardDtoDefault();
@@ -124,9 +131,9 @@ abstract class RustLibApi extends BaseApi {
     required String today,
   });
 
-  void crateApiProviderConfigClearRuntimeApiKey();
-
-  void crateApiProviderConfigClearRuntimeImageApiKey();
+  Future<int> crateApiCharacterMemoryCountCharacterMemoryEntries({
+    required String cardId,
+  });
 
   String crateApiProviderConfigDefaultBaseUrlForProtocol({
     required ApiProtocol protocol,
@@ -166,19 +173,24 @@ abstract class RustLibApi extends BaseApi {
     required ImageApiProtocol protocol,
     required String rawBaseUrl,
     String? apiKeyOverride,
+    String? cardId,
   });
 
   Future<FetchModelsResultDto> crateApiProviderConfigFetchRemoteModels({
     required ApiProtocol protocol,
     required String baseUrl,
     String? apiKeyOverride,
+    String? cardId,
   });
+
+  Future<void> crateApiProviderConfigFinishPendingCharacterDeletions();
 
   Future<GeneratedImageResultDto> crateApiImageGenerationGenerateLunaImage({
     required String prompt,
     required bool isGif,
     ChatImageInput? referenceImage,
     String? apiKeyOverride,
+    String? cardId,
   });
 
   Future<ImageApiProtocol> crateApiProviderConfigImageApiProtocolDefault();
@@ -200,13 +212,20 @@ abstract class RustLibApi extends BaseApi {
     required String today,
   });
 
-  ImageProviderConfigDto crateApiProviderConfigLoadImageProviderConfig();
+  ImageProviderConfigDto crateApiProviderConfigLoadImageProviderConfig({
+    String? cardId,
+  });
+
+  String? crateApiProviderConfigLoadModelKeySlot({
+    required String cardId,
+    required bool image,
+  });
 
   PersonaConfigDto crateApiProviderConfigLoadPersonaConfig();
 
   PersonaLibraryDto crateApiProviderConfigLoadPersonaLibrary();
 
-  ProviderConfigDto crateApiProviderConfigLoadProviderConfig();
+  ProviderConfigDto crateApiProviderConfigLoadProviderConfig({String? cardId});
 
   Future<MemoryCheckpointDto>
   crateApiCharacterMemoryMemoryCheckpointDtoDefault();
@@ -266,6 +285,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ProviderConfigDto> crateApiProviderConfigRemoveCatalogModel({
     required String modelId,
+    String? cardId,
   });
 
   Future<AppSettingsDto> crateApiProviderConfigSaveAppSettings({
@@ -287,6 +307,8 @@ abstract class RustLibApi extends BaseApi {
     required String primaryModel,
     required List<ModelCatalogEntry> models,
     required ImageQuality quality,
+    String? cardId,
+    String? keySlot,
   });
 
   Future<ProviderConfigDto> crateApiProviderConfigSaveProviderConfig({
@@ -297,6 +319,8 @@ abstract class RustLibApi extends BaseApi {
     required int contextLength,
     required int contextThreshold,
     required ReasoningEffort reasoningEffort,
+    String? cardId,
+    String? keySlot,
   });
 
   Future<PersonaLibraryDto> crateApiProviderConfigSelectActiveCharacterCard({
@@ -324,9 +348,12 @@ abstract class RustLibApi extends BaseApi {
     required String today,
   });
 
-  void crateApiProviderConfigSetRuntimeApiKey({required String apiKey});
-
-  void crateApiProviderConfigSetRuntimeImageApiKey({required String apiKey});
+  void crateApiProviderConfigSetRuntimeModelKeys({
+    required bool image,
+    required List<String> slotIds,
+    required List<String> secrets,
+    String? legacySlot,
+  });
 
   int crateApiLunaCoreStartLunaRequest();
 
@@ -341,6 +368,7 @@ abstract class RustLibApi extends BaseApi {
     required String rawBaseUrl,
     required String modelId,
     String? apiKeyOverride,
+    String? cardId,
   });
 
   Future<ConnectionTestResultDto> crateApiProviderConfigTestProviderConnection({
@@ -348,6 +376,7 @@ abstract class RustLibApi extends BaseApi {
     required String baseUrl,
     required String primaryModel,
     String? apiKeyOverride,
+    String? cardId,
   });
 
   Future<CharacterMemoryVaultDto> crateApiCharacterMemoryToggleMemoryEntryPin({
@@ -376,6 +405,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<ProviderConfigDto> crateApiProviderConfigAddManualModel({
     required String modelId,
     required bool setAsPrimary,
+    String? cardId,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -383,6 +413,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(modelId, serializer);
           sse_encode_bool(setAsPrimary, serializer);
+          sse_encode_opt_String(cardId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -395,7 +426,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProviderConfigAddManualModelConstMeta,
-        argValues: [modelId, setAsPrimary],
+        argValues: [modelId, setAsPrimary, cardId],
         apiImpl: this,
       ),
     );
@@ -404,7 +435,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigAddManualModelConstMeta =>
       const TaskConstMeta(
         debugName: "add_manual_model",
-        argNames: ["modelId", "setAsPrimary"],
+        argNames: ["modelId", "setAsPrimary", "cardId"],
       );
 
   @override
@@ -545,13 +576,50 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiProviderConfigBindModelKeySlot({
+    required String cardId,
+    required bool image,
+    String? slotId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(cardId, serializer);
+          sse_encode_bool(image, serializer);
+          sse_encode_opt_String(slotId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiProviderConfigBindModelKeySlotConstMeta,
+        argValues: [cardId, image, slotId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiProviderConfigBindModelKeySlotConstMeta =>
+      const TaskConstMeta(
+        debugName: "bind_model_key_slot",
+        argNames: ["cardId", "image", "slotId"],
+      );
+
+  @override
   void crateApiLunaCoreCancelLunaRequest({required int id}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(id, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -576,7 +644,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 8,
             port: port_,
           );
         },
@@ -615,7 +683,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -650,7 +718,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -672,50 +740,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiProviderConfigClearRuntimeApiKey() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
+  Future<int> crateApiCharacterMemoryCountCharacterMemoryEntries({
+    required String cardId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+          sse_encode_String(cardId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiProviderConfigClearRuntimeApiKeyConstMeta,
-        argValues: [],
+        constMeta: kCrateApiCharacterMemoryCountCharacterMemoryEntriesConstMeta,
+        argValues: [cardId],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiProviderConfigClearRuntimeApiKeyConstMeta =>
-      const TaskConstMeta(debugName: "clear_runtime_api_key", argNames: []);
-
-  @override
-  void crateApiProviderConfigClearRuntimeImageApiKey() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiProviderConfigClearRuntimeImageApiKeyConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiProviderConfigClearRuntimeImageApiKeyConstMeta =>
+  TaskConstMeta
+  get kCrateApiCharacterMemoryCountCharacterMemoryEntriesConstMeta =>
       const TaskConstMeta(
-        debugName: "clear_runtime_image_api_key",
-        argNames: [],
+        debugName: "count_character_memory_entries",
+        argNames: ["cardId"],
       );
 
   @override
@@ -957,6 +1012,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required ImageApiProtocol protocol,
     required String rawBaseUrl,
     String? apiKeyOverride,
+    String? cardId,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -965,6 +1021,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_image_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
           sse_encode_opt_String(apiKeyOverride, serializer);
+          sse_encode_opt_String(cardId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -977,7 +1034,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiProviderConfigFetchImageModelsConstMeta,
-        argValues: [protocol, rawBaseUrl, apiKeyOverride],
+        argValues: [protocol, rawBaseUrl, apiKeyOverride, cardId],
         apiImpl: this,
       ),
     );
@@ -986,7 +1043,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigFetchImageModelsConstMeta =>
       const TaskConstMeta(
         debugName: "fetch_image_models",
-        argNames: ["protocol", "rawBaseUrl", "apiKeyOverride"],
+        argNames: ["protocol", "rawBaseUrl", "apiKeyOverride", "cardId"],
       );
 
   @override
@@ -994,6 +1051,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required ApiProtocol protocol,
     required String baseUrl,
     String? apiKeyOverride,
+    String? cardId,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1002,6 +1060,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_api_protocol(protocol, serializer);
           sse_encode_String(baseUrl, serializer);
           sse_encode_opt_String(apiKeyOverride, serializer);
+          sse_encode_opt_String(cardId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1014,7 +1073,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiProviderConfigFetchRemoteModelsConstMeta,
-        argValues: [protocol, baseUrl, apiKeyOverride],
+        argValues: [protocol, baseUrl, apiKeyOverride, cardId],
         apiImpl: this,
       ),
     );
@@ -1023,7 +1082,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigFetchRemoteModelsConstMeta =>
       const TaskConstMeta(
         debugName: "fetch_remote_models",
-        argNames: ["protocol", "baseUrl", "apiKeyOverride"],
+        argNames: ["protocol", "baseUrl", "apiKeyOverride", "cardId"],
+      );
+
+  @override
+  Future<void> crateApiProviderConfigFinishPendingCharacterDeletions() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta:
+            kCrateApiProviderConfigFinishPendingCharacterDeletionsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiProviderConfigFinishPendingCharacterDeletionsConstMeta =>
+      const TaskConstMeta(
+        debugName: "finish_pending_character_deletions",
+        argNames: [],
       );
 
   @override
@@ -1032,6 +1123,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool isGif,
     ChatImageInput? referenceImage,
     String? apiKeyOverride,
+    String? cardId,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1044,10 +1136,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_opt_String(apiKeyOverride, serializer);
+          sse_encode_opt_String(cardId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1056,7 +1149,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: null,
         ),
         constMeta: kCrateApiImageGenerationGenerateLunaImageConstMeta,
-        argValues: [prompt, isGif, referenceImage, apiKeyOverride],
+        argValues: [prompt, isGif, referenceImage, apiKeyOverride, cardId],
         apiImpl: this,
       ),
     );
@@ -1065,7 +1158,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiImageGenerationGenerateLunaImageConstMeta =>
       const TaskConstMeta(
         debugName: "generate_luna_image",
-        argNames: ["prompt", "isGif", "referenceImage", "apiKeyOverride"],
+        argNames: [
+          "prompt",
+          "isGif",
+          "referenceImage",
+          "apiKeyOverride",
+          "cardId",
+        ],
       );
 
   @override
@@ -1077,7 +1176,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1107,7 +1206,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1134,7 +1233,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1164,7 +1263,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1188,7 +1287,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_settings_dto,
@@ -1210,7 +1309,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_appearance_config_dto,
@@ -1240,7 +1339,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1262,19 +1361,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  ImageProviderConfigDto crateApiProviderConfigLoadImageProviderConfig() {
+  ImageProviderConfigDto crateApiProviderConfigLoadImageProviderConfig({
+    String? cardId,
+  }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
+          sse_encode_opt_String(cardId, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_image_provider_config_dto,
           decodeErrorData: null,
         ),
         constMeta: kCrateApiProviderConfigLoadImageProviderConfigConstMeta,
-        argValues: [],
+        argValues: [cardId],
         apiImpl: this,
       ),
     );
@@ -1283,7 +1385,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigLoadImageProviderConfigConstMeta =>
       const TaskConstMeta(
         debugName: "load_image_provider_config",
-        argNames: [],
+        argNames: ["cardId"],
+      );
+
+  @override
+  String? crateApiProviderConfigLoadModelKeySlot({
+    required String cardId,
+    required bool image,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(cardId, serializer);
+          sse_encode_bool(image, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiProviderConfigLoadModelKeySlotConstMeta,
+        argValues: [cardId, image],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiProviderConfigLoadModelKeySlotConstMeta =>
+      const TaskConstMeta(
+        debugName: "load_model_key_slot",
+        argNames: ["cardId", "image"],
       );
 
   @override
@@ -1292,7 +1424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_persona_config_dto,
@@ -1314,7 +1446,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_persona_library_dto,
@@ -1331,26 +1463,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "load_persona_library", argNames: []);
 
   @override
-  ProviderConfigDto crateApiProviderConfigLoadProviderConfig() {
+  ProviderConfigDto crateApiProviderConfigLoadProviderConfig({String? cardId}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
+          sse_encode_opt_String(cardId, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_provider_config_dto,
           decodeErrorData: null,
         ),
         constMeta: kCrateApiProviderConfigLoadProviderConfigConstMeta,
-        argValues: [],
+        argValues: [cardId],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateApiProviderConfigLoadProviderConfigConstMeta =>
-      const TaskConstMeta(debugName: "load_provider_config", argNames: []);
+      const TaskConstMeta(
+        debugName: "load_provider_config",
+        argNames: ["cardId"],
+      );
 
   @override
   Future<MemoryCheckpointDto>
@@ -1362,7 +1498,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1394,7 +1530,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1427,7 +1563,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_endpoint_validation_dto,
@@ -1459,7 +1595,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_image_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_endpoint_validation_dto,
@@ -1501,7 +1637,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1536,7 +1672,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(paused, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1564,7 +1700,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1599,7 +1735,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1629,7 +1765,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1659,7 +1795,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1700,7 +1836,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1738,7 +1874,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 46,
             port: port_,
           );
         },
@@ -1764,16 +1900,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<ProviderConfigDto> crateApiProviderConfigRemoveCatalogModel({
     required String modelId,
+    String? cardId,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(modelId, serializer);
+          sse_encode_opt_String(cardId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 47,
             port: port_,
           );
         },
@@ -1782,7 +1920,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProviderConfigRemoveCatalogModelConstMeta,
-        argValues: [modelId],
+        argValues: [modelId, cardId],
         apiImpl: this,
       ),
     );
@@ -1791,7 +1929,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigRemoveCatalogModelConstMeta =>
       const TaskConstMeta(
         debugName: "remove_catalog_model",
-        argNames: ["modelId"],
+        argNames: ["modelId", "cardId"],
       );
 
   @override
@@ -1806,7 +1944,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 48,
             port: port_,
           );
         },
@@ -1839,7 +1977,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 49,
             port: port_,
           );
         },
@@ -1874,7 +2012,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 50,
             port: port_,
           );
         },
@@ -1902,6 +2040,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String primaryModel,
     required List<ModelCatalogEntry> models,
     required ImageQuality quality,
+    String? cardId,
+    String? keySlot,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1912,10 +2052,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(primaryModel, serializer);
           sse_encode_list_model_catalog_entry(models, serializer);
           sse_encode_image_quality(quality, serializer);
+          sse_encode_opt_String(cardId, serializer);
+          sse_encode_opt_String(keySlot, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 51,
             port: port_,
           );
         },
@@ -1924,7 +2066,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProviderConfigSaveImageProviderConfigConstMeta,
-        argValues: [protocol, baseUrl, primaryModel, models, quality],
+        argValues: [
+          protocol,
+          baseUrl,
+          primaryModel,
+          models,
+          quality,
+          cardId,
+          keySlot,
+        ],
         apiImpl: this,
       ),
     );
@@ -1933,7 +2083,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigSaveImageProviderConfigConstMeta =>
       const TaskConstMeta(
         debugName: "save_image_provider_config",
-        argNames: ["protocol", "baseUrl", "primaryModel", "models", "quality"],
+        argNames: [
+          "protocol",
+          "baseUrl",
+          "primaryModel",
+          "models",
+          "quality",
+          "cardId",
+          "keySlot",
+        ],
       );
 
   @override
@@ -1945,6 +2103,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int contextLength,
     required int contextThreshold,
     required ReasoningEffort reasoningEffort,
+    String? cardId,
+    String? keySlot,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1957,10 +2117,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(contextLength, serializer);
           sse_encode_u_32(contextThreshold, serializer);
           sse_encode_reasoning_effort(reasoningEffort, serializer);
+          sse_encode_opt_String(cardId, serializer);
+          sse_encode_opt_String(keySlot, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 52,
             port: port_,
           );
         },
@@ -1977,6 +2139,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           contextLength,
           contextThreshold,
           reasoningEffort,
+          cardId,
+          keySlot,
         ],
         apiImpl: this,
       ),
@@ -1994,6 +2158,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "contextLength",
           "contextThreshold",
           "reasoningEffort",
+          "cardId",
+          "keySlot",
         ],
       );
 
@@ -2009,7 +2175,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 53,
             port: port_,
           );
         },
@@ -2066,7 +2232,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 54,
             port: port_,
           );
         },
@@ -2128,7 +2294,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 55,
             port: port_,
           );
         },
@@ -2150,55 +2316,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  void crateApiProviderConfigSetRuntimeApiKey({required String apiKey}) {
+  void crateApiProviderConfigSetRuntimeModelKeys({
+    required bool image,
+    required List<String> slotIds,
+    required List<String> secrets,
+    String? legacySlot,
+  }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(apiKey, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54)!;
+          sse_encode_bool(image, serializer);
+          sse_encode_list_String(slotIds, serializer);
+          sse_encode_list_String(secrets, serializer);
+          sse_encode_opt_String(legacySlot, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
           decodeErrorData: null,
         ),
-        constMeta: kCrateApiProviderConfigSetRuntimeApiKeyConstMeta,
-        argValues: [apiKey],
+        constMeta: kCrateApiProviderConfigSetRuntimeModelKeysConstMeta,
+        argValues: [image, slotIds, secrets, legacySlot],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiProviderConfigSetRuntimeApiKeyConstMeta =>
+  TaskConstMeta get kCrateApiProviderConfigSetRuntimeModelKeysConstMeta =>
       const TaskConstMeta(
-        debugName: "set_runtime_api_key",
-        argNames: ["apiKey"],
-      );
-
-  @override
-  void crateApiProviderConfigSetRuntimeImageApiKey({required String apiKey}) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(apiKey, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiProviderConfigSetRuntimeImageApiKeyConstMeta,
-        argValues: [apiKey],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiProviderConfigSetRuntimeImageApiKeyConstMeta =>
-      const TaskConstMeta(
-        debugName: "set_runtime_image_api_key",
-        argNames: ["apiKey"],
+        debugName: "set_runtime_model_keys",
+        argNames: ["image", "slotIds", "secrets", "legacySlot"],
       );
 
   @override
@@ -2207,7 +2355,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 57)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -2236,7 +2384,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 58,
             port: port_,
           );
         },
@@ -2266,6 +2414,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String rawBaseUrl,
     required String modelId,
     String? apiKeyOverride,
+    String? cardId,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2275,46 +2424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(rawBaseUrl, serializer);
           sse_encode_String(modelId, serializer);
           sse_encode_opt_String(apiKeyOverride, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 58,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_connection_test_result_dto,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiProviderConfigTestImageProviderConnectionConstMeta,
-        argValues: [protocol, rawBaseUrl, modelId, apiKeyOverride],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta
-  get kCrateApiProviderConfigTestImageProviderConnectionConstMeta =>
-      const TaskConstMeta(
-        debugName: "test_image_provider_connection",
-        argNames: ["protocol", "rawBaseUrl", "modelId", "apiKeyOverride"],
-      );
-
-  @override
-  Future<ConnectionTestResultDto> crateApiProviderConfigTestProviderConnection({
-    required ApiProtocol protocol,
-    required String baseUrl,
-    required String primaryModel,
-    String? apiKeyOverride,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_api_protocol(protocol, serializer);
-          sse_encode_String(baseUrl, serializer);
-          sse_encode_String(primaryModel, serializer);
-          sse_encode_opt_String(apiKeyOverride, serializer);
+          sse_encode_opt_String(cardId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2326,8 +2436,56 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_connection_test_result_dto,
           decodeErrorData: null,
         ),
+        constMeta: kCrateApiProviderConfigTestImageProviderConnectionConstMeta,
+        argValues: [protocol, rawBaseUrl, modelId, apiKeyOverride, cardId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiProviderConfigTestImageProviderConnectionConstMeta =>
+      const TaskConstMeta(
+        debugName: "test_image_provider_connection",
+        argNames: [
+          "protocol",
+          "rawBaseUrl",
+          "modelId",
+          "apiKeyOverride",
+          "cardId",
+        ],
+      );
+
+  @override
+  Future<ConnectionTestResultDto> crateApiProviderConfigTestProviderConnection({
+    required ApiProtocol protocol,
+    required String baseUrl,
+    required String primaryModel,
+    String? apiKeyOverride,
+    String? cardId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_api_protocol(protocol, serializer);
+          sse_encode_String(baseUrl, serializer);
+          sse_encode_String(primaryModel, serializer);
+          sse_encode_opt_String(apiKeyOverride, serializer);
+          sse_encode_opt_String(cardId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 60,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_connection_test_result_dto,
+          decodeErrorData: null,
+        ),
         constMeta: kCrateApiProviderConfigTestProviderConnectionConstMeta,
-        argValues: [protocol, baseUrl, primaryModel, apiKeyOverride],
+        argValues: [protocol, baseUrl, primaryModel, apiKeyOverride, cardId],
         apiImpl: this,
       ),
     );
@@ -2336,7 +2494,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProviderConfigTestProviderConnectionConstMeta =>
       const TaskConstMeta(
         debugName: "test_provider_connection",
-        argNames: ["protocol", "baseUrl", "primaryModel", "apiKeyOverride"],
+        argNames: [
+          "protocol",
+          "baseUrl",
+          "primaryModel",
+          "apiKeyOverride",
+          "cardId",
+        ],
       );
 
   @override
@@ -2355,7 +2519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 61,
             port: port_,
           );
         },
@@ -2393,7 +2557,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 62,
             port: port_,
           );
         },
@@ -2557,8 +2721,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CharacterCardDto dco_decode_character_card_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return CharacterCardDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -2569,7 +2733,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       chatStyle: dco_decode_String(arr[6]),
       advancedPrompt: dco_decode_String(arr[7]),
       marks: dco_decode_String(arr[8]),
-      isDefault: dco_decode_bool(arr[9]),
+      avatarPath: dco_decode_String(arr[9]),
+      isDefault: dco_decode_bool(arr[10]),
     );
   }
 
@@ -3469,6 +3634,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_chatStyle = sse_decode_String(deserializer);
     var var_advancedPrompt = sse_decode_String(deserializer);
     var var_marks = sse_decode_String(deserializer);
+    var var_avatarPath = sse_decode_String(deserializer);
     var var_isDefault = sse_decode_bool(deserializer);
     return CharacterCardDto(
       id: var_id,
@@ -3480,6 +3646,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       chatStyle: var_chatStyle,
       advancedPrompt: var_advancedPrompt,
       marks: var_marks,
+      avatarPath: var_avatarPath,
       isDefault: var_isDefault,
     );
   }
@@ -4645,6 +4812,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.chatStyle, serializer);
     sse_encode_String(self.advancedPrompt, serializer);
     sse_encode_String(self.marks, serializer);
+    sse_encode_String(self.avatarPath, serializer);
     sse_encode_bool(self.isDefault, serializer);
   }
 

@@ -39,57 +39,44 @@ void main() {
 
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
+  LunaModelKeyStore store(LunaModelKeyScope scope) =>
+      LunaModelKeyStore(scope, onPoolChanged: (_, _, _) {});
+
   test(
-    'legacy keys, ordered edits and independent selections survive reopen',
+    'legacy selection and opaque slot IDs survive vault writes and reopen',
     () async {
-      disk.addAll({
-        'text': {'version': 1, 'value': 'sk-fixture-text1111'},
-        'image': {'version': 1, 'value': 'sk-fixture-image2222'},
-      });
-      final changes = <String?>[];
-      final text = LunaModelKeyStore(
-        LunaModelKeyScope.text,
-        onActiveKeyChanged: changes.add,
-      );
-      final image = LunaModelKeyStore(
-        LunaModelKeyScope.image,
-        onActiveKeyChanged: (_) {},
-      );
-      expect(await text.loadActiveKey(), 'sk-fixture-text1111');
-      expect(await image.loadActiveKey(), 'sk-fixture-image2222');
+      disk['text'] = {
+        'version': 2,
+        'value': jsonEncode({
+          'keys': ['sk-fixture-text1111', 'sk-fixture-text2222'],
+          'active': 1,
+        }),
+      };
+      disk['image'] = {'version': 1, 'value': 'sk-fixture-image2222'};
+      final text = store(LunaModelKeyScope.text);
+      final image = store(LunaModelKeyScope.image);
+      await Future.wait([text.load(), image.load()]);
+      final legacy = text.legacySlot!;
+      expect(text.selectionFor(legacy)!.activeIndex, 1);
+      expect(image.selectionFor(image.legacySlot)!.activeIndex, 0);
       expect(writes, 0);
 
-      await Future.wait([text.add('sk-fixture-text3333'), text.select(0)]);
-      expect(changes, ['sk-fixture-text3333', 'sk-fixture-text1111']);
-      expect(text.selection.value!.previews, [
-        'sk-f••••••1111',
+      final newSlot = await text.add('sk-fixture-text3333');
+      expect(await text.add('sk-fixture-text3333'), newSlot);
+      await text.remove(text.selectionFor(legacy)!.slotIds.first);
+      expect(text.selectionFor(legacy)!.activeIndex, 0);
+      expect(text.selectionFor(newSlot)!.activeIndex, 1);
+      final reopened = store(LunaModelKeyScope.text);
+      await reopened.load();
+      expect(reopened.legacySlot, legacy);
+      expect(reopened.selectionFor(newSlot)!.previews, [
+        'sk-f••••••2222',
         'sk-f••••••3333',
       ]);
-      await image.select(null);
-      expect(await image.loadActiveKey(), isNull);
-      expect(await text.loadActiveKey(), 'sk-fixture-text1111');
-      expect(disk['image']?['version'], 3);
-
-      final reopened = LunaModelKeyStore(
-        LunaModelKeyScope.image,
-        onActiveKeyChanged: changes.add,
-      );
-      expect(await reopened.loadActiveKey(), isNull);
-      expect(reopened.selection.value!.previews, ['sk-f••••••2222']);
-      await reopened.select(0);
-      expect(changes.last, 'sk-fixture-image2222');
-      await reopened.remove(0);
-      expect(reopened.selection.value!.previews, isEmpty);
-      expect(jsonDecode(disk['image']!['value']! as String), {
-        'keys': [],
-        'active': null,
-      });
-      final empty = LunaModelKeyStore(
-        LunaModelKeyScope.image,
-        onActiveKeyChanged: (_) {},
-      );
-      expect(await empty.loadActiveKey(), isNull);
-      expect(empty.selection.value!.previews, isEmpty);
+      expect(reopened.selectionFor(newSlot)!.activeIndex, 1);
+      expect(image.selectionFor(image.legacySlot)!.previews, [
+        'sk-f••••••2222',
+      ]);
     },
   );
 
@@ -97,28 +84,24 @@ void main() {
     'failed reads and writes never publish or overwrite a key set',
     () async {
       disk['text'] = {'version': 2, 'value': '{invalid fixture'};
-      final changes = <String?>[];
-      final text = LunaModelKeyStore(
-        LunaModelKeyScope.text,
-        onActiveKeyChanged: changes.add,
-      );
-      await expectLater(text.add('synthetic-new-key'), throwsFormatException);
-      expect(text.selection.value, isNull);
+      final text = store(LunaModelKeyScope.text);
+      await expectLater(text.load(), throwsFormatException);
+      expect(text.selectionFor(null), isNull);
       expect(writes, 0);
 
       disk['text'] = {'version': 1, 'value': 'synthetic-legacy-key'};
-      expect(await text.loadActiveKey(), 'synthetic-legacy-key');
+      await text.load();
       failWrite = true;
       await expectLater(
         text.add('synthetic-new-key'),
         throwsA(isA<PlatformException>()),
       );
-      expect(await text.loadActiveKey(), 'synthetic-legacy-key');
-      expect(changes, isEmpty);
+      expect(text.selectionFor(text.legacySlot)!.previews, hasLength(1));
+      expect(writes, 0);
       failWrite = false;
-      await text.add('synthetic-new-key');
-      expect(changes, ['synthetic-new-key']);
-      expect(text.selection.value!.previews, hasLength(2));
+      final slot = await text.add('synthetic-new-key');
+      expect(text.selectionFor(slot)!.previews, hasLength(2));
+      expect(text.selectionFor(slot)!.activeIndex, 1);
     },
   );
 
@@ -162,6 +145,8 @@ void main() {
     expect(jsonDecode(disk['image']!['value']! as String), {
       'keys': [],
       'active': null,
+      'ids': [],
+      'legacy': null,
     });
   });
 }

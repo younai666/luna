@@ -38,6 +38,7 @@ impl Rejection {
 }
 
 #[derive(Default)]
+#[flutter_rust_bridge::frb(ignore)]
 struct CapabilityCache(VecDeque<(u64, Rejection, Instant)>);
 
 impl CapabilityCache {

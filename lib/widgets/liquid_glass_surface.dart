@@ -570,12 +570,11 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         : 0.0;
 
     final double rimStrength = g.rimIntensity.clamp(0.0, 1.0);
-    final double frostStrength = (_isFastTransitionActive ? 0.0 : g.frostStrength)
-        .clamp(0.0, 1.0);
+    final double frostStrength =
+        (_isFastTransitionActive ? 0.0 : g.frostStrength).clamp(0.0, 1.0);
     final double frostMixPx = (1.4 + (3.2 - 1.4) * frostStrength) * dpr;
     final double glassTintAlpha =
-        ((0.18 + (0.28 - 0.18) * frostStrength) +
-                0.020 * g.focus * rimStrength)
+        ((0.18 + (0.28 - 0.18) * frostStrength) + 0.020 * g.focus * rimStrength)
             .clamp(0.0, 0.82);
     final double lightFrostTint = 0.20 + 0.15 * frostStrength;
 
@@ -809,7 +808,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
     velocity: 0.015,
   );
 
-
   late final AnimationController _pressController;
   late final AnimationController _impulseController;
   late final ValueNotifier<Offset> _touchLocal;
@@ -1036,6 +1034,7 @@ class LiquidGlassCard extends StatefulWidget {
     this.rimSpread = 0.0,
     this.accentTint = 0.0,
     this.focus = 0.05,
+    this.fillOpacity = 0.0,
     this.padding = EdgeInsets.zero,
     this.interactive = false,
     this.onTap,
@@ -1050,6 +1049,9 @@ class LiquidGlassCard extends StatefulWidget {
   final double rimSpread;
   final double accentTint;
   final double focus;
+
+  /// Tints the interior of an overlay that sits above other readable content.
+  final double fillOpacity;
   final EdgeInsetsGeometry padding;
   final bool interactive;
   final VoidCallback? onTap;
@@ -1075,7 +1077,6 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     distance: 0.003,
     velocity: 0.015,
   );
-
 
   late final AnimationController _pressController;
   late final AnimationController _rippleController;
@@ -1155,6 +1156,26 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
   Widget build(BuildContext context) {
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final bool isInteractive = widget.interactive || widget.onTap != null;
+    Widget body = Padding(padding: widget.padding, child: widget.child);
+    if (widget.fillOpacity > 0) {
+      final backdrop =
+          LunaBackdropStyle.solidColorOf(context) ??
+          LunaColors.defaultBackground;
+      final ink = LunaBackdropStyle.glassForegroundOf(context);
+      final fill = Color.alphaBlend(ink.withValues(alpha: .09), backdrop);
+      body = Padding(
+        padding: const EdgeInsets.all(1),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(
+              math.max(0.0, widget.borderRadius - 1),
+            ),
+            color: fill.withValues(alpha: widget.fillOpacity),
+          ),
+          child: body,
+        ),
+      );
+    }
 
     Widget content = LiquidGlassBackdrop(
       shader: glassShader,
@@ -1163,7 +1184,7 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
       repaint: _motionListenable,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(widget.borderRadius),
-        child: Padding(padding: widget.padding, child: widget.child),
+        child: body,
       ),
     );
 
@@ -1174,7 +1195,6 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
         builder: (BuildContext context, Widget? child) {
           final double p = _pressController.value.clamp(-0.15, 1.1);
           final double scale = 1.0 - 0.014 * p;
-          if ((scale - 1.0).abs() < 0.0005) return child!;
           return Transform.scale(scale: scale, child: child);
         },
       );

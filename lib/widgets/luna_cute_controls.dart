@@ -11,6 +11,7 @@ import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
@@ -21,18 +22,40 @@ class LunaSettingsPage extends StatelessWidget {
     required this.screenKey,
     required this.controller,
     required this.header,
-    required this.children,
+    this.children = const [],
+    this.buildChildren,
     this.repaint,
+    this.isFastTransition,
     this.onBackgroundTap,
-    this.bottomPadding = 32.0,
+    this.bottomPadding = 32,
     this.adaptiveGlass = false,
-  });
+  }) : slivers = null,
+       buildSlivers = null;
+
+  const LunaSettingsPage.slivers({
+    super.key,
+    required this.screenKey,
+    required this.controller,
+    required this.header,
+    this.slivers = const [],
+    this.buildSlivers,
+    this.repaint,
+    this.isFastTransition,
+    this.bottomPadding = 32,
+    this.adaptiveGlass = false,
+  }) : children = null,
+       buildChildren = null,
+       onBackgroundTap = null;
 
   final Key screenKey;
   final ScrollController controller;
   final LunaGlassPageHeader header;
-  final List<Widget> children;
+  final List<Widget>? children;
+  final List<Widget> Function(BuildContext)? buildChildren;
+  final List<Widget>? slivers;
+  final List<Widget> Function(BuildContext)? buildSlivers;
   final Listenable? repaint;
+  final bool Function()? isFastTransition;
   final VoidCallback? onBackgroundTap;
   final double bottomPadding;
   final bool adaptiveGlass;
@@ -40,22 +63,15 @@ class LunaSettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final safe = MediaQuery.paddingOf(context);
-    final list = ListView(
-      controller: controller,
-      physics: const BouncingScrollPhysics(
-        parent: AlwaysScrollableScrollPhysics(),
-      ),
-      padding: EdgeInsets.fromLTRB(
-        16.0,
-        safe.top + 82.0,
-        16.0,
-        safe.bottom + bottomPadding,
-      ),
-      children: children,
+    final padding = EdgeInsets.fromLTRB(
+      16 + safe.left,
+      safe.top + 82,
+      16 + safe.right,
+      safe.bottom + bottomPadding,
     );
     return Scaffold(
       key: screenKey,
-      backgroundColor: LunaColors.pureBlack,
+      backgroundColor: Colors.transparent,
       body: LunaPageBackdrop(
         isChat: false,
         adaptiveGlass: adaptiveGlass,
@@ -64,22 +80,55 @@ class LunaSettingsPage extends StatelessWidget {
             Positioned.fill(
               child: LiquidGlassTransformScope(
                 repaint: repaint ?? controller,
-                child: onBackgroundTap == null
-                    ? list
-                    : GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: onBackgroundTap,
-                        child: list,
+                isFastTransition: isFastTransition,
+                child: Builder(
+                  builder: (context) {
+                    final rows = buildChildren?.call(context) ?? children;
+                    final list = CustomScrollView(
+                      controller: controller,
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
                       ),
+                      slivers: [
+                        SliverPadding(
+                          padding: padding,
+                          sliver: rows != null
+                              ? SliverList.list(children: rows)
+                              : SliverMainAxisGroup(
+                                  slivers:
+                                      buildSlivers?.call(context) ?? slivers!,
+                                ),
+                        ),
+                      ],
+                    );
+                    return onBackgroundTap == null
+                        ? list
+                        : GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: onBackgroundTap,
+                            child: list,
+                          );
+                  },
+                ),
               ),
             ),
-            Positioned(left: 0, right: 0, top: 0, child: header),
+            Positioned(
+              left: safe.left,
+              right: safe.right,
+              top: 0,
+              child: header,
+            ),
           ],
         ),
       ),
     );
   }
 }
+
+Color lunaSettingsErrorColor(BuildContext context) =>
+    LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light
+    ? const Color(0xFF9F2735)
+    : const Color(0xFFFFA0AA);
 
 LiquidGlassCircleButton lunaSettingsSaveButton({
   required Key key,
@@ -94,7 +143,12 @@ LiquidGlassCircleButton lunaSettingsSaveButton({
   motion: LiquidButtonMotion.composeJelly,
   semanticsLabel: semanticsLabel,
   onTap: onTap,
-  child: const LunaGlyph.check(size: 20.0, color: LunaColors.pureWhite),
+  child: Builder(
+    builder: (context) => LunaGlyph.check(
+      size: 20,
+      color: LunaBackdropStyle.glassForegroundOf(context),
+    ),
+  ),
 );
 
 /// Renders either the user's custom chat or settings backdrop (solid color or
@@ -133,11 +187,8 @@ class LunaPageBackdrop extends StatelessWidget {
         : config.settingsBgImagePath;
     return LunaWallpaperAvailability(
       path: imagePath,
-      builder: (_, existingPath) => _buildBackground(
-        body,
-        baseColor: baseColor,
-        imagePath: existingPath,
-      ),
+      builder: (_, existingPath) =>
+          _buildBackground(body, baseColor: baseColor, imagePath: existingPath),
     );
   }
 
@@ -196,12 +247,8 @@ class LunaPageBackdrop extends StatelessWidget {
 enum LunaToastAnchor {
   /// Automatically morphs the top [LunaGlassPageHeader] title in-place on
   /// fullscreen sub-pages; falls back to an elevated Liquid Glass pill above
-  /// the composer on screens without a page header (e.g. main chat errors).
+  /// the composer or dock on screens without a page header.
   auto,
-
-  /// Anchored horizontally inside the left sidebar drawer and elevated cleanly
-  /// into the blank canvas above the bottom `聊天` pill & settings gear.
-  sidebar,
 
   /// Forces an elevated floating Liquid Glass pill above bottom controls.
   floating,
@@ -309,17 +356,21 @@ class LunaGlassPageHeader extends StatefulWidget {
   const LunaGlassPageHeader({
     super.key,
     required this.title,
-    required this.onBack,
+    this.onBack,
     this.backButtonKey,
     this.backRimAngleRad = -0.26,
     this.trailing,
+    this.trailingWidth = 46,
+    this.alignTitleStart = false,
   });
 
   final String title;
-  final VoidCallback onBack;
+  final VoidCallback? onBack;
   final Key? backButtonKey;
   final double backRimAngleRad;
   final Widget? trailing;
+  final double trailingWidth;
+  final bool alignTitleStart;
 
   static const Key titleToastCapsuleKey = Key('luna_header_title_toast');
 
@@ -328,9 +379,7 @@ class LunaGlassPageHeader extends StatefulWidget {
 }
 
 class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
-    with
-        TickerProviderStateMixin,
-        LiquidGlassShaderState<LunaGlassPageHeader> {
+    with TickerProviderStateMixin, LiquidGlassShaderState<LunaGlassPageHeader> {
   static const double _capsuleHeight = 40.0;
   static const SpringDescription _expandSpring = SpringDescription(
     mass: 1.0,
@@ -346,7 +395,6 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
   static const Tolerance _widthTol = Tolerance(distance: 0.15, velocity: 0.5);
 
   static const TextStyle _titleStyle = TextStyle(
-    color: LunaColors.pureWhite,
     fontSize: 18.0,
     fontWeight: FontWeight.w700,
     letterSpacing: 0.4,
@@ -391,8 +439,17 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
 
   double _maxSafeWidth() {
     final double screenW = MediaQuery.sizeOf(context).width;
-    // Leave generous breathing gap from both 46dp side circular buttons.
-    return (screenW - 148.0).clamp(156.0, 290.0);
+    final safe = MediaQuery.paddingOf(context);
+    return (screenW - safe.horizontal - 32 - 2 * _titleInset).clamp(
+      76.0,
+      290.0,
+    );
+  }
+
+  double get _titleInset {
+    if (widget.onBack == null && widget.trailing == null) return 4.0;
+    return math.max(widget.onBack == null ? 0.0 : 46.0, widget.trailingWidth) +
+        12.0;
   }
 
   void showToast(String message, {bool isError = false}) {
@@ -460,8 +517,11 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
     if (!mounted || (!_toastActive && _morphController.value <= 0.002)) {
       return;
     }
-    final double titleW = (measureLunaTextWidth(widget.title, _titleStyle) + 24.0)
-        .clamp(76.0, 180.0);
+    final double titleW =
+        (measureLunaTextWidth(widget.title, _titleStyle) + 24.0).clamp(
+          76.0,
+          180.0,
+        );
     setState(() => _toastActive = false);
     final int gen = ++_animGen;
     if (MediaQuery.disableAnimationsOf(context)) {
@@ -512,9 +572,23 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
       builder: (BuildContext context, AppearanceConfigDto cfg, _) {
         final pageForeground = LunaBackdropStyle.pageForegroundOf(context);
         final glassForeground = LunaBackdropStyle.glassForegroundOf(context);
-        final titleStyle = LunaColors.isLight(pageForeground)
-            ? _titleStyle
-            : _titleStyle.copyWith(color: pageForeground, shadows: const []);
+        final titleStyle = _titleStyle.copyWith(
+          color: pageForeground,
+          fontSize: widget.alignTitleStart ? 22.0 : 18.0,
+          fontWeight: widget.alignTitleStart
+              ? FontWeight.w700
+              : FontWeight.w600,
+          height: widget.alignTitleStart ? 1.0 : null,
+          letterSpacing: widget.alignTitleStart ? 0.3 : 0.4,
+          shadows: LunaColors.isLight(pageForeground) ? null : const [],
+        );
+        final title = Text(
+          widget.title,
+          style: titleStyle,
+          textAlign: widget.alignTitleStart ? TextAlign.start : TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        );
         final Color veilBase =
             LunaBackdropStyle.solidColorOf(context) ??
             (cfg.settingsBgImagePath.isEmpty &&
@@ -553,105 +627,130 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
               ),
             ),
             Padding(
-              padding: EdgeInsets.fromLTRB(16.0, topInset + 10.0, 16.0, 12.0),
+              padding: EdgeInsets.fromLTRB(
+                16.0 + MediaQuery.paddingOf(context).left,
+                topInset + 10.0,
+                16.0 + MediaQuery.paddingOf(context).right,
+                12.0,
+              ),
               child: SizedBox(
                 height: 46.0,
                 child: Stack(
                   alignment: Alignment.center,
                   children: <Widget>[
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: LiquidGlassCircleButton(
-                        key: widget.backButtonKey,
-                        size: 46.0,
-                        rimIntensity: rim,
-                        rimAngleRad: widget.backRimAngleRad,
-                        rimSpread: 0.08,
-                        motion: LiquidButtonMotion.dropletSquish,
-                        semanticsLabel: '返回',
-                        onTap: widget.onBack,
-                        child: LunaGlyph.backArrow(
-                          size: 20.0,
-                          color: glassForeground,
+                    if (widget.onBack != null)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: LiquidGlassCircleButton(
+                          key: widget.backButtonKey,
+                          size: 46.0,
+                          rimIntensity: rim,
+                          rimAngleRad: widget.backRimAngleRad,
+                          rimSpread: 0.08,
+                          motion: LiquidButtonMotion.dropletSquish,
+                          semanticsLabel: '返回',
+                          onTap: widget.onBack!,
+                          child: LunaGlyph.backArrow(
+                            size: 20.0,
+                            color: glassForeground,
+                          ),
                         ),
                       ),
-                    ),
-                    // Center title that fluidly liquid-morphs in-place into a
-                    // refractive Liquid Glass feedback capsule when triggered.
-                    AnimatedBuilder(
-                      animation: _paintListenable,
-                      builder: (BuildContext context, _) {
-                        final double rawMorph = _morphController.value;
-                        final double morph = rawMorph.clamp(0.0, 1.0);
-                        if (morph <= 0.004 && !_toastActive) {
-                          return Text(widget.title, style: titleStyle);
-                        }
+                    // Center (or start-aligned tab) title that fluidly
+                    // liquid-morphs into a refractive Liquid Glass capsule.
+                    Padding(
+                      padding: widget.alignTitleStart && widget.onBack == null
+                          ? EdgeInsets.only(
+                              left: 4.0,
+                              right: widget.trailing == null
+                                  ? 4.0
+                                  : widget.trailingWidth + 12.0,
+                            )
+                          : EdgeInsets.symmetric(horizontal: _titleInset),
+                      child: AnimatedBuilder(
+                        animation: _paintListenable,
+                        child: widget.alignTitleStart && widget.onBack == null
+                            ? Align(
+                                alignment: Alignment.centerLeft,
+                                child: title,
+                              )
+                            : title,
+                        builder: (BuildContext context, Widget? title) {
+                          final double rawMorph = _morphController.value;
+                          final double morph = rawMorph.clamp(0.0, 1.0);
+                          if (morph <= 0.004 && !_toastActive) {
+                            return title!;
+                          }
 
-                        final double maxW = _maxSafeWidth();
-                        final double capsuleW = _widthController.value.clamp(
-                          76.0,
-                          maxW + 12.0,
-                        );
-                        final double speedNorm =
-                            (_widthController.velocity.abs() / 360.0).clamp(
-                              0.0,
-                              1.0,
-                            );
-                        final double ripple = speedNorm * 0.24;
+                          final double maxW = _maxSafeWidth();
+                          final double capsuleW = _widthController.value.clamp(
+                            76.0,
+                            maxW + 12.0,
+                          );
+                          final double speedNorm =
+                              (_widthController.velocity.abs() / 360.0).clamp(
+                                0.0,
+                                1.0,
+                              );
+                          final double ripple = speedNorm * 0.24;
 
-                        final double titleOpacity =
-                            1.0 - (morph / 0.48).clamp(0.0, 1.0);
-                        final double capsuleOpacity = (morph / 0.58).clamp(
-                          0.0,
-                          1.0,
-                        );
-                        final double toastTextOpacity = ((morph - 0.32) / 0.53)
-                            .clamp(0.0, 1.0);
+                          final double titleOpacity =
+                              1.0 - (morph / 0.48).clamp(0.0, 1.0);
+                          final double capsuleOpacity = (morph / 0.58).clamp(
+                            0.0,
+                            1.0,
+                          );
+                          final double toastTextOpacity =
+                              ((morph - 0.32) / 0.53).clamp(0.0, 1.0);
 
-                        return Stack(
-                          alignment: Alignment.center,
-                          children: <Widget>[
-                            if (titleOpacity > 0.01)
-                              IgnorePointer(
-                                child: Opacity(
-                                  opacity: titleOpacity,
-                                  child: Text(widget.title, style: titleStyle),
+                          return Stack(
+                            alignment: Alignment.center,
+                            children: <Widget>[
+                              if (titleOpacity > 0.01)
+                                IgnorePointer(
+                                  child: Opacity(
+                                    opacity: titleOpacity,
+                                    child: title,
+                                  ),
                                 ),
-                              ),
-                            if (capsuleOpacity > 0.01)
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: dismissToast,
-                                child: Opacity(
-                                  opacity: capsuleOpacity,
-                                  child: SizedBox(
-                                    key: LunaGlassPageHeader
-                                        .titleToastCapsuleKey,
-                                    width: capsuleW,
-                                    height: _capsuleHeight,
-                                    child: _LunaToastSurface(
-                                      shader: glassShader,
-                                      repaint: _paintListenable,
-                                      emphasized: _toastIsError,
-                                      ripple: ripple,
-                                      child: Semantics(
-                                        liveRegion: true,
-                                        label: _toastMessage,
-                                        excludeSemantics: true,
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: _toastHorizontalPadding,
-                                          ),
-                                          child: Center(
-                                            child: Opacity(
-                                              opacity: toastTextOpacity,
-                                              child: Text(
-                                                _toastMessage,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                textAlign: TextAlign.center,
-                                                style: _toastTextStyle.copyWith(
-                                                  color: glassForeground,
+                              if (capsuleOpacity > 0.01)
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: dismissToast,
+                                  child: Opacity(
+                                    opacity: capsuleOpacity,
+                                    child: SizedBox(
+                                      key: LunaGlassPageHeader
+                                          .titleToastCapsuleKey,
+                                      width: capsuleW,
+                                      height: _capsuleHeight,
+                                      child: _LunaToastSurface(
+                                        shader: glassShader,
+                                        repaint: _paintListenable,
+                                        emphasized: _toastIsError,
+                                        ripple: ripple,
+                                        child: Semantics(
+                                          liveRegion: true,
+                                          label: _toastMessage,
+                                          excludeSemantics: true,
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal:
+                                                  _toastHorizontalPadding,
+                                            ),
+                                            child: Center(
+                                              child: Opacity(
+                                                opacity: toastTextOpacity,
+                                                child: Text(
+                                                  _toastMessage,
+                                                  maxLines: 2,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.center,
+                                                  style: _toastTextStyle
+                                                      .copyWith(
+                                                        color: glassForeground,
+                                                      ),
                                                 ),
                                               ),
                                             ),
@@ -661,10 +760,10 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
-                        );
-                      },
+                            ],
+                          );
+                        },
+                      ),
                     ),
                     if (widget.trailing != null)
                       Align(
@@ -712,13 +811,6 @@ class LunaSlidingLiquidSegment extends StatefulWidget {
 
 class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
     with SingleTickerProviderStateMixin {
-  static const SpringDescription _glideSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 380.0,
-    damping: 27.5,
-  );
-  static const Tolerance _tol = Tolerance(distance: 0.002, velocity: 0.01);
-
   late final AnimationController _posController;
 
   @override
@@ -738,18 +830,10 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
       if (widget.selectedIndex < 0) {
         _posController.stop();
       } else {
-        final double start = _posController.value.clamp(
-          0.0,
-          math.max(0.0, (widget.labels.length - 1).toDouble()),
-        );
-        _posController.animateWith(
-          SpringSimulation(
-            _glideSpring,
-            start,
-            target,
-            _posController.velocity.clamp(-6.0, 6.0),
-            tolerance: _tol,
-          ),
+        LunaGlassMotion.settle(
+          _posController,
+          target,
+          disableAnimations: MediaQuery.disableAnimationsOf(context),
         );
       }
     }
@@ -768,98 +852,101 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
     final double radius = widget.height * 0.5;
     final bool hasSelection =
         widget.selectedIndex >= 0 && widget.selectedIndex < count;
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
 
     return Container(
       height: widget.height,
       padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
-        color: const Color(0x10FFFFFF),
+        color: foreground.withAlpha(0x15),
         borderRadius: BorderRadius.circular(radius),
       ),
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints constraints) {
-          final double totalW = constraints.maxWidth;
-          final double segW = totalW / count;
-          final double innerH = widget.height - 5.0;
-          final double innerR = innerH * 0.5;
-
-          return Stack(
-            children: <Widget>[
-              if (hasSelection)
-                AnimatedBuilder(
-                  animation: _posController,
-                  builder: (BuildContext context, _) {
-                    final double pos = _posController.value.clamp(
-                      0.0,
-                      (count - 1).toDouble(),
-                    );
-                    final double speed = _posController.velocity.abs();
-                    // Subtle liquid droplet elongation during rapid glide.
-                    final double stretch = (speed * 0.018).clamp(0.0, 0.14);
-                    final double pillW = (segW * (1.0 + stretch)).clamp(
-                      segW,
-                      totalW,
-                    );
-                    final double center = (pos + 0.5) * segW;
-                    final double left = (center - pillW * 0.5).clamp(
-                      0.0,
-                      math.max(0.0, totalW - pillW),
-                    );
-                    return Positioned(
-                      left: left,
-                      top: 0.0,
-                      width: pillW,
-                      height: innerH,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: widget.accent.withAlpha(0x3D),
-                          borderRadius: BorderRadius.circular(innerR),
-                          border: Border.all(
-                            color: widget.accent.withAlpha(0x55),
-                            width: 0.65,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+      child: Stack(
+        children: <Widget>[
+          if (hasSelection)
+            Positioned.fill(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _LunaSegmentHighlight(
+                    _posController,
+                    count,
+                    widget.accent,
+                  ),
                 ),
-              Row(
-                children: List<Widget>.generate(count, (int i) {
-                  final bool selected = i == widget.selectedIndex;
-                  return Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => widget.onSelected(i),
-                      child: Center(
-                        child: AnimatedDefaultTextStyle(
-                          duration: const Duration(milliseconds: 180),
-                          curve: Curves.easeOutCubic,
-                          style: TextStyle(
-                            color: selected
-                                ? LunaColors.pureWhite
-                                : const Color(0x8CFFFFFF),
-                            fontSize: widget.fontSize,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                          ),
-                          child: Text(
-                            widget.labels[i],
-                            maxLines: 1,
-                            overflow: TextOverflow.clip,
-                          ),
+              ),
+            ),
+          Row(
+            children: List<Widget>.generate(count, (int i) {
+              final bool selected = i == widget.selectedIndex;
+              return Expanded(
+                child: Semantics(
+                  selected: selected,
+                  button: true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => widget.onSelected(i),
+                    child: Center(
+                      child: Text(
+                        widget.labels[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: selected
+                              ? foreground
+                              : foreground.withAlpha(0xC2),
+                          fontSize: widget.fontSize,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
                         ),
                       ),
                     ),
-                  );
-                }),
-              ),
-            ],
-          );
-        },
+                  ),
+                ),
+              );
+            }),
+          ),
+        ],
       ),
     );
   }
+}
+
+class _LunaSegmentHighlight extends CustomPainter {
+  _LunaSegmentHighlight(this.position, this.count, this.accent)
+    : _fill = (Paint()..color = accent.withAlpha(0x3D)),
+      _outline = (Paint()
+        ..color = accent.withAlpha(0x66)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .65),
+      super(repaint: position);
+
+  final AnimationController position;
+  final int count;
+  final Color accent;
+  final Paint _fill;
+  final Paint _outline;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final segmentWidth = size.width / count;
+    final stretch = (position.velocity.abs() * .018).clamp(0.0, .14);
+    final width = math.min(segmentWidth * (1 + stretch), size.width);
+    final center = (position.value.clamp(0.0, count - 1.0) + .5) * segmentWidth;
+    final left = (center - width * .5).clamp(0.0, size.width - width);
+    final pill = RRect.fromRectAndRadius(
+      Rect.fromLTWH(left, 0, width, size.height),
+      Radius.circular(size.height * .5),
+    );
+    canvas.drawRRect(pill, _fill);
+    canvas.drawRRect(pill.deflate(.35), _outline);
+  }
+
+  @override
+  bool shouldRepaint(_LunaSegmentHighlight oldDelegate) =>
+      position != oldDelegate.position ||
+      count != oldDelegate.count ||
+      accent != oldDelegate.accent;
 }
 
 /// Delicate symmetrically centered horizontal hairline divider inside grouped
@@ -877,7 +964,7 @@ class LunaGlassCardDivider extends StatelessWidget {
       child: Divider(
         height: 1.0,
         thickness: 0.7,
-        color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x16),
+        color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x30),
       ),
     );
   }
@@ -1372,17 +1459,12 @@ class _LunaCurrentPersonaDropletBarState
 /// Context-aware Liquid Glass feedback manager:
 /// - On fullscreen sub-pages with [LunaGlassPageHeader], routes to the header's
 ///   in-place title-to-Liquid-Glass capsule morph (zero bottom button overlap).
-/// - On sidebar disappearance actions (`anchor: LunaToastAnchor.sidebar`),
-///   elevates a true refractive Liquid Glass pill centered strictly inside the
-///   sidebar's open blank area above `聊天` + settings gear.
-/// - On chat canvas errors, floats cleanly above the bottom input bar.
+/// - On canvas/tab views, floats cleanly above the bottom input bar or dock.
 class _LunaToastManager {
   _LunaToastManager._();
 
   static OverlayEntry? _entry;
   static GlobalKey<_LunaLiquidToastBannerState>? _bannerKey;
-
-  static const Key sidebarToastKey = Key('luna_sidebar_floating_toast');
 
   static void show(
     BuildContext context,
@@ -1404,6 +1486,10 @@ class _LunaToastManager {
     final OverlayState? overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
 
+    final Color? backdrop = LunaBackdropStyle.solidColorOf(context);
+    final bool adaptive =
+        LunaBackdropStyle.glassToneOf(context) != LunaGlassTone.darkOverLight;
+
     final _LunaLiquidToastBannerState? active = _bannerKey?.currentState;
     if (_entry != null &&
         active != null &&
@@ -1423,17 +1509,21 @@ class _LunaToastManager {
     _bannerKey = key;
     late final OverlayEntry entry;
     entry = OverlayEntry(
-      builder: (BuildContext ctx) => _LunaLiquidToastBanner(
-        key: key,
-        initialMessage: message,
-        initialIsError: isError,
-        initialIsDestructive: isDestructive,
-        anchor: anchor,
-        onDismissed: () {
-          if (_entry == entry) {
-            _disposeEntry();
-          }
-        },
+      builder: (BuildContext ctx) => LunaBackdropStyle(
+        solidColor: backdrop,
+        adaptiveGlass: adaptive,
+        child: _LunaLiquidToastBanner(
+          key: key,
+          initialMessage: message,
+          initialIsError: isError,
+          initialIsDestructive: isDestructive,
+          anchor: anchor,
+          onDismissed: () {
+            if (_entry == entry) {
+              _disposeEntry();
+            }
+          },
+        ),
       ),
     );
     _entry = entry;
@@ -1496,10 +1586,10 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
     _emphasized = widget.initialIsError || widget.initialIsDestructive;
     _progress = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 205),
-      reverseDuration: const Duration(milliseconds: 150),
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 160),
     );
-    _progress.animateTo(1.0, curve: _easeOut);
+    LunaGlassMotion.settle(_progress, 1.0);
     _scheduleHide();
   }
 
@@ -1513,7 +1603,7 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
       _emphasized = isError || isDestructive;
       _isDismissing = false;
     });
-    if (_progress.value < 1.0) _progress.animateTo(1.0, curve: _easeOut);
+    if (_progress.value < 1.0) LunaGlassMotion.settle(_progress, 1.0);
     _scheduleHide();
   }
 
@@ -1529,7 +1619,7 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
     if (_isDismissing || !mounted) return;
     setState(() => _isDismissing = true);
     _hideTimer?.cancel();
-    _progress.animateBack(0.0, curve: Curves.easeOutCubic).whenComplete(() {
+    LunaGlassMotion.settle(_progress, 0.0, reverse: true).whenComplete(() {
       if (mounted && _isDismissing) widget.onDismissed();
     });
   }
@@ -1543,20 +1633,15 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
 
   @override
   Widget build(BuildContext context) {
-    final double screenWidth = MediaQuery.sizeOf(context).width;
     final double safeBottom = MediaQuery.paddingOf(context).bottom;
     final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final bool isSidebar = widget.anchor == LunaToastAnchor.sidebar;
-    final double drawerWidth = math.min(screenWidth * 0.785, 340.0);
-    final double bottom = isSidebar
-        ? safeBottom + 98.0
-        : math.max(keyboard, safeBottom) + 86.0;
+    final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final double bottom = math.max(keyboard, safeBottom) + 92.0;
 
     return Positioned(
-      left: isSidebar ? 16.0 : 24.0,
-      right: isSidebar ? null : 24.0,
-      width: isSidebar ? math.max(120.0, drawerWidth - 32.0) : null,
+      left: 24.0,
+      right: 24.0,
       bottom: bottom,
       child: IgnorePointer(
         ignoring: _isDismissing,
@@ -1564,9 +1649,10 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
           child: AnimatedBuilder(
             animation: _progress,
             builder: (context, child) {
-              final remaining = 1.0 - _progress.value;
+              final double v = _progress.value.clamp(0.0, 1.0);
+              final remaining = 1.0 - v;
               return Opacity(
-                opacity: _progress.value,
+                opacity: v,
                 child: Transform.translate(
                   offset: Offset(0.0, reduceMotion ? 0.0 : 8.0 * remaining),
                   child: Transform.scale(
@@ -1577,7 +1663,6 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
               );
             },
             child: GestureDetector(
-              key: isSidebar ? _LunaToastManager.sidebarToastKey : null,
               onTap: dismissNow,
               onVerticalDragEnd: (details) {
                 if ((details.primaryVelocity ?? 0.0) > 120.0) dismissNow();
@@ -1615,7 +1700,9 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.center,
-                              style: _toastTextStyle,
+                              style: _toastTextStyle.copyWith(
+                                color: foreground,
+                              ),
                             ),
                           ),
                         ),
@@ -1658,3 +1745,161 @@ void showLunaToast(
 
 /// Dismisses any active header title capsule or floating liquid toast smoothly.
 void dismissLunaToast() => _LunaToastManager.dismiss();
+
+class LunaSettingsRow extends StatelessWidget {
+  const LunaSettingsRow({
+    super.key,
+    this.rowKey,
+    this.icon,
+    this.leading,
+    required this.title,
+    this.subtitle,
+    this.trailingText,
+    this.highlightValue = false,
+    this.verticalPadding = 17,
+    this.actions = const [],
+    this.showChevron = true,
+    this.chevronProgress,
+    required this.onTap,
+  }) : assert(icon != null || leading != null);
+
+  final Key? rowKey;
+  final Widget Function(Color)? icon;
+  final Widget? leading;
+  final String title;
+  final String? subtitle;
+  final String? trailingText;
+  final bool highlightValue;
+  final double verticalPadding;
+  final List<Widget> actions;
+  final bool showChevron;
+  final Animation<double>? chevronProgress;
+  final VoidCallback? onTap;
+
+  static const double _actionSize = 40;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = trailingText?.trim() ?? '';
+    final sub = subtitle?.trim() ?? '';
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final progress = chevronProgress;
+    final chevron = LunaGlyph.chevronRight(
+      size: 16.0,
+      color: foreground.withAlpha(0xA8),
+    );
+    return LunaElasticPress(
+      enabled: onTap != null,
+      pressedScale: 0.988,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: rowKey,
+          onTap: onTap,
+          splashColor: foreground.withAlpha(0x14),
+          highlightColor: foreground.withAlpha(0x0B),
+          child: SizedBox(
+            width: double.infinity,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: verticalPadding,
+              ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final double availW = constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : 300.0;
+                  final double trailingMaxW = math.max(
+                    48.0,
+                    (availW - _actionSize * actions.length - 120.0) * 0.48,
+                  );
+                  return Row(
+                    mainAxisSize: MainAxisSize.max,
+                    children: <Widget>[
+                      leading ??
+                          SizedBox(
+                            width: 22,
+                            child: Center(child: icon!(foreground)),
+                          ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: foreground,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (sub.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                sub,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: foreground.withAlpha(0x9E),
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      if (actions.isNotEmpty) ...[
+                        const SizedBox(width: 4),
+                        for (final action in actions)
+                          SizedBox.square(
+                            dimension: _actionSize,
+                            child: action,
+                          ),
+                      ],
+                      if (value.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: trailingMaxW),
+                          child: Text(
+                            value,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.end,
+                            style: TextStyle(
+                              color: highlightValue
+                                  ? foreground
+                                  : foreground.withAlpha(0xB8),
+                              fontSize: 13.5,
+                              fontWeight: highlightValue
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (showChevron) ...[
+                        const SizedBox(width: 6),
+                        if (progress == null)
+                          chevron
+                        else
+                          RotationTransition(
+                            turns: progress.drive(Tween(begin: 0.0, end: .25)),
+                            child: chevron,
+                          ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
