@@ -466,6 +466,11 @@ class LunaDirectiveSanitizer {
     return (hasTrigger: hasTrigger, alreadyCleanLines: alreadyCleanLines);
   }
 
+  static final _chatBlockLayout = RegExp(
+    r'~~~|\$\$|\\[\[\]]|^[ \t]*(?:>|[-*+] |#{1,3} |[0-9]+[.)] |[^\r\n|]*\|[^\r\n|]*\|)|^(?: {4}|\t)\S',
+    multiLine: true,
+  );
+
   /// Strips any leaked silent directives or fake media placeholders from
   /// assistant-visible text.
   static String sanitizeAssistantVisibleText(String raw) {
@@ -490,15 +495,17 @@ class LunaDirectiveSanitizer {
       cleaned = afterMedia.replaceAll(_inlineFakeMediaPlaceholderRegex, '');
     }
 
+    final preserveLayout =
+        cleaned.contains("```") || _chatBlockLayout.hasMatch(cleaned);
     final List<String> keptLines = <String>[];
     for (final String line in cleaned.split('\n')) {
       final String trimmed = line.trim();
-      if (trimmed.isEmpty) continue;
+      if (trimmed.isEmpty && !preserveLayout) continue;
       if (precheck.hasTrigger) {
         if (_standaloneFakeMediaLineRegex.hasMatch(trimmed)) continue;
         if (_standaloneImageJsonLineRegex.hasMatch(trimmed)) continue;
       }
-      keptLines.add(trimmed);
+      keptLines.add(preserveLayout ? line : trimmed);
     }
     return keptLines.join('\n').trim();
   }

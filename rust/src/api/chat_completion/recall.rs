@@ -28,12 +28,10 @@ pub(super) fn sanitize_error_detail(detail: &str) -> String {
     }
 }
 
-pub(super) fn format_draft(draft: &str, remove_punctuation: bool) -> String {
-    if remove_punctuation {
-        super::split_immersive_segments_internal(draft, true).join(" ")
-    } else {
-        draft.to_string()
-    }
+pub(super) fn format_draft(draft: &str) -> String {
+    let mut draft = draft.to_owned();
+    super::clean_chat_segment_end(&mut draft);
+    draft
 }
 
 pub(super) fn window_open(context: &ChatInteractionContextDto, roll: u8) -> bool {

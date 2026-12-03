@@ -133,7 +133,7 @@ impl Store {
     }
 
     fn initialize(&self, root: &Path, deadline: Option<Instant>) -> DbResult<()> {
-        const SCHEMA_VERSION: i64 = 3;
+        const SCHEMA_VERSION: i64 = 4;
         fs::create_dir_all(root)?;
         let mut connection = Self::configure(Connection::open(&self.path)?, deadline)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -151,7 +151,7 @@ impl Store {
         match version {
             SCHEMA_VERSION => return Ok(()),
             0 => migration.execute_batch(include_str!("schema.sql"))?,
-            1 | 2 => (),
+            1..=3 => (),
             _ => return Err("记忆数据库版本不受支持".into()),
         }
         if version < 2 {
@@ -164,7 +164,10 @@ impl Store {
                 [today],
             )?;
         }
-        migration.execute_batch(include_str!("schema_v3.sql"))?;
+        if version < 3 {
+            migration.execute_batch(include_str!("schema_v3.sql"))?;
+        }
+        migration.execute_batch(include_str!("schema_v4.sql"))?;
         migration.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         migration.commit()?;
         Ok(())
@@ -327,10 +330,10 @@ impl Store {
         self.ensure_role(card_id)?;
         let mut connection = self.connect()?;
         let snapshot = connection.transaction()?;
-        let (summary, updated_at_ms) = snapshot.query_row(
-            "SELECT impression, updated_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+        let (summary, updated_at_ms, cutoff): (String, i64, i64) = snapshot.query_row(
+            "SELECT impression,updated_at_ms,cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
             [card_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let activity = ActivityClock::read(&snapshot, card_id, today)?;
         let entries = {
@@ -361,8 +364,9 @@ impl Store {
         };
         let count = snapshot.query_row(
             "SELECT count(*) FROM chat_messages m JOIN conversations c USING(conversation_id)
-             WHERE c.card_id=?1 AND m.starts_turn=1 AND m.position<c.retained_start",
-            [card_id],
+             WHERE c.card_id=?1 AND m.starts_turn=1 AND m.position<c.observed_count
+             AND (?2=0 OR m.sent_at_ms>?2)",
+            params![card_id, cutoff],
             |row| row.get(0),
         )?;
         Ok(CharacterMemoryVaultDto {
@@ -627,7 +631,8 @@ impl Store {
             tx.execute("DELETE FROM memory_activity_days WHERE card_id=?1", [card_id])?;
             tx.execute("UPDATE role_memory SET impression='', manual_impression=0, epoch=epoch+1,
                 cleared_at_ms=?2, dirty=0, revision=revision+1, updated_at_ms=max(updated_at_ms+1, ?2) WHERE card_id=?1 AND deleted=0", params![card_id, at])?;
-            tx.execute("UPDATE conversations SET rolling_summary='[]' WHERE card_id=?1", [card_id])?;
+            tx.execute("UPDATE conversations SET rolling_summary='[]',
+                observed_count=max(observed_count,ready_count) WHERE card_id=?1", [card_id])?;
             Ok(())
         })?;
         self.discard_legacy(card_id)
@@ -792,7 +797,7 @@ mod tests {
         ).unwrap();
         assert_eq!(
             (version, activity_count, pinned, archived),
-            (3, 1, true, false)
+            (4, 1, true, false)
         );
         let plan: String = connection.query_row(
             "EXPLAIN QUERY PLAN SELECT row_id FROM observations WHERE card_id='fixture' AND state='active' AND normalized='ipreferminttea' LIMIT 1",
@@ -806,7 +811,7 @@ mod tests {
                 .observations,
             ["I prefer mint tea."]
         );
-        connection.pragma_update(None, "user_version", 4).unwrap();
+        connection.pragma_update(None, "user_version", 5).unwrap();
         assert!(Store::at(&root).is_err());
         drop(connection);
         drop(store);
@@ -852,6 +857,12 @@ mod tests {
         assert_eq!(checkpoint.retained_start, 1);
         assert!(store.sync_history(sync(), at).unwrap().is_none());
         let conn = store.connect().unwrap();
+        let observed: u32 = conn.query_row(
+            "SELECT observed_count FROM conversations WHERE conversation_id='chat'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(observed, 1);
         let untouched: (i64, String, u32) = conn.query_row(
             "SELECT m.row_id,o.source_message,m.local_minute FROM chat_messages m
              JOIN observations o ON o.source_conversation=m.conversation_id AND o.source_message=m.message_id WHERE m.row_id=20",

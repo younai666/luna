@@ -4,7 +4,7 @@ use super::{
     ai_reply_quote, recall, reply_quote, ChatTimeContextDto, ImageGenDirectiveDto,
     ReplyTypingRhythm,
 };
-use crate::api::provider_config::strip_thinking_blocks;
+use crate::api::provider_config::{has_chat_block_layout, strip_thinking_blocks};
 use crate::chat_time::{parse_message_time, MessageGap, MessageTime};
 use crate::memory::{ForgetTarget, RememberNote};
 use chrono::TimeDelta;
@@ -587,7 +587,8 @@ fn memory_payload(body: &str) -> (&str, &str) {
     (&body[..end], &body[end..end + closing_len])
 }
 
-fn strip_bare_memory_commands(text: &str) -> Cow<'_, str> {
+fn strip_bare_memory_commands<'a>(text: &'a str, quotes: &mut Vec<QuoteAnchor>) -> Cow<'a, str> {
+    let mut remaining = std::mem::take(quotes).into_iter().peekable();
     let mut keep_from = 0;
     let mut clean = String::new();
     let mut after_line = 0;
@@ -602,12 +603,18 @@ fn strip_bare_memory_commands(text: &str) -> Cow<'_, str> {
                         .strip_prefix([':', '：'])
                         .is_some_and(|payload| tag == FORGET_TAG || label == tag || payload.contains(['|', '｜']))
             })
-        })
-        {
+        }) {
+            copy_quote_anchors(&mut remaining, keep_from..start, clean.len(), quotes);
             clean.push_str(&text[keep_from..start]);
             keep_from = after_line;
         }
     }
+    copy_quote_anchors(
+        &mut remaining,
+        keep_from..text.len() + 1,
+        clean.len(),
+        quotes,
+    );
     if keep_from == 0 {
         return Cow::Borrowed(text);
     }
@@ -616,7 +623,7 @@ fn strip_bare_memory_commands(text: &str) -> Cow<'_, str> {
 }
 
 fn strip_memory_echoes(text: &str) -> Cow<'_, str> {
-    let text = strip_bare_memory_commands(text);
+    let text = strip_bare_memory_commands(text, &mut Vec::new());
     let mut copied = 0;
     let mut scan = text.as_ref();
     let mut clean = String::new();
@@ -775,7 +782,7 @@ fn is_fake_media_placeholder_token(inner: &str) -> bool {
 }
 
 pub(super) fn strip_request_context(raw: &str) -> Cow<'_, str> {
-    match strip_context(raw).0 {
+    match strip_context(raw, false).0 {
         Cow::Borrowed(text) => strip_memory_echoes(text),
         Cow::Owned(text) => Cow::Owned(strip_memory_echoes(&text).into_owned()),
     }
@@ -828,17 +835,89 @@ fn wrapped_pace_value_end(suffix: &str, line_end: usize) -> Option<usize> {
     .then_some(suffix.len() - next.len() + close)
 }
 
-struct ReplyMarkerCounts {
-    quote: usize,
+fn quote_value_end(suffix: &str, first_boundary: usize, open_count: usize) -> usize {
+    let rest = &suffix[first_boundary..];
+    if !suffix.starts_with([':', '：']) {
+        return first_boundary;
+    }
+    if rest.starts_with(OPEN) {
+        // A slot cannot contain brackets. Drain nested junk on this line
+        // without letting it become a separate directive.
+        let mut depth = 0;
+        for (offset, ch) in rest.char_indices() {
+            if matches!(ch, '\r' | '\n') {
+                return first_boundary + offset;
+            }
+            if OPEN.contains(&ch) {
+                depth += 1;
+            } else if CLOSE.contains(&ch) {
+                if depth == 0 {
+                    return first_boundary + offset;
+                }
+                depth -= 1;
+            }
+        }
+        return suffix.len();
+    }
+    if rest.starts_with(['\r', '\n']) {
+        let end = rest
+            .find(|ch| OPEN.contains(&ch) || CLOSE.contains(&ch))
+            .unwrap_or(rest.len());
+        let closing = consume_closing_brackets(&rest[end..], open_count);
+        if closing > 0
+            && rest[end..end + closing]
+                .chars()
+                .filter(|ch| CLOSE.contains(ch))
+                .count()
+                == open_count
+        {
+            return first_boundary + end;
+        }
+    }
+    first_boundary
+}
+
+#[derive(Clone, Copy)]
+struct QuoteAnchor {
+    offset: usize,
+    slot: Option<usize>,
+}
+
+// Move anchors alongside retained text. Anything inside a discarded payload
+// is skipped, so hidden instructions cannot contribute a quote to the reply.
+fn copy_quote_anchors(
+    remaining: &mut std::iter::Peekable<impl Iterator<Item = QuoteAnchor>>,
+    range: std::ops::Range<usize>,
+    output_start: usize,
+    output: &mut Vec<QuoteAnchor>,
+) {
+    while remaining
+        .peek()
+        .is_some_and(|quote| quote.offset < range.end)
+    {
+        let quote = remaining.next().unwrap();
+        if quote.offset >= range.start {
+            output.push(QuoteAnchor {
+                offset: output_start + quote.offset - range.start,
+                slot: quote.slot,
+            });
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Default)]
+struct ReplyMarkers {
+    quotes: Vec<QuoteAnchor>,
     pace: usize,
 }
 
-fn strip_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
+fn strip_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, ReplyMarkers) {
     if let Some(clean) = hide_bare_runtime_context(raw) {
-        let (clean, markers) = strip_bracketed_context(&clean);
+        let (clean, markers) = strip_bracketed_context(&clean, collect_quotes);
         return (Cow::Owned(clean.into_owned()), markers);
     }
-    strip_bracketed_context(raw)
+    strip_bracketed_context(raw, collect_quotes)
 }
 
 fn hide_bare_runtime_context(raw: &str) -> Option<String> {
@@ -894,11 +973,13 @@ fn hide_bare_runtime_context(raw: &str) -> Option<String> {
     Some(clean)
 }
 
-fn strip_bracketed_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
+fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, ReplyMarkers) {
     let mut scan = raw;
     let mut copied = 0;
     let mut clean = String::new();
-    let mut markers = ReplyMarkerCounts { quote: 0, pace: 0 };
+    let mut markers = ReplyMarkers::default();
+    let mut header_end = 0;
+    let mut line_end = 0;
     while let Some(open) = scan.find(OPEN) {
         let start = raw.len() - scan.len() + open;
         let tag = &raw[start..];
@@ -944,12 +1025,13 @@ fn strip_bracketed_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
                 && is_partial_marker(label, suffix, open_count, REACTION_TAG));
         let is_reply_marker = is_ai_quote || is_pace || is_index || is_incomplete_reaction;
         let (payload, stop) = if is_reply_marker {
-            markers.quote += usize::from(is_ai_quote);
             markers.pace += usize::from(is_pace);
             let end = suffix
                 .find(['\r', '\n', '[', '【', '［', ']', '】', '］'])
                 .unwrap_or(suffix.len());
-            let end = if is_pace {
+            let end = if is_ai_quote {
+                quote_value_end(suffix, end, open_count)
+            } else if is_pace {
                 wrapped_pace_value_end(suffix, end).unwrap_or(end)
             } else {
                 end
@@ -1020,6 +1102,30 @@ fn strip_bracketed_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
                 prefix
             });
         }
+        if collect_quotes && is_ai_quote {
+            if start >= line_end {
+                let line_start = raw[..start].rfind(['\r', '\n']).map_or(0, |end| end + 1);
+                line_end = start + raw[start..].find(['\r', '\n']).unwrap_or(raw.len() - start);
+                let line = &raw[line_start..line_end];
+                let tail = leading_headers(line)
+                    .last()
+                    .map_or(line, |header| header.tail);
+                header_end = line_end - tail.trim_start().len();
+            }
+            // The scrub also sees quoted or malformed tags. Count those in a
+            // leading group, but only an unwrapped, balanced command is actionable.
+            if start - usize::from(prefix.ends_with('`')) <= header_end {
+                let slot = reply_header(tag).and_then(|header| {
+                    (!prefix.ends_with(['`', '\\']) && header.complete)
+                        .then(|| ai_reply_quote::header_slot(header.label, header.value))
+                        .flatten()
+                });
+                markers.quotes.push(QuoteAnchor {
+                    offset: clean.len(),
+                    slot,
+                });
+            }
+        }
         copied = raw.len() - scan.len();
     }
     let clean = if copied == 0 {
@@ -1089,88 +1195,111 @@ fn strip_bracketed_context(raw: &str) -> (Cow<'_, str>, ReplyMarkerCounts) {
         }
     }
     if clean.lines().any(|line| bare_kind(line).is_some()) {
-        let stripped = clean
-            .split_inclusive('\n')
-            .filter_map(|line| {
-                let Some(marker) = bare_kind(line) else {
-                    return Some(line);
-                };
-                markers.quote += usize::from(matches!(marker, BareMarker::Quote));
-                markers.pace += usize::from(matches!(marker, BareMarker::Pace));
-                if matches!(
-                    marker,
-                    BareMarker::Quote | BareMarker::Pace | BareMarker::Reaction
-                ) {
-                    if let Some(end) = line.find(CLOSE) {
+        let mut remaining = std::mem::take(&mut markers.quotes).into_iter().peekable();
+        let mut stripped = String::new();
+        let mut end = 0;
+        for line in clean.split_inclusive('\n') {
+            let start = end;
+            end += line.len();
+            let retained = match bare_kind(line) {
+                None => line,
+                Some(marker) => {
+                    markers.pace += usize::from(matches!(marker, BareMarker::Pace));
+                    if !matches!(marker, BareMarker::Context) {
                         // A missing opening bracket still has an unambiguous end.
-                        return Some(
-                            line[end..]
+                        line.find(CLOSE).map_or("", |close| {
+                            line[close..]
                                 .trim_start_matches(CLOSE)
-                                .trim_start_matches('`'),
-                        );
+                                .trim_start_matches('`')
+                        })
+                    } else {
+                        ""
                     }
                 }
-                None
-            })
-            .collect();
+            };
+            let until = end + usize::from(end == clean.len() && !retained.is_empty());
+            copy_quote_anchors(
+                &mut remaining,
+                start + line.len() - retained.len()..until,
+                stripped.len(),
+                &mut markers.quotes,
+            );
+            stripped.push_str(retained);
+        }
         (Cow::Owned(stripped), markers)
     } else {
         (clean, markers)
     }
 }
 
-/// Interpret only the leading metadata. The separate scrub also removes echoes
-/// in the body and invalidates duplicate PACE/QREF commands.
-fn leading_reply_headers(mut raw: &str) -> (Option<usize>, ReplyTypingRhythm) {
-    let mut quote_slot = None;
-    let mut rhythm = ReplyTypingRhythm::Steady;
-    loop {
-        let head = raw.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
-        let tag = head.strip_prefix('`').unwrap_or(head);
-        let opened = tag.trim_start_matches(OPEN);
-        if opened.len() == tag.len() {
-            break;
-        }
-        let open = &tag[..tag.len() - opened.len()];
-        let (payload, closing) = opened.split_at(
-            opened
-                .find(['\r', '\n', '[', '【', '［', ']', '】', '］'])
-                .unwrap_or(opened.len()),
-        );
-        let (closed, tail) = closing.split_at(consume_closing_brackets(closing, usize::MAX));
-        let (label, value) = payload
-            .split_once([':', '：'])
-            .map_or((payload.trim(), ""), |(label, value)| {
-                (label.trim(), value.trim())
-            });
-        let is_quote = is_ai_quote_label(label);
-        let is_pace = label.eq_ignore_ascii_case(PACE_TAG);
-        if closed.is_empty() || !(is_quote || is_pace || label.eq_ignore_ascii_case(REACTION_TAG)) {
-            break;
-        }
-        let wrapped = tag.len() != head.len();
-        raw = if wrapped {
+struct ReplyHeader<'a> {
+    label: &'a str,
+    value: &'a str,
+    tail: &'a str,
+    complete: bool,
+    closed: &'a str,
+}
+
+fn reply_header(raw: &str) -> Option<ReplyHeader<'_>> {
+    let head = raw.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    let tag = head.strip_prefix('`').unwrap_or(head);
+    let opened = tag.trim_start_matches(OPEN);
+    if opened.len() == tag.len() {
+        return None;
+    }
+    let open = &tag[..tag.len() - opened.len()];
+    let (payload, closing) = opened.split_at(
+        opened
+            .find(['\r', '\n', '[', '【', '［', ']', '】', '］'])
+            .unwrap_or(opened.len()),
+    );
+    let (closed, tail) = closing.split_at(consume_closing_brackets(closing, usize::MAX));
+    let (label, value) = payload
+        .split_once([':', '：'])
+        .map_or((payload.trim(), ""), |(label, value)| {
+            (label.trim(), value.trim())
+        });
+    if closed.is_empty()
+        || !(is_ai_quote_label(label)
+            || label.eq_ignore_ascii_case(PACE_TAG)
+            || label.eq_ignore_ascii_case(REACTION_TAG))
+    {
+        return None;
+    }
+    let wrapped = tag.len() != head.len();
+    Some(ReplyHeader {
+        label,
+        value,
+        tail: if wrapped {
             tail.strip_prefix('`').unwrap_or(tail)
         } else {
             tail
-        };
-        if !matching_brackets(open, closed) {
-            continue;
-        }
-        if is_quote && !wrapped {
-            quote_slot = ai_reply_quote::header_slot(label, value);
-        } else if is_pace
-            && (!wrapped || raw.len() != tail.len())
-            && closed.chars().all(|ch| CLOSE.contains(&ch))
-        {
-            rhythm = match value {
-                "B" | "b" | "Ｂ" | "ｂ" => ReplyTypingRhythm::SinglePause,
-                "C" | "c" | "Ｃ" | "ｃ" => ReplyTypingRhythm::DoublePause,
-                _ => ReplyTypingRhythm::Steady,
-            };
-        }
-    }
-    (quote_slot, rhythm)
+        },
+        complete: matching_brackets(open, closed) && (!wrapped || tail.starts_with('`')),
+        closed,
+    })
+}
+
+fn leading_headers(mut raw: &str) -> impl Iterator<Item = ReplyHeader<'_>> {
+    std::iter::from_fn(move || {
+        let header = reply_header(raw)?;
+        raw = header.tail;
+        Some(header)
+    })
+}
+
+fn leading_typing_rhythm(raw: &str) -> ReplyTypingRhythm {
+    leading_headers(raw)
+        .find(|header| {
+            header.complete
+                && header.label.eq_ignore_ascii_case(PACE_TAG)
+                && header.closed.chars().all(|ch| CLOSE.contains(&ch))
+        })
+        .map_or(ReplyTypingRhythm::Steady, |header| match header.value {
+            "B" | "b" | "Ｂ" | "ｂ" => ReplyTypingRhythm::SinglePause,
+            "C" | "c" | "Ｃ" | "ｃ" => ReplyTypingRhythm::DoublePause,
+            _ => ReplyTypingRhythm::Steady,
+        })
 }
 
 fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
@@ -1180,11 +1309,92 @@ fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-fn scrub_leaked_directives(text: &str) -> String {
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Default)]
+pub(super) struct ReplyBody {
+    pub(super) text: String,
+    pub(super) quotes: Vec<(usize, usize)>,
+}
+
+impl ReplyBody {
+    pub(super) fn join(mut self, other: Self) -> Self {
+        if self.text.is_empty() {
+            return other;
+        }
+        if !other.text.is_empty() {
+            self.text.push('\n');
+            let offset = self.text.len();
+            self.quotes.extend(
+                other
+                    .quotes
+                    .into_iter()
+                    .map(|(at, slot)| (at + offset, slot)),
+            );
+            self.text.push_str(&other.text);
+        }
+        self
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Default)]
+struct UncleanReplyBody {
+    text: String,
+    quotes: Vec<QuoteAnchor>,
+}
+
+impl UncleanReplyBody {
+    fn append(
+        &mut self,
+        raw: &str,
+        range: std::ops::Range<usize>,
+        quotes: &mut std::iter::Peekable<impl Iterator<Item = QuoteAnchor>>,
+    ) {
+        copy_quote_anchors(
+            quotes,
+            range.start..range.end + 1,
+            self.text.len(),
+            &mut self.quotes,
+        );
+        self.text.push_str(&raw[range]);
+    }
+}
+
+fn scrub_leaked_directives(
+    text: &str,
+    start: usize,
+    quotes: &[QuoteAnchor],
+) -> (ReplyBody, Option<usize>) {
     let mut out = String::with_capacity(text.len());
+    let preserve_layout = has_chat_block_layout(text) || text.contains("```");
     let mut scratch = String::new();
-    for raw_line in text.lines() {
+    let mut clean_quotes = Vec::new();
+    let mut quotes = quotes.iter().peekable();
+    let mut pending = None;
+    let mut fenced = false;
+    let mut end = start;
+    for line in text.split_inclusive('\n').chain(std::iter::once("")) {
+        end += line.len();
+        while quotes
+            .peek()
+            .is_some_and(|quote| quote.offset < end || line.is_empty())
+        {
+            let quote = quotes.next().unwrap();
+            pending = Some(if pending.is_none() { quote.slot } else { None });
+        }
+        let raw_line = line
+            .strip_suffix('\n')
+            .unwrap_or(line)
+            .trim_end_matches('\r');
         let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            if preserve_layout && !line.is_empty() && !out.is_empty() {
+                out.push('\n');
+                out.push_str(raw_line);
+            }
+            continue;
+        }
+        let quote = pending.take().flatten();
         // Drop lines that are purely a fake image placeholder (e.g. `[用户发送了一张图片]`).
         let unwrapped = trimmed
             .trim_matches('`')
@@ -1255,7 +1465,17 @@ fn scrub_leaked_directives(text: &str) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        if !trimmed_line.contains([' ', '\t']) {
+        if !fenced {
+            if let Some(slot) = quote {
+                clean_quotes.push((out.len(), slot));
+            }
+        }
+        if trimmed_line.match_indices("```").count() % 2 == 1 {
+            fenced = !fenced;
+        }
+        if preserve_layout {
+            out.push_str(line_str);
+        } else if !trimmed_line.contains([' ', '\t']) {
             out.push_str(trimmed_line);
         } else {
             let mut prev_space = false;
@@ -1272,7 +1492,16 @@ fn scrub_leaked_directives(text: &str) -> String {
             }
         }
     }
-    out
+    if preserve_layout {
+        out.truncate(out.trim_end().len());
+    }
+    (
+        ReplyBody {
+            text: out,
+            quotes: clean_quotes,
+        },
+        pending.flatten(),
+    )
 }
 
 /// Purifies persisted assistant history turns before sending them back to the LLM so
@@ -1293,13 +1522,15 @@ pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
 pub(super) struct ParsedSilentDirectives {
     pub(super) visible_text: String,
     pub(super) post_image_text: String,
+    pub(super) visible_quotes: Vec<(usize, usize)>,
+    pub(super) post_image_quotes: Vec<(usize, usize)>,
     pub(super) reaction_emoji: Option<String>,
     pub(super) image_gen_request: Option<ImageGenDirectiveDto>,
     pub(super) web_search_query: Option<String>,
     pub(super) recall: Option<recall::RecallSplit>,
     pub(super) remember: Vec<RememberNote>,
     pub(super) forget: Option<String>,
-    pub(super) ai_quote_slot: Option<usize>,
+    pub(super) image_quote_slot: Option<usize>,
     pub(super) typing_rhythm: ReplyTypingRhythm,
 }
 
@@ -1314,13 +1545,15 @@ impl ParsedSilentDirectives {
 }
 
 pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
-    let (quote_slot, typing_rhythm) = leading_reply_headers(raw);
+    let typing_rhythm = leading_typing_rhythm(raw);
     // Strip echoes before parsing other tags so their payloads cannot inherit the note.
-    let (without_request_context, markers) = strip_context(raw);
-    let without_bare_memory = strip_bare_memory_commands(&without_request_context);
+    let (without_request_context, mut markers) = strip_context(raw, true);
+    let without_bare_memory =
+        strip_bare_memory_commands(&without_request_context, &mut markers.quotes);
     let raw = without_bare_memory.as_ref();
-    let mut visible = String::with_capacity(raw.len());
-    let mut post_visible = String::new();
+    let mut quotes = markers.quotes.into_iter().peekable();
+    let mut visible = UncleanReplyBody::default();
+    let mut post_visible = UncleanReplyBody::default();
     let mut seen_image_directive = false;
     let mut reaction: Option<String> = None;
     let mut image_req: Option<ImageGenDirectiveDto> = None;
@@ -1335,17 +1568,18 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
 
     while cursor < raw.len() {
         let rest = &raw[cursor..];
+        let body = if seen_image_directive {
+            &mut post_visible
+        } else {
+            &mut visible
+        };
         let Some(rel_open) = rest.find(['[', '【', '［']) else {
-            if seen_image_directive {
-                post_visible.push_str(rest);
-            } else {
-                visible.push_str(rest);
-            }
+            body.append(raw, cursor..raw.len(), &mut quotes);
             break;
         };
         let open_pos = cursor + rel_open;
         let open_slice = &raw[open_pos..];
-        let open_len = open_slice.len() - open_slice.trim_start_matches(['[', '【', '［']).len();
+        let open_len = open_slice.len() - open_slice.trim_start_matches(OPEN).len();
         let (opening, after_open) = open_slice.split_at(open_len);
         let open_count = opening.chars().count();
         let matched = recall::header_len(after_open, open_count >= 2)
@@ -1353,28 +1587,15 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
             .or_else(|| memory_header(after_open, open_count))
             .or_else(|| match_directive_header(after_open));
         let Some((kind, header_len)) = matched else {
-            // Not a known silent directive — preserve opening bracket verbatim and advance.
-            let chunk = &raw[cursor..open_pos + open_len];
-            if seen_image_directive {
-                post_visible.push_str(chunk);
-            } else {
-                visible.push_str(chunk);
-            }
+            body.append(raw, cursor..open_pos + open_len, &mut quotes);
             cursor = open_pos + open_len;
             continue;
         };
 
-        // Append text before this directive; if wrapped in inline markdown backtick, strip it.
-        let mut prefix = &raw[cursor..open_pos];
-        let had_leading_backtick = prefix.ends_with('`');
-        if had_leading_backtick {
-            prefix = &prefix[..prefix.len() - 1];
-        }
-        if seen_image_directive {
-            post_visible.push_str(prefix);
-        } else {
-            visible.push_str(prefix);
-        }
+        // Drop an inline markdown backtick surrounding a hidden directive.
+        let had_leading_backtick = raw[cursor..open_pos].ends_with('`');
+        let prefix_end = open_pos - usize::from(had_leading_backtick);
+        body.append(raw, cursor..prefix_end, &mut quotes);
 
         let payload_start = open_pos + open_len + header_len;
         let after_header = &raw[payload_start..];
@@ -1468,9 +1689,9 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                     == Some(open_pos)
                 {
                     let offset = if seen_image_directive {
-                        post_visible.len()
+                        post_visible.text.len()
                     } else {
-                        visible.len()
+                        visible.text.len()
                     };
                     recall_offset = Some((offset, seen_image_directive));
                 }
@@ -1504,15 +1725,26 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     }
 
     let mut recall = None;
-    let mut stable_text = |text: &str, after_image: bool| {
+    let mut stable_text = |body: UncleanReplyBody, after_image: bool| {
         let Some((offset, _)) = recall_offset.filter(|&(_, post)| post == after_image) else {
-            return scrub_leaked_directives(text);
+            return scrub_leaked_directives(&body.text, 0, &body.quotes);
         };
-        let split = recall::RecallSplit::from_text(
-            scrub_leaked_directives(&text[..offset]),
-            scrub_leaked_directives(&text[offset..]),
+        let boundary = body.quotes.partition_point(|quote| quote.offset < offset);
+        let (mut before, _) =
+            scrub_leaked_directives(&body.text[..offset], 0, &body.quotes[..boundary]);
+        let (correction, trailing_quote) =
+            scrub_leaked_directives(&body.text[offset..], offset, &body.quotes[boundary..]);
+        let split = recall::RecallSplit::from_text(before.text, correction.text);
+        // The retracted line is a transient draft. Its quote must not move to the correction.
+        before.quotes.retain(|&(at, _)| at < split.before.len());
+        let correction_start = split.before.len() + usize::from(!split.before.is_empty());
+        before.quotes.extend(
+            correction
+                .quotes
+                .into_iter()
+                .map(|(offset, slot)| (offset + correction_start, slot)),
         );
-        let stable = split.stable_text();
+        before.text = split.stable_text();
         if recall_count == 1
             && image_req.is_none()
             && web_search_query.is_none()
@@ -1520,20 +1752,22 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         {
             recall = Some(split);
         }
-        stable
+        (before, trailing_quote)
     };
-    let visible_text = stable_text(&visible, false);
-    let post_image_text = stable_text(&post_visible, true);
+    let (visible, image_quote_slot) = stable_text(visible, false);
+    let (post_image, _) = stable_text(post_visible, true);
     ParsedSilentDirectives {
-        visible_text,
-        post_image_text,
+        visible_text: visible.text,
+        post_image_text: post_image.text,
+        visible_quotes: visible.quotes,
+        post_image_quotes: post_image.quotes,
         reaction_emoji: reaction,
+        image_quote_slot: image_quote_slot.filter(|_| image_req.is_some()),
         image_gen_request: image_req,
         web_search_query,
         recall,
         remember,
         forget,
-        ai_quote_slot: quote_slot.filter(|_| markers.quote == 1),
         typing_rhythm: if markers.pace == 1 {
             typing_rhythm
         } else {

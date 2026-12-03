@@ -1,20 +1,17 @@
 # Luna handoff
 
-## Current release
+## Development checkpoint
 
-Beta 7 is `1.0.1-beta.7+4010` and uses the original signing certificate for `com.luna.luna.beta`. Earlier official Beta builds can upgrade through **Settings → Check for updates** or by installing the matching APK over the current app. The [release page](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) provides three ABI-specific APKs and `SHA256SUMS.txt`.
+December 4, 2026. The development branch includes search routing, provider resilience, incremental memory, per-bubble quotes, default conversational pacing, and long screenshots. See the [developer summary](DEV_SUMMARY.md) for the owning files and [verification](DEV_SUMMARY.md#verification) for the remaining checks.
 
-Start with the [developer summary](DEV_SUMMARY.md) for subsystem entry points, storage and rendering contracts, and [verification](DEV_SUMMARY.md#verification). Use synthetic conversations in a separate emulator profile. Review [data and privacy](PRIVACY.md) before sharing diagnostics.
+The published baseline for this checkpoint is [Beta 7](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) (`1.0.1-beta.7+4010`, commit `8715b7d`). This session produced an isolated Android debug APK for testing. The existing Beta channel uses `com.luna.luna.beta` and its original signing certificate for in-place upgrades.
 
-## Toolchain and checks
+## Build and test
 
-| Tool | Version |
-| --- | --- |
-| Flutter / Dart | `3.47.9` (`c197ca5199e9ee5661e865596c9c07294dfab51c`) / `3.13.7` |
-| Rust / FFI generator | `1.99.0` / `flutter_rust_bridge_codegen 2.13.0` |
-| Android | JDK 17, SDK 36, Build Tools `36.0.0`, Platform Tools, NDK `28.2.13676358`, minimum API 24 |
+- Flutter `3.47.9` / Dart `3.13.7`, Rust `1.99.0`, `flutter_rust_bridge_codegen 2.13.0`.
+- Android JDK 17, SDK and Build Tools 36, NDK `28.2.13676358`, minimum API 24.
 
-Run from the repository root. Use an MSVC Developer PowerShell for Windows Rust host tests. After changing a bridged API, run `flutter_rust_bridge_codegen generate` and review both generated bindings.
+Run from the repository root. On Windows, run Cargo from an x64 MSVC Developer shell. After changing a bridged API, run `flutter_rust_bridge_codegen generate` and review both Rust and Dart bindings.
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -23,15 +20,13 @@ flutter test --no-pub
 cargo test --locked --manifest-path rust/Cargo.toml
 ```
 
-For an isolated x86_64 emulator build, set `LUNA_LOCAL_TEST_SIGNING=true` and `LUNA_ISOLATED_TEST=true`, then build for `android-x64` and install the APK with `adb install -r`. It uses `com.luna.luna.validation`. For an upgrade check, start with an official signed Beta APK in a test emulator and use the in-app updater or install the new APK in place.
-
-See the [developer summary](DEV_SUMMARY.md#verification) for opt-in public search and real-model checks.
+Use synthetic conversations and a loopback model fixture on an isolated emulator. For the standard isolated build, set `LUNA_LOCAL_TEST_SIGNING=true` and `LUNA_ISOLATED_TEST=true`, build with `flutter build apk --release --no-pub --target-platform android-x64`, and install with `adb install -r`. The isolated release ID is `com.luna.luna.validation`. On the Windows host used in this session, Cargokit hit a directory permission error. Direct NDK compilation and packaging in an isolated build copy provided the tested debug build. See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
 ## GitHub release channel
 
-Keep the package ID and signing fingerprint in `android/github-release.properties`. Increase both the semantic version and Android version code for an in-app update. All three ABIs share the version code. Build from the exact release tag on `main`.
+Keep the package ID and signing fingerprint in `android/github-release.properties`. Bump the app version and the Android version code together. Build all three ABIs from the same tag on `main` with the same version code.
 
-For a local signed build, set `LUNA_PUBLIC_BETA=true` and `LUNA_COMPACT_APK=true`. Supply the original keystore by absolute path via `LUNA_KEYSTORE_FILE`, `LUNA_KEYSTORE_PASSWORD`, `LUNA_KEY_ALIAS`, and `LUNA_KEY_PASSWORD`, or via ignored `android/key.properties`. With Python 3.11+ and `ANDROID_HOME` configured, replace the example tag as needed.
+Use the [release workflow](../.github/workflows/release.yml) or build locally with Python 3.11+, `ANDROID_HOME`, `LUNA_PUBLIC_BETA=true`, and `LUNA_COMPACT_APK=true`. Use the original keystore from ignored `android/key.properties` or the `LUNA_KEYSTORE_FILE`, `LUNA_KEYSTORE_PASSWORD`, `LUNA_KEY_ALIAS`, and `LUNA_KEY_PASSWORD` environment variables. Replace the example tag with the intended release tag.
 
 ```sh
 python tool/prepare_github_release.py v1.0.1-beta.7 --check-version
@@ -40,4 +35,4 @@ flutter build apk --release --no-pub --split-per-abi --target-platform android-a
 python tool/prepare_github_release.py v1.0.1-beta.7
 ```
 
-Stage the three verified APKs and `SHA256SUMS.txt` from `build/github-release/` on a draft. Check the uploaded asset digests. For the homepage **Latest** slot, publish the draft as a public release, clear GitHub's pre-release flag, and set **Latest**. Confirm the tag points to the build commit, `/releases/latest` resolves to the new tag, and the repository homepage shows it in **Releases**. The existing [Actions workflow](../.github/workflows/release.yml) publishes hyphenated versions as GitHub pre-releases when using the four signing secrets.
+Verify the three APKs and `SHA256SUMS.txt` before publication, then test an in-place upgrade from the previous signed Beta in an isolated emulator. The workflow sets the pre-release flag on hyphenated tags. To feature a release in GitHub's **Latest** slot, clear that flag, set **Latest**, and confirm the homepage and `/releases/latest` show the intended tag.

@@ -9,12 +9,12 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat`, `complete_lookup`, `complete_memory_json`, `err_reply`, `keep_reaction`, `normalize_image_mime`, `parse_model_reply`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `stable_chat_system`, `within_image_budget`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat`, `complete_memory_json`, `complete_routed`, `err_reply`, `keep_reaction`, `map_reply_segments`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
-/// and Immersive Mode (Operit Waifu Mode) segmentation rules.
+/// and chat bubble segmentation.
 /// `local_time` is an optional RFC 3339 device snapshot for this dispatch.
 Future<ChatReplyResultDto> sendChatCompletion({
   required List<ChatTurnInput> messages,
@@ -124,7 +124,7 @@ class ChatReplyResultDto {
   final int latencyMs;
   final String replyText;
 
-  /// Pre-split segments when Immersive Mode is enabled, or single `[reply_text]` otherwise.
+  /// Chat bubbles in delivery order before any generated image.
   final List<String> segments;
 
   /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
@@ -139,7 +139,10 @@ class ChatReplyResultDto {
   /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
   final ImageGenDirectiveDto? imageGenRequest;
   final RecallDirectiveDto? recallDirective;
+
+  /// First-bubble compatibility for older callers.
   final String? replyToMessageId;
+  final List<ReplySegmentQuoteDto>? segmentQuotes;
   final ReplyTypingRhythm typingRhythm;
   final bool memoryUnavailable;
   final String errorMessage;
@@ -158,6 +161,7 @@ class ChatReplyResultDto {
     this.imageGenRequest,
     this.recallDirective,
     this.replyToMessageId,
+    this.segmentQuotes,
     required this.typingRhythm,
     required this.memoryUnavailable,
     required this.errorMessage,
@@ -178,6 +182,7 @@ class ChatReplyResultDto {
       imageGenRequest.hashCode ^
       recallDirective.hashCode ^
       replyToMessageId.hashCode ^
+      segmentQuotes.hashCode ^
       typingRhythm.hashCode ^
       memoryUnavailable.hashCode ^
       errorMessage.hashCode ^
@@ -200,6 +205,7 @@ class ChatReplyResultDto {
           imageGenRequest == other.imageGenRequest &&
           recallDirective == other.recallDirective &&
           replyToMessageId == other.replyToMessageId &&
+          segmentQuotes == other.segmentQuotes &&
           typingRhythm == other.typingRhythm &&
           memoryUnavailable == other.memoryUnavailable &&
           errorMessage == other.errorMessage &&
@@ -366,6 +372,26 @@ class ReplyQuoteInput {
 }
 
 enum ReplyQuoteSource { user, assistant, recalled, unavailable }
+
+/// Quote bound to a delivered text segment (pre-image then post-image).
+/// A missing segment index refers to the image itself.
+class ReplySegmentQuoteDto {
+  final int? segmentIndex;
+  final String messageId;
+
+  const ReplySegmentQuoteDto({this.segmentIndex, required this.messageId});
+
+  @override
+  int get hashCode => segmentIndex.hashCode ^ messageId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReplySegmentQuoteDto &&
+          runtimeType == other.runtimeType &&
+          segmentIndex == other.segmentIndex &&
+          messageId == other.messageId;
+}
 
 class ReplyTargetInput {
   final String messageId;

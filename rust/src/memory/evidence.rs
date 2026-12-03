@@ -870,7 +870,6 @@ pub(super) fn unresolved_time(text: &str) -> bool {
         "上个月",
         "这个月",
         "一个月后",
-        "周末",
         "天后",
         "天前",
         "日前",
@@ -878,6 +877,14 @@ pub(super) fn unresolved_time(text: &str) -> bool {
     ]
     .iter()
     .any(|marker| lower.contains(marker))
+        || lower.match_indices("周末").any(|(start, word)| {
+            let before = &lower[..start];
+            let after = &lower[start + word.len()..];
+            !["每", "每个", "通常", "经常", "平时", "逢"]
+                .iter()
+                .any(|prefix| before.ends_with(prefix))
+                && !starts_any(after, &["常", "通常", "往往", "总", "习惯", "都会"])
+        })
         || lower
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -1130,6 +1137,229 @@ fn has_unresolved_subject(text: &str) -> bool {
         .any(|word| matches!(word, "somebody" | "someone" | "something"))
 }
 
+const RELATIVES_ZH: &[&str] = &[
+    "好朋友",
+    "好同事",
+    "好闺蜜",
+    "好姐妹",
+    "好兄弟",
+    "前同事",
+    "前室友",
+    "前同学",
+    "朋友",
+    "好友",
+    "同事",
+    "同学",
+    "同桌",
+    "室友",
+    "舍友",
+    "家人",
+    "闺蜜",
+    "爸妈",
+    "妈妈",
+    "爸爸",
+    "母亲",
+    "父亲",
+    "父母",
+    "姐姐",
+    "妹妹",
+    "弟弟",
+    "哥哥",
+    "爷爷",
+    "奶奶",
+    "外公",
+    "外婆",
+    "男朋友",
+    "女朋友",
+    "伴侣",
+    "老公",
+    "老婆",
+    "丈夫",
+    "妻子",
+    "儿子",
+    "女儿",
+    "妈",
+    "爸",
+];
+
+const RELATIVES_EN: &[&str] = &[
+    "friend",
+    "friends",
+    "coworker",
+    "co-worker",
+    "colleague",
+    "classmate",
+    "roommate",
+    "housemate",
+    "family",
+    "sister",
+    "brother",
+    "mom",
+    "mum",
+    "dad",
+    "mother",
+    "father",
+    "parents",
+    "partner",
+    "wife",
+    "husband",
+    "boyfriend",
+    "girlfriend",
+    "son",
+    "daughter",
+];
+
+fn strip_any_prefix<'a>(text: &'a str, prefixes: &[&str]) -> &'a str {
+    prefixes
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text)
+}
+
+fn relative_zh(text: &str) -> Option<&str> {
+    let text = strip_any_prefix(text, &["一个", "一位", "一名", "个"]);
+    RELATIVES_ZH
+        .iter()
+        .find_map(|relative| text.strip_prefix(relative))
+}
+
+fn relative_en(text: &str) -> Option<&str> {
+    let text = strip_any_prefix(text, &["best ", "close ", "former "]);
+    let (noun, rest) = text.split_once(' ')?;
+    RELATIVES_EN.contains(&noun).then_some(rest.trim_start())
+}
+
+fn attribute_zh(text: &str) -> Option<&str> {
+    let text = strip_any_prefix(text.trim_start(), &["们"]);
+    let text = strip_any_prefix(
+        text,
+        &[
+            "最近", "平时", "目前", "一直", "经常", "以前", "现在", "今年", "已经",
+        ],
+    );
+    let text = strip_any_prefix(text, &["也", "都"]);
+    let text = strip_any_prefix(text, &["非常", "特别", "很"]);
+    // Require an attribute predicate at the subject boundary. For example,
+    // “我妈说我喜欢…” and “我朋友和我都喜欢…” leave ownership open.
+    [
+        "不喜欢",
+        "最喜欢",
+        "喜欢",
+        "偏爱",
+        "热爱",
+        "爱喝",
+        "爱吃",
+        "爱看",
+        "最爱",
+        "讨厌",
+        "习惯",
+        "擅长",
+        "不吃",
+        "不喝",
+        "住在",
+        "居住在",
+        "来自",
+        "从事",
+        "就职于",
+        "工作",
+        "毕业于",
+        "毕业",
+        "不是",
+        "是一名",
+        "是个",
+        "是",
+        "在",
+        "做",
+        "学",
+        "读",
+        "养",
+        "患有",
+        "叫",
+        "有",
+        "的职业是",
+        "的工作是",
+        "的爱好是",
+        "的兴趣是",
+        "的专业是",
+        "的名字叫",
+    ]
+    .iter()
+    .find_map(|predicate| text.strip_prefix(predicate))
+}
+
+fn attribute_en(text: &str) -> Option<&str> {
+    let text = strip_any_prefix(text, &["also ", "currently ", "usually ", "really "]);
+    [
+        "likes ", "like ", "loves ", "love ", "prefers ", "prefer ", "enjoys ", "enjoy ", "hates ",
+        "hate ", "works ", "work ", "lives ", "live ", "studies ", "study ", "is ", "are ", "am ",
+        "has ", "have ", "drinks ", "drink ", "eats ", "eat ",
+    ]
+    .iter()
+    .find_map(|predicate| text.strip_prefix(predicate))
+}
+
+fn note_preserves_subject(text: &str, evidence: &str) -> bool {
+    let note = text.to_lowercase().replace('’', "'");
+    let note_zh = note.strip_prefix("用户").map(str::trim_start);
+    let proposed = if let Some(rest) = note_zh {
+        let rest = strip_any_prefix(rest, &["本人", "自己", "自身"]);
+        let subject = strip_any_prefix(rest, &["的", "有"]);
+        let has_relative = rest.starts_with('有')
+            && rest.rsplit_once('的').is_some_and(|(_, who)| {
+                RELATIVES_ZH.contains(&who.trim_end_matches(['。', '！', '!', '.']))
+            });
+        if relative_zh(subject).is_some() || has_relative || starts_any(rest, &["和", "与", "跟"])
+        {
+            return true;
+        }
+        attribute_zh(rest).unwrap_or(rest)
+    } else if let Some(rest) = ["the user", "user"].iter().find_map(|prefix| {
+        note.strip_prefix(prefix)
+            .filter(|rest| rest.starts_with([' ', '\'']))
+    }) {
+        let subject = rest.strip_prefix("'s ").unwrap_or(rest).trim_start();
+        let relation = strip_any_prefix(subject, &["has a ", "has an "]);
+        if relative_en(relation).is_some() || subject.starts_with("and ") {
+            return true;
+        }
+        attribute_en(subject).unwrap_or(subject)
+    } else {
+        return true;
+    };
+
+    let evidence = evidence
+        .to_lowercase()
+        .replace('’', "'")
+        .replace(" and i ", ",i ");
+    let mut relative_fact = false;
+    let mut self_facts = Vec::new();
+    for clause in evidence.split(['，', ',', '；', ';', '。']) {
+        let clause = strip_any_prefix(clause.trim(), &["但是", "不过", "而", "但", "but ", "and "]);
+        let chinese = strip_any_prefix(clause, &["我有一个", "我有一位", "我有个", "我的", "我"]);
+        if relative_zh(chinese).and_then(attribute_zh).is_some()
+            || clause
+                .strip_prefix("my ")
+                .and_then(relative_en)
+                .and_then(attribute_en)
+                .is_some()
+        {
+            relative_fact = true;
+        } else if let Some(fact) = clause
+            .strip_prefix("我")
+            .and_then(attribute_zh)
+            .or_else(|| clause.strip_prefix("i ").and_then(attribute_en))
+        {
+            self_facts.push(fact);
+        }
+    }
+    // A mixed sentence can support a user note when its own first-person
+    // clause independently anchors the attribute, rather than the kinship text.
+    !relative_fact
+        || self_facts
+            .iter()
+            .any(|fact| has_fact_anchor(proposed, fact))
+}
+
 pub(super) fn valid_note(text: &str, proof: &Proof) -> bool {
     let text = text.trim();
     let normalized = normalize(text);
@@ -1140,8 +1370,41 @@ pub(super) fn valid_note(text: &str, proof: &Proof) -> bool {
         && !unresolved_time(text)
         && !text.contains('\n')
         && normalize(&proof.text) != normalized
-        && has_overlap(&without_dates(text), &without_dates(&proof.text))
+        && has_fact_anchor(&without_dates(text), &without_dates(&proof.text))
+        && note_preserves_subject(text, &proof.text)
         && absolute_dates(text).is_subset(&proof.dates)
+        && preserves_numbers(text, &[&proof.text])
+}
+
+fn has_fact_anchor(text: &str, source: &str) -> bool {
+    let proposed = search_terms(text);
+    let evidence = search_terms(source);
+    proposed.iter().any(|term| {
+        if matches!(
+            term.as_str(),
+            "平时" | "通常" | "经常" | "习惯" | "正在" | "都会"
+        ) {
+            return false;
+        }
+        evidence.contains(term)
+            || (term.len() >= 4 && term.bytes().all(|byte| byte.is_ascii_alphabetic())
+                && (["s", "es"].iter().any(|suffix| {
+                    term.strip_suffix(suffix)
+                        .is_some_and(|stem| stem.len() >= 4 && evidence.contains(stem))
+                }) || evidence.contains(&format!("{term}s"))
+                    || evidence.contains(&format!("{term}es"))))
+    })
+}
+
+fn numbers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '.' | '-' | ':'))
+        .map(|part| part.trim_matches(['.', ':']))
+        .filter(|part| part.bytes().any(|byte| byte.is_ascii_digit()))
+}
+
+fn preserves_numbers(text: &str, sources: &[&str]) -> bool {
+    let evidence: BTreeSet<_> = sources.iter().flat_map(|source| numbers(source)).collect();
+    numbers(text).all(|number| evidence.contains(number))
 }
 
 pub(super) fn valid_synthesis(text: &str, sources: &[&str], max_chars: usize) -> bool {
@@ -1156,7 +1419,16 @@ pub(super) fn valid_synthesis(text: &str, sources: &[&str], max_chars: usize) ->
     {
         return false;
     }
-    if !sources.iter().any(|source| has_overlap(text, source)) {
+    if !sources.iter().any(|source| has_fact_anchor(text, source))
+        || !preserves_numbers(text, sources)
+        || text
+            .split(['。', '！', '？', '!', '?', '；', ';'])
+            .flat_map(|sentence| sentence.split(". "))
+            .any(|sentence| {
+                normalize(sentence).chars().count() >= 18
+                    && !sources.iter().any(|source| has_fact_anchor(sentence, source))
+            })
+    {
         return false;
     }
     let dates = absolute_dates(text);
@@ -1166,10 +1438,20 @@ pub(super) fn valid_synthesis(text: &str, sources: &[&str], max_chars: usize) ->
             return false;
         }
     }
-    !sources.iter().any(|source| {
+    // Reusing a short fact within a larger synthesis is fine. Reject source
+    // sentences that account for most of the output, including stitched notes.
+    let mut copied = vec![false; normalized.len()];
+    for source in sources {
         let source = normalize(source);
-        source.chars().count() >= 5 && normalized.contains(&source)
-    }) && !text.trim_start().starts_with(['-', '•', '·', '#'])
+        if source.chars().count() >= 5 {
+            for (at, _) in normalized.match_indices(&source) {
+                copied[at..at + source.len()].fill(true);
+            }
+        }
+    }
+    let copied_chars = normalized.char_indices().filter(|(at, _)| copied[*at]).count();
+    copied_chars * 3 < normalized.chars().count() * 2
+        && !text.trim_start().starts_with(['-', '•', '·', '#'])
 }
 
 fn without_dates(text: &str) -> String {

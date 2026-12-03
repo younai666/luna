@@ -6,7 +6,7 @@ mod store;
 #[cfg(test)]
 mod regression;
 
-pub(crate) use engine::{observe, reflect};
+pub(crate) use engine::{observe, reflect, refresh};
 pub(crate) use evidence::{asks_to_remember, ForgetTarget, RememberNote};
 pub(crate) use store::{asks_about_chat, dialogue_context, DialogueContext, RecallQuery, Store};
 

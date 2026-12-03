@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `active_immersive_config_locked`, `anthropic_budget_tokens`, `api_key_mutex`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `block_on_http`, `character_reply_context`, `classify_reqwest_error`, `clone_text_key`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_char_delay_ms`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_immersive_enabled`, `default_immersive_prompt`, `default_merge_send_delay_ms`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `gemini_thinking_budget`, `html_error_heading`, `image_api_key_mutex`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `immersive_for_card`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `push_bubble_lines`, `push_cleaned_segment`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_runtime_key`, `split_immersive_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
+// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `anthropic_budget_tokens`, `api_key_mutex`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `block_on_http`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clone_text_key`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_api_key_mutex`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_runtime_key`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `TextRequestConfig`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
@@ -155,43 +155,17 @@ Future<PersonaLibraryDto> saveCharacterCard({
   setActive: setActive,
 );
 
-/// Switches the active roleplay character card (and automatically switches bound Immersive Mode settings).
+/// Switches the active roleplay character card.
 Future<PersonaLibraryDto> selectActiveCharacterCard({required String cardId}) =>
     RustLib.instance.api.crateApiProviderConfigSelectActiveCharacterCard(
       cardId: cardId,
     );
 
-/// Deletes a non-default character card and cleans up its bound immersive settings.
+/// Deletes a non-default character card.
 Future<PersonaLibraryDto> deleteCharacterCard({required String cardId}) =>
     RustLib.instance.api.crateApiProviderConfigDeleteCharacterCard(
       cardId: cardId,
     );
-
-/// Loads the Immersive Mode (Operit Waifu Mode) configuration bound to the active character card.
-ImmersiveModeConfigDto loadImmersiveConfig() =>
-    RustLib.instance.api.crateApiProviderConfigLoadImmersiveConfig();
-
-/// Saves Immersive Mode configuration bound to the currently active character card.
-Future<ImmersiveModeConfigDto> saveImmersiveConfig({
-  required ImmersiveModeConfigDto config,
-}) => RustLib.instance.api.crateApiProviderConfigSaveImmersiveConfig(
-  config: config,
-);
-
-ImmersiveModeConfigDto? loadImmersiveConfigForCard({required String cardId}) =>
-    RustLib.instance.api.crateApiProviderConfigLoadImmersiveConfigForCard(
-      cardId: cardId,
-    );
-
-/// Splits an AI reply into natural short chat segments (inspired by Operit `WaifuMessageProcessor`),
-/// protecting fenced code blocks, URLs, emails, decimals, and ellipses (`...`).
-List<String> splitImmersiveSegments({
-  required String content,
-  required bool removePunctuation,
-}) => RustLib.instance.api.crateApiProviderConfigSplitImmersiveSegments(
-  content: content,
-  removePunctuation: removePunctuation,
-);
 
 /// Loads persisted global appearance configuration.
 AppearanceConfigDto loadAppearanceConfig() =>
@@ -277,7 +251,6 @@ class AppSettingsDto {
           autoSaveDraft == other.autoSaveDraft;
 }
 
-/// Persisted accent, background and bubble colors, plus wallpaper paths.
 class AppearanceConfigDto {
   final String presetId;
   final int accentColor;
@@ -602,57 +575,6 @@ enum ImageQuality {
 
   static Future<ImageQuality> default_() =>
       RustLib.instance.api.crateApiProviderConfigImageQualityDefault();
-}
-
-/// Per-character-card Immersive Mode (Operit Waifu Mode) configuration.
-class ImmersiveModeConfigDto {
-  final bool enabled;
-  final String boundCardId;
-  final String boundCardName;
-  final bool mergeSendEnabled;
-  final int mergeSendDelayMs;
-  final int charDelayMs;
-  final bool removePunctuation;
-  final String customPrompt;
-
-  const ImmersiveModeConfigDto({
-    required this.enabled,
-    required this.boundCardId,
-    required this.boundCardName,
-    required this.mergeSendEnabled,
-    required this.mergeSendDelayMs,
-    required this.charDelayMs,
-    required this.removePunctuation,
-    required this.customPrompt,
-  });
-
-  static Future<ImmersiveModeConfigDto> default_() => RustLib.instance.api
-      .crateApiProviderConfigImmersiveModeConfigDtoDefault();
-
-  @override
-  int get hashCode =>
-      enabled.hashCode ^
-      boundCardId.hashCode ^
-      boundCardName.hashCode ^
-      mergeSendEnabled.hashCode ^
-      mergeSendDelayMs.hashCode ^
-      charDelayMs.hashCode ^
-      removePunctuation.hashCode ^
-      customPrompt.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ImmersiveModeConfigDto &&
-          runtimeType == other.runtimeType &&
-          enabled == other.enabled &&
-          boundCardId == other.boundCardId &&
-          boundCardName == other.boundCardName &&
-          mergeSendEnabled == other.mergeSendEnabled &&
-          mergeSendDelayMs == other.mergeSendDelayMs &&
-          charDelayMs == other.charDelayMs &&
-          removePunctuation == other.removePunctuation &&
-          customPrompt == other.customPrompt;
 }
 
 /// A model entry stored inside Luna's persisted model catalog.

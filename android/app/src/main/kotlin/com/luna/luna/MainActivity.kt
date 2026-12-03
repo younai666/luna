@@ -10,6 +10,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
@@ -78,6 +79,8 @@ class MainActivity : FlutterActivity() {
         private const val VISION_MAX_LONG_EDGE_PX = 1536
         private const val VISION_RAW_PASSTHROUGH_BYTES = 1536L * 1024L
         private const val VISION_JPEG_QUALITY = 86
+        private const val VISION_SLICE_OVERLAP_PX = 24
+        private const val VISION_MAX_SLICES = 4
         private const val GIF_MAX_FRAME_SIDE_PX = 320
         private const val GIF_MAX_SPRITE_SIDE_PX = 1536
 
@@ -267,7 +270,7 @@ class MainActivity : FlutterActivity() {
                     pendingPhotoResult = result
                     launchPhotoPicker()
                 }
-                "encodePhotoForVision" -> {
+                "encodePhotoForVision", "encodePhotoSlicesForVision" -> {
                     val path = call.argument<String>("path")
                     if (path.isNullOrBlank()) {
                         result.error("INVALID_ARGS", "Missing photo path.", null)
@@ -275,14 +278,12 @@ class MainActivity : FlutterActivity() {
                     }
                     executeIo(mediaExecutor) {
                         try {
-                            val encoded = encodePhotoForVision(path)
-                            postSuccess(
-                                result,
-                                mapOf(
-                                    "mimeType" to encoded.first,
-                                    "base64" to encoded.second
-                                )
-                            )
+                            val encoded = if (call.method == "encodePhotoForVision") {
+                                encodePhotoForVision(path)
+                            } else {
+                                encodePhotoSlicesForVision(path, call.argument<Int>("count") ?: 0)
+                            }
+                            postSuccess(result, encoded)
                         } catch (e: Exception) {
                             postError(
                                 result,
@@ -1083,51 +1084,101 @@ class MainActivity : FlutterActivity() {
         return if (cleaned.length > 48) cleaned.take(48) else cleaned
     }
 
-    private fun encodePhotoForVision(rawPath: String): Pair<String, String> {
+    private fun resolveVisionPhoto(rawPath: String): File {
         val file = resolveAllowedMediaFile(rawPath)
         val length = file.length()
         if (length <= 0L || length > MAX_PHOTO_BYTES) {
             throw IllegalArgumentException("Photo size out of allowed range.")
         }
+        return file
+    }
 
+    private fun visionPhotoBounds(file: File): BitmapFactory.Options {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val srcW = bounds.outWidth
-        val srcH = bounds.outHeight
-        if (srcW <= 0 || srcH <= 0) {
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
             throw IllegalArgumentException("Unsupported or corrupted image file.")
         }
+        return bounds
+    }
 
+    private fun encodePhotoForVision(rawPath: String): Map<String, Any> {
+        val file = resolveVisionPhoto(rawPath)
+        val bounds = visionPhotoBounds(file)
+        val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
         val detectedMime = bounds.outMimeType?.lowercase(Locale.ROOT)
         val passthroughMime = when (detectedMime) {
             "image/png", "image/jpeg", "image/webp", "image/gif" -> detectedMime
             "image/jpg" -> "image/jpeg"
             else -> null
         }
-        val longEdge = maxOf(srcW, srcH)
-
         // Preserve crisp lossless pixels for moderately sized PNG/JPEG/WEBP/GIF
         // (e.g. screenshots with small text), otherwise resize + JPEG-compress.
         if (passthroughMime != null &&
-            length <= VISION_RAW_PASSTHROUGH_BYTES &&
+            file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
             longEdge <= VISION_MAX_LONG_EDGE_PX
         ) {
             val rawBytes = file.readBytes()
             val b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-            return Pair(passthroughMime, b64)
+            return mapOf("mimeType" to passthroughMime, "base64" to b64)
         }
 
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, visionDecodeOptions(longEdge))
+            ?: throw IllegalStateException("Failed to decode image.")
+        val encoded = mutableMapOf<String, Any>(
+            "mimeType" to "image/jpeg", "base64" to encodeVisionJpeg(decoded)
+        )
+        // Screenshots may be sliced. Leave animated and other formats on the
+        // existing whole-image path.
+        if (longEdge > VISION_MAX_LONG_EDGE_PX &&
+            (detectedMime == "image/png" || detectedMime == "image/jpeg" || detectedMime == "image/jpg")
+        ) {
+            encoded["sliceWidth"] = bounds.outWidth
+            encoded["sliceHeight"] = bounds.outHeight
+        }
+        return encoded
+    }
+
+    @Suppress("DEPRECATION") // The two-argument region decoder supports Android API 24–30.
+    private fun encodePhotoSlicesForVision(rawPath: String, count: Int): List<Map<String, String>> {
+        if (count !in 2..VISION_MAX_SLICES) return emptyList()
+        val file = resolveVisionPhoto(rawPath)
+        val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            ?: return emptyList()
+        try {
+            val vertical = decoder.height >= decoder.width
+            val longEdge = maxOf(decoder.width, decoder.height)
+            val shortEdge = minOf(decoder.width, decoder.height)
+            val overlap = VISION_SLICE_OVERLAP_PX / 2
+            return List(count) { index ->
+                val start = (longEdge.toLong() * index / count).toInt() -
+                    if (index == 0) 0 else overlap
+                val end = (longEdge.toLong() * (index + 1) / count).toInt() +
+                    if (index == count - 1) 0 else overlap
+                val region = if (vertical) Rect(0, start, shortEdge, end)
+                    else Rect(start, 0, end, shortEdge)
+                val decoded = decoder.decodeRegion(
+                    region, visionDecodeOptions(maxOf(region.width(), region.height()))
+                ) ?: throw IllegalStateException("Failed to decode photo slice.")
+                mapOf("mimeType" to "image/jpeg", "base64" to encodeVisionJpeg(decoded))
+            }
+        } finally {
+            decoder.recycle()
+        }
+    }
+
+    private fun visionDecodeOptions(longEdge: Int): BitmapFactory.Options {
         var sampleSize = 1
         while ((longEdge / (sampleSize * 2)) >= VISION_MAX_LONG_EDGE_PX) {
             sampleSize *= 2
         }
-        val decodeOpts = BitmapFactory.Options().apply {
+        return BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
-            ?: throw IllegalStateException("Failed to decode image.")
+    }
 
+    private fun encodeVisionJpeg(decoded: Bitmap): String {
         var scaled: Bitmap = decoded
         try {
             val curLong = maxOf(decoded.width, decoded.height)
@@ -1142,7 +1193,7 @@ class MainActivity : FlutterActivity() {
                 fun toBase64(): String = Base64.encodeToString(buf, 0, count, Base64.NO_WRAP)
             }
             scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, out)
-            return Pair("image/jpeg", out.toBase64())
+            return out.toBase64()
         } finally {
             if (scaled !== decoded && !scaled.isRecycled) {
                 scaled.recycle()

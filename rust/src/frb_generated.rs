@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2051241913;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1292204388;
 
 // Section: executor
 
@@ -875,40 +875,6 @@ fn wire__crate__api__provider_config__image_quality_default_impl(
         },
     )
 }
-fn wire__crate__api__provider_config__immersive_mode_config_dto_default_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "immersive_mode_config_dto_default",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, ()>((move || {
-                    let output_ok = Ok::<_, ()>(
-                        crate::api::provider_config::ImmersiveModeConfigDto::default(),
-                    )?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
 fn wire__crate__api__luna_core__init_app_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1096,67 +1062,6 @@ fn wire__crate__api__provider_config__load_image_provider_config_impl(
             transform_result_sse::<_, ()>((move || {
                 let output_ok =
                     Ok::<_, ()>(crate::api::provider_config::load_image_provider_config())?;
-                std::result::Result::Ok(output_ok)
-            })())
-        },
-    )
-}
-fn wire__crate__api__provider_config__load_immersive_config_impl(
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "load_immersive_config",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(crate::api::provider_config::load_immersive_config())?;
-                std::result::Result::Ok(output_ok)
-            })())
-        },
-    )
-}
-fn wire__crate__api__provider_config__load_immersive_config_for_card_impl(
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "load_immersive_config_for_card",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_card_id = <String>::sse_decode(&mut deserializer);
-            deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let output_ok = Ok::<_, ()>(
-                    crate::api::provider_config::load_immersive_config_for_card(api_card_id),
-                )?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -1415,6 +1320,7 @@ fn wire__crate__api__character_memory__observe_conversation_memory_impl(
             let api_card_id = <String>::sse_decode(&mut deserializer);
             let api_today = <String>::sse_decode(&mut deserializer);
             let api_request_id = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_flush_tail = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, String>(
@@ -1424,6 +1330,7 @@ fn wire__crate__api__character_memory__observe_conversation_memory_impl(
                             api_card_id,
                             api_today,
                             api_request_id,
+                            api_flush_tail,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -1675,6 +1582,7 @@ fn wire__crate__api__character_memory__refresh_character_memory_summary_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_card_id = <String>::sse_decode(&mut deserializer);
             let api_today = <String>::sse_decode(&mut deserializer);
+            let api_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, String>(
@@ -1683,6 +1591,7 @@ fn wire__crate__api__character_memory__refresh_character_memory_summary_impl(
                             crate::api::character_memory::refresh_character_memory_summary(
                                 api_card_id,
                                 api_today,
+                                api_request_id,
                             )
                             .await?;
                         std::result::Result::Ok(output_ok)
@@ -1873,41 +1782,6 @@ fn wire__crate__api__provider_config__save_image_provider_config_impl(
                         api_models,
                         api_quality,
                     )?;
-                    std::result::Result::Ok(output_ok)
-                })())
-            }
-        },
-    )
-}
-fn wire__crate__api__provider_config__save_immersive_config_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "save_immersive_config",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_config = <crate::api::provider_config::ImmersiveModeConfigDto>::sse_decode(
-                &mut deserializer,
-            );
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::provider_config::save_immersive_config(api_config)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2165,41 +2039,6 @@ fn wire__crate__api__provider_config__set_runtime_image_api_key_impl(
                 let output_ok = Ok::<_, ()>({
                     crate::api::provider_config::set_runtime_image_api_key(api_api_key);
                 })?;
-                std::result::Result::Ok(output_ok)
-            })())
-        },
-    )
-}
-fn wire__crate__api__provider_config__split_immersive_segments_impl(
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "split_immersive_segments",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_content = <String>::sse_decode(&mut deserializer);
-            let api_remove_punctuation = <bool>::sse_decode(&mut deserializer);
-            deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let output_ok =
-                    Ok::<_, ()>(crate::api::provider_config::split_immersive_segments(
-                        api_content,
-                        api_remove_punctuation,
-                    ))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -2615,6 +2454,10 @@ impl SseDecode for crate::api::chat_completion::ChatReplyResultDto {
         let mut var_recallDirective =
             <Option<crate::api::chat_completion::RecallDirectiveDto>>::sse_decode(deserializer);
         let mut var_replyToMessageId = <Option<String>>::sse_decode(deserializer);
+        let mut var_segmentQuotes =
+            <Option<Vec<crate::api::chat_completion::ReplySegmentQuoteDto>>>::sse_decode(
+                deserializer,
+            );
         let mut var_typingRhythm =
             <crate::api::chat_completion::ReplyTypingRhythm>::sse_decode(deserializer);
         let mut var_memoryUnavailable = <bool>::sse_decode(deserializer);
@@ -2634,6 +2477,7 @@ impl SseDecode for crate::api::chat_completion::ChatReplyResultDto {
             image_gen_request: var_imageGenRequest,
             recall_directive: var_recallDirective,
             reply_to_message_id: var_replyToMessageId,
+            segment_quotes: var_segmentQuotes,
             typing_rhythm: var_typingRhythm,
             memory_unavailable: var_memoryUnavailable,
             error_message: var_errorMessage,
@@ -2853,30 +2697,6 @@ impl SseDecode for crate::api::provider_config::ImageQuality {
     }
 }
 
-impl SseDecode for crate::api::provider_config::ImmersiveModeConfigDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_enabled = <bool>::sse_decode(deserializer);
-        let mut var_boundCardId = <String>::sse_decode(deserializer);
-        let mut var_boundCardName = <String>::sse_decode(deserializer);
-        let mut var_mergeSendEnabled = <bool>::sse_decode(deserializer);
-        let mut var_mergeSendDelayMs = <u32>::sse_decode(deserializer);
-        let mut var_charDelayMs = <u32>::sse_decode(deserializer);
-        let mut var_removePunctuation = <bool>::sse_decode(deserializer);
-        let mut var_customPrompt = <String>::sse_decode(deserializer);
-        return crate::api::provider_config::ImmersiveModeConfigDto {
-            enabled: var_enabled,
-            bound_card_id: var_boundCardId,
-            bound_card_name: var_boundCardName,
-            merge_send_enabled: var_mergeSendEnabled,
-            merge_send_delay_ms: var_mergeSendDelayMs,
-            char_delay_ms: var_charDelayMs,
-            remove_punctuation: var_removePunctuation,
-            custom_prompt: var_customPrompt,
-        };
-    }
-}
-
 impl SseDecode for Vec<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3032,6 +2852,20 @@ impl SseDecode for Vec<crate::api::chat_completion::ReplyQuoteInput> {
             ans_.push(<crate::api::chat_completion::ReplyQuoteInput>::sse_decode(
                 deserializer,
             ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::chat_completion::ReplySegmentQuoteDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::chat_completion::ReplySegmentQuoteDto>::sse_decode(deserializer),
+            );
         }
         return ans_;
     }
@@ -3299,19 +3133,6 @@ impl SseDecode for Option<crate::api::chat_completion::ImageGenDirectiveDto> {
     }
 }
 
-impl SseDecode for Option<crate::api::provider_config::ImmersiveModeConfigDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        if (<bool>::sse_decode(deserializer)) {
-            return Some(
-                <crate::api::provider_config::ImmersiveModeConfigDto>::sse_decode(deserializer),
-            );
-        } else {
-            return None;
-        }
-    }
-}
-
 impl SseDecode for Option<crate::api::app_update::LunaRelease> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3381,6 +3202,19 @@ impl SseDecode for Option<Vec<crate::api::chat_completion::ReplyQuoteInput>> {
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <Vec<crate::api::chat_completion::ReplyQuoteInput>>::sse_decode(deserializer),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<Vec<crate::api::chat_completion::ReplySegmentQuoteDto>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <Vec<crate::api::chat_completion::ReplySegmentQuoteDto>>::sse_decode(deserializer),
             );
         } else {
             return None;
@@ -3523,6 +3357,18 @@ impl SseDecode for crate::api::chat_completion::ReplyQuoteSource {
             2 => crate::api::chat_completion::ReplyQuoteSource::Recalled,
             3 => crate::api::chat_completion::ReplyQuoteSource::Unavailable,
             _ => unreachable!("Invalid variant for ReplyQuoteSource: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::chat_completion::ReplySegmentQuoteDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_segmentIndex = <Option<u32>>::sse_decode(deserializer);
+        let mut var_messageId = <String>::sse_decode(deserializer);
+        return crate::api::chat_completion::ReplySegmentQuoteDto {
+            segment_index: var_segmentIndex,
+            message_id: var_messageId,
         };
     }
 }
@@ -3694,161 +3540,149 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        24 => wire__crate__api__provider_config__immersive_mode_config_dto_default_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        25 => wire__crate__api__luna_core__init_app_impl(port, ptr, rust_vec_len, data_len),
-        26 => {
+        24 => wire__crate__api__luna_core__init_app_impl(port, ptr, rust_vec_len, data_len),
+        25 => {
             wire__crate__api__provider_config__init_storage_impl(port, ptr, rust_vec_len, data_len)
         }
-        29 => wire__crate__api__character_memory__load_character_memory_impl(
+        28 => wire__crate__api__character_memory__load_character_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        36 => wire__crate__api__character_memory__memory_checkpoint_dto_default_impl(
+        33 => wire__crate__api__character_memory__memory_checkpoint_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__character_memory__memory_maintenance_dto_default_impl(
+        34 => wire__crate__api__character_memory__memory_maintenance_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        40 => wire__crate__api__character_memory__observe_conversation_memory_impl(
+        37 => wire__crate__api__character_memory__observe_conversation_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        42 => wire__crate__api__provider_config__persona_config_dto_default_impl(
+        39 => wire__crate__api__provider_config__persona_config_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        43 => wire__crate__api__character_memory__read_memory_checkpoint_impl(
+        40 => wire__crate__api__character_memory__read_memory_checkpoint_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        44 => wire__crate__api__provider_config__reasoning_effort_default_impl(
+        41 => wire__crate__api__provider_config__reasoning_effort_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        45 => wire__crate__api__character_memory__reconcile_memory_history_impl(
+        42 => wire__crate__api__character_memory__reconcile_memory_history_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        46 => wire__crate__api__character_memory__reflect_character_memory_impl(
+        43 => wire__crate__api__character_memory__reflect_character_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        47 => wire__crate__api__character_memory__refresh_character_memory_summary_impl(
+        44 => wire__crate__api__character_memory__refresh_character_memory_summary_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        48 => wire__crate__api__provider_config__remove_catalog_model_impl(
+        45 => wire__crate__api__provider_config__remove_catalog_model_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        49 => wire__crate__api__provider_config__save_app_settings_impl(
+        46 => wire__crate__api__provider_config__save_app_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        50 => wire__crate__api__provider_config__save_appearance_config_impl(
+        47 => wire__crate__api__provider_config__save_appearance_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        51 => wire__crate__api__provider_config__save_character_card_impl(
+        48 => wire__crate__api__provider_config__save_character_card_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        52 => wire__crate__api__provider_config__save_image_provider_config_impl(
+        49 => wire__crate__api__provider_config__save_image_provider_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        53 => wire__crate__api__provider_config__save_immersive_config_impl(
+        50 => wire__crate__api__provider_config__save_provider_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        54 => wire__crate__api__provider_config__save_provider_config_impl(
+        51 => wire__crate__api__provider_config__select_active_character_card_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        55 => wire__crate__api__provider_config__select_active_character_card_impl(
+        52 => wire__crate__api__chat_completion__send_chat_completion_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        56 => wire__crate__api__chat_completion__send_chat_completion_impl(
+        53 => wire__crate__api__character_memory__set_memory_entry_archived_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        57 => wire__crate__api__character_memory__set_memory_entry_archived_impl(
+        57 => wire__crate__api__character_memory__sync_conversation_memory_history_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        62 => wire__crate__api__character_memory__sync_conversation_memory_history_impl(
+        58 => wire__crate__api__provider_config__test_image_provider_connection_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__api__provider_config__test_image_provider_connection_impl(
+        59 => wire__crate__api__provider_config__test_provider_connection_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        64 => wire__crate__api__provider_config__test_provider_connection_impl(
+        60 => wire__crate__api__character_memory__toggle_memory_entry_pin_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        65 => wire__crate__api__character_memory__toggle_memory_entry_pin_impl(
-            port,
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        66 => wire__crate__api__character_memory__update_character_memory_summary_impl(
+        61 => wire__crate__api__character_memory__update_character_memory_summary_impl(
             port,
             ptr,
             rust_vec_len,
@@ -3883,67 +3717,52 @@ fn pde_ffi_dispatcher_sync_impl(
             data_len,
         ),
         18 => wire__crate__api__luna_core__engine_status_impl(ptr, rust_vec_len, data_len),
-        27 => {
+        26 => {
             wire__crate__api__provider_config__load_app_settings_impl(ptr, rust_vec_len, data_len)
         }
-        28 => wire__crate__api__provider_config__load_appearance_config_impl(
+        27 => wire__crate__api__provider_config__load_appearance_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        30 => wire__crate__api__provider_config__load_image_provider_config_impl(
+        29 => wire__crate__api__provider_config__load_image_provider_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        31 => wire__crate__api__provider_config__load_immersive_config_impl(
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        32 => wire__crate__api__provider_config__load_immersive_config_for_card_impl(
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        33 => {
+        30 => {
             wire__crate__api__provider_config__load_persona_config_impl(ptr, rust_vec_len, data_len)
         }
-        34 => wire__crate__api__provider_config__load_persona_library_impl(
+        31 => wire__crate__api__provider_config__load_persona_library_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        35 => wire__crate__api__provider_config__load_provider_config_impl(
+        32 => wire__crate__api__provider_config__load_provider_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        38 => wire__crate__api__provider_config__normalize_and_validate_endpoint_impl(
+        35 => wire__crate__api__provider_config__normalize_and_validate_endpoint_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        39 => wire__crate__api__provider_config__normalize_and_validate_image_endpoint_impl(
+        36 => wire__crate__api__provider_config__normalize_and_validate_image_endpoint_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        41 => wire__crate__api__app_update__pause_luna_download_impl(ptr, rust_vec_len, data_len),
-        58 => {
+        38 => wire__crate__api__app_update__pause_luna_download_impl(ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__provider_config__set_runtime_api_key_impl(ptr, rust_vec_len, data_len)
         }
-        59 => wire__crate__api__provider_config__set_runtime_image_api_key_impl(
+        55 => wire__crate__api__provider_config__set_runtime_image_api_key_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        60 => wire__crate__api__provider_config__split_immersive_segments_impl(
-            ptr,
-            rust_vec_len,
-            data_len,
-        ),
-        61 => wire__crate__api__luna_core__start_luna_request_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__luna_core__start_luna_request_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4157,6 +3976,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ChatReplyRes
             self.image_gen_request.into_into_dart().into_dart(),
             self.recall_directive.into_into_dart().into_dart(),
             self.reply_to_message_id.into_into_dart().into_dart(),
+            self.segment_quotes.into_into_dart().into_dart(),
             self.typing_rhythm.into_into_dart().into_dart(),
             self.memory_unavailable.into_into_dart().into_dart(),
             self.error_message.into_into_dart().into_dart(),
@@ -4419,33 +4239,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::provider_config::ImageQuality
     for crate::api::provider_config::ImageQuality
 {
     fn into_into_dart(self) -> crate::api::provider_config::ImageQuality {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::provider_config::ImmersiveModeConfigDto {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.enabled.into_into_dart().into_dart(),
-            self.bound_card_id.into_into_dart().into_dart(),
-            self.bound_card_name.into_into_dart().into_dart(),
-            self.merge_send_enabled.into_into_dart().into_dart(),
-            self.merge_send_delay_ms.into_into_dart().into_dart(),
-            self.char_delay_ms.into_into_dart().into_dart(),
-            self.remove_punctuation.into_into_dart().into_dart(),
-            self.custom_prompt.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::provider_config::ImmersiveModeConfigDto
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::provider_config::ImmersiveModeConfigDto>
-    for crate::api::provider_config::ImmersiveModeConfigDto
-{
-    fn into_into_dart(self) -> crate::api::provider_config::ImmersiveModeConfigDto {
         self
     }
 }
@@ -4878,6 +4671,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ReplyQuoteSo
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ReplySegmentQuoteDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.segment_index.into_into_dart().into_dart(),
+            self.message_id.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::chat_completion::ReplySegmentQuoteDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ReplySegmentQuoteDto>
+    for crate::api::chat_completion::ReplySegmentQuoteDto
+{
+    fn into_into_dart(self) -> crate::api::chat_completion::ReplySegmentQuoteDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ReplyTargetInput {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -5055,6 +4869,10 @@ impl SseEncode for crate::api::chat_completion::ChatReplyResultDto {
             serializer,
         );
         <Option<String>>::sse_encode(self.reply_to_message_id, serializer);
+        <Option<Vec<crate::api::chat_completion::ReplySegmentQuoteDto>>>::sse_encode(
+            self.segment_quotes,
+            serializer,
+        );
         <crate::api::chat_completion::ReplyTypingRhythm>::sse_encode(
             self.typing_rhythm,
             serializer,
@@ -5223,20 +5041,6 @@ impl SseEncode for crate::api::provider_config::ImageQuality {
     }
 }
 
-impl SseEncode for crate::api::provider_config::ImmersiveModeConfigDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.enabled, serializer);
-        <String>::sse_encode(self.bound_card_id, serializer);
-        <String>::sse_encode(self.bound_card_name, serializer);
-        <bool>::sse_encode(self.merge_send_enabled, serializer);
-        <u32>::sse_encode(self.merge_send_delay_ms, serializer);
-        <u32>::sse_encode(self.char_delay_ms, serializer);
-        <bool>::sse_encode(self.remove_punctuation, serializer);
-        <String>::sse_encode(self.custom_prompt, serializer);
-    }
-}
-
 impl SseEncode for Vec<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5353,6 +5157,16 @@ impl SseEncode for Vec<crate::api::chat_completion::ReplyQuoteInput> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::chat_completion::ReplyQuoteInput>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::chat_completion::ReplySegmentQuoteDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::chat_completion::ReplySegmentQuoteDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -5550,16 +5364,6 @@ impl SseEncode for Option<crate::api::chat_completion::ImageGenDirectiveDto> {
     }
 }
 
-impl SseEncode for Option<crate::api::provider_config::ImmersiveModeConfigDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.is_some(), serializer);
-        if let Some(value) = self {
-            <crate::api::provider_config::ImmersiveModeConfigDto>::sse_encode(value, serializer);
-        }
-    }
-}
-
 impl SseEncode for Option<crate::api::app_update::LunaRelease> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5616,6 +5420,16 @@ impl SseEncode for Option<Vec<crate::api::chat_completion::ReplyQuoteInput>> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <Vec<crate::api::chat_completion::ReplyQuoteInput>>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<Vec<crate::api::chat_completion::ReplySegmentQuoteDto>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <Vec<crate::api::chat_completion::ReplySegmentQuoteDto>>::sse_encode(value, serializer);
         }
     }
 }
@@ -5726,6 +5540,14 @@ impl SseEncode for crate::api::chat_completion::ReplyQuoteSource {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::chat_completion::ReplySegmentQuoteDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<u32>>::sse_encode(self.segment_index, serializer);
+        <String>::sse_encode(self.message_id, serializer);
     }
 }
 

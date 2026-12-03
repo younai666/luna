@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
 
 void main() {
+  test(
+    'keeps Markdown indentation and blank lines during directive cleanup',
+    () {
+      const code =
+          '示例：\n```python\nif True:\n    print(1)\n\n    print(2)\n```';
+      const list = '- 第一项\n  - 子项\n\n- 第二项';
+      for (final markdown in [code, list]) {
+        expect(
+          LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
+            '[[QREF:1]]\n$markdown',
+          ),
+          markdown,
+        );
+      }
+    },
+  );
+
   test('hides nested Luna context and truncated echoes', () {
     const value =
         '[[LUNA_CONTEXT:{"background":{"observations":["私密内容 ]]"]}}]]';
@@ -102,18 +119,24 @@ void main() {
       expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(plain), plain);
     });
 
-    test('keeps forget selectors out of bubbles and saved assistant context', () {
-      const raw =
-          '正文[[FORGET:索引关键词]]\n'
-          '［［ forget ： 私密资料 ］］\n'
-          '[FORGET:错误引号]\n'
-          'forget:无括号标签\n'
-          '[[FORGET:\n多行目标]]\n'
-          '[[FOR\n后句。';
-      expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw), '正文\n后句。');
-      expect(LunaDirectiveSanitizer.assistantContextText(raw), '正文\n后句。');
-      expect(LunaDirectiveSanitizer.assistantContextText('正文\n[[FOR'), '正文');
-    });
+    test(
+      'keeps forget selectors out of bubbles and saved assistant context',
+      () {
+        const raw =
+            '正文[[FORGET:索引关键词]]\n'
+            '［［ forget ： 私密资料 ］］\n'
+            '[FORGET:错误引号]\n'
+            'forget:无括号标签\n'
+            '[[FORGET:\n多行目标]]\n'
+            '[[FOR\n后句。';
+        expect(
+          LunaDirectiveSanitizer.sanitizeAssistantVisibleText(raw),
+          '正文\n后句。',
+        );
+        expect(LunaDirectiveSanitizer.assistantContextText(raw), '正文\n后句。');
+        expect(LunaDirectiveSanitizer.assistantContextText('正文\n[[FOR'), '正文');
+      },
+    );
 
     test('strips single-bracket, double-bracket, and malformed directives', () {
       const String raw =

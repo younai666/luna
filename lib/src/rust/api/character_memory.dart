@@ -129,11 +129,13 @@ Future<MemoryMaintenanceDto> observeConversationMemory({
   required String cardId,
   required String today,
   int? requestId,
+  required bool flushTail,
 }) => RustLib.instance.api.crateApiCharacterMemoryObserveConversationMemory(
   conversationId: conversationId,
   cardId: cardId,
   today: today,
   requestId: requestId,
+  flushTail: flushTail,
 );
 
 Future<bool> reflectCharacterMemory({
@@ -153,9 +155,11 @@ Future<bool> reflectCharacterMemory({
 Future<CharacterMemoryVaultDto> refreshCharacterMemorySummary({
   required String cardId,
   required String today,
+  int? requestId,
 }) => RustLib.instance.api.crateApiCharacterMemoryRefreshCharacterMemorySummary(
   cardId: cardId,
   today: today,
+  requestId: requestId,
 );
 
 class CharacterMemoryVaultDto {

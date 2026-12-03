@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -8,10 +9,71 @@ import 'package:flutter/services.dart';
 /// Base64-encoded image ready for multimodal LLM APIs.
 @immutable
 class LunaEncodedPhoto {
-  const LunaEncodedPhoto({required this.mimeType, required this.base64Data});
+  const LunaEncodedPhoto({
+    required this.mimeType,
+    required this.base64Data,
+    this.sliceCount = 0,
+  });
 
   final String mimeType;
   final String base64Data;
+  final int sliceCount;
+}
+
+/// Reserve whole photos in the existing newest-first order before spending
+/// any spare slots or bytes on higher-resolution slices.
+Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
+  Iterable<MapEntry<String, LunaPickedPhoto>> photos, {
+  required Future<LunaEncodedPhoto?> Function(LunaPickedPhoto) loadPhoto,
+  required Future<List<LunaEncodedPhoto>> Function(LunaPickedPhoto, int)
+  loadSlices,
+  required bool Function() isCurrent,
+  int maxVisionImagesInWindow = 4,
+  int maxEncodedBytes = 16 * 1024 * 1024,
+}) async {
+  final selected = <(MapEntry<String, LunaPickedPhoto>, LunaEncodedPhoto)>[];
+  var slots = maxVisionImagesInWindow;
+  var bytes = maxEncodedBytes;
+  for (final entry in photos) {
+    if (slots == 0 || bytes == 0) break;
+    final whole = await loadPhoto(entry.value);
+    if (!isCurrent()) return {};
+    if (whole == null || whole.base64Data.length > bytes) continue;
+    selected.add((entry, whole));
+    slots--;
+    bytes -= whole.base64Data.length;
+  }
+
+  // Keep earlier image blocks stable when a newer photo can fit as a whole.
+  final upgrades = <int, List<LunaEncodedPhoto>>{};
+  for (var index = selected.length - 1; index >= 0; index--) {
+    final (entry, whole) = selected[index];
+    if (whole.sliceCount >= 2 && whole.sliceCount - 1 <= slots) {
+      final slices = await loadSlices(entry.value, whole.sliceCount);
+      if (!isCurrent()) return {};
+      final extraBytes = slices.fold<int>(
+        -whole.base64Data.length,
+        (total, slice) => total + slice.base64Data.length,
+      );
+      if (slices.length == whole.sliceCount && extraBytes <= bytes) {
+        upgrades[index] = slices;
+        slots -= slices.length - 1;
+        bytes -= extraBytes;
+      }
+    }
+  }
+
+  final byMessage = <String, List<LunaEncodedPhoto>>{};
+  for (final (index, (entry, whole)) in selected.indexed) {
+    final images = byMessage.putIfAbsent(entry.key, () => []);
+    final slices = upgrades[index];
+    if (slices != null) {
+      images.addAll(slices);
+    } else {
+      images.add(whole);
+    }
+  }
+  return byMessage;
 }
 
 /// Metadata for a user-picked photo returned from the native Android Photo Picker.
@@ -88,11 +150,7 @@ class LunaPhotoPicker {
             <String, Object?>{'path': photo.path},
           );
       if (raw != null) {
-        final Object? mime = raw['mimeType'];
-        final Object? b64 = raw['base64'];
-        if (mime is String && b64 is String && b64.isNotEmpty) {
-          return LunaEncodedPhoto(mimeType: mime, base64Data: b64);
-        }
+        return _readEncodedPhoto(raw);
       }
       return null;
     } on MissingPluginException {
@@ -100,6 +158,49 @@ class LunaPhotoPicker {
     } catch (_) {
       return null;
     }
+  }
+
+  static LunaEncodedPhoto? _readEncodedPhoto(Map<Object?, Object?> raw) {
+    final mime = raw['mimeType'];
+    final b64 = raw['base64'];
+    final width = raw['sliceWidth'];
+    final height = raw['sliceHeight'];
+    if (mime is! String || b64 is! String || b64.isEmpty) return null;
+    return LunaEncodedPhoto(
+      mimeType: mime,
+      base64Data: b64,
+      sliceCount: width is int && height is int
+          ? visionSliceCount(width, height)
+          : 0,
+    );
+  }
+
+  static Future<List<LunaEncodedPhoto>> encodePhotoSlicesForVision(
+    LunaPickedPhoto photo,
+    int count,
+  ) async {
+    try {
+      final raw = await _channel.invokeListMethod<Map<Object?, Object?>>(
+        'encodePhotoSlicesForVision',
+        {'path': photo.path, 'count': count},
+      );
+      return [for (final value in raw ?? const []) ?_readEncodedPhoto(value)];
+    } on PlatformException {
+      return const [];
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  static int visionSliceCount(int width, int height) {
+    const maxLongEdge = 1536;
+    const overlap = 24;
+    final longEdge = math.max(width, height);
+    final shortEdge = math.min(width, height);
+    if (shortEdge <= 0 || longEdge < shortEdge * 3 || longEdge <= maxLongEdge) {
+      return 0;
+    }
+    return math.min(4, 1 + (longEdge - overlap - 1) ~/ (maxLongEdge - overlap));
   }
 
   static Future<LunaEncodedPhoto?> _encodeLocalPhoto(LunaPickedPhoto photo) =>
@@ -222,9 +323,7 @@ class LunaPhotoPicker {
 
   static String _sanitizeDisplayName(String? rawName) {
     if (rawName == null) return 'photo.jpg';
-    final String cleaned = rawName
-        .replaceAll(_controlCharacters, '')
-        .trim();
+    final String cleaned = rawName.replaceAll(_controlCharacters, '').trim();
     return cleaned.isEmpty ? 'photo.jpg' : cleaned;
   }
 }

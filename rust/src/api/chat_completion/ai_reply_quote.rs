@@ -5,8 +5,10 @@ use super::{ChatTurnInput, ReplyTargetInput};
 pub(super) const INDEX_TAG: &str = "U";
 pub(super) const COMMAND_TAG: &str = "QREF";
 const MAX_TARGETS: usize = 8;
+const MAX_TURNS_BACK: usize = 4;
+pub(super) const MAX_QUOTES_PER_REPLY: usize = 2;
 
-pub(super) const GUIDANCE: &str = "[可选气泡引用] 本轮尾部 LUNA_CONTEXT 的 quote_targets 提供局部编号、用户气泡短摘要、距离最新消息的轮数，纯图片额外标记 image。只有用户连发不同话题需要明确接哪句、回到较早旧话，或精准吐槽必须指明原话时，才在正文前放 [[QREF:1]]（数字须替换为本轮实际编号，最多一次）。普通一问一答直接说话。不要解释或复述编号及暗文，也不要猜编号。";
+pub(super) const GUIDANCE: &str = "[可选气泡引用] 本轮 LUNA_CONTEXT 的 quote_targets 从近到远列出可引用的用户气泡，纯图片标记 image。连发的几个话题容易混淆，或确实要接回最近某句、某张图时，可在对应气泡那一行的正文前放 [[QREF:编号]]，编号取自本轮列表。每个气泡最多引用一条，一轮最多引用两个不同来源。普通一问一答直接接话。没有合适的来源就省略，正文不提编号和标记。";
 
 #[derive(Serialize)]
 pub(super) struct CatalogEntry {
@@ -24,11 +26,13 @@ pub(super) struct ReplyTargets<'a> {
 
 impl<'a> ReplyTargets<'a> {
     pub(super) fn new(turns: &'a [ChatTurnInput], single_user_message_id: Option<&str>) -> Self {
-        let mut entries = Vec::with_capacity(MAX_TARGETS);
-        for (turn_index, turn) in turns.iter().enumerate().rev() {
+        let mut entries: Vec<(usize, &ReplyTargetInput)> = Vec::with_capacity(MAX_TARGETS);
+        let mut ambiguous = false;
+        for (turn_index, turn) in turns.iter().enumerate().rev().take(MAX_TURNS_BACK + 1) {
             if turn.role != "user" {
                 continue;
             }
+            let initial_count = entries.len();
             for target in turn
                 .reply_targets
                 .as_deref()
@@ -38,7 +42,6 @@ impl<'a> ReplyTargets<'a> {
             {
                 let offset = target.after_bytes as usize;
                 if target.message_id.is_empty()
-                    || single_user_message_id == Some(target.message_id.as_str())
                     || !turn.content.is_char_boundary(offset)
                     || match target.photo_index {
                         Some(first) => first == 0 || first as usize > turn.images.len(),
@@ -47,16 +50,34 @@ impl<'a> ReplyTargets<'a> {
                 {
                     continue;
                 }
+                if single_user_message_id == Some(target.message_id.as_str())
+                    || entries
+                        .iter()
+                        .any(|(_, entry)| entry.message_id == target.message_id)
+                {
+                    continue;
+                }
                 entries.push((turn_index, target));
                 if entries.len() == MAX_TARGETS {
                     break;
                 }
             }
+            let added = entries.len() - initial_count;
+            let includes_current = turn
+                .reply_targets
+                .iter()
+                .flatten()
+                .any(|target| single_user_message_id == Some(target.message_id.as_str()));
+            ambiguous |= added + usize::from(includes_current) > 1;
             if entries.len() == MAX_TARGETS {
                 break;
             }
         }
-        entries.reverse();
+        if single_user_message_id.is_some() && !ambiguous {
+            // An ordinary one-bubble turn only has a plausible callback to the last exchange.
+            entries.retain(|(index, _)| turns.len() - 1 - index <= 2);
+            entries.truncate(1);
+        }
         Self { entries }
     }
 
@@ -147,7 +168,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_latest_eight_valid_user_bubbles_get_local_slots() {
+    fn slots_start_from_the_newest_bubble_and_never_fill_from_stale_turns() {
         let mut turns: Vec<_> = (0..10)
             .map(|index| ChatTurnInput {
                 role: "user".into(),
@@ -174,9 +195,18 @@ mod tests {
         turns.push(assistant);
 
         let targets = ReplyTargets::new(&turns, None);
-        assert_eq!(targets.catalog(&turns).len(), 8);
-        assert_eq!(targets.resolve(1), Some("message-2"));
-        assert_eq!(targets.resolve(8), Some("message-9"));
+        let catalog = targets.catalog(&turns);
+        assert_eq!(catalog.len(), 4);
+        assert_eq!(targets.resolve(1), Some("message-9"));
+        assert_eq!(targets.resolve(4), Some("message-6"));
+        assert_eq!(targets.resolve(5), None);
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|entry| entry.turns_back)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
         assert_eq!(targets.resolve(0), None);
         assert_eq!(targets.resolve(9), None);
     }
@@ -219,8 +249,41 @@ mod tests {
         assert_eq!(targets.resolve(1), Some("earlier"));
         assert_eq!(targets.resolve(2), None);
         let targets = ReplyTargets::new(&turns, None);
-        assert_eq!(targets.resolve(1), Some("earlier"));
-        assert_eq!(targets.resolve(2), Some("current"));
+        assert_eq!(targets.resolve(1), Some("current"));
+        assert_eq!(targets.resolve(2), Some("earlier"));
+    }
+
+    #[test]
+    fn a_single_current_bubble_gets_at_most_one_callback_from_the_previous_exchange() {
+        let turn = |role: &str, id: &str| ChatTurnInput {
+            role: role.into(),
+            content: "一句".into(),
+            images: vec![],
+            message_times: None,
+            reply_quotes: None,
+            reply_targets: Some(vec![ReplyTargetInput {
+                message_id: id.into(),
+                after_bytes: "一句".len() as u32,
+                photo_index: None,
+            }]),
+        };
+        let turns = [
+            turn("user", "older"),
+            turn("assistant", "older-response"),
+            turn("user", "previous"),
+            turn("assistant", "previous-response"),
+            turn("user", "current"),
+        ];
+        let targets = ReplyTargets::new(&turns, Some("current"));
+        assert_eq!(targets.resolve(1), Some("previous"));
+        assert_eq!(targets.resolve(2), None);
+        let sparse = [
+            turns[0].clone(),
+            turns[1].clone(),
+            turns[3].clone(),
+            turns[4].clone(),
+        ];
+        assert!(ReplyTargets::new(&sparse, Some("current")).is_empty());
     }
 
     #[test]

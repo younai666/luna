@@ -6,6 +6,7 @@ import 'package:luna/src/rust/api/chat_completion.dart';
 enum _Phase { idle, reply, media, delivery }
 
 class LunaTypingRhythm {
+  static const defaultCharDelayMs = 330;
   static const _linearTypingMs = 1800;
   static const _longBubbleTailMs = 4200;
 
@@ -64,11 +65,12 @@ class LunaTypingRhythm {
   /// Credit visible typing during this request toward the first bubble.
   /// Longer bubbles add progressively less time to the visible typing budget.
   Future<void> waitForBubble({
-    required int typingMs,
+    int? typingMs,
     required int characters,
     bool reuseWaiting = false,
   }) {
     assert(_bubble == null);
+    typingMs ??= characters * defaultCharDelayMs;
     _cancelTimer();
     final credited = reuseWaiting && _phase == _Phase.reply && _visible
         ? _timeSinceChange
@@ -81,7 +83,7 @@ class LunaTypingRhythm {
     // provider wait already covered this bubble's typing budget.
     final minimum = pauses == 0 ? 0 : (pauses + 1) * 320;
     final extra = typingMs - _linearTypingMs;
-    // Keep the configured speed for short bubbles, then approach six seconds
+    // Keep the base speed for short bubbles, then approach six seconds
     // smoothly so a slower setting still matters for long messages.
     final budget = extra <= 0
         ? typingMs

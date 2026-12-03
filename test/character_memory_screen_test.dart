@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,15 +40,20 @@ class _MemoryApi extends RustLibApi {
 
   CharacterMemoryVaultDto vault;
   final removedBackgrounds = <(String, String, String)>[];
+  final refreshes = <(String, int?)>[];
+  Object? refreshError;
+  VoidCallback? beforeRefresh;
+  int _request = 0;
 
   void _update({
     List<MemoryEntryDto>? entries,
     List<RecentMemoryBackgroundDto>? background,
+    String? summary,
   }) {
     vault = CharacterMemoryVaultDto(
       cardId: vault.cardId,
       cardName: vault.cardName,
-      summary: vault.summary,
+      summary: summary ?? vault.summary,
       impressionLimit: vault.impressionLimit,
       entries: entries ?? vault.entries,
       recentBackground: background ?? vault.recentBackground,
@@ -60,6 +67,25 @@ class _MemoryApi extends RustLibApi {
     required String cardId,
     required String today,
   }) async => vault;
+
+  @override
+  int crateApiLunaCoreStartLunaRequest() => ++_request;
+
+  @override
+  void crateApiLunaCoreCancelLunaRequest({required int id}) {}
+
+  @override
+  Future<CharacterMemoryVaultDto>
+  crateApiCharacterMemoryRefreshCharacterMemorySummary({
+    required String cardId,
+    required String today,
+    int? requestId,
+  }) {
+    refreshes.add((cardId, requestId));
+    beforeRefresh?.call();
+    if (refreshError case final error?) return Future.error(error);
+    return Future.value(vault);
+  }
 
   @override
   Future<CharacterMemoryVaultDto>
@@ -118,6 +144,80 @@ class _MemoryApi extends RustLibApi {
 }
 
 void main() {
+  testWidgets(
+    'refresh bootstraps an empty vault and surfaces each stage error',
+    (tester) async {
+      final role = _role('mem_screen_refresh', '薄荷');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [],
+          recentBackground: const [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      final indexing = Completer<void>();
+      final syncs = <String>[];
+      final oldSync = LunaRustBridge.syncHistoryBeforeMemoryRefresh;
+      LunaRustBridge.syncHistoryBeforeMemoryRefresh = (cardId) {
+        syncs.add(cardId);
+        return indexing.future;
+      };
+      addTearDown(
+        () => LunaRustBridge.syncHistoryBeforeMemoryRefresh = oldSync,
+      );
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+
+      final refresh = find.byKey(CharacterMemoryScreen.refreshSummaryKey);
+      expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
+      api.refreshError = '提取新记忆失败：整理模型返回的格式无效';
+      await tester.tap(refresh);
+      await tester.pump();
+      expect(syncs, [role.id]);
+      expect(api.refreshes, isEmpty);
+      indexing.complete();
+      await tester.pumpAndSettle();
+      expect(api.refreshes, [(role.id, 1)]);
+      expect(find.text('提取新记忆失败：整理模型返回的格式无效'), findsOneWidget);
+
+      api.refreshError = '更新核心印象失败：核心印象未能提炼为独立背景';
+      api.beforeRefresh = () => api._update(
+        entries: const [
+          MemoryEntryDto(
+            id: 'tea-note',
+            content: '用户爱喝焙茶。',
+            importance: 3,
+            pinned: false,
+            active: true,
+            activation: MemoryActivation.active,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+          ),
+        ],
+      );
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(find.text('更新核心印象失败：核心印象未能提炼为独立背景'), findsOneWidget);
+      expect(find.text('用户爱喝焙茶。'), findsOneWidget);
+
+      api.refreshError = null;
+      api.beforeRefresh = () => api._update(summary: '喝焙茶是用户习惯的日常放松方式。');
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(api.refreshes, [(role.id, 1), (role.id, 2), (role.id, 3)]);
+      expect(find.text('喝焙茶是用户习惯的日常放松方式。'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
   testWidgets('memory view isolates roles and lists each active note once', (
     tester,
   ) async {

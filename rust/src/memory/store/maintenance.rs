@@ -6,9 +6,11 @@ use super::{
 };
 use crate::memory::evidence::normalize;
 use crate::memory::model::{
-    Note, Observed, ObserverPlan, ReflectNote, ReflectPlan, Reflected, Topic,
+    Note, Observed, ObserverMode, ObserverPlan, ReflectNote, ReflectPlan, Reflected, Topic,
 };
 use crate::memory::{BLOCK_TURNS, OBSERVER_DEBOUNCE_MS, REFLECTOR_THRESHOLD, RETAIN_TURNS};
+
+const OBSERVE_TURNS: usize = 5;
 
 impl Store {
     pub(in crate::memory) fn observer_delay(
@@ -37,6 +39,28 @@ impl Store {
         at: i64,
         threshold: u32,
     ) -> DbResult<Option<ObserverPlan>> {
+        self.prepare_observation(conversation, card, today, at, ObserverMode::Archive { threshold })
+    }
+
+    pub(in crate::memory) fn prepare_incremental(
+        &self,
+        conversation: &str,
+        card: &str,
+        today: &str,
+        at: i64,
+        through: Option<u32>,
+    ) -> DbResult<Option<ObserverPlan>> {
+        self.prepare_observation(conversation, card, today, at, ObserverMode::Incremental { through })
+    }
+
+    fn prepare_observation(
+        &self,
+        conversation: &str,
+        card: &str,
+        today: &str,
+        at: i64,
+        mode: ObserverMode,
+    ) -> DbResult<Option<ObserverPlan>> {
         valid_day(today)?;
         let mut connection = self.connect()?;
         let snapshot = connection.transaction()?;
@@ -45,7 +69,8 @@ impl Store {
         };
         if old.deleted
             || old.card_id != card
-            || at.saturating_sub(old.changed) < OBSERVER_DEBOUNCE_MS
+            || (!matches!(mode, ObserverMode::Incremental { through: Some(_) })
+                && at.saturating_sub(old.changed) < OBSERVER_DEBOUNCE_MS)
         {
             return Ok(None);
         }
@@ -54,9 +79,34 @@ impl Store {
             [card],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let Some(end) = next_boundary(&snapshot, conversation, old.retained, old.ready, threshold)?
-        else {
+        let (start, end) = match mode {
+            ObserverMode::Archive { threshold } => (
+                old.retained,
+                next_boundary(&snapshot, conversation, old.retained, old.ready, threshold)?,
+            ),
+            ObserverMode::Incremental { through } => (
+                old.observed,
+                next_observation(&snapshot, conversation, old.observed, old.ready, through)?,
+            ),
+        };
+        let Some(end) = end else {
             return Ok(None);
+        };
+        let start = if matches!(mode, ObserverMode::Incremental { .. }) {
+            // Include at most two preceding user turns for entity resolution.
+            // Never replay the archived prefix of a migrated conversation.
+            let preceding: Option<u32> = snapshot.query_row(
+                "SELECT min(position) FROM (
+                    SELECT position FROM chat_messages WHERE conversation_id=?1
+                    AND starts_turn=1 AND position>=?2 AND position<?3
+                    ORDER BY position DESC LIMIT 2
+                )",
+                params![conversation, old.retained, start],
+                |row| row.get(0),
+            )?;
+            preceding.unwrap_or(start).max(start.saturating_sub(16))
+        } else {
+            start
         };
         let previous = usable_threads(
             &snapshot,
@@ -66,7 +116,7 @@ impl Store {
             today,
             old.retained,
         )?;
-        let messages = block_messages(&snapshot, conversation, old.retained, end)?;
+        let messages = block_messages(&snapshot, conversation, start, end)?;
         let topics = {
             let mut query = snapshot.prepare_cached(
                 "SELECT topic,content FROM observations
@@ -88,15 +138,28 @@ impl Store {
             conversation_id: conversation.to_owned(),
             epoch,
             history_version: old.revision,
-            start: old.retained,
+            start,
             end,
+            observed: old.observed,
             messages,
             previous,
             topics,
             cutoff,
-            threshold,
+            mode,
             today: today.to_owned(),
         }))
+    }
+
+    pub(in crate::memory) fn pending_observations(&self, card: &str) -> DbResult<Vec<(String, u32)>> {
+        let conn = self.connect()?;
+        let mut query = conn.prepare_cached(
+            "SELECT conversation_id,ready_count FROM conversations
+             WHERE card_id=?1 AND deleted=0 AND ready_count>observed_count
+             ORDER BY changed_at_ms,conversation_id",
+        )?;
+        let pending = query.query_map([card], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(pending)
     }
 
     pub(in crate::memory) fn commit_observer(
@@ -114,7 +177,8 @@ impl Store {
             // Appends do not alter the claimed block. Resets, role changes, clear,
             // and a competing commit all invalidate it before any notes are written.
             if old.deleted || old.card_id != plan.card_id || epoch != plan.epoch || old.revision != plan.history_version
-                || old.retained != plan.start || plan.end > old.ready {
+                || old.observed != plan.observed || plan.end > old.ready
+                || (matches!(plan.mode, ObserverMode::Archive { .. }) && old.retained != plan.start) {
                 return Ok((false,false,false));
             }
             let (expired, mut invalidate) = expire_notes(tx, &plan.card_id, &plan.today, at)?;
@@ -161,12 +225,22 @@ impl Store {
                 insert_observation(tx, plan, note, visibility, "active", id.as_deref(), at)?;
                 changes += 1;
             }
-            let threads = serde_json::to_string(&result.threads)?;
-            tx.execute("UPDATE conversations SET retained_start=?2,rolling_summary=?3 WHERE conversation_id=?1",
-                params![plan.conversation_id,plan.end,threads])?;
+            let observed = old.observed.max(plan.end);
+            let (more, changed_background) = match plan.mode {
+                ObserverMode::Archive { threshold } => {
+                    let threads = serde_json::to_string(&result.threads)?;
+                    tx.execute("UPDATE conversations SET retained_start=?2,rolling_summary=?3,observed_count=?4 WHERE conversation_id=?1",
+                        params![plan.conversation_id,plan.end,threads,observed])?;
+                    (next_boundary(tx, &plan.conversation_id, plan.end, old.ready, threshold)?.is_some(), threads != old.rolling)
+                }
+                ObserverMode::Incremental { through } => {
+                    tx.execute("UPDATE conversations SET observed_count=?2 WHERE conversation_id=?1",
+                        params![plan.conversation_id,observed])?;
+                    (next_observation(tx, &plan.conversation_id, observed, old.ready, through)?.is_some(), false)
+                }
+            };
             if changes > 0 { dirty_role(tx, &plan.card_id, at, changes, invalidate)?; }
-            else if threads != old.rolling { touch_vault(tx, &plan.card_id, at)?; }
-            let more = next_boundary(tx, &plan.conversation_id, plan.end, old.ready, plan.threshold)?.is_some();
+            else if changed_background || observed != old.observed { touch_vault(tx, &plan.card_id, at)?; }
             Ok((true,more,dirty.saturating_add(changes)>=REFLECTOR_THRESHOLD))
         })
     }
@@ -241,12 +315,35 @@ impl Store {
                       WHERE card_id=?1 AND note_id=?2 AND state='active'", params![plan.card_id,keep,old])?;
                 retire_note(tx, &plan.card_id, &old, Some(&keep), at)?;
             }
+            let unresolved = result.impression.is_none() && (!plan.manual || plan.force);
             tx.execute("UPDATE role_memory SET impression=coalesce(?2, impression), manual_impression=manual_impression AND ?2 IS NULL,
-                revision=revision+1, dirty=0, updated_at_ms=max(updated_at_ms+1,?3) WHERE card_id=?1",
-                params![plan.card_id,result.impression,at])?;
+                revision=revision+1, dirty=?4, updated_at_ms=max(updated_at_ms+1,?3) WHERE card_id=?1",
+                params![plan.card_id,result.impression,at,unresolved])?;
             Ok(true)
         })
     }
+}
+
+fn next_observation(
+    tx: &Connection,
+    conversation: &str,
+    start: u32,
+    ready: u32,
+    through: Option<u32>,
+) -> DbResult<Option<u32>> {
+    let ready = through.map_or(ready, |through| ready.min(through));
+    if start >= ready {
+        return Ok(None);
+    }
+    let mut query = tx.prepare_cached(
+        "SELECT position FROM chat_messages WHERE conversation_id=?1 AND starts_turn=1
+         AND position>=?2 AND position<?3 ORDER BY position LIMIT 2 OFFSET ?4",
+    )?;
+    let mut rows = query.query(params![conversation, start, ready, OBSERVE_TURNS - 1])?;
+    if rows.next()?.is_some() {
+        return Ok(Some(rows.next()?.map_or(Ok(ready), |row| row.get(0))?));
+    }
+    Ok(through.map(|_| ready))
 }
 
 fn next_boundary(

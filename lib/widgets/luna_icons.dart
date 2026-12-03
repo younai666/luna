@@ -186,12 +186,6 @@ class LunaGlyph extends StatelessWidget {
     Color color = LunaColors.pureWhite,
   }) : this._(_drawContext, size: size, color: color, key: key);
 
-  const LunaGlyph.immersiveHeart({
-    Key? key,
-    double size = 19.5,
-    Color color = LunaColors.pureWhite,
-  }) : this._(_drawImmersiveHeart, size: size, color: color, key: key);
-
   const LunaGlyph.thinking({
     Key? key,
     double size = 19.0,
@@ -980,26 +974,6 @@ void _drawContext(Canvas canvas, Size size, Color color, bool _) {
     Offset(w * 0.66, h * 0.50),
     stroke,
   );
-}
-
-void _drawImmersiveHeart(Canvas canvas, Size size, Color color, bool _) {
-  final double w = size.width;
-  final double h = size.height;
-  final Paint stroke = _stroke(
-    color,
-    w * 0.125,
-    cap: StrokeCap.round,
-    join: StrokeJoin.round,
-  );
-
-  final Path heart = Path()
-    ..moveTo(w * 0.50, h * 0.80)
-    ..cubicTo(w * 0.18, h * 0.60, w * 0.14, h * 0.34, w * 0.28, h * 0.23)
-    ..cubicTo(w * 0.38, h * 0.16, w * 0.47, h * 0.23, w * 0.50, h * 0.32)
-    ..cubicTo(w * 0.53, h * 0.23, w * 0.62, h * 0.16, w * 0.72, h * 0.23)
-    ..cubicTo(w * 0.86, h * 0.34, w * 0.82, h * 0.60, w * 0.50, h * 0.80)
-    ..close();
-  canvas.drawPath(heart, stroke);
 }
 
 void _drawThinking(Canvas canvas, Size size, Color color, bool _) {

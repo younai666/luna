@@ -74,7 +74,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2051241913;
+  int get rustContentHash => 1292204388;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -185,9 +185,6 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ImageQuality> crateApiProviderConfigImageQualityDefault();
 
-  Future<ImmersiveModeConfigDto>
-  crateApiProviderConfigImmersiveModeConfigDtoDefault();
-
   Future<void> crateApiLunaCoreInitApp();
 
   Future<ProviderConfigDto> crateApiProviderConfigInitStorage({
@@ -204,12 +201,6 @@ abstract class RustLibApi extends BaseApi {
   });
 
   ImageProviderConfigDto crateApiProviderConfigLoadImageProviderConfig();
-
-  ImmersiveModeConfigDto crateApiProviderConfigLoadImmersiveConfig();
-
-  ImmersiveModeConfigDto? crateApiProviderConfigLoadImmersiveConfigForCard({
-    required String cardId,
-  });
 
   PersonaConfigDto crateApiProviderConfigLoadPersonaConfig();
 
@@ -240,6 +231,7 @@ abstract class RustLibApi extends BaseApi {
     required String cardId,
     required String today,
     int? requestId,
+    required bool flushTail,
   });
 
   void crateApiAppUpdatePauseLunaDownload({required bool paused});
@@ -269,6 +261,7 @@ abstract class RustLibApi extends BaseApi {
   crateApiCharacterMemoryRefreshCharacterMemorySummary({
     required String cardId,
     required String today,
+    int? requestId,
   });
 
   Future<ProviderConfigDto> crateApiProviderConfigRemoveCatalogModel({
@@ -294,10 +287,6 @@ abstract class RustLibApi extends BaseApi {
     required String primaryModel,
     required List<ModelCatalogEntry> models,
     required ImageQuality quality,
-  });
-
-  Future<ImmersiveModeConfigDto> crateApiProviderConfigSaveImmersiveConfig({
-    required ImmersiveModeConfigDto config,
   });
 
   Future<ProviderConfigDto> crateApiProviderConfigSaveProviderConfig({
@@ -338,11 +327,6 @@ abstract class RustLibApi extends BaseApi {
   void crateApiProviderConfigSetRuntimeApiKey({required String apiKey});
 
   void crateApiProviderConfigSetRuntimeImageApiKey({required String apiKey});
-
-  List<String> crateApiProviderConfigSplitImmersiveSegments({
-    required String content,
-    required bool removePunctuation,
-  });
 
   int crateApiLunaCoreStartLunaRequest();
 
@@ -1142,39 +1126,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "image_quality_default", argNames: []);
 
   @override
-  Future<ImmersiveModeConfigDto>
-  crateApiProviderConfigImmersiveModeConfigDtoDefault() {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 24,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_immersive_mode_config_dto,
-          decodeErrorData: null,
-        ),
-        constMeta:
-            kCrateApiProviderConfigImmersiveModeConfigDtoDefaultConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta
-  get kCrateApiProviderConfigImmersiveModeConfigDtoDefaultConstMeta =>
-      const TaskConstMeta(
-        debugName: "immersive_mode_config_dto_default",
-        argNames: [],
-      );
-
-  @override
   Future<void> crateApiLunaCoreInitApp() {
     return handler.executeNormal(
       NormalTask(
@@ -1183,7 +1134,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1213,7 +1164,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1237,7 +1188,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 26)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_app_settings_dto,
@@ -1259,7 +1210,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 28)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 27)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_appearance_config_dto,
@@ -1289,7 +1240,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1316,7 +1267,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 29)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_image_provider_config_dto,
@@ -1336,64 +1287,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  ImmersiveModeConfigDto crateApiProviderConfigLoadImmersiveConfig() {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_immersive_mode_config_dto,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiProviderConfigLoadImmersiveConfigConstMeta,
-        argValues: [],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiProviderConfigLoadImmersiveConfigConstMeta =>
-      const TaskConstMeta(debugName: "load_immersive_config", argNames: []);
-
-  @override
-  ImmersiveModeConfigDto? crateApiProviderConfigLoadImmersiveConfigForCard({
-    required String cardId,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(cardId, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData:
-              sse_decode_opt_box_autoadd_immersive_mode_config_dto,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiProviderConfigLoadImmersiveConfigForCardConstMeta,
-        argValues: [cardId],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta
-  get kCrateApiProviderConfigLoadImmersiveConfigForCardConstMeta =>
-      const TaskConstMeta(
-        debugName: "load_immersive_config_for_card",
-        argNames: ["cardId"],
-      );
-
-  @override
   PersonaConfigDto crateApiProviderConfigLoadPersonaConfig() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 33)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 30)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_persona_config_dto,
@@ -1415,7 +1314,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 34)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 31)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_persona_library_dto,
@@ -1437,7 +1336,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 32)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_provider_config_dto,
@@ -1463,7 +1362,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1495,7 +1394,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1528,7 +1427,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 35)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_endpoint_validation_dto,
@@ -1560,7 +1459,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_image_api_protocol(protocol, serializer);
           sse_encode_String(rawBaseUrl, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 36)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_endpoint_validation_dto,
@@ -1588,6 +1487,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String cardId,
     required String today,
     int? requestId,
+    required bool flushTail,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1597,10 +1497,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(cardId, serializer);
           sse_encode_String(today, serializer);
           sse_encode_opt_box_autoadd_u_32(requestId, serializer);
+          sse_encode_bool(flushTail, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1609,7 +1510,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiCharacterMemoryObserveConversationMemoryConstMeta,
-        argValues: [conversationId, cardId, today, requestId],
+        argValues: [conversationId, cardId, today, requestId, flushTail],
         apiImpl: this,
       ),
     );
@@ -1619,7 +1520,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiCharacterMemoryObserveConversationMemoryConstMeta =>
       const TaskConstMeta(
         debugName: "observe_conversation_memory",
-        argNames: ["conversationId", "cardId", "today", "requestId"],
+        argNames: [
+          "conversationId",
+          "cardId",
+          "today",
+          "requestId",
+          "flushTail",
+        ],
       );
 
   @override
@@ -1629,7 +1536,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_bool(paused, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 41)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 38)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -1657,7 +1564,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1692,7 +1599,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1722,7 +1629,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1752,7 +1659,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1793,7 +1700,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1819,6 +1726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   crateApiCharacterMemoryRefreshCharacterMemorySummary({
     required String cardId,
     required String today,
+    int? requestId,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1826,10 +1734,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(cardId, serializer);
           sse_encode_String(today, serializer);
+          sse_encode_opt_box_autoadd_u_32(requestId, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1839,7 +1748,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiCharacterMemoryRefreshCharacterMemorySummaryConstMeta,
-        argValues: [cardId, today],
+        argValues: [cardId, today, requestId],
         apiImpl: this,
       ),
     );
@@ -1849,7 +1758,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiCharacterMemoryRefreshCharacterMemorySummaryConstMeta =>
       const TaskConstMeta(
         debugName: "refresh_character_memory_summary",
-        argNames: ["cardId", "today"],
+        argNames: ["cardId", "today", "requestId"],
       );
 
   @override
@@ -1864,7 +1773,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1897,7 +1806,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 46,
             port: port_,
           );
         },
@@ -1930,7 +1839,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 47,
             port: port_,
           );
         },
@@ -1965,7 +1874,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 48,
             port: port_,
           );
         },
@@ -2006,7 +1915,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 49,
             port: port_,
           );
         },
@@ -2025,39 +1934,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "save_image_provider_config",
         argNames: ["protocol", "baseUrl", "primaryModel", "models", "quality"],
-      );
-
-  @override
-  Future<ImmersiveModeConfigDto> crateApiProviderConfigSaveImmersiveConfig({
-    required ImmersiveModeConfigDto config,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_box_autoadd_immersive_mode_config_dto(config, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 53,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_immersive_mode_config_dto,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiProviderConfigSaveImmersiveConfigConstMeta,
-        argValues: [config],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiProviderConfigSaveImmersiveConfigConstMeta =>
-      const TaskConstMeta(
-        debugName: "save_immersive_config",
-        argNames: ["config"],
       );
 
   @override
@@ -2084,7 +1960,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 50,
             port: port_,
           );
         },
@@ -2133,7 +2009,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 55,
+            funcId: 51,
             port: port_,
           );
         },
@@ -2190,7 +2066,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 52,
             port: port_,
           );
         },
@@ -2252,7 +2128,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 53,
             port: port_,
           );
         },
@@ -2280,7 +2156,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(apiKey, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 58)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 54)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2306,7 +2182,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(apiKey, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 59)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 55)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -2326,42 +2202,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  List<String> crateApiProviderConfigSplitImmersiveSegments({
-    required String content,
-    required bool removePunctuation,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(content, serializer);
-          sse_encode_bool(removePunctuation, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 60)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_list_String,
-          decodeErrorData: null,
-        ),
-        constMeta: kCrateApiProviderConfigSplitImmersiveSegmentsConstMeta,
-        argValues: [content, removePunctuation],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiProviderConfigSplitImmersiveSegmentsConstMeta =>
-      const TaskConstMeta(
-        debugName: "split_immersive_segments",
-        argNames: ["content", "removePunctuation"],
-      );
-
-  @override
   int crateApiLunaCoreStartLunaRequest() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 61)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 56)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -2390,7 +2236,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 62,
+            funcId: 57,
             port: port_,
           );
         },
@@ -2432,7 +2278,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 63,
+            funcId: 58,
             port: port_,
           );
         },
@@ -2472,7 +2318,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 64,
+            funcId: 59,
             port: port_,
           );
         },
@@ -2509,7 +2355,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 65,
+            funcId: 60,
             port: port_,
           );
         },
@@ -2547,7 +2393,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 66,
+            funcId: 61,
             port: port_,
           );
         },
@@ -2674,14 +2520,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ImmersiveModeConfigDto dco_decode_box_autoadd_immersive_mode_config_dto(
-    dynamic raw,
-  ) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return dco_decode_immersive_mode_config_dto(raw);
-  }
-
-  @protected
   LunaRelease dco_decode_box_autoadd_luna_release(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_luna_release(raw);
@@ -2797,8 +2635,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return ChatReplyResultDto(
       ok: dco_decode_bool(arr[0]),
       statusCode: dco_decode_u_16(arr[1]),
@@ -2813,11 +2651,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ),
       recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[9]),
       replyToMessageId: dco_decode_opt_String(arr[10]),
-      typingRhythm: dco_decode_reply_typing_rhythm(arr[11]),
-      memoryUnavailable: dco_decode_bool(arr[12]),
-      errorMessage: dco_decode_String(arr[13]),
-      usedModel: dco_decode_String(arr[14]),
-      reasoningEffort: dco_decode_reasoning_effort(arr[15]),
+      segmentQuotes: dco_decode_opt_list_reply_segment_quote_dto(arr[11]),
+      typingRhythm: dco_decode_reply_typing_rhythm(arr[12]),
+      memoryUnavailable: dco_decode_bool(arr[13]),
+      errorMessage: dco_decode_String(arr[14]),
+      usedModel: dco_decode_String(arr[15]),
+      reasoningEffort: dco_decode_reasoning_effort(arr[16]),
     );
   }
 
@@ -2974,24 +2813,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ImmersiveModeConfigDto dco_decode_immersive_mode_config_dto(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
-    return ImmersiveModeConfigDto(
-      enabled: dco_decode_bool(arr[0]),
-      boundCardId: dco_decode_String(arr[1]),
-      boundCardName: dco_decode_String(arr[2]),
-      mergeSendEnabled: dco_decode_bool(arr[3]),
-      mergeSendDelayMs: dco_decode_u_32(arr[4]),
-      charDelayMs: dco_decode_u_32(arr[5]),
-      removePunctuation: dco_decode_bool(arr[6]),
-      customPrompt: dco_decode_String(arr[7]),
-    );
-  }
-
-  @protected
   List<String> dco_decode_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_String).toList();
@@ -3073,6 +2894,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<ReplyQuoteInput> dco_decode_list_reply_quote_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_reply_quote_input).toList();
+  }
+
+  @protected
+  List<ReplySegmentQuoteDto> dco_decode_list_reply_segment_quote_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_reply_segment_quote_dto)
+        .toList();
   }
 
   @protected
@@ -3258,16 +3089,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ImmersiveModeConfigDto? dco_decode_opt_box_autoadd_immersive_mode_config_dto(
-    dynamic raw,
-  ) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null
-        ? null
-        : dco_decode_box_autoadd_immersive_mode_config_dto(raw);
-  }
-
-  @protected
   LunaRelease? dco_decode_opt_box_autoadd_luna_release(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_luna_release(raw);
@@ -3311,6 +3132,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<ReplyQuoteInput>? dco_decode_opt_list_reply_quote_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_reply_quote_input(raw);
+  }
+
+  @protected
+  List<ReplySegmentQuoteDto>? dco_decode_opt_list_reply_segment_quote_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_reply_segment_quote_dto(raw);
   }
 
   @protected
@@ -3413,6 +3242,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ReplyQuoteSource dco_decode_reply_quote_source(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return ReplyQuoteSource.values[raw as int];
+  }
+
+  @protected
+  ReplySegmentQuoteDto dco_decode_reply_segment_quote_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ReplySegmentQuoteDto(
+      segmentIndex: dco_decode_opt_box_autoadd_u_32(arr[0]),
+      messageId: dco_decode_String(arr[1]),
+    );
   }
 
   @protected
@@ -3579,14 +3420,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ImmersiveModeConfigDto sse_decode_box_autoadd_immersive_mode_config_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return (sse_decode_immersive_mode_config_dto(deserializer));
-  }
-
-  @protected
   LunaRelease sse_decode_box_autoadd_luna_release(
     SseDeserializer deserializer,
   ) {
@@ -3734,6 +3567,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_replyToMessageId = sse_decode_opt_String(deserializer);
+    var var_segmentQuotes = sse_decode_opt_list_reply_segment_quote_dto(
+      deserializer,
+    );
     var var_typingRhythm = sse_decode_reply_typing_rhythm(deserializer);
     var var_memoryUnavailable = sse_decode_bool(deserializer);
     var var_errorMessage = sse_decode_String(deserializer);
@@ -3751,6 +3587,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       imageGenRequest: var_imageGenRequest,
       recallDirective: var_recallDirective,
       replyToMessageId: var_replyToMessageId,
+      segmentQuotes: var_segmentQuotes,
       typingRhythm: var_typingRhythm,
       memoryUnavailable: var_memoryUnavailable,
       errorMessage: var_errorMessage,
@@ -3954,31 +3791,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ImmersiveModeConfigDto sse_decode_immersive_mode_config_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_enabled = sse_decode_bool(deserializer);
-    var var_boundCardId = sse_decode_String(deserializer);
-    var var_boundCardName = sse_decode_String(deserializer);
-    var var_mergeSendEnabled = sse_decode_bool(deserializer);
-    var var_mergeSendDelayMs = sse_decode_u_32(deserializer);
-    var var_charDelayMs = sse_decode_u_32(deserializer);
-    var var_removePunctuation = sse_decode_bool(deserializer);
-    var var_customPrompt = sse_decode_String(deserializer);
-    return ImmersiveModeConfigDto(
-      enabled: var_enabled,
-      boundCardId: var_boundCardId,
-      boundCardName: var_boundCardName,
-      mergeSendEnabled: var_mergeSendEnabled,
-      mergeSendDelayMs: var_mergeSendDelayMs,
-      charDelayMs: var_charDelayMs,
-      removePunctuation: var_removePunctuation,
-      customPrompt: var_customPrompt,
-    );
-  }
-
-  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -4133,6 +3945,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <ReplyQuoteInput>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_reply_quote_input(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<ReplySegmentQuoteDto> sse_decode_list_reply_segment_quote_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ReplySegmentQuoteDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_reply_segment_quote_dto(deserializer));
     }
     return ans_;
   }
@@ -4384,19 +4210,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  ImmersiveModeConfigDto? sse_decode_opt_box_autoadd_immersive_mode_config_dto(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_box_autoadd_immersive_mode_config_dto(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
   LunaRelease? sse_decode_opt_box_autoadd_luna_release(
     SseDeserializer deserializer,
   ) {
@@ -4467,6 +4280,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_list_reply_quote_input(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  List<ReplySegmentQuoteDto>? sse_decode_opt_list_reply_segment_quote_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_list_reply_segment_quote_dto(deserializer));
     } else {
       return null;
     }
@@ -4585,6 +4411,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return ReplyQuoteSource.values[inner];
+  }
+
+  @protected
+  ReplySegmentQuoteDto sse_decode_reply_segment_quote_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_segmentIndex = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_messageId = sse_decode_String(deserializer);
+    return ReplySegmentQuoteDto(
+      segmentIndex: var_segmentIndex,
+      messageId: var_messageId,
+    );
   }
 
   @protected
@@ -4750,15 +4589,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_box_autoadd_immersive_mode_config_dto(
-    ImmersiveModeConfigDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_immersive_mode_config_dto(self, serializer);
-  }
-
-  @protected
   void sse_encode_box_autoadd_luna_release(
     LunaRelease self,
     SseSerializer serializer,
@@ -4892,6 +4722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serializer,
     );
     sse_encode_opt_String(self.replyToMessageId, serializer);
+    sse_encode_opt_list_reply_segment_quote_dto(self.segmentQuotes, serializer);
     sse_encode_reply_typing_rhythm(self.typingRhythm, serializer);
     sse_encode_bool(self.memoryUnavailable, serializer);
     sse_encode_String(self.errorMessage, serializer);
@@ -5039,22 +4870,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_immersive_mode_config_dto(
-    ImmersiveModeConfigDto self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_bool(self.enabled, serializer);
-    sse_encode_String(self.boundCardId, serializer);
-    sse_encode_String(self.boundCardName, serializer);
-    sse_encode_bool(self.mergeSendEnabled, serializer);
-    sse_encode_u_32(self.mergeSendDelayMs, serializer);
-    sse_encode_u_32(self.charDelayMs, serializer);
-    sse_encode_bool(self.removePunctuation, serializer);
-    sse_encode_String(self.customPrompt, serializer);
-  }
-
-  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
@@ -5190,6 +5005,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_reply_quote_input(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_reply_segment_quote_dto(
+    List<ReplySegmentQuoteDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_reply_segment_quote_dto(item, serializer);
     }
   }
 
@@ -5393,19 +5220,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_opt_box_autoadd_immersive_mode_config_dto(
-    ImmersiveModeConfigDto? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_box_autoadd_immersive_mode_config_dto(self, serializer);
-    }
-  }
-
-  @protected
   void sse_encode_opt_box_autoadd_luna_release(
     LunaRelease? self,
     SseSerializer serializer,
@@ -5477,6 +5291,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_list_reply_quote_input(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_reply_segment_quote_dto(
+    List<ReplySegmentQuoteDto>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_reply_segment_quote_dto(self, serializer);
     }
   }
 
@@ -5579,6 +5406,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_reply_segment_quote_dto(
+    ReplySegmentQuoteDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_u_32(self.segmentIndex, serializer);
+    sse_encode_String(self.messageId, serializer);
   }
 
   @protected

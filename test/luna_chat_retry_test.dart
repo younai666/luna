@@ -63,6 +63,9 @@ class _MemoryFixture implements RustLibApi {
 
   final File historyFile;
   final observers = <Completer<MemoryMaintenanceDto>>[];
+  final observerCalls =
+      <({String conversation, int? request, bool flushTail})>[];
+  final cancelled = <int>{};
   final indexed = <MemoryHistoryMessageDto>[];
   int checkpointReads = 0;
   int cancelledRequests = 0;
@@ -121,8 +124,14 @@ class _MemoryFixture implements RustLibApi {
     required String cardId,
     required String today,
     int? requestId,
+    required bool flushTail,
   }) {
     final observer = Completer<MemoryMaintenanceDto>();
+    observerCalls.add((
+      conversation: conversationId,
+      request: requestId,
+      flushTail: flushTail,
+    ));
     observers.add(observer);
     return observer.future;
   }
@@ -134,16 +143,12 @@ class _MemoryFixture implements RustLibApi {
   }) async => LunaRustBridge.activeCharacterMemory.value;
 
   @override
-  ImmersiveModeConfigDto? crateApiProviderConfigLoadImmersiveConfigForCard({
-    required String cardId,
-  }) => null;
-
-  @override
   int crateApiLunaCoreStartLunaRequest() => ++_requestId;
 
   @override
   void crateApiLunaCoreCancelLunaRequest({required int id}) {
     cancelledRequests++;
+    cancelled.add(id);
   }
 
   @override
@@ -156,6 +161,7 @@ ChatReplyResultDto _reply(
   String? error,
   String? reactionEmoji,
   String? replyToMessageId,
+  List<ReplySegmentQuoteDto>? segmentQuotes,
   int latencyMs = 20,
   bool silentCompletion = false,
   RecallDirectiveDto? recallDirective,
@@ -170,6 +176,7 @@ ChatReplyResultDto _reply(
   reactionEmoji: reactionEmoji,
   silentCompletion: silentCompletion,
   replyToMessageId: replyToMessageId,
+  segmentQuotes: segmentQuotes,
   recallDirective: recallDirective,
   typingRhythm: typingRhythm,
   memoryUnavailable: false,
@@ -187,21 +194,6 @@ LunaTopPillStatus _pillStatus(WidgetTester tester) => tester
     .widget<LunaTopStatusLiquidPill>(find.byType(LunaTopStatusLiquidPill))
     .effectiveStatus;
 
-void _enableMergeWindow() {
-  final immersive = LunaRustBridge.immersiveConfig.value;
-  LunaRustBridge.immersiveConfig.value = ImmersiveModeConfigDto(
-    enabled: true,
-    boundCardId: immersive.boundCardId,
-    boundCardName: immersive.boundCardName,
-    mergeSendEnabled: true,
-    mergeSendDelayMs: 500,
-    charDelayMs: immersive.charDelayMs,
-    removePunctuation: immersive.removePunctuation,
-    customPrompt: immersive.customPrompt,
-  );
-  addTearDown(() => LunaRustBridge.immersiveConfig.value = immersive);
-}
-
 Future<void> _mount(WidgetTester tester, _ChatFixture fixture) async {
   await tester.runAsync(() async {
     final loading = LunaChatStorage.load();
@@ -217,11 +209,21 @@ Future<void> _mount(WidgetTester tester, _ChatFixture fixture) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _send(WidgetTester tester, String text) async {
+const _mergeWindow = Duration(milliseconds: 2200);
+
+Future<void> _send(
+  WidgetTester tester,
+  String text, {
+  bool waitForMerge = true,
+}) async {
   await tester.enterText(find.byType(TextField), text);
   await tester.pump();
   await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
   await tester.pump();
+  if (waitForMerge) {
+    await tester.pump(_mergeWindow);
+    await tester.pump();
+  }
 }
 
 Future<void> _lifecycle(WidgetTester tester, AppLifecycleState state) async {
@@ -252,6 +254,98 @@ Future<void> _flush(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'switching chats lets observers finish and flushes the old tail',
+    (tester) async {
+      final storage = Directory.systemTemp.createTempSync(
+        'luna_memory_switch_',
+      );
+      LunaChatStorage.storageDirOverride = storage.path;
+      addTearDown(() {
+        LunaChatStorage.resetForTest();
+        storage.deleteSync(recursive: true);
+      });
+      final original = LunaRustBridge.providerConfig.value;
+      LunaRustBridge.providerConfig.value = const ProviderConfigDto(
+        protocol: ApiProtocol.openAiCompatible,
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        primaryModel: 'fixture',
+        models: [],
+        hasApiKey: false,
+        apiKeyPreview: '',
+        contextLength: 262144,
+        contextThreshold: 209715,
+        reasoningEffort: ReasoningEffort.off,
+      );
+      addTearDown(() => LunaRustBridge.providerConfig.value = original);
+      final saved = await tester.runAsync(
+        () => LunaChatStorage.save(
+          const LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'old',
+                title: 'previous conversation',
+                characterCardId: 'luna_default',
+              ),
+              LunaConversationSummary(id: 'next', title: 'other conversation'),
+            ],
+            messagesByConversation: {
+              'old': [
+                LunaChatMessage(
+                  id: 'msg_1',
+                  sender: LunaMessageSender.user,
+                  text: 'The previous conversation is still being observed.',
+                ),
+              ],
+              'next': [
+                LunaChatMessage(
+                  id: 'msg_2',
+                  sender: LunaMessageSender.user,
+                  text: 'Other conversation message',
+                ),
+              ],
+            },
+            activeConversationId: 'old',
+            conversationSeq: 2,
+            messageSeq: 2,
+          ),
+        ),
+      );
+      expect(saved, isTrue);
+      final memory = _MemoryFixture(
+        File('${storage.path}/luna_core/chat_history.json'),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(memory));
+      await _mount(tester, _ChatFixture());
+      await pumpUntilIo(tester, () => memory.observers.length == 1);
+      final first = memory.observerCalls.single;
+      expect(first.flushTail, isFalse);
+      await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('other conversation'));
+      await tester.pumpAndSettle();
+      expect(_feedMessages(tester).single.text, 'Other conversation message');
+      expect(memory.cancelled.contains(first.request), isFalse);
+      const completed = MemoryMaintenanceDto(
+        committed: true,
+        hasMore: false,
+        reflectionDue: false,
+      );
+      memory.observers.first.complete(completed);
+      await pumpUntilIo(tester, () => memory.observers.length == 2);
+      final continuation = memory.observerCalls.last;
+      expect(continuation.conversation, 'old');
+      expect(continuation.flushTail, isTrue);
+      memory.observers.last.complete(completed);
+      await pumpUntilIo(
+        tester,
+        () => memory.cancelled.contains(continuation.request),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await readDurableDrafts(tester);
+    },
+  );
+
   testWidgets(
     'memory batches reuse the index until persisted history changes',
     (tester) async {
@@ -364,6 +458,7 @@ void main() {
     final fixture = _ChatFixture();
     await _mount(tester, fixture);
     await _send(tester, '聊点别的吧');
+    await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
     fixture.calls.single.result.complete(
       _reply([
         '[[CHAT_TIME:2026-12-01 08:15]]那说说近况吧',
@@ -382,6 +477,8 @@ void main() {
     expect(history, isNot(contains('CHAT_TIME')));
     expect(history, isNot(contains('time_gap')));
     expect(history, contains('那说说近况吧'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await readDurableDrafts(tester);
   });
 
   test(
@@ -421,7 +518,7 @@ void main() {
         error: 'provider response with private fixture marker',
       ),
     );
-    await tester.pump();
+    await tester.pumpAndSettle(const Duration(milliseconds: 16));
     expect(_retry('msg_1'), findsOneWidget);
     expect(_retry('msg_2'), findsNothing);
     expect(find.text('不可显示的上游半截或错误响应'), findsNothing);
@@ -472,7 +569,6 @@ void main() {
   testWidgets(
     'interruption supersedes a pending request through the merge window',
     (tester) async {
-      _enableMergeWindow();
       final fixture = _ChatFixture();
       await _mount(tester, fixture);
       await _send(tester, '先说这句');
@@ -481,7 +577,7 @@ void main() {
       expect(fixture.calls, hasLength(1));
       expect(_pillStatus(tester), LunaTopPillStatus.typing);
 
-      await _send(tester, '还想补一句');
+      await _send(tester, '还想补一句', waitForMerge: false);
       expect(fixture.calls, hasLength(1));
       expect(_pillStatus(tester), LunaTopPillStatus.typing);
       expect(_feedMessages(tester).map((message) => message.replyTurnId), [
@@ -505,7 +601,7 @@ void main() {
           ),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 499));
+      await tester.pump(const Duration(milliseconds: 2199));
       expect(fixture.calls, hasLength(1));
       expect(_pillStatus(tester), LunaTopPillStatus.typing);
       expect(
@@ -669,8 +765,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1200));
       expect(_feedMessages(tester).last.text, '收到');
 
-      await _send(tester, '先把刚才三条说完，我再问周六的事');
-      await _send(tester, '等你说完的第二句');
+      await _send(tester, '先把刚才三条说完，我再问周六的事', waitForMerge: false);
+      await _send(tester, '等你说完的第二句', waitForMerge: false);
       expect(fixture.calls, hasLength(1));
       expect(
         _feedMessages(tester).any((message) => message.text == '接着把这一条回复说完'),
@@ -692,7 +788,7 @@ void main() {
       expect(queued.messages.map((turn) => turn.content), [
         '先说一件事',
         '收到\n接着把这一条回复说完\n还剩最后一句',
-        '先把刚才三条说完，我再问周六的事',
+        '先把刚才三条说完，我再问周六的事\n等你说完的第二句',
       ]);
       expect(queued.systemPromptOverride, contains('现已全部发出'));
 
@@ -867,10 +963,12 @@ void main() {
       fixture.calls.single.result.complete(
         _reply(['旧回复'], reactionEmoji: '❤️', latencyMs: 1100),
       );
-      await tester.pump();
       final badge = find.byKey(LunaChatFeed.reactionBadgeKey('msg_1'));
+      for (var frame = 0; frame < 5 && badge.evaluate().isEmpty; frame++) {
+        await tester.pump();
+      }
       expect(badge, findsOneWidget);
-      expect(_feedMessages(tester).single.reactionEmoji, '❤️');
+      expect(_feedMessages(tester).first.reactionEmoji, '❤️');
       expect(find.text('旧回复'), findsNothing);
       await tester.pump(const Duration(milliseconds: 239));
       expect(find.text('旧回复'), findsNothing);
@@ -892,6 +990,82 @@ void main() {
         isTrue,
       );
       expect(find.text('旧回复'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'segment quotes survive cleaning and return with persisted assistant history',
+    (tester) async {
+      final storage = Directory.systemTemp.createTempSync(
+        'luna_segment_quotes_',
+      );
+      LunaChatStorage.storageDirOverride = storage.path;
+      addTearDown(() {
+        LunaChatStorage.resetForTest();
+        storage.deleteSync(recursive: true);
+      });
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture);
+      await _send(tester, '想看海', waitForMerge: false);
+      await _send(tester, '晚上吃关东煮');
+      final sources = _feedMessages(tester)
+          .where((message) => message.isUser)
+          .toList();
+      expect(sources, hasLength(2));
+      fixture.calls.single.result.complete(
+        _reply(
+          ['我在呢', '[[QREF:99]]', '晚上给你留一份', '那就先出门看海'],
+          replyToMessageId: sources.first.id,
+          segmentQuotes: [
+            ReplySegmentQuoteDto(segmentIndex: 1, messageId: sources.last.id),
+            ReplySegmentQuoteDto(segmentIndex: 2, messageId: sources.last.id),
+            ReplySegmentQuoteDto(segmentIndex: 3, messageId: sources.first.id),
+          ],
+        ),
+      );
+      await _finishMotion(tester);
+      final delivered = _feedMessages(tester)
+          .where((message) => !message.isUser)
+          .toList();
+      expect(delivered.map((message) => message.text), [
+        '我在呢',
+        '晚上给你留一份',
+        '那就先出门看海',
+      ]);
+      expect(delivered.map((message) => message.replyToMessageId), [
+        null,
+        sources.last.id,
+        sources.first.id,
+      ]);
+      await _flush(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _mount(tester, fixture);
+      await _send(tester, '你刚才引用了哪两句？');
+      await pumpUntilIo(tester, () => fixture.calls.length == 2);
+      final assistant = fixture.calls.last.messages.singleWhere(
+        (turn) => turn.role == 'assistant',
+      );
+      expect(assistant.content, '我在呢\n晚上给你留一份\n那就先出门看海');
+      expect(assistant.replyQuotes!.map((quote) => quote.text), [
+        '晚上吃关东煮',
+        '想看海',
+      ]);
+      expect(
+        assistant.replyQuotes!.every(
+          (quote) => quote.source == ReplyQuoteSource.user,
+        ),
+        isTrue,
+      );
+      expect(assistant.replyQuotes!.map((quote) => quote.afterBytes), [
+        utf8.encode('我在呢\n晚上给你留一份').length,
+        utf8.encode(assistant.content).length,
+      ]);
+      fixture.calls.last.result.complete(_reply(['刚才说的关东煮和看海呀']));
+      await _finishMotion(tester);
+      await _flush(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      // Drain the separate composer draft writer before deleting the fixture.
+      await readDurableDrafts(tester);
     },
   );
 
@@ -925,7 +1099,6 @@ void main() {
   testWidgets(
     'reaction streaks follow completed send groups across restart and quiet delivery',
     (tester) async {
-      _enableMergeWindow();
       final storage = Directory.systemTemp.createTempSync(
         'luna_chat_reactions_',
       );
@@ -936,14 +1109,13 @@ void main() {
       });
       final fixture = _ChatFixture();
       await _mount(tester, fixture);
-      await _send(tester, '今天先到这');
+      await _send(tester, '今天先到这', waitForMerge: false);
       await _send(tester, '晚安');
-      await tester.pump(const Duration(milliseconds: 500));
       expect(fixture.calls.single.interactionContext.consecutiveReactions, 0);
       fixture.calls.single.result.complete(
         _reply([], reactionEmoji: '🌙', latencyMs: 1100),
       );
-      await tester.pump();
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
       expect(_feedMessages(tester).map((message) => message.replyGroupId), [
         'msg_1',
         'msg_1',
@@ -958,7 +1130,6 @@ void main() {
 
       expect(_feedMessages(tester).last.reactionEmoji, '🌙');
       await _send(tester, '真的想你');
-      await tester.pump(const Duration(milliseconds: 500));
       await pumpUntilIo(tester, () => fixture.calls.length == 2);
       expect(fixture.calls.last.interactionContext.consecutiveReactions, 1);
       fixture.calls.last.result.complete(
@@ -966,7 +1137,6 @@ void main() {
       );
       await tester.pump();
       await _send(tester, '明天继续');
-      await tester.pump(const Duration(milliseconds: 500));
       await pumpUntilIo(tester, () => fixture.calls.length == 3);
       expect(fixture.calls.last.interactionContext.consecutiveReactions, 2);
       expect(fixture.calls.last.interactionContext.userTurnsSinceRecall, 3);
@@ -976,13 +1146,12 @@ void main() {
       );
       expect(fixture.calls.last.messages.single.replyTargets, hasLength(4));
       fixture.calls.last.result.complete(_reply([], silentCompletion: true));
-      await tester.pump();
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
       expect(_feedMessages(tester).last.replyTurnId, isNull);
       expect(_feedMessages(tester).last.replyState, isNull);
       expect(_feedMessages(tester).last.hasReaction, isFalse);
 
       await _send(tester, '你也是');
-      await tester.pump(const Duration(milliseconds: 500));
       await pumpUntilIo(tester, () => fixture.calls.length == 4);
       expect(fixture.calls.last.interactionContext.consecutiveReactions, 0);
       fixture.calls.last.result.complete(
@@ -991,6 +1160,8 @@ void main() {
       await _finishMotion(tester);
       expect(_feedMessages(tester).last.replyToMessageId, 'msg_2');
       await _flush(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await readDurableDrafts(tester);
     },
   );
 
@@ -1013,7 +1184,7 @@ void main() {
       );
       await tester.pump();
       expect(find.byKey(LunaChatFeed.reactionBadgeKey('msg_1')), findsNothing);
-      await tester.pump(const Duration(milliseconds: 1989));
+      await tester.pump(const Duration(milliseconds: 1319));
       expect(find.text('先说到这'), findsNothing);
       await tester.pump(const Duration(milliseconds: 1));
       expect(find.text('先说到这'), findsOneWidget);
@@ -1036,7 +1207,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
       expect(_pillStatus(tester), LunaTopPillStatus.typing);
-      await tester.pump(const Duration(milliseconds: 1900));
+      await tester.pump(const Duration(milliseconds: 1200));
       expect(find.text('🏳️‍🌈重新说'), findsNothing);
       await _finishMotion(tester);
       expect(find.text('🏳️‍🌈重新说'), findsOneWidget);
@@ -1110,16 +1281,79 @@ void main() {
   );
 
   testWidgets(
-    'switching chats isolates stale results and keeps one retry for a merge window',
+    'typing delays the next request and clearing the draft releases it',
     (tester) async {
-      _enableMergeWindow();
       final fixture = _ChatFixture();
       await _mount(tester, fixture);
-      await _send(tester, '合并的第一句');
-      await tester.pump(const Duration(milliseconds: 150));
-      await _send(tester, '合并的第二句');
+      await _send(tester, '第一句', waitForMerge: false);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.enterText(find.byType(TextField), '我还在打字');
+      await tester.pump(const Duration(milliseconds: 1499));
       expect(fixture.calls, isEmpty);
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pump();
+      expect(fixture.calls.single.messages.single.content, '第一句');
+      fixture.calls.single.result.complete(_reply(['好呀！']));
+      await _finishMotion(tester);
+    },
+  );
+
+  testWidgets(
+    'the first send caps continuous typing and later sends at 6500 ms',
+    (tester) async {
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture);
+      await _send(tester, '第一句', waitForMerge: false);
+      for (var second = 1; second <= 5; second++) {
+        await tester.pump(const Duration(seconds: 1));
+        await tester.enterText(find.byType(TextField), '草稿 $second');
+        expect(fixture.calls, isEmpty);
+      }
+      await _send(tester, '第二句', waitForMerge: false);
+      await tester.pump(const Duration(milliseconds: 1499));
+      await tester.enterText(find.byType(TextField), '这句尚未发送');
+      expect(fixture.calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(fixture.calls.single.messages.single.content, '第一句\n第二句');
+      expect(find.text('这句尚未发送'), findsOneWidget);
+      fixture.calls.single.result.complete(_reply(['收到！']));
+      await _finishMotion(tester);
+      expect(fixture.calls, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'switching chats clears a typing extension and preserves the unsent draft',
+    (tester) async {
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture);
+      await _send(tester, '切换前发送', waitForMerge: false);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.enterText(find.byType(TextField), '切换前草稿');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(fixture.calls, isEmpty);
+      await tester.tap(find.byKey(LunaHomePage.topNewChatButtonKey));
+      await tester.pumpAndSettle();
+      await _send(tester, '新对话');
+      expect(fixture.calls.single.messages.single.content, '新对话');
+      fixture.calls.single.result.complete(_reply(['好！']));
+      await _finishMotion(tester);
+      expect(fixture.calls, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'switching chats isolates stale results and keeps one retry for a merge window',
+    (tester) async {
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture);
+      await _send(tester, '合并的第一句', waitForMerge: false);
+      await tester.pump(const Duration(milliseconds: 150));
+      await _send(tester, '合并的第二句', waitForMerge: false);
+      expect(fixture.calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 2199));
+      expect(fixture.calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
       expect(fixture.calls.single.messages.single.content, '合并的第一句\n合并的第二句');
       expect(
         fixture.calls.single.timeContext!.currentUserText,
@@ -1130,7 +1364,6 @@ void main() {
       await tester.tap(find.byKey(LunaHomePage.topNewChatButtonKey));
       await tester.pumpAndSettle();
       await _send(tester, '另一会话');
-      await tester.pump(const Duration(milliseconds: 500));
       expect(fixture.calls, hasLength(2));
       expect(fixture.calls[1].timeContext!.isFirstTurn, isTrue);
       expect(

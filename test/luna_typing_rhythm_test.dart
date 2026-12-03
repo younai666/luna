@@ -6,6 +6,21 @@ import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 
 void main() {
+  testWidgets('default typing spends 330 ms per character on short bubbles', (
+    tester,
+  ) async {
+    final rhythm = LunaTypingRhythm((_) {})..begin(readCharacters: 2);
+    var delivered = false;
+    unawaited(
+      rhythm.waitForBubble(characters: 4).then((_) => delivered = true),
+    );
+    await tester.pump(const Duration(milliseconds: 1319));
+    expect(delivered, isFalse);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(delivered, isTrue);
+    rhythm.stop();
+  });
+
   testWidgets('a quick reply at a high typing speed avoids a flash', (
     tester,
   ) async {

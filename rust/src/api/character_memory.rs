@@ -1,5 +1,5 @@
 use crate::api::provider_config::{character_reply_context, storage_dir_clone};
-use crate::memory::{now_ms, observe, reflect, Store};
+use crate::memory::{now_ms, observe, reflect, refresh, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryActivation {
@@ -85,7 +85,7 @@ pub struct MemoryMaintenanceDto {
 
 fn card_name(card_id: &str) -> Result<String, String> {
     character_reply_context(Some(card_id))
-        .map(|(card, _, _)| card.name)
+        .map(|(card, _)| card.name)
         .ok_or_else(|| "该角色卡已删除".into())
 }
 
@@ -251,8 +251,9 @@ pub async fn observe_conversation_memory(
     card_id: String,
     today: String,
     request_id: Option<u32>,
+    flush_tail: bool,
 ) -> Result<MemoryMaintenanceDto, String> {
-    observe(conversation_id, card_id, today, request_id).await
+    observe(conversation_id, card_id, today, request_id, flush_tail).await
 }
 
 pub async fn reflect_character_memory(
@@ -269,9 +270,10 @@ pub async fn reflect_character_memory(
 pub async fn refresh_character_memory_summary(
     card_id: String,
     today: String,
+    request_id: Option<u32>,
 ) -> Result<CharacterMemoryVaultDto, String> {
     card_name(&card_id)?;
-    reflect(card_id.clone(), today.clone(), true, true, true, None).await?;
+    refresh(card_id.clone(), today.clone(), request_id).await?;
     tokio::task::spawn_blocking(move || vault(&storage()?, &card_id, &today))
         .await
         .map_err(|error| error.to_string())?

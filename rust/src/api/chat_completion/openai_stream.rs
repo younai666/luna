@@ -238,18 +238,24 @@ impl OpenAiStream {
         self.done
     }
 
-    pub(super) fn finish(mut self) -> Result<String, StreamError> {
+    pub(super) fn has_content(&self) -> bool {
+        !self.output.trim().is_empty()
+    }
+
+    pub(super) fn finish(&mut self) -> Result<String, StreamError> {
         if !self.done {
-            self.read_line()?;
-            self.read_event()?;
+            if !self.line.is_empty() {
+                self.read_line()?;
+            }
+            self.read_event(true)?;
         }
         if !self.done && !self.finish_reason_seen {
             return Err(StreamError::Incomplete);
         }
-        if self.output.trim().is_empty() {
+        if !self.has_content() {
             return Err(StreamError::Empty);
         }
-        Ok(self.output)
+        Ok(std::mem::take(&mut self.output))
     }
 
     fn read_line(&mut self) -> Result<(), StreamError> {
@@ -261,7 +267,7 @@ impl OpenAiStream {
             line
         };
         if line.is_empty() {
-            return self.read_event();
+            return self.read_event(false);
         }
         if let Some(data) = line.strip_prefix(b"data:") {
             let data = data.strip_prefix(b" ").unwrap_or(data);
@@ -277,15 +283,26 @@ impl OpenAiStream {
         Ok(())
     }
 
-    fn read_event(&mut self) -> Result<(), StreamError> {
+    fn read_event(&mut self, eof: bool) -> Result<(), StreamError> {
         let data = std::str::from_utf8(&self.event)
-            .map_err(|_| StreamError::InvalidUtf8)?
+            .map_err(|error| {
+                if eof && error.error_len().is_none() {
+                    StreamError::Incomplete
+                } else {
+                    StreamError::InvalidUtf8
+                }
+            })?
             .trim();
         if data == "[DONE]" {
             self.done = true;
         } else if !data.is_empty() {
-            let event: StreamEvent<'_> =
-                serde_json::from_str(data).map_err(|_| StreamError::InvalidJson)?;
+            let event: StreamEvent<'_> = serde_json::from_str(data).map_err(|error| {
+                if eof && error.is_eof() {
+                    StreamError::Incomplete
+                } else {
+                    StreamError::InvalidJson
+                }
+            })?;
             if event.error.is_some() {
                 return Err(StreamError::UpstreamError);
             }
@@ -329,7 +346,9 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":[{\"text\":\"CE:C]]\"},{\"text\":\"[[REACT:\"}]}}]}\r\n\r\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"🌙]]\\n那件\"}}]}\r\n\r\n",
             "data: {\"choices\":[\r\n",
-            "data: {\"delta\":{\"content\":\"事呀。\"},\"finish_reason\":\"stop\"}]}\r\n\r\n",
+            "data: {\"delta\":{\"content\":\"事呀。\\n[[QREF:1\"}}]}\r\n",
+            "\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"]]还记得\\n[[QREF:99]]晚安\"},\"finish_reason\":\"stop\"}]}\r\n\r\n",
             "data: [DONE]\r\n\r\n"
         );
         let mut stream = OpenAiStream::new();
@@ -338,8 +357,8 @@ mod tests {
         }
         assert!(stream.is_done());
         let result = parse_model_reply(&stream.finish().unwrap());
-        assert_eq!(result.visible_text, "那件事呀。");
-        assert_eq!(result.ai_quote_slot, Some(2));
+        assert_eq!(result.visible_text, "那件事呀。\n还记得\n晚安");
+        assert_eq!(result.visible_quotes, [(0, 2), ("那件事呀。\n".len(), 1)]);
         assert_eq!(result.typing_rhythm, ReplyTypingRhythm::DoublePause);
         assert_eq!(result.reaction_emoji.as_deref(), Some("🌙"));
     }

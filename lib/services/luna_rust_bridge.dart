@@ -17,7 +17,6 @@ import 'package:luna/theme/luna_appearance.dart';
 /// over `flutter_rust_bridge` and coordinates Android Keystore
 /// secret loading without ever persisting API keys in plaintext.
 class LunaRustBridge {
-  static final _trailingPunctuation = RegExp(r'[。！？.!?]+$');
   static final _trailingSlashes = RegExp(r'/+$');
   const LunaRustBridge._();
 
@@ -34,20 +33,7 @@ class LunaRustBridge {
     isDefault: true,
   );
 
-  static const int defaultImmersiveCharDelayMs = 500;
   static const int _fallbackImpressionLimit = 560;
-
-  static const ImmersiveModeConfigDto _defaultImmersive =
-      ImmersiveModeConfigDto(
-        enabled: true,
-        boundCardId: 'luna_default',
-        boundCardName: 'Luna',
-        mergeSendEnabled: false,
-        mergeSendDelayMs: 5000,
-        charDelayMs: defaultImmersiveCharDelayMs,
-        removePunctuation: false,
-        customPrompt: '你正在和用户用即时消息日常聊天。完全沉浸在角色中，像真人发消息一样自然回复，长短和条数随当下对话决定。只写纯文本口语对话，不用星号或括号描写动作、神态或心理。',
-      );
 
   static bool _initialized = false;
   static bool _memoryStorageReady = false;
@@ -57,7 +43,7 @@ class LunaRustBridge {
   static final Completer<void> _appearanceReady = Completer<void>();
   static String _status = 'uninitialized';
 
-  // Reactive state shared across Home, Customize, Settings, Persona & Immersive screens.
+  // Reactive state shared across Home, Customize, Settings and Persona.
   static final ValueNotifier<ProviderConfigDto> providerConfig =
       ValueNotifier<ProviderConfigDto>(
         const ProviderConfigDto(
@@ -94,9 +80,6 @@ class LunaRustBridge {
           cards: <CharacterCardDto>[_defaultCharacterCard],
         ),
       );
-
-  static final ValueNotifier<ImmersiveModeConfigDto> immersiveConfig =
-      ValueNotifier<ImmersiveModeConfigDto>(_defaultImmersive);
 
   static final ValueNotifier<AppearanceConfigDto> appearanceConfig =
       ValueNotifier<AppearanceConfigDto>(lunaDefaultAppearance);
@@ -137,6 +120,8 @@ class LunaRustBridge {
 
   static final Map<String, CharacterMemoryVaultDto> _fallbackMemoryVaults =
       <String, CharacterMemoryVaultDto>{};
+  static final _memoryRequests = <String, Set<int>>{};
+  static Future<void> Function(String cardId)? syncHistoryBeforeMemoryRefresh;
 
   static final _textModelKeys = LunaModelKeyStore(
     LunaModelKeyScope.text,
@@ -342,7 +327,6 @@ class LunaRustBridge {
       appSettings.value = loadAppSettings();
       personaLibrary.value = loadPersonaLibrary();
       personaConfig.value = loadPersonaConfig();
-      immersiveConfig.value = loadImmersiveConfig();
       _appearanceReady.complete();
 
       final (secret, imageSecret) = await secrets;
@@ -388,18 +372,35 @@ class LunaRustBridge {
     if (id != null) cancelLunaRequest(id: id);
   }
 
+  static int? beginMemoryRequest(String cardId) {
+    final request = beginRequest();
+    if (request != null) {
+      (_memoryRequests[cardId] ??= {}).add(request);
+    }
+    return request;
+  }
+
+  static void finishMemoryRequest(String cardId, int request) {
+    final active = _memoryRequests[cardId];
+    if (active == null || !active.remove(request)) return;
+    if (active.isEmpty) _memoryRequests.remove(cardId);
+    cancelRequest(request);
+  }
+
+  static void cancelMemoryMaintenance({String? cardId}) {
+    for (final id
+        in cardId == null ? _memoryRequests.keys.toList() : [cardId]) {
+      for (final request in _memoryRequests.remove(id) ?? const <int>{}) {
+        cancelRequest(request);
+      }
+    }
+  }
+
   static CharacterCardDto? characterCard(String id) {
     for (final card in personaLibrary.value.cards) {
       if (card.id == id) return card;
     }
     return null;
-  }
-
-  static ImmersiveModeConfigDto immersiveFor(String cardId) {
-    final current = immersiveConfig.value;
-    if (current.boundCardId == cardId) return current;
-    return (_initialized ? loadImmersiveConfigForCard(cardId: cardId) : null) ??
-        _defaultImmersive;
   }
 
   static String protocolDefaultBaseUrl(ApiProtocol protocol) {
@@ -698,7 +699,6 @@ class LunaRustBridge {
       );
       personaLibrary.value = lib;
       personaConfig.value = loadPersonaConfig();
-      immersiveConfig.value = loadImmersiveConfig();
       await _refreshActiveMemory();
       return lib;
     }
@@ -738,10 +738,10 @@ class LunaRustBridge {
       activeCardId: nextActiveId,
       cards: List<CharacterCardDto>.unmodifiable(nextCards),
     );
-    return _publishFallbackPersona(nextLib, rebindImmersive: true);
+    return _publishFallbackPersona(nextLib);
   }
 
-  /// Switches active roleplay character card (and its bound Immersive Mode settings).
+  /// Switches active roleplay character card.
   static Future<PersonaLibraryDto> selectCharacterCard(String cardId) async {
     await ensureInitialized();
     if (_initialized) {
@@ -750,7 +750,6 @@ class LunaRustBridge {
       );
       personaLibrary.value = lib;
       personaConfig.value = loadPersonaConfig();
-      immersiveConfig.value = loadImmersiveConfig();
       await _refreshActiveMemory();
       return lib;
     }
@@ -762,7 +761,7 @@ class LunaRustBridge {
       activeCardId: cardId,
       cards: prev.cards,
     );
-    return _publishFallbackPersona(nextLib, rebindImmersive: true);
+    return _publishFallbackPersona(nextLib);
   }
 
   /// Deletes a non-default character card.
@@ -771,10 +770,12 @@ class LunaRustBridge {
   ) async {
     await ensureInitialized();
     if (_initialized) {
+      if (characterCard(cardId)?.isDefault == false) {
+        cancelMemoryMaintenance(cardId: cardId);
+      }
       final PersonaLibraryDto lib = await deleteCharacterCard(cardId: cardId);
       personaLibrary.value = lib;
       personaConfig.value = loadPersonaConfig();
-      immersiveConfig.value = loadImmersiveConfig();
       await _refreshActiveMemory();
       return lib;
     }
@@ -793,47 +794,15 @@ class LunaRustBridge {
     return _publishFallbackPersona(nextLib);
   }
 
-  static PersonaLibraryDto _publishFallbackPersona(
-    PersonaLibraryDto nextLib, {
-    bool rebindImmersive = false,
-  }) {
+  static PersonaLibraryDto _publishFallbackPersona(PersonaLibraryDto nextLib) {
     personaLibrary.value = nextLib;
     final CharacterCardDto active = activeCharacterCard;
     personaConfig.value = PersonaConfigDto(
       name: active.name,
       systemPrompt: active.characterSetting,
     );
-    if (rebindImmersive) {
-      final ImmersiveModeConfigDto imm = immersiveConfig.value;
-      immersiveConfig.value = ImmersiveModeConfigDto(
-        enabled: imm.enabled,
-        boundCardId: active.id,
-        boundCardName: active.name,
-        mergeSendEnabled: imm.mergeSendEnabled,
-        mergeSendDelayMs: imm.mergeSendDelayMs,
-        charDelayMs: imm.charDelayMs,
-        removePunctuation: imm.removePunctuation,
-        customPrompt: imm.customPrompt,
-      );
-    }
     activeCharacterMemory.value = _fallbackMemoryFor(active.id, active.name);
     return nextLib;
-  }
-
-  /// Saves Immersive Mode (Operit Waifu Mode) configuration bound to the active card.
-  static Future<ImmersiveModeConfigDto> updateImmersiveConfig(
-    ImmersiveModeConfigDto nextConfig,
-  ) async {
-    await ensureInitialized();
-    immersiveConfig.value = nextConfig;
-    if (_initialized) {
-      final ImmersiveModeConfigDto saved = await saveImmersiveConfig(
-        config: nextConfig,
-      );
-      immersiveConfig.value = saved;
-      return saved;
-    }
-    return nextConfig;
   }
 
   static String imageProtocolDefaultBaseUrl(ImageApiProtocol protocol) {
@@ -1016,7 +985,7 @@ class LunaRustBridge {
   }
 
   /// Sends a live chat completion through Rust with active CharacterCard,
-  /// ReasoningEffort, optional silent compacted memory, and Immersive segmentation.
+  /// ReasoningEffort, optional silent compacted memory, and segmented replies.
   static Future<ChatReplyResultDto?> sendLiveChatMessage({
     required List<ChatTurnInput> messages,
     required String conversationId,
@@ -1075,35 +1044,6 @@ class LunaRustBridge {
         ? localIso
         : localIso.split('.').first;
     return '$wallTime$sign$hours:$minutes';
-  }
-
-  /// Turns deliberately separated lines into Immersive Mode chat bubbles.
-  static List<String> splitImmersiveReply(
-    String text, {
-    bool removePunctuation = false,
-  }) {
-    if (_initialized) {
-      try {
-        return splitImmersiveSegments(
-          content: text,
-          removePunctuation: removePunctuation,
-        );
-      } catch (_) {}
-    }
-    final List<String> parts = text
-        .split('\n')
-        .map((line) {
-          final text = line.trim();
-          if (!removePunctuation ||
-              text.endsWith('...') ||
-              text.endsWith('…')) {
-            return text;
-          }
-          return text.replaceFirst(_trailingPunctuation, '').trimRight();
-        })
-        .where((String s) => s.isNotEmpty)
-        .toList(growable: false);
-    return parts.isEmpty ? <String>[text.trim()] : parts;
   }
 
   /// Persists global appearance configuration atomically in Rust and updates UI live.
@@ -1171,12 +1111,14 @@ class LunaRustBridge {
     required String conversationId,
     required String cardId,
     required int requestId,
+    required bool flushTail,
   }) async {
     final result = await observeConversationMemory(
       conversationId: conversationId,
       cardId: cardId,
       today: _today,
       requestId: requestId,
+      flushTail: flushTail,
     );
     if (result.committed && activeCharacterCard.id == cardId) {
       await _refreshActiveMemory();
@@ -1446,6 +1388,7 @@ class LunaRustBridge {
   }) async {
     await ensureInitialized();
     if (hasMemoryStorage) {
+      cancelMemoryMaintenance(cardId: cardId);
       return _publishMemory(
         await clearCharacterMemory(cardId: cardId, today: _today),
       );
@@ -1463,9 +1406,20 @@ class LunaRustBridge {
   }) async {
     await ensureInitialized();
     if (hasMemoryStorage) {
-      return _publishMemory(
-        await refreshCharacterMemorySummary(cardId: cardId, today: _today),
-      );
+      final request = beginMemoryRequest(cardId);
+      if (request == null) throw StateError('记忆存储尚未初始化');
+      try {
+        await syncHistoryBeforeMemoryRefresh?.call(cardId);
+        return _publishMemory(
+          await refreshCharacterMemorySummary(
+            cardId: cardId,
+            today: _today,
+            requestId: request,
+          ),
+        );
+      } finally {
+        finishMemoryRequest(cardId, request);
+      }
     }
     final previous = await loadMemoryVault(cardId: cardId);
     if (previous.entries.isNotEmpty) throw StateError('请先配置文本模型');

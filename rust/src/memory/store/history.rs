@@ -22,6 +22,7 @@ pub(super) struct History {
     pub last_is_user: bool,
     pub ready: u32,
     pub retained: u32,
+    pub observed: u32,
     pub rolling: String,
     pub changed: i64,
 }
@@ -43,11 +44,11 @@ impl History {
 pub(super) fn history(connection: &Connection, conversation: &str) -> DbResult<Option<History>> {
     Ok(connection.query_row(
         "SELECT c.card_id,c.history_version,c.deleted,c.indexed_count,c.last_message_id,c.ready_count,c.retained_start,c.rolling_summary,c.changed_at_ms,
-                coalesce(m.sent_at_ms,0),coalesce(m.is_user,0),c.timed_count
+                coalesce(m.sent_at_ms,0),coalesce(m.is_user,0),c.timed_count,c.observed_count
          FROM conversations c LEFT JOIN chat_messages m ON m.conversation_id=c.conversation_id AND m.position=c.indexed_count-1
          WHERE c.conversation_id=?1", [conversation], |row| Ok(History {
             card_id: row.get(0)?, revision: row.get(1)?, deleted: row.get(2)?, indexed: row.get(3)?,
-            last_id: row.get(4)?, ready: row.get(5)?, retained: row.get(6)?, rolling: row.get(7)?, changed: row.get(8)?, last_at: row.get(9)?, last_is_user: row.get(10)?, timed: row.get(11)?,
+            last_id: row.get(4)?, ready: row.get(5)?, retained: row.get(6)?, rolling: row.get(7)?, changed: row.get(8)?, last_at: row.get(9)?, last_is_user: row.get(10)?, timed: row.get(11)?, observed: row.get(12)?,
         }),
     ).optional()?)
 }
@@ -129,6 +130,7 @@ impl Store {
                 old.last_is_user = false;
                 old.ready = 0;
                 old.retained = 0;
+                old.observed = 0;
                 old.rolling = "[]".to_owned();
                 old.revision += 1;
             }
@@ -175,8 +177,8 @@ impl Store {
             }
             if reset || old.indexed != expected_count {
                 tx.execute("UPDATE conversations SET indexed_count=?2,last_message_id=?3,ready_count=?4,
-                    retained_start=?5,rolling_summary=?6,history_version=?7,changed_at_ms=?8,timed_count=?9 WHERE conversation_id=?1",
-                    params![conversation,old.indexed,old.last_id,old.ready,old.retained,old.rolling,old.revision,at,old.timed])?;
+                    retained_start=?5,rolling_summary=?6,history_version=?7,changed_at_ms=?8,timed_count=?9,observed_count=?10 WHERE conversation_id=?1",
+                    params![conversation,old.indexed,old.last_id,old.ready,old.retained,old.rolling,old.revision,at,old.timed,old.observed])?;
             } else if timing_updated {
                 tx.execute("UPDATE conversations SET timed_count=?2 WHERE conversation_id=?1", params![conversation,old.timed])?;
             }
@@ -191,7 +193,7 @@ impl Store {
                            AND conversation_id NOT IN (SELECT value FROM json_each(?1))";
             tx.execute(&format!("DELETE FROM chat_messages WHERE conversation_id IN ({missing})"), [&present])?;
             tx.execute(&format!("UPDATE conversations SET deleted=1,rolling_summary='[]',history_version=history_version+1,
-                indexed_count=0,timed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id IN ({missing})"), [&present])?;
+                indexed_count=0,timed_count=0,last_message_id='',ready_count=0,retained_start=0,observed_count=0 WHERE conversation_id IN ({missing})"), [&present])?;
             Ok(())
         })
     }
@@ -203,7 +205,7 @@ impl Store {
                 if old.card_id == card && !old.deleted {
                     tx.execute("DELETE FROM chat_messages WHERE conversation_id=?1", [conversation])?;
                     tx.execute("UPDATE conversations SET deleted=1,rolling_summary='[]', history_version=history_version+1,
-                        indexed_count=0,timed_count=0,last_message_id='',ready_count=0,retained_start=0 WHERE conversation_id=?1", [conversation])?;
+                        indexed_count=0,timed_count=0,last_message_id='',ready_count=0,retained_start=0,observed_count=0 WHERE conversation_id=?1", [conversation])?;
                 }
             }
             Ok(())

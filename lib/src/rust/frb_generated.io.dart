@@ -70,11 +70,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ImmersiveModeConfigDto dco_decode_box_autoadd_immersive_mode_config_dto(
-    dynamic raw,
-  );
-
-  @protected
   LunaRelease dco_decode_box_autoadd_luna_release(dynamic raw);
 
   @protected
@@ -148,9 +143,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ImageQuality dco_decode_image_quality(dynamic raw);
 
   @protected
-  ImmersiveModeConfigDto dco_decode_immersive_mode_config_dto(dynamic raw);
-
-  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -191,6 +183,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyQuoteInput> dco_decode_list_reply_quote_input(dynamic raw);
+
+  @protected
+  List<ReplySegmentQuoteDto> dco_decode_list_reply_segment_quote_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ReplyTargetInput> dco_decode_list_reply_target_input(dynamic raw);
@@ -245,11 +242,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ImmersiveModeConfigDto? dco_decode_opt_box_autoadd_immersive_mode_config_dto(
-    dynamic raw,
-  );
-
-  @protected
   LunaRelease? dco_decode_opt_box_autoadd_luna_release(dynamic raw);
 
   @protected
@@ -272,6 +264,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyQuoteInput>? dco_decode_opt_list_reply_quote_input(dynamic raw);
+
+  @protected
+  List<ReplySegmentQuoteDto>? dco_decode_opt_list_reply_segment_quote_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ReplyTargetInput>? dco_decode_opt_list_reply_target_input(dynamic raw);
@@ -301,6 +298,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyQuoteSource dco_decode_reply_quote_source(dynamic raw);
+
+  @protected
+  ReplySegmentQuoteDto dco_decode_reply_segment_quote_dto(dynamic raw);
 
   @protected
   ReplyTargetInput dco_decode_reply_target_input(dynamic raw);
@@ -372,11 +372,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ImageGenDirectiveDto sse_decode_box_autoadd_image_gen_directive_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  ImmersiveModeConfigDto sse_decode_box_autoadd_immersive_mode_config_dto(
     SseDeserializer deserializer,
   );
 
@@ -478,11 +473,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ImageQuality sse_decode_image_quality(SseDeserializer deserializer);
 
   @protected
-  ImmersiveModeConfigDto sse_decode_immersive_mode_config_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -533,6 +523,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyQuoteInput> sse_decode_list_reply_quote_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ReplySegmentQuoteDto> sse_decode_list_reply_segment_quote_dto(
     SseDeserializer deserializer,
   );
 
@@ -605,11 +600,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ImmersiveModeConfigDto? sse_decode_opt_box_autoadd_immersive_mode_config_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   LunaRelease? sse_decode_opt_box_autoadd_luna_release(
     SseDeserializer deserializer,
   );
@@ -634,6 +624,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyQuoteInput>? sse_decode_opt_list_reply_quote_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ReplySegmentQuoteDto>? sse_decode_opt_list_reply_segment_quote_dto(
     SseDeserializer deserializer,
   );
 
@@ -673,6 +668,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyQuoteSource sse_decode_reply_quote_source(SseDeserializer deserializer);
+
+  @protected
+  ReplySegmentQuoteDto sse_decode_reply_segment_quote_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ReplyTargetInput sse_decode_reply_target_input(SseDeserializer deserializer);
@@ -760,12 +760,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_immersive_mode_config_dto(
-    ImmersiveModeConfigDto self,
     SseSerializer serializer,
   );
 
@@ -893,12 +887,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_image_quality(ImageQuality self, SseSerializer serializer);
 
   @protected
-  void sse_encode_immersive_mode_config_dto(
-    ImmersiveModeConfigDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -964,6 +952,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_reply_quote_input(
     List<ReplyQuoteInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_reply_segment_quote_dto(
+    List<ReplySegmentQuoteDto> self,
     SseSerializer serializer,
   );
 
@@ -1058,12 +1052,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_immersive_mode_config_dto(
-    ImmersiveModeConfigDto? self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_opt_box_autoadd_luna_release(
     LunaRelease? self,
     SseSerializer serializer,
@@ -1093,6 +1081,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_reply_quote_input(
     List<ReplyQuoteInput>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_reply_segment_quote_dto(
+    List<ReplySegmentQuoteDto>? self,
     SseSerializer serializer,
   );
 
@@ -1147,6 +1141,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_reply_quote_source(
     ReplyQuoteSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_segment_quote_dto(
+    ReplySegmentQuoteDto self,
     SseSerializer serializer,
   );
 

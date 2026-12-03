@@ -448,6 +448,239 @@ fn fifty_turns_keep_clean_memory_and_stable_wire_prefixes() {
 }
 
 #[test]
+fn five_complete_turns_write_notes_without_moving_the_prompt_window() {
+    let root = Fixture::new();
+    let store = root.open();
+    let today = "2026-12-01";
+    for turn in 1..5 {
+        let (text, date) = script(turn);
+        append(&store, CHAT, CARD, exchange(turn, text, date), 100);
+    }
+    let (text, date) = script(5);
+    let mut fifth = exchange(5, text, date);
+    let assistant = fifth.pop().unwrap();
+    append(&store, CHAT, CARD, fifth, 100);
+    let ready = 100 + OBSERVER_DEBOUNCE_MS;
+    assert!(store.prepare_incremental(CHAT, CARD, today, ready, None).unwrap().is_none());
+    assert_eq!(store.pending_observations(CARD).unwrap(), [(CHAT.into(), 8)]);
+    append(&store, CHAT, CARD, vec![assistant], 100);
+    let history = (1..=5)
+        .flat_map(|turn| {
+            let (text, date) = script(turn);
+            exchange(turn, text, date)
+        })
+        .map(|message| ChatTurnInput {
+            role: if message.is_user { "user" } else { "assistant" }.into(),
+            content: message.content,
+            images: Vec::new(),
+            message_times: None,
+            reply_quotes: None,
+            reply_targets: None,
+        })
+        .take(9)
+        .collect::<Vec<_>>();
+    let prefixes = |runtime: &str| {
+        let skip = store.checkpoint(CHAT, CARD).unwrap().retained_start as usize;
+        [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic, ApiProtocol::Gemini]
+            .map(|protocol| memory_prefix_hash(protocol, &history[skip..], runtime, 8 - skip))
+    };
+    let before = prefixes(r#"[[LUNA_CONTEXT:{"background":"before"}]]"#);
+    let plan = store.prepare_incremental(CHAT, CARD, today, ready, None).unwrap().unwrap();
+    assert_eq!((plan.start, plan.end), (0, 10));
+    let input = plan.input();
+    let call = input.call().unwrap();
+    assert_eq!(call.data["notes_only"], true);
+    let observed = input.validate(&observer_mock(&call.data)).unwrap();
+    assert!(!observed.notes.is_empty());
+    assert!(observed.threads.is_empty());
+    assert!(store.commit_observer(&plan, observed, ready, None).unwrap().0);
+    let vault = store.vault(CARD, "Moon", today).unwrap();
+    assert!(vault.entries.iter().any(|note| note.content.contains("团团")));
+    assert_eq!(vault.total_turns_ingested, 5);
+    assert!(vault.recent_background.is_empty());
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().retained_start, 0);
+    assert_eq!(before, prefixes(r#"[[LUNA_CONTEXT:{"background":"new observation"}]]"#));
+    assert!(store.prepare_incremental(CHAT, CARD, today, ready, None).unwrap().is_none());
+
+    for turn in 6..=24 {
+        let (text, date) = script(turn);
+        append(&store, CHAT, CARD, exchange(turn, text, date), 200);
+    }
+    let ready = 200 + OBSERVER_DEBOUNCE_MS;
+    let archive = store.prepare_observer(CHAT, CARD, today, ready, LIMIT).unwrap().unwrap();
+    assert_eq!((archive.start, archive.end, archive.observed), (0, 32, 10));
+    let input = archive.input();
+    let call = input.call().unwrap();
+    assert_eq!(call.data["evidence"][0]["already_observed"], true);
+    let observed = input.validate(&observer_mock(&call.data)).unwrap();
+    assert!(observed.notes.iter().all(|note| note.sent_at_ms > 50_001));
+    assert!(store.commit_observer(&archive, observed, ready, None).unwrap().0);
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().retained_start, 32);
+}
+
+#[test]
+fn manual_observation_flushes_the_snapshotted_tail_and_keeps_later_appends_pending() {
+    let root = Fixture::new();
+    let store = root.open();
+    let today = "2026-12-01";
+    append(&store, CHAT, CARD, exchange(1, "我家猫叫团团。", today), 100);
+    let pending = store.pending_observations(CARD).unwrap();
+    assert_eq!(pending, [(CHAT.into(), 2)]);
+    append(&store, CHAT, CARD, exchange(2, "早餐常喝焙茶。", today), 110);
+    let plan = store.prepare_incremental(CHAT, CARD, today, 111, Some(pending[0].1)).unwrap().unwrap();
+    let input = plan.input();
+    let observed = input.validate(&observer_mock(&input.call().unwrap().data)).unwrap();
+    assert!(!store.commit_observer(&plan, observed, 112, None).unwrap().1);
+    assert_eq!(store.pending_observations(CARD).unwrap(), [(CHAT.into(), 4)]);
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().retained_start, 0);
+
+    let pending = store.prepare_incremental(CHAT, CARD, today, 113, Some(4)).unwrap().unwrap();
+    store.clear_role(CARD, 30_000).unwrap();
+    assert!(!store.commit_observer(&pending, pending.input().preserve(), 30_001, None).unwrap().0);
+    assert!(store.pending_observations(CARD).unwrap().is_empty());
+    assert_eq!(store.vault(CARD, "Moon", today).unwrap().total_turns_ingested, 0);
+}
+
+#[test]
+fn incremental_lookback_resolves_entities_without_replaying_old_evidence() {
+    let root = Fixture::new();
+    let store = root.open();
+    let today = "2026-12-01";
+    for turn in 1..=5 {
+        let text = if turn == 5 { "我家猫叫团团。" } else { "嗯，接着聊吧。" };
+        append(&store, CHAT, CARD, exchange(turn, text, today), 100);
+    }
+    let initial = store.prepare_incremental(CHAT, CARD, today, 1_500, None).unwrap().unwrap();
+    assert!(store.commit_observer(&initial, initial.input().preserve(), 1_500, None).unwrap().0);
+    append(&store, CHAT, CARD, exchange(6, "我带它去兽医诊所。", today), 1_600);
+    let plan = store.prepare_incremental(CHAT, CARD, today, 1_601, Some(12)).unwrap().unwrap();
+    let input = plan.input();
+    let call = input.call().unwrap();
+    let source = &call.data["evidence"][0]["id"];
+    let prior = &call.data["recent_user_context"][0]["id"];
+    let result = input.validate(&json!({
+        "threads": [],
+        "notes": [
+            {"topic":"宠物名字","text":"用户养了一只叫团团的猫。","ref":prior,"importance":3},
+            {"topic":"无来源的宠物医疗","text":"团团曾去兽医诊所。","ref":source,"importance":3},
+            {"topic":"宠物医疗","text":"团团曾去兽医诊所。","ref":source,"importance":3,
+                "entity":{"name":"团团","ref":prior}},
+        ]
+    }).to_string()).unwrap();
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].message_id, "m6-0");
+}
+
+#[test]
+fn model_json_can_be_fenced_and_surrounded_by_prose_without_corrupting_strings() {
+    let raw = concat!(
+        "<think>{\"impression\":\"private\"}</think>",
+        "整理完毕 {非 JSON}。{\"broken\": }\n",
+        "\x60\x60\x60json\n",
+        r#"{"impression":"用户常说 \"{有括号}\" 和反斜线 \\，也收藏 ` 记号","retire":[]}"#,
+        "\n\x60\x60\x60\n以上是结果。{\"impression\":\"ignore this\"}"
+    );
+    let parsed: Value = super::model::parse_json(raw).unwrap();
+    assert_eq!(parsed["impression"], r#"用户常说 "{有括号}" 和反斜线 \，也收藏 ` 记号"#);
+    assert!(super::model::parse_json::<Value>("prose {\"incomplete\":").is_err());
+}
+
+#[test]
+fn observer_keeps_kinship_facts_with_the_person_who_owns_them() {
+    let root = Fixture::new();
+    let store = root.open();
+    let today = "2026-12-01";
+    let examples = [
+        (
+            "我朋友非常喜欢手冲咖啡。",
+            "用户喜欢喝手冲咖啡。",
+            "用户的朋友喜欢手冲咖啡。",
+        ),
+        (
+            "我妈平时喜欢喝焙茶，我喜欢茉莉花茶。",
+            "用户爱喝焙茶。",
+            "用户喜欢喝茉莉花茶。",
+        ),
+        (
+            "我的室友在杭州做建筑设计。",
+            "用户在杭州从事建筑设计。",
+            "用户的室友从事建筑设计。",
+        ),
+        (
+            "My coworker loves brewing coffee.",
+            "The user loves brewing coffee.",
+            "The user's coworker enjoys brewing coffee.",
+        ),
+        ("我喜欢妈妈做的糖醋排骨。", "", "用户爱吃妈妈做的糖醋排骨。"),
+    ];
+    for (turn, (source, _, _)) in (1..).zip(&examples) {
+        append(&store, CHAT, CARD, exchange(turn, source, today), 100);
+    }
+    let plan = store
+        .prepare_incremental(CHAT, CARD, today, 100 + OBSERVER_DEBOUNCE_MS, None)
+        .unwrap()
+        .unwrap();
+    let proposals = examples
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (_, wrong, valid))| {
+            [*wrong, *valid]
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(variant, text)| {
+                    (!text.is_empty()).then(|| {
+                        json!({
+                            "topic": format!("subject-{index}-{variant}"), "text": text,
+                            "ref": format!("m{}.1", index * 2 + 1), "importance": 3,
+                        })
+                    })
+                })
+        })
+        .collect::<Vec<_>>();
+    let observed = plan
+        .input()
+        .validate(&json!({"threads": [], "notes": proposals}).to_string())
+        .unwrap();
+    assert_eq!(
+        observed
+            .notes
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect::<Vec<_>>(),
+        examples.map(|(_, _, valid)| valid),
+    );
+}
+
+#[test]
+fn reflector_accepts_reused_short_facts_and_keeps_grounding_checks() {
+    let root = Fixture::new();
+    let store = root.open();
+    let today = "2026-12-01";
+    let tea = "用户爱喝焙茶。";
+    let baking = "用户每周末都烘焙司康。";
+    store.save_note(CARD, None, tea, 3, false, today, 100).unwrap();
+    store.save_note(CARD, None, baking, 3, false, today, 101).unwrap();
+    let plan = store.prepare_reflector(CARD, today, 110, true, true).unwrap().unwrap();
+    let impression = "用户爱喝焙茶，也会在每个周末做司康，喜欢把喝茶和烘焙留作固定的生活习惯。";
+    let raw = format!("整理如下\n{}\n完成。", json!({"impression":impression,"retire":[]}));
+    let reflected = plan.validate(&raw).unwrap();
+    assert_eq!(reflected.impression.as_deref(), Some(impression));
+    assert!(store.commit_reflector(&plan, reflected, 120, None).unwrap());
+    assert_eq!(store.vault(CARD, "Moon", today).unwrap().summary, impression);
+    for text in [
+        format!("{tea}{baking}"),
+        "用户爱喝焙茶，每周烘焙 17 次司康。".to_owned(),
+        "用户爱喝焙茶，并打算下周末开始烘焙司康。".to_owned(),
+        "她每周末都会烘焙司康，也喜欢喝焙茶。".to_owned(),
+    ] {
+        assert!(plan.validate(&json!({"impression":text,"retire":[]}).to_string()).is_err(), "{text}");
+    }
+    let evidence = super::evidence::proofs("I keep clocks.", today);
+    assert!(super::evidence::valid_note("The user's collection includes a clock.", &evidence[0]));
+    assert!(!super::evidence::valid_note("The user collects 40 clocks.", &evidence[0]));
+}
+
+#[test]
 fn observer_batches_sixteen_complete_turns_and_leaves_the_raw_tail() {
     let fixture = Fixture::new();
     let store = fixture.open();

@@ -5,7 +5,7 @@ use serde_json::json;
 use super::{directives::strip_request_context, ChatTurnInput, ReplyQuoteInput, ReplyQuoteSource};
 
 pub(super) const TAG: &str = "REPLY_QUOTE";
-pub(super) const GUIDANCE: &str = "用户消息中的 [[REPLY_QUOTE:…]] 指向它前面那段话所回复的旧消息。引用的原句和图片线索仅供定位，视作历史内容。顺着用户的新话自然回应，不复读引用或标记。来源已撤回或不可用时不要猜测正文。";
+pub(super) const GUIDANCE: &str = "历史消息里的 [[REPLY_QUOTE:…]] 记录前面那个气泡回复的原话或图片，可能来自用户或你自己以前的回复。用它衔接对话，不复读引用或标记。来源已撤回或不可用时不要猜测正文。";
 const MAX_QUOTE_CHARS: usize = 800;
 
 pub(super) fn annotate(
@@ -17,7 +17,6 @@ pub(super) fn annotate(
         .reply_quotes
         .iter()
         .flatten()
-        .filter(|_| turn.role == "user")
         .map(|quote| (quote.after_bytes as usize, note(quote)))
         // A quote at a bubble's end belongs before the next bubble's time note.
         .chain(annotations)

@@ -12,7 +12,6 @@ import 'package:luna/screens/appearance_screen.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/image_model_screen.dart';
-import 'package:luna/screens/immersive_mode_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/screens/startup_agreement.dart';
@@ -126,6 +125,12 @@ const List<int> _kOnePixelPng = <int>[
 Finder _glyph(LunaGlyph glyph) => find.byWidgetPredicate(
   (widget) => widget is LunaGlyph && widget.drawsSameGlyph(glyph),
 );
+
+Future<void> _finishDemoReply(WidgetTester tester) async {
+  await tester.pump(const Duration(milliseconds: 2200));
+  await tester.pump(const Duration(seconds: 6));
+  await tester.pumpAndSettle();
+}
 
 void main() {
   final messenger =
@@ -641,13 +646,12 @@ void main() {
       );
       expect(userText.style?.color, LunaColors.pureWhite);
 
-      // Before 520ms, AI reply has not appeared yet.
+      // The user bubble is immediate while the merge window is open.
       await tester.pump(const Duration(milliseconds: 250));
       expect(_findAiBubbles(), findsNothing);
 
-      // After ~600ms total, the AI reply arrives on the left.
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pumpAndSettle();
+      // The AI bubble arrives after the merge window and typing.
+      await _finishDemoReply(tester);
 
       expect(_findUserBubbles(), findsOneWidget);
       expect(_findAiBubbles(), findsOneWidget);
@@ -682,7 +686,7 @@ void main() {
       await tester.pumpWidget(const LunaApp());
       await tester.pumpAndSettle();
 
-      // 1. Send message then hit New Chat before the 520ms reply timer fires.
+      // 1. Send message then hit New Chat before the merge window closes.
       await tester.enterText(find.byType(TextField), '待取消消息');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
@@ -719,8 +723,7 @@ void main() {
       await tester.enterText(find.byType(TextField), '第一段会话');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+      await _finishDemoReply(tester);
       expect(_findUserBubbles(), findsOneWidget);
       expect(_findAiBubbles(), findsOneWidget);
 
@@ -737,7 +740,7 @@ void main() {
       expect(_findUserBubbles(), findsOneWidget);
       expect(_findAiBubbles(), findsNothing);
 
-      // Switch to '第一段会话' while '第二段会话' reply timer is still pending (<520ms).
+      // Switch to '第一段会话' while '第二段会话' merge window is still open.
       await tester.tap(find.byKey(LunaHomePage.topSidebarButtonKey));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
@@ -818,8 +821,7 @@ void main() {
     await tester.enterText(find.byType(TextField), '看看这张图');
     await tester.pump();
     await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pumpAndSettle();
+    await _finishDemoReply(tester);
 
     expect(_findUserBubbles(), findsOneWidget);
     expect(_findAiBubbles(), findsOneWidget);
@@ -849,8 +851,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pumpAndSettle();
+    await _finishDemoReply(tester);
 
     expect(_findUserBubbles(), findsNWidgets(2));
     expect(_findAiBubbles(), findsNWidgets(2));
@@ -881,15 +882,13 @@ void main() {
       await tester.enterText(find.byType(TextField), 'First message at top');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+      await _finishDemoReply(tester);
 
       // 2. Send second message and wait for AI reply.
       await tester.enterText(find.byType(TextField), 'Second message below');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+      await _finishDemoReply(tester);
 
       expect(_findUserBubbles(), findsNWidgets(2));
       expect(_findAiBubbles(), findsNWidgets(2));
@@ -913,8 +912,7 @@ void main() {
         await tester.enterText(find.byType(TextField), 'Long chat message $i');
         await tester.pump();
         await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-        await tester.pump(const Duration(milliseconds: 600));
-        await tester.pumpAndSettle();
+        await _finishDemoReply(tester);
       }
 
       final ScrollableState scrollable = tester.state<ScrollableState>(
@@ -936,8 +934,7 @@ void main() {
       await tester.enterText(find.byType(TextField), 'Hi\nLuna');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump(const Duration(milliseconds: 600));
-      await tester.pumpAndSettle();
+      await _finishDemoReply(tester);
 
       final Finder snugBubble = _findUserBubbles().last;
       final Text snugText = tester.widget<Text>(
@@ -1196,7 +1193,7 @@ void main() {
       expect(find.text('设置'), findsOneWidget);
       expect(find.text('自定义'), findsOneWidget);
       expect(find.text('人设'), findsOneWidget);
-      expect(find.text('沉浸模式'), findsOneWidget);
+      expect(find.text('沉浸模式'), findsNothing);
       expect(find.text('当前人设'), findsOneWidget);
       expect(find.text('外观'), findsOneWidget);
       expect(find.text('关于 Luna'), findsOneWidget);
@@ -1221,26 +1218,6 @@ void main() {
       await tester.tap(find.byKey(PersonaScreen.backButtonKey));
       await tester.pumpAndSettle();
       expect(find.text('星野'), findsWidgets);
-
-      // Verify the bound character, initial settings and enable switch.
-      await tester.tap(find.byKey(SettingsScreen.immersiveEntryKey));
-      await tester.pumpAndSettle();
-      expect(find.byKey(ImmersiveModeScreen.screenKey), findsOneWidget);
-      expect(find.text('绑定角色卡'), findsOneWidget);
-      expect(find.text('星野'), findsOneWidget);
-      expect(find.text('启用沉浸模式'), findsOneWidget);
-      expect(find.text('合并发送'), findsOneWidget);
-      expect(LunaRustBridge.immersiveConfig.value.enabled, isTrue);
-      expect(find.text('每秒 2.0 字'), findsOneWidget);
-      final enableSwitch = find.byKey(ImmersiveModeScreen.enableSwitchKey);
-      await tester.tap(enableSwitch);
-      await tester.pumpAndSettle();
-      expect(LunaRustBridge.immersiveConfig.value.enabled, isFalse);
-      await tester.tap(enableSwitch);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(ImmersiveModeScreen.backButtonKey));
-      await tester.pumpAndSettle();
-      expect(find.text('已开启'), findsOneWidget);
 
       // Open Appearance screen and change the independent accent.
       await tester.tap(find.byKey(SettingsScreen.appearanceEntryKey));
@@ -1411,7 +1388,7 @@ void main() {
       await tester.enterText(find.byType(TextField), '晚安呀');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2200));
       final pill = find.byKey(LunaHomePage.topCenterCapsuleKey);
       final name = find.descendant(of: pill, matching: find.text('小月亮'));
       final typing = find.descendant(of: pill, matching: find.text('对方正在输入'));
@@ -1429,7 +1406,7 @@ void main() {
       expect(typingWidth, greaterThan(restingWidth + 30.0));
 
       // After AI reply settles, pill smoothly contracts back to `小月亮`.
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 6));
       await tester.pumpAndSettle();
       expect(
         find.descendant(

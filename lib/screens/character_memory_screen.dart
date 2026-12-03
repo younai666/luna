@@ -153,9 +153,24 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         throw StateError('Memory vault belongs to a different role');
       }
       updated = next;
-    } catch (_) {
+    } catch (error) {
       if (mounted && _view == view) {
-        showLunaToast(context, failure, isError: true);
+        final detail = refresh
+            ? switch (error) {
+                String message => message,
+                StateError(:final message) => message,
+                _ => failure,
+              }
+            : failure;
+        showLunaToast(context, detail, isError: true);
+        if (refresh) {
+          // Observation may have committed notes before reflection failed.
+          try {
+            updated = await LunaRustBridge.loadMemoryVault(cardId: cardId);
+          } catch (_) {
+            // Keep the current vault and the original error shown above.
+          }
+        }
       }
     } finally {
       _pendingChanges.remove(cardId);
@@ -619,7 +634,9 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                                 _buildImpression(
                                   vault,
                                   busy: busy,
-                                  canRefresh: entries.isNotEmpty,
+                                  canRefresh:
+                                      entries.isNotEmpty ||
+                                      LunaRustBridge.hasMemoryStorage,
                                 ),
                                 if (vault != null) ...[
                                   const SizedBox(height: 14),

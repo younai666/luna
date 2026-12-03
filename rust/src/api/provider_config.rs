@@ -318,15 +318,7 @@ fn default_character_card_id() -> String {
     "luna_default".to_string()
 }
 
-const LEGACY_IMMERSIVE_PROMPT: &str = "你正在与用户进行日常即时通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的句子回复；禁止使用星号或括号描写动作、神态或心理活动，只使用纯文本口语对话。";
-const PREVIOUS_IMMERSIVE_PROMPT: &str = "用角色的口吻发消息，只写对话，不写动作、神态或心理旁白。";
-const BETA_4_IMMERSIVE_PROMPT: &str = "你正在和用户发即时消息。保持角色的口吻，用自然简短的口语接话。遇到情绪、细节或需要解释的事，就顺着说完整。只写对话，不用星号或括号描写动作、神态或心理。";
-const BETA_4_REFRESH_IMMERSIVE_PROMPT: &str = "你正在和用户进行日常即时消息通讯聊天。请完全沉浸在角色中，像真人聊天一样分成自然简短的消息回复，遇到情绪、细节或需要解释的事，就顺着说完整。只写文本对话，不用星号或括号描写动作、神态或心理。";
 const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户用即时消息日常聊天。完全沉浸在角色中，像真人发消息一样自然回复，长短和条数随当下对话决定。只写纯文本口语对话，不用星号或括号描写动作、神态或心理。";
-
-fn default_immersive_prompt() -> String {
-    DEFAULT_IMMERSIVE_PROMPT.to_string()
-}
 
 impl Default for PersonaConfigDto {
     fn default() -> Self {
@@ -393,54 +385,6 @@ impl Default for CharacterCardDto {
 pub struct PersonaLibraryDto {
     pub active_card_id: String,
     pub cards: Vec<CharacterCardDto>,
-}
-
-/// Per-character-card Immersive Mode (Operit Waifu Mode) configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImmersiveModeConfigDto {
-    #[serde(default = "default_immersive_enabled")]
-    pub enabled: bool,
-    #[serde(default = "default_character_card_id")]
-    pub bound_card_id: String,
-    #[serde(default = "default_persona_name")]
-    pub bound_card_name: String,
-    #[serde(default)]
-    pub merge_send_enabled: bool,
-    #[serde(default = "default_merge_send_delay_ms")]
-    pub merge_send_delay_ms: u32,
-    #[serde(default = "default_char_delay_ms")]
-    pub char_delay_ms: u32,
-    #[serde(default)]
-    pub remove_punctuation: bool,
-    #[serde(default = "default_immersive_prompt")]
-    pub custom_prompt: String,
-}
-
-fn default_immersive_enabled() -> bool {
-    true
-}
-
-fn default_merge_send_delay_ms() -> u32 {
-    5_000
-}
-
-fn default_char_delay_ms() -> u32 {
-    500
-}
-
-impl Default for ImmersiveModeConfigDto {
-    fn default() -> Self {
-        Self {
-            enabled: default_immersive_enabled(),
-            bound_card_id: default_character_card_id(),
-            bound_card_name: default_persona_name(),
-            merge_send_enabled: false,
-            merge_send_delay_ms: default_merge_send_delay_ms(),
-            char_delay_ms: default_char_delay_ms(),
-            remove_punctuation: false,
-            custom_prompt: default_immersive_prompt(),
-        }
-    }
 }
 
 const APPEARANCE_COLOR_CONFIG_ID: &str = "custom_colors";
@@ -560,8 +504,9 @@ struct PersistedState {
     active_character_id: String,
     #[serde(default)]
     character_cards: Vec<CharacterCardDto>,
-    #[serde(default)]
-    immersive_by_card: BTreeMap<String, ImmersiveModeConfigDto>,
+    // Round-trip retired settings, including any user-authored prompt, for older versions.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    immersive_by_card: serde_json::Value,
     #[serde(default)]
     appearance: AppearanceConfigDto,
     #[serde(default)]
@@ -577,8 +522,6 @@ impl Default for PersistedState {
     fn default() -> Self {
         let default_card = CharacterCardDto::default();
         let default_id = default_card.id.clone();
-        let mut immersive_by_card = BTreeMap::new();
-        immersive_by_card.insert(default_id.clone(), ImmersiveModeConfigDto::default());
         Self {
             protocol: ApiProtocol::OpenAiCompatible,
             base_url: default_openai_url(),
@@ -591,7 +534,7 @@ impl Default for PersistedState {
             persona: PersonaConfigDto::default(),
             active_character_id: default_id,
             character_cards: vec![default_card],
-            immersive_by_card,
+            immersive_by_card: serde_json::Value::Null,
             appearance: AppearanceConfigDto::default(),
             image_provider: PersistedImageProvider::default(),
         }
@@ -1194,7 +1137,7 @@ pub fn load_persona_config() -> PersonaConfigDto {
     let active = active_card_ref(&guard);
     PersonaConfigDto {
         name: active.name.clone(),
-        system_prompt: compile_character_system_prompt(active, None),
+        system_prompt: compile_character_system_prompt(active, false),
     }
 }
 
@@ -1235,10 +1178,6 @@ pub fn save_character_card(
             guard.character_cards.push(clean.clone());
         }
 
-        if let Some(imm) = guard.immersive_by_card.get_mut(&clean.id) {
-            imm.bound_card_name = clean.name.clone();
-        }
-
         if set_active {
             guard.active_character_id = clean.id.clone();
         }
@@ -1251,7 +1190,7 @@ pub fn save_character_card(
     })
 }
 
-/// Switches the active roleplay character card (and automatically switches bound Immersive Mode settings).
+/// Switches the active roleplay character card.
 pub fn select_active_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
     let trimmed = card_id.trim();
     update_state(|guard| {
@@ -1268,7 +1207,7 @@ pub fn select_active_character_card(card_id: String) -> Result<PersonaLibraryDto
     })
 }
 
-/// Deletes a non-default character card and cleans up its bound immersive settings.
+/// Deletes a non-default character card.
 pub fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
     let trimmed = card_id.trim();
     let library = update_state(|guard| {
@@ -1286,7 +1225,6 @@ pub fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto, Strin
             return Err("默认角色卡不支持删除".to_string());
         }
         guard.character_cards.retain(|c| c.id != trimmed);
-        guard.immersive_by_card.remove(trimmed);
         if guard.active_character_id == trimmed {
             guard.active_character_id = guard
                 .character_cards
@@ -1304,73 +1242,28 @@ pub fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto, Strin
     Ok(library)
 }
 
-/// Loads the Immersive Mode (Operit Waifu Mode) configuration bound to the active character card.
-#[flutter_rust_bridge::frb(sync)]
-pub fn load_immersive_config() -> ImmersiveModeConfigDto {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ensure_character_cards_locked(&mut guard);
-    active_immersive_config_locked(&guard)
-}
-
-/// Saves Immersive Mode configuration bound to the currently active character card.
-pub fn save_immersive_config(
-    config: ImmersiveModeConfigDto,
-) -> Result<ImmersiveModeConfigDto, String> {
-    update_state(|guard| {
-        ensure_character_cards_locked(guard);
-        let active = active_card_ref(guard).clone();
-        let sanitized = ImmersiveModeConfigDto {
-            enabled: config.enabled,
-            bound_card_id: active.id.clone(),
-            bound_card_name: active.name.clone(),
-            merge_send_enabled: config.merge_send_enabled,
-            merge_send_delay_ms: config.merge_send_delay_ms.clamp(500, 10_000),
-            char_delay_ms: config.char_delay_ms.clamp(50, 1_000),
-            remove_punctuation: config.remove_punctuation,
-            custom_prompt: truncate_chars(config.custom_prompt.trim(), 4 * 1024),
-        };
-        guard
-            .immersive_by_card
-            .insert(active.id.clone(), sanitized.clone());
-        Ok(sanitized)
-    })
-}
-
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn character_reply_context(card_id: Option<&str>) -> Option<(CharacterCardDto, ImmersiveModeConfigDto, String)> {
-    let (card, immersive) = {
-        let mut state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
+pub(crate) fn character_reply_context(card_id: Option<&str>) -> Option<(CharacterCardDto, String)> {
+    let card = {
+        let mut state = state_mutex()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         ensure_character_cards_locked(&mut state);
-        let card = match card_id {
+        match card_id {
             Some(id) => state.character_cards.iter().find(|card| card.id == id)?,
             None => active_card_ref(&state),
-        };
-        (card.clone(), immersive_for_card(&state, card))
+        }
+        .clone()
     };
-    let prompt = compile_character_system_prompt(&card, immersive.enabled.then_some(&immersive));
-    Some((card, immersive, prompt))
+    let prompt = compile_character_system_prompt(&card, true);
+    Some((card, prompt))
 }
 
-fn immersive_for_card(state: &PersistedState, card: &CharacterCardDto) -> ImmersiveModeConfigDto {
-    state.immersive_by_card.get(&card.id).cloned().unwrap_or_else(|| ImmersiveModeConfigDto {
-        bound_card_id: card.id.clone(), bound_card_name: card.name.clone(), ..Default::default()
-    })
-}
-
-#[flutter_rust_bridge::frb(sync)]
-pub fn load_immersive_config_for_card(card_id: String) -> Option<ImmersiveModeConfigDto> {
-    let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
-    let card = state.character_cards.iter().find(|card| card.id == card_id)?;
-    Some(immersive_for_card(&state, card))
-}
-
-/// Splits an AI reply into natural short chat segments (inspired by Operit `WaifuMessageProcessor`),
-/// protecting fenced code blocks, URLs, emails, decimals, and ellipses (`...`).
-#[flutter_rust_bridge::frb(sync)]
-pub fn split_immersive_segments(content: String, remove_punctuation: bool) -> Vec<String> {
-    split_immersive_segments_internal(&content, remove_punctuation)
+#[cfg(test)]
+pub(crate) fn split_chat_segments(content: String) -> Vec<String> {
+    let mut segments = split_chat_segments_internal(&content);
+    segments.iter_mut().for_each(clean_chat_segment_end);
+    segments
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -1404,69 +1297,73 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn split_immersive_segments_internal(
-    raw: &str,
-    remove_punctuation: bool,
-) -> Vec<String> {
+pub(crate) fn split_chat_segments_internal(raw: &str) -> Vec<String> {
     let cleaned = strip_thinking_blocks(raw);
-    if cleaned.trim().is_empty() {
+    if cleaned.is_empty() {
         return Vec::new();
     }
+    if has_chat_block_layout(&cleaned) {
+        return vec![cleaned];
+    }
 
-    let mut segments: Vec<String> = Vec::new();
+    let mut segments = Vec::new();
     let mut rest = cleaned.as_str();
-
-    // Preserve fenced code blocks intact without splitting their internal punctuation.
-    while let Some(fence_start) = rest.find("```") {
-        let before = &rest[..fence_start];
-        if !before.trim().is_empty() {
-            push_bubble_lines(before, remove_punctuation, &mut segments);
-        }
-        let after_open = &rest[fence_start + 3..];
-        if let Some(fence_end_rel) = after_open.find("```") {
-            let block_end = fence_start + 3 + fence_end_rel + 3;
-            let code_block = rest[fence_start..block_end].trim();
-            if !code_block.is_empty() {
-                segments.push(code_block.to_string());
-            }
-            rest = &rest[block_end..];
-        } else {
-            let code_block = rest[fence_start..].trim();
-            if !code_block.is_empty() {
-                segments.push(code_block.to_string());
-            }
-            rest = "";
-            break;
-        }
+    let push_lines = |text: &str, out: &mut Vec<String>| {
+        out.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned),
+        );
+    };
+    const FENCE: &str = "```";
+    while let Some(fence_start) = rest.find(FENCE) {
+        push_lines(&rest[..fence_start], &mut segments);
+        let fenced = &rest[fence_start..];
+        let end = fenced[3..].find(FENCE).map_or(fenced.len(), |end| end + 6);
+        segments.push(fenced[..end].to_owned());
+        rest = &fenced[end..];
     }
-    if !rest.trim().is_empty() {
-        push_bubble_lines(rest, remove_punctuation, &mut segments);
-    }
-
+    push_lines(rest, &mut segments);
     merge_punctuation_only_segments(segments)
 }
 
-fn push_bubble_lines(text: &str, remove_punctuation: bool, out: &mut Vec<String>) {
-    for line in text.lines() {
-        push_cleaned_segment(line, remove_punctuation, out);
-    }
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn has_chat_block_layout(text: &str) -> bool {
+    ["$$", "\\[", "\\]"].iter().any(|part| text.contains(part))
+        || text.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("~~~")
+                || trimmed.starts_with('>')
+                || ["- ", "* ", "+ ", "# ", "## ", "### "]
+                    .iter()
+                    .any(|prefix| trimmed.starts_with(prefix))
+                || trimmed.matches('|').count() >= 2
+                || (line.starts_with("    ") || line.starts_with('\t')) && !trimmed.is_empty()
+                || trimmed
+                    .split_once(['.', ')'])
+                    .is_some_and(|(number, tail)| {
+                        !number.is_empty()
+                            && number.bytes().all(|byte| byte.is_ascii_digit())
+                            && tail.starts_with(' ')
+                    })
+        })
 }
 
-fn push_cleaned_segment(raw: &str, remove_punctuation: bool, out: &mut Vec<String>) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn clean_chat_segment_end(segment: &mut String) {
+    if has_chat_block_layout(segment) || segment.contains("```") {
         return;
     }
-    if remove_punctuation && !trimmed.ends_with("...") && !trimmed.ends_with('…') {
-        let stripped = trimmed
-            .trim_end_matches(|c: char| matches!(c, '。' | '！' | '？' | '.' | '!' | '?'))
-            .trim();
-        if !stripped.is_empty() {
-            out.push(stripped.to_string());
+    let trimmed = segment.trim_end();
+    if let Some(body) = trimmed.strip_suffix(['，', ',', '。']) {
+        let body = body.trim_end();
+        if !body.trim_start().is_empty() && !body.ends_with(['。', '，', ',']) {
+            segment.truncate(body.len());
+            return;
         }
-    } else {
-        out.push(trimmed.to_string());
     }
+    segment.truncate(segment.trim_end().len());
 }
 
 fn merge_punctuation_only_segments(segments: Vec<String>) -> Vec<String> {
@@ -1541,30 +1438,15 @@ fn active_card_ref(state: &PersistedState) -> &CharacterCardDto {
         .unwrap_or(&state.character_cards[0])
 }
 
-fn active_immersive_config_locked(state: &PersistedState) -> ImmersiveModeConfigDto {
-    let active = active_card_ref(state);
-    let mut cfg = state
-        .immersive_by_card
-        .get(&active.id)
-        .cloned()
-        .unwrap_or_default();
-    cfg.bound_card_id = active.id.clone();
-    cfg.bound_card_name = active.name.clone();
-    cfg
-}
-
 fn sync_legacy_persona_locked(state: &mut PersistedState) {
     let active = active_card_ref(state).clone();
     state.persona = PersonaConfigDto {
         name: active.name.clone(),
-        system_prompt: compile_character_system_prompt(&active, None),
+        system_prompt: compile_character_system_prompt(&active, false),
     };
 }
 
-fn compile_character_system_prompt(
-    card: &CharacterCardDto,
-    immersive: Option<&ImmersiveModeConfigDto>,
-) -> String {
+fn compile_character_system_prompt(card: &CharacterCardDto, chat_format: bool) -> String {
     let mut sections: Vec<String> = Vec::new();
     let name = card.name.trim();
     if !name.is_empty() {
@@ -1584,11 +1466,10 @@ fn compile_character_system_prompt(
     if !card.advanced_prompt.trim().is_empty() {
         sections.push(format!("[角色的具体行为要求]\n{}", card.advanced_prompt.trim()));
     }
-    if let Some(imm) = immersive.filter(|imm| imm.enabled) {
-        let format = imm.custom_prompt.trim();
-        if !format.is_empty() {
-            sections.push(format!("[沉浸聊天格式，沿用角色卡的身份与口吻]\n{format}"));
-        }
+    if chat_format {
+        sections.push(format!(
+            "[沉浸聊天格式，沿用角色卡的身份与口吻]\n{DEFAULT_IMMERSIVE_PROMPT}"
+        ));
     }
     sections.join("\n\n")
 }
@@ -2563,17 +2444,6 @@ fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) {
 
 fn sanitize_persisted_state(state: &mut PersistedState) {
     migrate_appearance_swatches(&mut state.appearance);
-    for immersive in state.immersive_by_card.values_mut() {
-        if matches!(
-            immersive.custom_prompt.as_str(),
-            LEGACY_IMMERSIVE_PROMPT
-                | PREVIOUS_IMMERSIVE_PROMPT
-                | BETA_4_IMMERSIVE_PROMPT
-                | BETA_4_REFRESH_IMMERSIVE_PROMPT
-        ) {
-            immersive.custom_prompt = default_immersive_prompt();
-        }
-    }
     if state.base_url.trim().is_empty() {
         state.base_url = state.protocol.default_base_url().to_string();
     }
@@ -2728,66 +2598,25 @@ mod tests {
     }
 
     #[test]
-    fn immersive_defaults_fill_missing_config_and_preserve_saved_values() {
-        let fresh = active_immersive_config_locked(&PersistedState::default());
-        assert_eq!((fresh.enabled, fresh.char_delay_ms), (true, 500));
-
-        for (json, expected) in [
-            (r#"{}"#, (true, 500)),
-            (r#"{"immersive_by_card":{"luna_default":{}}}"#, (true, 500)),
-            (
-                r#"{"immersive_by_card":{"luna_default":{"enabled":false}}}"#,
-                (false, 500),
-            ),
-            (
-                r#"{"immersive_by_card":{"luna_default":{"char_delay_ms":250}}}"#,
-                (true, 250),
-            ),
-            (
-                r#"{"immersive_by_card":{"luna_default":{"enabled":false,"char_delay_ms":250}}}"#,
-                (false, 250),
-            ),
-        ] {
-            let mut state = serde_json::from_str(json).unwrap();
-            sanitize_persisted_state(&mut state);
-            let config = active_immersive_config_locked(&state);
-            assert_eq!((config.enabled, config.char_delay_ms), expected, "{json}");
-        }
-    }
-
-    #[test]
-    fn immersive_prompt_migrates_factory_defaults_and_preserves_role_edits() {
-        let card = CharacterCardDto {
-            chat_style: "擅长把一件事讲得细致".into(),
-            ..CharacterCardDto::default()
-        };
-        for (stored, expected) in [
-            (LEGACY_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
-            (PREVIOUS_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
-            (BETA_4_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
-            (BETA_4_REFRESH_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
-            (DEFAULT_IMMERSIVE_PROMPT, DEFAULT_IMMERSIVE_PROMPT),
-            ("收尾时不写旁白", "收尾时不写旁白"),
-            ("", ""),
-        ] {
-            let mut state = PersistedState::default();
-            state.immersive_by_card.insert(
-                card.id.clone(),
-                ImmersiveModeConfigDto {
-                    custom_prompt: stored.into(),
-                    char_delay_ms: 500,
-                    ..ImmersiveModeConfigDto::default()
-                },
-            );
-            sanitize_persisted_state(&mut state);
-            let migrated = immersive_for_card(&state, &card);
-            assert_eq!(migrated.custom_prompt, expected);
-            assert_eq!(migrated.char_delay_ms, 500);
-            let compiled = compile_character_system_prompt(&card, Some(&migrated));
-            assert!(compiled.contains(&card.chat_style));
-            assert!(compiled.contains(expected));
-            assert_eq!(compiled.contains(DEFAULT_IMMERSIVE_PROMPT), expected == DEFAULT_IMMERSIVE_PROMPT);
-        }
+    fn retired_immersive_settings_round_trip_without_overriding_the_chat_format() {
+        let legacy = serde_json::json!({
+            "primary_model": "fixture-main",
+            "immersive_by_card": {
+                "luna_default": {"enabled":false, "merge_send_enabled":false,
+                    "char_delay_ms":500, "custom_prompt":"保留旧设置文字", "older_flag":true}
+            }
+        });
+        let mut state: PersistedState = serde_json::from_value(legacy.clone()).unwrap();
+        sanitize_persisted_state(&mut state);
+        let saved = serde_json::to_value(&state).unwrap();
+        assert_eq!(saved["immersive_by_card"], legacy["immersive_by_card"]);
+        assert_eq!(saved["primary_model"], "fixture-main");
+        let card = active_card_ref(&state);
+        let compiled = compile_character_system_prompt(card, true);
+        assert!(compiled.contains(DEFAULT_IMMERSIVE_PROMPT));
+        assert!(!compiled.contains("保留旧设置文字"));
+        assert!(serde_json::from_str::<PersistedState>("{}").is_ok());
+        assert!(serde_json::from_str::<PersistedState>(r#"{"immersive_by_card":null}"#).is_ok());
     }
 
     #[test]
@@ -3190,8 +3019,7 @@ mod tests {
         assert_eq!(saved_persona.name, "哈基米娘");
         assert!(saved_persona.system_prompt.contains("温柔聪明，自然对话。"));
 
-        // Verify Operit-style multi-card character library + per-card Immersive Mode binding.
-        let default_immersive = load_immersive_config();
+        // Verify the multi-card character library and the compiled chat prompt.
         let lib = save_character_card(
             CharacterCardDto {
                 id: String::new(),
@@ -3209,27 +3037,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lib.cards.len(), 2);
-        let imm = save_immersive_config(ImmersiveModeConfigDto {
-            enabled: true,
-            bound_card_id: lib.active_card_id.clone(),
-            bound_card_name: "小蛋仔".to_string(),
-            merge_send_enabled: true,
-            merge_send_delay_ms: 4500,
-            char_delay_ms: 200,
-            remove_punctuation: true,
-            custom_prompt: "只用纯文本自然短句回复。".to_string(),
-        })
-        .unwrap();
-        assert!(imm.enabled);
-        assert_eq!(imm.bound_card_name, "小蛋仔");
-        let (_, _, compiled) = character_reply_context(None).unwrap();
+        let (_, compiled) = character_reply_context(None).unwrap();
         assert!(compiled.contains("小蛋仔"));
-        assert!(compiled.contains("只用纯文本自然短句回复"));
+        assert!(compiled.contains(DEFAULT_IMMERSIVE_PROMPT));
         assert!(!compiled.contains("仅测试备注"));
 
-        // Switching back to default card restores its independent immersive config.
         select_active_character_card("luna_default".to_string()).unwrap();
-        assert_eq!(load_immersive_config(), default_immersive);
         delete_character_card(lib.active_card_id).unwrap();
 
         let saved_appearance = save_appearance_config(AppearanceConfigDto {

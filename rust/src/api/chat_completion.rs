@@ -5,7 +5,8 @@ use zeroize::Zeroizing;
 use crate::api::provider_config::{
     character_reply_context, elapsed_ms, is_image_provider_ready_internal,
     normalize_and_validate_endpoint, redact_secret, sanitize_model_id,
-    split_immersive_segments_internal, strip_thinking_blocks, text_request_config, ReasoningEffort,
+    clean_chat_segment_end, has_chat_block_layout, split_chat_segments_internal,
+    strip_thinking_blocks, text_request_config, ReasoningEffort,
 };
 use crate::api::web_search::{
     current_date_ymd, format_silent_search_context, search_web_silently, SearchQuery, WebSearchHit,
@@ -24,6 +25,7 @@ mod protocol;
 mod recall;
 mod reply_quote;
 mod search_grounding;
+mod sentence_splitter;
 #[cfg(test)]
 pub(crate) use search_grounding::query_for_live_test;
 
@@ -203,6 +205,14 @@ pub struct RecallDirectiveDto {
     pub preceding_segments: u32,
 }
 
+/// Quote bound to a delivered text segment (pre-image then post-image).
+/// A missing segment index refers to the image itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplySegmentQuoteDto {
+    pub segment_index: Option<u32>,
+    pub message_id: String,
+}
+
 /// Live chat completion result returned to Flutter UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatReplyResultDto {
@@ -210,7 +220,7 @@ pub struct ChatReplyResultDto {
     pub status_code: u16,
     pub latency_ms: u32,
     pub reply_text: String,
-    /// Pre-split segments when Immersive Mode is enabled, or single `[reply_text]` otherwise.
+    /// Chat bubbles in delivery order before any generated image.
     pub segments: Vec<String>,
     /// Optional follow-up segments to deliver naturally *after* the generated image/GIF lands.
     pub post_image_segments: Vec<String>,
@@ -221,7 +231,9 @@ pub struct ChatReplyResultDto {
     /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
     pub image_gen_request: Option<ImageGenDirectiveDto>,
     pub recall_directive: Option<RecallDirectiveDto>,
+    /// First-bubble compatibility for older callers.
     pub reply_to_message_id: Option<String>,
+    pub segment_quotes: Option<Vec<ReplySegmentQuoteDto>>,
     pub typing_rhythm: ReplyTypingRhythm,
     pub memory_unavailable: bool,
     pub error_message: String,
@@ -231,7 +243,7 @@ pub struct ChatReplyResultDto {
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
-/// and Immersive Mode (Operit Waifu Mode) segmentation rules.
+/// and chat bubble segmentation.
 /// `local_time` is an optional RFC 3339 device snapshot for this dispatch.
 pub async fn send_chat_completion(
     messages: Vec<ChatTurnInput>,
@@ -308,7 +320,7 @@ async fn complete_chat(
             effort,
         );
     }
-    let Some((active_card, immersive, card_prompt)) = character_reply_context(card_id.as_deref())
+    let Some((active_card, card_prompt)) = character_reply_context(card_id.as_deref())
     else {
         return err_reply(0, 0, "该会话的角色卡已删除", model, effort);
     };
@@ -334,17 +346,15 @@ async fn complete_chat(
     let interaction_roll = ring::rand::generate::<[u8; 1]>(&ring::rand::SystemRandom::new())
         .ok()
         .map(|value| value.expose()[0]);
-    let allow_recall = immersive.enabled
-        && clean_turns
-            .last()
-            .is_some_and(|turn| turn.role == "user" && turn.images.is_empty())
+    let allow_recall = clean_turns
+        .last()
+        .is_some_and(|turn| turn.role == "user" && turn.images.is_empty())
         && interaction_roll.is_some_and(|roll| recall::window_open(&interaction_context, roll));
 
     let full_system = chat_system_with_card(
         &card_prompt,
         system_prompt_override.as_deref(),
         is_image_provider_ready_internal(),
-        immersive.enabled,
     );
     let today = device_time
         .as_ref()
@@ -524,65 +534,52 @@ async fn complete_chat(
                     memory_unavailable |= !matches!(committed, Ok(Ok(())));
                 }
             }
-            let pre_image_text = parsed.visible_text;
-            let post_image_text = parsed.post_image_text;
             let image_gen_request = parsed.image_gen_request;
-
-            let split_for_ui = |text: &str| -> Vec<String> {
-                if text.is_empty() {
-                    Vec::new()
-                } else if immersive.enabled {
-                    let split =
-                        split_immersive_segments_internal(text, immersive.remove_punctuation);
-                    if split.is_empty() {
-                        vec![text.to_string()]
-                    } else {
-                        split
-                    }
-                } else {
-                    vec![text.to_string()]
-                }
-            };
-
-            let (mut segments, post_image_segments, reply_text) = if image_gen_request.is_some() {
-                let pre_segs = split_for_ui(&pre_image_text);
-                let post_segs = split_for_ui(&post_image_text);
-                let combined = match (pre_image_text.is_empty(), post_image_text.is_empty()) {
-                    (false, false) => format!("{pre_image_text}\n{post_image_text}"),
-                    (false, true) => pre_image_text,
-                    (true, false) => post_image_text,
-                    (true, true) => String::new(),
-                };
-                (pre_segs, post_segs, combined)
-            } else {
-                let combined = match (pre_image_text.is_empty(), post_image_text.is_empty()) {
-                    (false, false) => format!("{pre_image_text}\n{post_image_text}"),
-                    (false, true) => pre_image_text,
-                    (true, false) => post_image_text,
-                    (true, true) => String::new(),
-                };
-                let segs = split_for_ui(&combined);
-                (segs, Vec::new(), combined)
-            };
-
-            let recall_directive = if allow_recall && !searched {
-                parsed.recall.and_then(|plan| {
-                    let draft = recall::format_draft(&plan.draft, immersive.remove_punctuation);
-                    if draft.is_empty() {
-                        return None;
-                    }
-                    let mut ordered = split_for_ui(&plan.before);
-                    let preceding_segments = ordered.len() as u32;
-                    ordered.extend(split_for_ui(&plan.correction));
-                    segments = ordered;
-                    Some(RecallDirectiveDto {
-                        draft,
-                        preceding_segments,
-                    })
-                })
-            } else {
-                None
-            };
+            let (
+                mut segments,
+                mut post_image_segments,
+                reply_text,
+                mut segment_quotes,
+                mut recall_directive,
+            ) = map_reply_segments(
+                directives::ReplyBody {
+                    text: parsed.visible_text,
+                    quotes: parsed.visible_quotes,
+                },
+                directives::ReplyBody {
+                    text: parsed.post_image_text,
+                    quotes: parsed.post_image_quotes,
+                },
+                parsed.image_quote_slot,
+                image_gen_request.is_some(),
+                parsed.recall.filter(|_| allow_recall && !searched),
+                &reply_targets,
+            );
+            sentence_splitter::refine_reply(
+                &mut segments,
+                &mut post_image_segments,
+                &mut segment_quotes,
+                recall_directive.as_mut(),
+                request_id,
+                |input| async move {
+                    chat.complete_json_once(
+                        sentence_splitter::SYSTEM,
+                        &input,
+                        sentence_splitter::MAX_OUTPUT_TOKENS,
+                    )
+                    .await
+                },
+            )
+            .await;
+            segments
+                .iter_mut()
+                .chain(&mut post_image_segments)
+                .for_each(clean_chat_segment_end);
+            let first_bubble = (!segments.is_empty() || image_gen_request.is_none()).then_some(0);
+            let reply_to_message_id = segment_quotes
+                .iter()
+                .find(|quote| quote.segment_index == first_bubble)
+                .map(|quote| quote.message_id.clone());
 
             // A suppressed reaction-only reply has already passed the provider
             // delivery check and can complete quietly.
@@ -599,7 +596,7 @@ async fn complete_chat(
             ChatReplyResultDto {
                 ok: true,
                 status_code,
-                latency_ms,
+                latency_ms: elapsed_ms(started),
                 reply_text,
                 segments,
                 post_image_segments,
@@ -607,10 +604,8 @@ async fn complete_chat(
                 silent_completion,
                 image_gen_request,
                 recall_directive,
-                reply_to_message_id: parsed
-                    .ai_quote_slot
-                    .and_then(|slot| reply_targets.resolve(slot))
-                    .map(str::to_owned),
+                reply_to_message_id,
+                segment_quotes: (!segment_quotes.is_empty()).then_some(segment_quotes),
                 typing_rhythm: parsed.typing_rhythm,
                 memory_unavailable,
                 error_message: String::new(),
@@ -628,6 +623,143 @@ async fn complete_chat(
     };
     reply.memory_unavailable = memory_unavailable;
     reply
+}
+
+type MappedReplySegments = (
+    Vec<String>,
+    Vec<String>,
+    String,
+    Vec<ReplySegmentQuoteDto>,
+    Option<RecallDirectiveDto>,
+);
+
+fn map_reply_segments(
+    mut visible: directives::ReplyBody,
+    mut post_image: directives::ReplyBody,
+    image_slot: Option<usize>,
+    has_image: bool,
+    recall: Option<recall::RecallSplit>,
+    targets: &ReplyTargets<'_>,
+) -> MappedReplySegments {
+    if !has_image {
+        visible = visible.join(post_image);
+        post_image = directives::ReplyBody::default();
+    }
+    let reply_text = if visible.text.is_empty() {
+        post_image.text.clone()
+    } else if post_image.text.is_empty() {
+        visible.text.clone()
+    } else {
+        format!("{}\n{}", visible.text, post_image.text)
+    };
+
+    let segment_body = |text: &str, anchors: &[(usize, usize)]| {
+        if text.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        if has_chat_block_layout(text) {
+            let quotes = anchors
+                .iter()
+                .copied()
+                .take_while(|&(offset, _)| offset == 0)
+                .collect();
+            return (vec![text.to_owned()], quotes);
+        }
+        let mut segments = Vec::new();
+        let mut quotes = Vec::new();
+        let mut start = 0;
+        let mut pending_slot = None;
+        let usable_anchors = anchors.iter().copied().filter(|&(offset, slot)| {
+            // The splitter can discard or merge a punctuation-only line. Never
+            // let that line's quote migrate to the next piece of dialogue.
+            targets.resolve(slot).is_some()
+                && text[offset..].lines().next().is_some_and(|line| {
+                    line.chars().any(|ch| {
+                        !matches!(
+                            ch,
+                            '。' | '！' | '？' | '~' | '～' | '.' | '!' | '?' | '…' | ',' | '，'
+                        )
+                    })
+                })
+        });
+        for (end, next_slot) in usable_anchors.chain(std::iter::once((text.len(), 0))) {
+            let chunk = split_chat_segments_internal(&text[start..end]);
+            if !chunk.is_empty() {
+                if let Some(slot) = pending_slot {
+                    quotes.push((segments.len(), slot));
+                }
+                segments.extend(chunk);
+            }
+            start = end;
+            pending_slot = Some(next_slot);
+        }
+        if segments.is_empty() {
+            segments.push(text.to_owned());
+        }
+        (segments, quotes)
+    };
+
+    let mut recall_directive = None;
+    let (segments, segment_slots) = if let Some((plan, draft)) = recall.and_then(|plan| {
+        let draft = recall::format_draft(&plan.draft);
+        (!draft.is_empty()).then_some((plan, draft))
+    }) {
+        let boundary = visible
+            .quotes
+            .partition_point(|&(offset, _)| offset < plan.before.len());
+        let correction_start = visible.text.len() - plan.correction.len();
+        let (mut ordered, mut slots) = segment_body(&plan.before, &visible.quotes[..boundary]);
+        let preceding_segments = ordered.len();
+        let correction_quotes: Vec<_> = visible.quotes[boundary..]
+            .iter()
+            .map(|&(offset, slot)| (offset - correction_start, slot))
+            .collect();
+        let (correction, correction_slots) = segment_body(&plan.correction, &correction_quotes);
+        ordered.extend(correction);
+        slots.extend(
+            correction_slots
+                .into_iter()
+                .map(|(index, slot)| (index + preceding_segments, slot)),
+        );
+        recall_directive = Some(RecallDirectiveDto {
+            draft,
+            preceding_segments: preceding_segments as u32,
+        });
+        (ordered, slots)
+    } else {
+        segment_body(&visible.text, &visible.quotes)
+    };
+    let (post_image_segments, post_slots) = segment_body(&post_image.text, &post_image.quotes);
+    let mut quotes = Vec::<ReplySegmentQuoteDto>::new();
+    for (segment_index, slot) in segment_slots
+        .into_iter()
+        .map(|(index, slot)| (Some(index as u32), slot))
+        .chain(image_slot.filter(|_| has_image).map(|slot| (None, slot)))
+        .chain(
+            post_slots
+                .into_iter()
+                .map(|(index, slot)| (Some((segments.len() + index) as u32), slot)),
+        )
+    {
+        if let Some(id) = targets.resolve(slot) {
+            if !quotes.iter().any(|quote| quote.message_id == id) {
+                quotes.push(ReplySegmentQuoteDto {
+                    segment_index,
+                    message_id: id.to_owned(),
+                });
+            }
+        }
+        if quotes.len() == ai_reply_quote::MAX_QUOTES_PER_REPLY {
+            break;
+        }
+    }
+    (
+        segments,
+        post_image_segments,
+        reply_text,
+        quotes,
+        recall_directive,
+    )
 }
 
 fn keep_reaction(consecutive: u32, recalled: bool, roll: Option<u8>) -> bool {
@@ -759,9 +891,8 @@ fn chat_system_with_card(
     card_prompt: &str,
     extra: Option<&str>,
     image_ready: bool,
-    immersive: bool,
 ) -> String {
-    let mut system = stable_chat_system(card_prompt, image_ready, immersive);
+    let mut system = stable_chat_system(card_prompt, image_ready);
     if let Some(extra) = extra.map(str::trim).filter(|extra| !extra.is_empty()) {
         system.push_str("\n\n[本次补充要求，沿用以上角色身份、口吻与边界]\n");
         system.push_str(extra);
@@ -769,14 +900,12 @@ fn chat_system_with_card(
     system
 }
 
-fn stable_chat_system(base: &str, image_ready: bool, immersive: bool) -> String {
+fn stable_chat_system(base: &str, image_ready: bool) -> String {
     let mut system = append_silent_companion_capabilities(base, image_ready);
     system.push_str("\n\n");
     system.push_str("角色卡定口吻。");
-    if immersive {
-        system.push_str("另发才换行。用户明确指定条数时照做。\n");
-        system.push_str(directives::PACE_GUIDANCE);
-    }
+    system.push_str("另发才换行。用户明确指定条数时照做。\n");
+    system.push_str(directives::PACE_GUIDANCE);
     system.push('\n');
     system.push_str(directives::RUNTIME_CONTEXT_GUIDANCE);
     system.push('\n');
@@ -875,7 +1004,7 @@ pub(crate) fn memory_prefix_hash(
     runtime: &str,
     historical: usize,
 ) -> Vec<u8> {
-    let system = stable_chat_system("固定角色设定", true, true);
+    let system = stable_chat_system("固定角色设定", true);
     ring::digest::digest(
         &ring::digest::SHA256,
         &protocol::prefix_for_test(protocol, &system, turns, runtime, historical),
@@ -939,14 +1068,23 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
             base64_data: b64,
         });
     }
-    let (content, message_times) = if matches!(turn.role.as_str(), "assistant" | "model") {
-        let content = sanitize_assistant_history_content(&turn.content);
-        // Offsets from a legacy or malformed assistant bubble can no longer locate its text.
-        let message_times = turn.message_times.filter(|_| content == turn.content);
-        (content, message_times)
-    } else {
-        (turn.content, turn.message_times)
-    };
+    let (content, message_times, reply_quotes) =
+        if matches!(turn.role.as_str(), "assistant" | "model") {
+            let content = sanitize_assistant_history_content(&turn.content);
+            // Offsets from a legacy or malformed assistant bubble can no longer locate its text.
+            let unchanged = content == turn.content;
+            (
+                content,
+                turn.message_times.filter(|_| unchanged),
+                turn.reply_quotes.filter(|_| unchanged),
+            )
+        } else {
+            (
+                turn.content,
+                turn.message_times,
+                turn.reply_quotes.filter(|_| turn.role == "user"),
+            )
+        };
     let message_times = message_times.filter(|times| {
         let mut end = 0;
         !times.is_empty()
@@ -963,7 +1101,7 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
         role: turn.role,
         content,
         images: clean_images,
-        reply_quotes: turn.reply_quotes.filter(|_| is_user),
+        reply_quotes,
         reply_targets: turn.reply_targets.filter(|_| is_user),
         message_times,
     }
@@ -1008,6 +1146,7 @@ fn err_reply(
         image_gen_request: None,
         recall_directive: None,
         reply_to_message_id: None,
+        segment_quotes: None,
         typing_rhythm: ReplyTypingRhythm::Steady,
         memory_unavailable: false,
         error_message: directives::strip_request_context(message).into_owned(),
@@ -1117,7 +1256,7 @@ mod tests {
     #[test]
     fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
         let persona = "你是白榆。你少调侃，喜欢直接说重点，称对方小舟。";
-        let system = chat_system_with_card(persona, Some("用简短口语答复"), false, true);
+        let system = chat_system_with_card(persona, Some("用简短口语答复"), false);
         assert!(system.starts_with(persona));
         assert!(system.contains("用简短口语答复"));
         let turn = |role: &str, content: &str| ChatTurnInput {
@@ -1408,16 +1547,16 @@ mod tests {
     }
 
     #[test]
-    fn active_reply_only_accepts_one_valid_leading_header_and_cleans_echoes() {
+    fn active_reply_only_accepts_one_valid_header_per_segment_and_cleans_echoes() {
         let normal = "说回那件事 [QR code]\nU: 我平时这么写";
         let parsed = parse_model_reply(&format!("[[QREF:2]]\n{normal}\n`［u：2p1］`"));
-        assert_eq!(parsed.ai_quote_slot, Some(2));
+        assert_eq!(parsed.visible_quotes, [(0, 2)]);
         assert_eq!(parsed.visible_text, normal);
 
         for header in ["[[QREF:2]]", "　［［ qref ： ２ ］ ］", "【 QREF : 2 】"] {
             let raw = format!("{header}{normal}");
             let parsed = parse_model_reply(&raw);
-            assert_eq!(parsed.ai_quote_slot, Some(2), "{raw}");
+            assert_eq!(parsed.visible_quotes, [(0, 2)], "{raw}");
             assert_eq!(parsed.visible_text, normal, "{raw}");
             assert_eq!(sanitize_assistant_history_content(&raw), normal, "{raw}");
         }
@@ -1427,20 +1566,215 @@ mod tests {
             format!("[[QREF:9]]\n{normal}"),
             format!("[[QREF:01]]\n{normal}"),
             format!("[[QREF:2]]]\n{normal}"),
-            format!("[[QREF:2]]\n{normal}\n[[QREF:1]]"),
+            format!("[[QREF:2]][[QREF:1]]\n{normal}"),
+            format!("[[QREF:2]]\n[[QREF:1]]\n{normal}"),
+            format!("[[QREF:\r\n 2 ]]\r\n{normal}"),
+            format!("[[QREF:[[REACT:🌙]]]]\n{normal}"),
+            format!("[[QREF:[2]]]\n{normal}"),
             format!("[[Q\n{normal}"),
             format!("qref:2]]{normal}"),
             format!("{normal}\n[[QREF:2"),
         ] {
             let parsed = parse_model_reply(&raw);
-            assert_eq!(parsed.ai_quote_slot, None, "{raw}");
+            assert!(parsed.visible_quotes.is_empty(), "{raw}");
             assert_eq!(parsed.visible_text, normal, "{raw}");
             assert_eq!(sanitize_assistant_history_content(&raw), normal, "{raw}");
         }
         let parsed = parse_model_reply("[[QREF:1]]\n那句不算\n[[RECALL:typo]]\n我是说明天见");
-        assert_eq!(parsed.ai_quote_slot, Some(1));
+        assert!(parsed.visible_quotes.is_empty());
         assert_eq!(parsed.visible_text, "我是说明天见");
         assert!(parsed.recall.is_some());
+    }
+
+    fn mapped_quotes(raw: &str) -> MappedReplySegments {
+        let content = "第一条\n第二条\n第三条";
+        let turns = [ChatTurnInput {
+            role: "user".into(),
+            content: content.into(),
+            images: vec![],
+            message_times: None,
+            reply_quotes: None,
+            reply_targets: Some(
+                [
+                    ("older", "第一条"),
+                    ("middle", "第一条\n第二条"),
+                    ("newest", content),
+                ]
+                .into_iter()
+                .map(|(id, prefix)| ReplyTargetInput {
+                    message_id: id.into(),
+                    after_bytes: prefix.len() as u32,
+                    photo_index: None,
+                })
+                .collect(),
+            ),
+        }];
+        let parsed = parse_model_reply(raw);
+        let mut mapped = map_reply_segments(
+            directives::ReplyBody {
+                text: parsed.visible_text,
+                quotes: parsed.visible_quotes,
+            },
+            directives::ReplyBody {
+                text: parsed.post_image_text,
+                quotes: parsed.post_image_quotes,
+            },
+            parsed.image_quote_slot,
+            parsed.image_gen_request.is_some(),
+            parsed.recall,
+            &ReplyTargets::new(&turns, None),
+        );
+        mapped.0.iter_mut().chain(&mut mapped.1).for_each(clean_chat_segment_end);
+        mapped
+    }
+
+    fn segment_quote(index: Option<u32>, id: &str) -> ReplySegmentQuoteDto {
+        ReplySegmentQuoteDto {
+            segment_index: index,
+            message_id: id.into(),
+        }
+    }
+
+    #[test]
+    fn per_segment_quotes_follow_the_marked_bubble_and_deduplicate_sources() {
+        let (segments, _, text, refs, _) = mapped_quotes(
+            "开场\n[[QREF:2]] 第二段！\n[[QREF:2]]同一来源\n\
+             [[QREF:8]]不存在\n[[QREF:1]]末段。\n[[QREF:3]]超过上限",
+        );
+        assert_eq!(
+            segments,
+            ["开场", "第二段！", "同一来源", "不存在", "末段", "超过上限"]
+        );
+        assert_eq!(text, "开场\n第二段！\n同一来源\n不存在\n末段。\n超过上限");
+        assert_eq!(
+            refs,
+            [
+                segment_quote(Some(1), "middle"),
+                segment_quote(Some(4), "newest")
+            ]
+        );
+
+        let (segments, _, _, refs, _) = mapped_quotes(
+            "开场\n[[QREF:1]]。\n第二段 [[QREF:2]]\n\x60\x60\x60\n[[QREF:3]]example\n\x60\x60\x60\n末段",
+        );
+        assert_eq!(
+            segments,
+            [
+                "开场",
+                "第二段",
+                "\x60\x60\x60\nexample\n\x60\x60\x60",
+                "末段"
+            ]
+        );
+        assert!(refs.is_empty());
+
+
+    }
+
+    #[test]
+    fn quote_offsets_follow_photo_and_recall_boundaries() {
+        let (segments, post, _, refs, _) = mapped_quotes(
+            "开场\n[[QREF:2]][[GEN_IMAGE:{\"prompt\":\"winter photo\",\"img2img\":false}]]\n\
+             [[QREF:1]]照片之后",
+        );
+        assert_eq!(segments, ["开场"]);
+        assert_eq!(post, ["照片之后"]);
+        assert_eq!(
+            refs,
+            [
+                segment_quote(None, "middle"),
+                segment_quote(Some(1), "newest")
+            ]
+        );
+
+        let (segments, _, _, refs, recall) = mapped_quotes(
+            "[[QREF:1]]看看\n[[QREF:2]]明天见\n[[RECALL:typo]]\n[[QREF:3]]我是说下周见",
+        );
+        assert_eq!(segments, ["看看", "我是说下周见"]);
+        assert_eq!(recall.unwrap().preceding_segments, 1);
+        assert_eq!(
+            refs,
+            [
+                segment_quote(Some(0), "newest"),
+                segment_quote(Some(1), "older")
+            ]
+        );
+    }
+
+    #[test]
+    fn assistant_quote_history_is_stable_and_redacts_hidden_sources_in_all_protocols() {
+        let text_turn = |role: &str, text: &str| ChatTurnInput {
+            role: role.into(),
+            content: text.into(),
+            images: vec![],
+            message_times: None,
+            reply_quotes: None,
+            reply_targets: None,
+        };
+        let mut assistant = text_turn("assistant", "第一句\n第二句\n第三句");
+        assistant.reply_quotes = Some(vec![
+            ReplyQuoteInput {
+                after_bytes: "第一句".len() as u32,
+                source: ReplyQuoteSource::User,
+                text: "窗边看雪 [约好]".into(),
+                image_count: 1,
+            },
+            ReplyQuoteInput {
+                after_bytes: "第一句\n第二句".len() as u32,
+                source: ReplyQuoteSource::Recalled,
+                text: "撤回的隐私".into(),
+                image_count: 2,
+            },
+            ReplyQuoteInput {
+                after_bytes: assistant.content.len() as u32,
+                source: ReplyQuoteSource::Unavailable,
+                text: "不可用的隐私".into(),
+                image_count: 3,
+            },
+        ]);
+        let assistant = sanitize_chat_turn(assistant);
+        let turns = [
+            text_turn("user", "看下这张"),
+            assistant,
+            text_turn("user", "你引用了什么"),
+            text_turn("assistant", "窗边看雪"),
+            text_turn("user", "继续聊"),
+        ];
+        for protocol in [
+            ApiProtocol::OpenAiCompatible,
+            ApiProtocol::Anthropic,
+            ApiProtocol::Gemini,
+        ] {
+            let prefix = protocol::prefix_for_test(protocol, "stable", &turns, "old tail", 4);
+            assert_eq!(
+                prefix,
+                protocol::prefix_for_test(protocol, "stable", &turns, "new tail", 4)
+            );
+            let prefix = protocol::prefix_for_test(protocol, "stable", &turns, "old tail", 2);
+            let mut extended = turns.to_vec();
+            extended.extend([
+                text_turn("assistant", "接着说"),
+                text_turn("user", "然后呢"),
+            ]);
+            assert_eq!(
+                prefix,
+                protocol::prefix_for_test(protocol, "stable", &extended, "new tail", 2)
+            );
+            let wire = String::from_utf8(prefix).unwrap();
+            let positions: Vec<_> = [
+                "第一句",
+                "窗边看雪",
+                "第二句",
+                "recalled",
+                "第三句",
+                "unavailable",
+            ]
+            .into_iter()
+            .map(|part| wire.find(part).unwrap())
+            .collect();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(!wire.contains("的隐私"));
+        }
     }
 
     #[test]
@@ -1464,7 +1798,7 @@ mod tests {
                     ReplyTypingRhythm::SinglePause,
                     "{raw}"
                 );
-                assert_eq!(parsed.ai_quote_slot, Some(2), "{raw}");
+                assert_eq!(parsed.visible_quotes, [(0, 2)], "{raw}");
                 assert_eq!(parsed.reaction_emoji.as_deref(), Some("🌙"), "{raw}");
                 assert_eq!(parsed.visible_text, body);
                 assert_eq!(sanitize_assistant_history_content(&raw), body);
@@ -1560,24 +1894,50 @@ mod tests {
     }
 
     #[test]
-    fn immersive_split_respects_authored_bubble_boundaries() {
+    fn local_split_preserves_authored_bubbles_and_expressive_punctuation() {
         let raw = "<think>internal plan</think>晚风好温柔呀！你今天累不累？\n我去给你倒杯热茶...顺便看看 https://example.org/v1 哦。";
         assert_eq!(
-            split_immersive_segments_internal(raw, false),
+            split_chat_segments_internal(raw),
             [
                 "晚风好温柔呀！你今天累不累？",
                 "我去给你倒杯热茶...顺便看看 https://example.org/v1 哦。"
             ]
         );
         assert_eq!(
-            split_immersive_segments_internal("我在呢！今天想聊什么？\n再想想...", true),
-            ["我在呢！今天想聊什么", "再想想..."]
+            crate::api::provider_config::split_chat_segments(
+                "我在呢！今天想聊什么？\n再想想...".into()
+            ),
+            ["我在呢！今天想聊什么？", "再想想..."]
         );
         let code = "```rust\nlet x = 3.14;\nprintln!(\"{x}!\");\n```";
         assert_eq!(
-            split_immersive_segments_internal(&format!("给你：\n{code}\n拿去试试！"), false),
+            split_chat_segments_internal(&format!("给你：\n{code}\n拿去试试！")),
             ["给你：", code, "拿去试试！"]
         );
+        let endings = "逗号，\ncomma,\n句号。\n重复。。\n感叹！\nWow!\n真的吗？\nReally?\n好呀～\nAlright~\n等等…\nAgain...\nEnglish.";
+        assert_eq!(
+            crate::api::provider_config::split_chat_segments(endings.into()),
+            [
+                "逗号",
+                "comma",
+                "句号",
+                "重复。。",
+                "感叹！",
+                "Wow!",
+                "真的吗？",
+                "Really?",
+                "好呀～",
+                "Alright~",
+                "等等…",
+                "Again...",
+                "English."
+            ]
+        );
+        let code = "```python\nif True:\n    print(1)\n\n    print(2)\n```";
+        assert_eq!(parse_model_reply(code).visible_text, code);
+        let list = "- one\n  - nested\n\n- two";
+        assert_eq!(split_chat_segments_internal(list), [list]);
+        assert_eq!(parse_model_reply(list).visible_text, list);
     }
 
     #[test]
