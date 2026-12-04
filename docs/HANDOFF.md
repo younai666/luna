@@ -1,11 +1,11 @@
 # Luna handoff
 
-## Development checkpoint
+## Release checkpoint
 
-The December 5, 2026 local `main` checkpoint builds on `c47d167` (memory rewrite `8abd95b` + optimization merge `fb6a911`) with the pure-local BYOK **Living Character Timeline + Detached Uninterrupted Background Reply + Per-Role Proactive Messaging + Android Native MessagingStyle/RemoteInput** system, regenerated FRB bindings, R8 WorkManager/JNI keep rules, and the long-press text menu palette fix.
+**luna Alpha 0.1.1** (`v1.0.2`, Android `1.0.2+4012`) integrates the local memory rewrite, incremental history storage, character routines, detached Android replies, per-role proactive messages, and native `MessagingStyle` and `RemoteInput`. The final UI pass moves proactive messages under a dedicated Special page, consolidates background permissions, and shares the send button with the appearance preview. [Release notes](releases/v1.0.2.md)
 
-- The published [luna Alpha 0.1 baseline](releases/v1.0.1.md) is `v1.0.1` at `9ee995c` and uses Android `1.0.1+4011`. The integrated checkpoint and its validation APKs are local.
-- Check `git status --short --branch` in the main checkout before resuming. All Rust (`196/196`), Flutter (`185/185`, `flutter analyze` 0 issues), and 3-ABI Android Release APK checks plus live-API Android 15 x86_64 emulator E2E passed. See the [verification record](DEV_SUMMARY.md#verification) for evidence and remaining device coverage.
+- The upgrade baseline is Alpha 0.1 (`v1.0.1` at `9ee995c`, Android `1.0.1+4011`). [Previous release notes](releases/v1.0.1.md)
+- Check `git status --short --branch` in the main checkout before resuming. The validation record covers 196 passing Rust tests, 186 passing Flutter tests, three Android ABIs, and Android 15 emulator checks. [Verification record](DEV_SUMMARY.md#verification)
 
 ## Upgrade and rollback
 
@@ -45,7 +45,13 @@ apksigner verify --verbose --print-certs build/app/outputs/flutter-apk/app-x86_6
 adb -s emulator-5554 install -r build/app/outputs/flutter-apk/app-x86_64-release.apk
 ```
 
-Use Phone MCP to verify: (1) `我` → `特殊 / AI主动发消息` default-OFF toggles & battery guide, (2) Persona `场景` `AI 帮写场景` + persistence, (3) sending a message and immediately going Home / swiping away from Recents (`onTaskRemoved`) with uninterrupted completion and native `MessagingStyle` notification, (4) inline `RemoteInput` quick reply + cold/warm deep-link merge, and (5) existing chat/memory page retention (`暂无新记忆可整理` after refreshing an empty role).
+Use Mobile MCP on a validation emulator to check these flows.
+
+1. Open `我 → 特殊 → AI主动发消息`. Check the enabled role count, default-OFF switches on a fresh profile, and the single `后台运行权限` row. Deny the battery prompt and confirm Android opens Luna's app details. Grant the exemption and confirm the row updates to `已允许` and the guide collapses on return. Change the setting back to Optimized and verify that the guide reopens.
+2. Compare the appearance preview with the enabled composer send button on warm ivory and OLED black.
+3. Edit a persona's `场景`, try `AI 帮写场景` with a test provider, and reopen the page to verify persistence.
+4. Send a synthetic message and immediately go Home or swipe the app away from Recents. Verify the background reply, native notification, inline quick reply, and merge into the target role on notification tap.
+5. Reopen the existing chat and memory pages. An empty role shows `暂无新记忆可整理` after a refresh.
 
 See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
@@ -53,7 +59,7 @@ See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
 Keep the package ID and signing fingerprint in `android/github-release.properties`. Bump the app version and Android version code together, and build all three ABIs from the same tag on `main` with the same version code.
 
-Published Alpha 0.1 uses `com.luna.luna.beta`, `versionName=1.0.1`, and `versionCode=4011`. The previous [Beta 7](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) used `1.0.1-beta.7+4010`. Keeping the package ID and original certificate preserves the Android and in-app upgrade path.
+Alpha 0.1.1 uses `com.luna.luna.beta`, `versionName=1.0.2`, and `versionCode=4012`. Alpha 0.1 used `1.0.1+4011`, and Beta 7 used `1.0.1-beta.7+4010`. Keep the public package ID and original signing certificate to preserve the Android and in-app upgrade path.
 
 Use the [release workflow](../.github/workflows/release.yml) or build locally with Python 3.11+, `ANDROID_HOME`, `LUNA_PUBLIC_BETA=true`, and `LUNA_COMPACT_APK=true` using the original keystore (`android/key.properties` or `LUNA_KEYSTORE_*` env vars). Set `RELEASE_TAG` to the new release tag.
 
@@ -64,6 +70,8 @@ flutter build apk --release --no-pub --split-per-abi --target-platform android-a
 python tool/prepare_github_release.py "$RELEASE_TAG"
 ```
 
-Verify all three APKs and `SHA256SUMS.txt` before publishing. Use the previous signed release in a disposable Android emulator, then install the candidate over it and check the migrated data. Publish the approved title and release notes, attach the three per-ABI APKs and checksums, and mark the release Latest. Confirm the repository home page and the public downloads after publication.
+Verify all three APKs and `SHA256SUMS.txt` before publishing. Use the previous signed release in a disposable Android emulator, install the candidate over it, and check the migrated data. Publish the reviewed release title and the contents of the tagged release-notes file. Attach the three per-ABI APKs and checksums before marking the release Latest. Check the repository's English and Chinese download links and the public assets after publication.
 
-The signed release passed a Beta 7 → Alpha 0.1 in-place upgrade on an Android 15 x86_64 emulator. Phone MCP verified two legacy chats in one timeline, the original photo and pin, the draft with quote, the existing role memory, and the text and image model selections. The migrated key authenticated a text reply and a background image-generation request. See [verification](DEV_SUMMARY.md#verification) for coverage.
+The in-app update dialog displays the GitHub release body after the first Markdown heading that contains `中文` or `更新说明`. Keep a short Chinese summary first, followed by the detailed notes. Test `我 → 检查更新` on the previous signed APK. In old builds, the GitHub rate-limit fallback can identify the APK from the public download page and checksums, while the dialog text depends on release metadata from the GitHub API.
+
+The earlier Beta 7 → Alpha 0.1 in-place check on Android 15 x86_64 covered two legacy chats merged into one timeline, the original photo and pin, a draft with a quote, role memory, and text and image model selections. The migrated key authenticated a text reply and a background image-generation request. [Verification record](DEV_SUMMARY.md#verification)

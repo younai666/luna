@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/发行版-Alpha%200.1-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1"></a>
+  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/发行版-Alpha%200.1.1-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.1"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/技术栈-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/隐私-纯本地%20%C2%B7%20自带密钥-EC4899?style=flat-square" alt="Local-First BYOK">
@@ -29,10 +29,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/latest"><strong>下载 luna Alpha 0.1</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/latest"><strong>下载 luna Alpha 0.1.1</strong></a> ·
   <a href="#qq-交流群">QQ 交流群</a> ·
   <a href="#为什么-luna-聊起来更像真人">核心亮点</a> ·
-  <a href="#alpha-01-更新了什么">更新亮点</a> ·
+  <a href="#alpha-011-更新了什么">更新亮点</a> ·
   <a href="#安装与上手">安装指南</a> ·
   <a href="docs/PRIVACY.md">隐私说明</a> ·
   <a href="README.md"><strong>English</strong></a>
@@ -109,28 +109,28 @@ Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边�
 
 ---
 
-## Alpha 0.1 更新了什么
+## Alpha 0.1.1 更新了什么
 
-- **每个角色都有持续会话。** 从首页点进会话即定位到最新消息。文字回复或生图期间可退回列表，新消息会用头像红点提醒，置顶会话保持最高优先级。
-- **角色设置集中在一处。** 自选头像，并分别管理角色的人设、记忆、文本模型、生图模型与密钥绑定。
-- **浅色模式和动效打磨。** 复制胶囊跟随文本选区，输入栏按钮更清晰，保存生图配置和检查更新的提示以连续动画出现。
-- **旧版会话自动整理。** 同一角色原有的聊天与归档合并到一条时间线。保留消息、图片、引用和置顶，带入最近的会话草稿。
+- **角色有了自己的日常。** 人设新增可选场景。角色会随本地时间切换活动，也会把你们刚约好的事纳入当天安排。
+- **离开 App 也能接着收回复。** 进行中的文字回复和生图可在后台完成，Android 通知支持返回对应会话和直接回复。
+- **按角色开启主动消息。** 在「我 → 特殊 → AI主动发消息」选择你希望主动联系你的角色。连续未读时，角色会放慢联系频率。
+- **本地记忆、存储和外观细节。** 区分短期状态与长期记忆，聊天历史按消息块增量保存。后台权限集中在一行，外观预览与聊天使用同一个发送按钮。
 
-完整变更见 [Alpha 0.1 发行说明](docs/releases/v1.0.1.md)。
+完整变更见 [Alpha 0.1.1 发行说明](docs/releases/v1.0.2.md)。
 
 ---
 
 ## 安装与上手
 
-Luna 支持 **Android 7.0（API 24）及以上**。前往 [Alpha 0.1 发行页](https://github.com/younai666/luna/releases/tag/v1.0.1) 下载对应架构的官方签名 APK。
+Luna 支持 **Android 7.0（API 24）及以上**。在 [Alpha 0.1.1 发行页](https://github.com/younai666/luna/releases/tag/v1.0.2) 选择适配设备的官方签名 APK。
 
 | 安装包 | 适用设备 |
 | --- | --- |
-| `Luna-1.0.1-arm64-v8a.apk` | 绝大多数现代安卓手机和平板 *（推荐）* |
-| `Luna-1.0.1-armeabi-v7a.apk` | 较老的 32 位 ARM 安卓机型 |
-| `Luna-1.0.1-x86_64.apk` | x86_64 安卓模拟器 |
+| [Luna-1.0.2-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.2/Luna-1.0.2-arm64-v8a.apk) | 绝大多数现代安卓手机和平板 *（推荐）* |
+| [Luna-1.0.2-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.2/Luna-1.0.2-armeabi-v7a.apk) | 较老的 32 位 ARM 安卓机型 |
+| [Luna-1.0.2-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.2/Luna-1.0.2-x86_64.apk) | x86_64 安卓模拟器 |
 
-1. **安装或升级。** 下载后直接覆盖已安装的官方 Luna Beta，首次启动会整理原有会话。请保留旧应用，直接打开 APK 安装。
+1. **安装或升级。** 保留已安装的官方 Luna，直接打开新 APK 覆盖安装，即可沿用本地数据。
 2. **接入你的模型。** 进入角色会话，点右上角的角色设置，打开 **模型 → 文本模型**，填写服务商 API 地址与密钥，再选择模型。需要聊天生图时，同页也可以配置 **生图模型**。
 3. **后续更新。** 从 **我 → 检查更新** 下载并校验新版。
 
