@@ -5,6 +5,7 @@
 **luna Alpha 0.1.1** (`v1.0.2`, Android `1.0.2+4012`) integrates the local memory rewrite, incremental history storage, character routines, detached Android replies, per-role proactive messages, and native `MessagingStyle` and `RemoteInput`. The final UI pass moves proactive messages under a dedicated Special page, consolidates background permissions, and shares the send button with the appearance preview. [Release notes](releases/v1.0.2.md)
 
 - The upgrade baseline is Alpha 0.1 (`v1.0.1` at `9ee995c`, Android `1.0.1+4011`). [Previous release notes](releases/v1.0.1.md)
+- GitHub marks `v1.0.2` at `fa61fa1` as Latest. Both README download links point to the release, which includes all three signed APKs and `SHA256SUMS.txt`. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.2)
 - Check `git status --short --branch` in the main checkout before resuming. The validation record covers 196 passing Rust tests, 186 passing Flutter tests, three Android ABIs, and Android 15 emulator checks. [Verification record](DEV_SUMMARY.md#verification)
 
 ## Upgrade and rollback
@@ -73,5 +74,7 @@ python tool/prepare_github_release.py "$RELEASE_TAG"
 Verify all three APKs and `SHA256SUMS.txt` before publishing. Use the previous signed release in a disposable Android emulator, install the candidate over it, and check the migrated data. Publish the reviewed release title and the contents of the tagged release-notes file. Attach the three per-ABI APKs and checksums before marking the release Latest. Check the repository's English and Chinese download links and the public assets after publication.
 
 The in-app update dialog displays the GitHub release body after the first Markdown heading that contains `中文` or `更新说明`. Keep a short Chinese summary first, followed by the detailed notes. Test `我 → 检查更新` on the previous signed APK. In old builds, the GitHub rate-limit fallback can identify the APK from the public download page and checksums, while the dialog text depends on release metadata from the GitHub API.
+
+The signed Alpha 0.1 APK displayed the published Chinese notes on Android 15 x86_64 and installed Alpha 0.1.1 from the update dialog. Android requested permission to install from Luna before opening its installer. The upgraded app reopened the fixture conversation with its quote and image, and the role settings still showed the saved model. [Verification record](DEV_SUMMARY.md#verification)
 
 The earlier Beta 7 → Alpha 0.1 in-place check on Android 15 x86_64 covered two legacy chats merged into one timeline, the original photo and pin, a draft with a quote, role memory, and text and image model selections. The migrated key authenticated a text reply and a background image-generation request. [Verification record](DEV_SUMMARY.md#verification)
