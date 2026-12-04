@@ -512,10 +512,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       child: Row(
         children: [
           Expanded(child: Text('近期语境', style: _sectionStyle(context))),
-          Icon(
-            _recentExpanded ? Icons.expand_less : Icons.expand_more,
-            color: _muted(context),
-          ),
+          LunaGlyph.expand(expanded: _recentExpanded, color: _muted(context)),
         ],
       ),
     ),
@@ -694,11 +691,8 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                         rimAngleRad: 0.42,
                         enabled: !busy,
                         semanticsLabel: '更多记忆操作',
-                        iconBuilder: (ctx, color) => Icon(
-                          Icons.more_horiz,
-                          color: busy ? _muted(ctx) : color,
-                          size: 21,
-                        ),
+                        iconBuilder: (ctx, color) =>
+                            LunaGlyph.more(color: busy ? _muted(ctx) : color),
                         actionsBuilder: (_) => <LunaFluidMenuAction<bool>>[
                           LunaFluidMenuAction<bool>(
                             itemKey: CharacterMemoryScreen.clearAllKey,
