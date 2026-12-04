@@ -94,8 +94,12 @@ class LunaChatStorage {
   static String? storageDirOverride;
 
   @visibleForTesting
+  static int decodedMessageBlocksForTest = 0;
+
+  @visibleForTesting
   static void resetForTest() {
     storageDirOverride = null;
+    decodedMessageBlocksForTest = 0;
     _cachedStorageDir = null;
     _resolvingStorageDir = null;
     _reader = null;
@@ -466,6 +470,17 @@ class LunaChatStorage {
     return _reader ??= _loadWhenIdle().whenComplete(() => _reader = null);
   }
 
+  /// History rows eligible for the memory index, in their original order.
+  /// A persisted history can translate indexes without visiting earlier rows.
+  static List<LunaChatMessage> messagesForMemory(
+    List<LunaChatMessage> history,
+  ) {
+    if (history is _StoredMessages) return _MemoryHistoryMessages(history);
+    return history
+        .where((message) => message.replyTurnId == null)
+        .toList(growable: false);
+  }
+
   static Future<LunaChatHistorySnapshot?> _loadWhenIdle() async {
     final Future<bool>? writer = _writer;
     if (writer != null) await writer;
@@ -785,9 +800,7 @@ class LunaChatStorage {
     final id = (entry['id'] as String? ?? '').trim();
     if (id.isEmpty) return null;
     final seq = _extractTrailingInt(id, 'msg_');
-    final String senderStr = (entry['sender'] as String? ?? 'user')
-        .toLowerCase();
-    final LunaMessageSender sender = senderStr == 'ai'
+    final LunaMessageSender sender = _storedAi(entry)
         ? LunaMessageSender.ai
         : LunaMessageSender.user;
     final String rawText = entry['text'] as String? ?? '';
@@ -805,10 +818,7 @@ class LunaChatStorage {
     final offset = entry['sentAtOffsetMinutes'];
     final localDate = entry['localDate'];
     final replyTo = entry['replyToMessageId'];
-    final rawTurnId = entry['replyTurnId'];
-    final turnId = rawTurnId is String && rawTurnId.isNotEmpty
-        ? rawTurnId
-        : null;
+    final turnId = _storedReplyTurnId(entry['replyTurnId']);
     final rawGroupId = entry['replyGroupId'];
     final interjectedDuringReplyId = entry['interjectedDuringReplyId'];
     final groupId = rawGroupId is String && rawGroupId.isNotEmpty

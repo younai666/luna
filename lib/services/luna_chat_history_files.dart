@@ -2,11 +2,23 @@ part of 'luna_chat_storage.dart';
 
 const _historyVersion = 2;
 const _messagesPerBlock = 64;
+const _unfinishedAiKey = 'unfinishedAiByBlock';
 const _legacyIndex = _HistoryIndex('', {});
 final _historyDecoder = utf8.decoder.fuse(json.decoder);
 final _blockName = RegExp(r'^[0-9]+_[0-9]+_[0-9]+\.json$');
 
-typedef _BlockRef = ({String name, int count, int integrity});
+typedef _BlockRef = ({
+  String name,
+  int count,
+  int integrity,
+  List<int> unfinishedAi,
+});
+
+bool _storedAi(Map<Object?, Object?> message) =>
+    (message['sender'] as String?)?.toLowerCase() == 'ai';
+
+String? _storedReplyTurnId(Object? value) =>
+    value is String && value.isNotEmpty ? value : null;
 
 class _HistoryIndex {
   const _HistoryIndex(this.token, this.blocks);
@@ -63,6 +75,11 @@ Map<String, dynamic>? _readManifest(File file) {
 _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
   if (map['version'] == 1) return _legacyIndex;
   if (map case {'token': final String token, 'blocks': final Map blocks}) {
+    final unfinishedByBlock = switch (map[_unfinishedAiKey]) {
+      null => null,
+      final Map index => index,
+      _ => throw const FormatException('Invalid unfinished AI message index.'),
+    };
     final parsed = <String, List<_BlockRef>>{};
     for (final MapEntry(:key, :value) in blocks.entries) {
       if (key is! String || value is! List) {
@@ -75,7 +92,15 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
                 count > 0 &&
                 count <= _messagesPerBlock &&
                 (count == _messagesPerBlock || position == value.length - 1)) {
-          refs.add((name: name, count: count, integrity: check));
+          refs.add((
+            name: name,
+            count: count,
+            integrity: check,
+            unfinishedAi: _decodeUnfinishedOffsets(
+              unfinishedByBlock?[name],
+              count,
+            ),
+          ));
         } else {
           throw const FormatException('Invalid chat history block.');
         }
@@ -85,6 +110,40 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
     return _HistoryIndex(token, parsed);
   }
   throw const FormatException('Invalid chat history manifest.');
+}
+
+List<int> _decodeUnfinishedOffsets(Object? value, int count) {
+  if (value == null) return const [];
+  if (value is! List) {
+    throw const FormatException('Invalid unfinished AI message offsets.');
+  }
+  final offsets = <int>[];
+  var previous = -1;
+  for (final offset in value) {
+    if (offset is! int || offset <= previous || offset >= count) {
+      throw const FormatException('Invalid unfinished AI message offset.');
+    }
+    offsets.add(offset);
+    previous = offset;
+  }
+  return offsets;
+}
+
+List<Object?> _decodeBlockEntries(Uint8List bytes) {
+  assert(() {
+    LunaChatStorage.decodedMessageBlocksForTest++;
+    return true;
+  }());
+  return _historyDecoder.convert(bytes) as List<Object?>;
+}
+
+List<int> _legacyUnfinishedAiOffsets(Uint8List bytes) {
+  final entries = _decodeBlockEntries(bytes).cast<Map<Object?, Object?>>();
+  return [
+    for (final (position, entry) in entries.indexed)
+      if (_storedAi(entry) && _storedReplyTurnId(entry['replyTurnId']) != null)
+        position,
+  ];
 }
 
 _CommittedHistory? _readHistoryFile(File file) {
@@ -103,17 +162,25 @@ _CommittedHistory? _readHistoryFile(File file) {
     }
 
     final directory = _blocksDir(file);
+    final hasUnfinishedIndex = map[_unfinishedAiKey] != null;
     final messages = <String, List<LunaChatMessage>>{};
     for (final MapEntry(:key, :value) in index.blocks.entries) {
-      final blocks = <Uint8List?>[
-        for (final entry in value) _readBlock(directory, entry),
-      ];
-      messages[key] = _StoredMessages(
-        blocks,
-        value.isEmpty
-            ? 0
-            : (value.length - 1) * _messagesPerBlock + value.last.count,
-      );
+      final blocks = <Uint8List?>[];
+      for (final (position, entry) in value.indexed) {
+        final bytes = _readBlock(directory, entry);
+        blocks.add(bytes);
+        // Earlier v2 manifests lack these offsets. Recover them here in the
+        // reader isolate and let the next manifest commit persist them.
+        if (!hasUnfinishedIndex) {
+          value[position] = (
+            name: entry.name,
+            count: entry.count,
+            integrity: entry.integrity,
+            unfinishedAi: _legacyUnfinishedAiOffsets(bytes),
+          );
+        }
+      }
+      messages[key] = _StoredMessages(blocks, value);
     }
     return _CommittedHistory(
       index,
@@ -172,18 +239,27 @@ _CommittedHistory? _readHistory(String root) {
 }
 
 class _StoredMessages extends ListBase<LunaChatMessage> {
-  _StoredMessages(this._raw, this.length)
-    : _decoded = List.filled(_raw.length, null);
+  _StoredMessages(this._raw, List<_BlockRef> refs)
+    : length = refs.isEmpty
+          ? 0
+          : (refs.length - 1) * _messagesPerBlock + refs.last.count,
+      _decoded = List.filled(_raw.length, null),
+      _unfinishedAi = [
+        for (final (block, ref) in refs.indexed)
+          for (final offset in ref.unfinishedAi)
+            block * _messagesPerBlock + offset,
+      ];
 
   final List<Uint8List?> _raw;
   final List<List<LunaChatMessage>?> _decoded;
+  final List<int> _unfinishedAi;
 
   @override
   final int length;
 
   List<LunaChatMessage> _decode(int block) {
     final first = block * _messagesPerBlock;
-    final entries = _historyDecoder.convert(_raw[block]!) as List<Object?>;
+    final entries = _decodeBlockEntries(_raw[block]!);
     final messages = <LunaChatMessage>[];
     for (final entry in entries) {
       messages.add(
@@ -203,6 +279,52 @@ class _StoredMessages extends ListBase<LunaChatMessage> {
     final block = index ~/ _messagesPerBlock;
     final messages = _decoded[block] ??= _decode(block);
     return messages[index % _messagesPerBlock];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('Read-only chat history.');
+
+  @override
+  void operator []=(int index, LunaChatMessage value) =>
+      throw UnsupportedError('Read-only chat history.');
+}
+
+class _MemoryHistoryMessages extends ListBase<LunaChatMessage> {
+  _MemoryHistoryMessages(this._source);
+
+  final _StoredMessages _source;
+  int _readBlock = -1;
+  late List<Object?> _entries;
+
+  @override
+  int get length => _source.length - _source._unfinishedAi.length;
+
+  @override
+  LunaChatMessage operator [](int index) {
+    RangeError.checkValidIndex(index, this);
+    final unfinished = _source._unfinishedAi;
+    // Search the count of skipped rows at or before this completed position.
+    var low = 0;
+    var high = unfinished.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (unfinished[mid] - mid <= index) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    final row = index + low;
+    final block = row ~/ _messagesPerBlock;
+    final offset = row % _messagesPerBlock;
+    if (_source._decoded[block] case final decoded?) return decoded[offset];
+    if (_readBlock != block) {
+      _entries = _decodeBlockEntries(_source._raw[block]!);
+      _readBlock = block;
+    }
+    // Index rows do not use the display reply group. Restoring that group
+    // can walk back across several blocks in older chats.
+    return LunaChatStorage._decodeMessage(_entries[offset], () => null)!;
   }
 
   @override
@@ -288,7 +410,7 @@ _BlockRef _planBlock(
   }
   final name = '${token}_${changed.length}.json';
   changed[name] = next.sublist(start, end);
-  return (name: name, count: end - start, integrity: 0);
+  return (name: name, count: end - start, integrity: 0, unfinishedAi: const []);
 }
 
 bool _sameBlock(
@@ -331,7 +453,7 @@ _HistoryIndex _commitHistory(_HistoryWrite plan, bool discardBackup) {
     // A malformed previous backup cannot tell us which files it owned.
     retired = {};
   }
-  final written = <String, int>{};
+  final written = <String, _BlockRef>{};
   final encoder = JsonUtf8Encoder(null, LunaChatStorage._encodeHistoryValue);
   final created = <File>[];
   var backupOwnsNewBlocks = false;
@@ -342,23 +464,33 @@ _HistoryIndex _commitHistory(_HistoryWrite plan, bool discardBackup) {
       final file = _blockFile(directory, key);
       created.add(file);
       file.writeAsBytesSync(bytes, flush: true);
-      written[key] = _integrity(bytes);
+      written[key] = (
+        name: key,
+        count: value.length,
+        integrity: _integrity(bytes),
+        unfinishedAi: [
+          for (final (position, message) in value.indexed)
+            // A pending user row is restored as failed without its turn ID.
+            if (!message.isUser &&
+                _storedReplyTurnId(message.replyTurnId) != null)
+              position,
+        ],
+      );
     }
     final index = _HistoryIndex(plan.index.token, {
       for (final MapEntry(:key, :value) in plan.index.blocks.entries)
-        key: [
-          for (final entry in value)
-            if (written[entry.name] case final check?)
-              (name: entry.name, count: entry.count, integrity: check)
-            else
-              entry,
-        ],
+        key: [for (final entry in value) written[entry.name] ?? entry],
     });
     temporary.writeAsBytesSync(
       encoder.convert({
         'version': _historyVersion,
         'token': index.token,
         ...plan.metadata,
+        _unfinishedAiKey: {
+          for (final entries in index.blocks.values)
+            for (final entry in entries)
+              if (entry.unfinishedAi.isNotEmpty) entry.name: entry.unfinishedAi,
+        },
         'blocks': {
           for (final MapEntry(:key, :value) in index.blocks.entries)
             key: [

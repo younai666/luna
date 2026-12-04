@@ -470,6 +470,83 @@ void main() {
   );
 
   test(
+    'indexes unfinished replies in both generations of v2 manifests',
+    () async {
+      final messages = [
+        for (var i = 1; i <= 130; i++)
+          LunaChatMessage(
+            id: 'msg_$i',
+            sender: i == 63 ? LunaMessageSender.user : LunaMessageSender.ai,
+            replyTurnId: const {1, 63, 64, 65, 130}.contains(i)
+                ? 'turn_1'
+                : null,
+            replyState: i == 63 ? LunaReplyState.pending : null,
+            sentAtMs: i,
+          ),
+      ];
+      final expected = [
+        for (final message in messages)
+          if (message.isUser || message.replyTurnId == null) message.id,
+      ];
+      expect(
+        await LunaChatStorage.save(_snapshot('', messages: messages)),
+        isTrue,
+      );
+      for (final oldManifest in [false, true]) {
+        if (oldManifest) {
+          final catalog = jsonDecode(await history.readAsString()) as Map;
+          expect((catalog.remove('unfinishedAiByBlock') as Map).length, 3);
+          await history.writeAsString(jsonEncode(catalog));
+        }
+        LunaChatStorage.resetForTest();
+        LunaChatStorage.storageDirOverride = storage.path;
+        final snapshot = (await LunaChatStorage.load())!;
+        final reloaded = snapshot.messagesByConversation['chat_1']!;
+        final indexed = LunaChatStorage.messagesForMemory(reloaded);
+        expect(LunaChatStorage.decodedMessageBlocksForTest, 0);
+        expect(indexed.length, expected.length);
+        expect(indexed.last.id, expected.last);
+        expect(LunaChatStorage.decodedMessageBlocksForTest, 1);
+        expect(indexed.map((message) => message.id), expected);
+        final restoredUser = indexed[61];
+        expect(restoredUser.id, 'msg_63');
+        expect(restoredUser.replyTurnId, isNull);
+        expect(restoredUser.failedReplyGroupId, 'turn_1');
+      }
+    },
+  );
+
+  test('retains recovered pending user messages from a v1 history', () async {
+    await history.parent.create(recursive: true);
+    await history.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'conversations': [
+          {'id': 'chat_1'},
+        ],
+        'messagesByConversation': {
+          'chat_1': [
+            {
+              'id': 'msg_1',
+              'sender': 'user',
+              'replyTurnId': 'turn_1',
+              'replyState': 'pending',
+            },
+            {'id': 'msg_2', 'sender': 'ai', 'replyTurnId': 'turn_1'},
+            {'id': 'msg_3', 'sender': 'ai'},
+          ],
+        },
+      }),
+    );
+    final loaded = (await LunaChatStorage.load())!;
+    final indexed = LunaChatStorage.messagesForMemory(
+      loaded.messagesByConversation['chat_1']!,
+    );
+    expect(indexed.map((message) => message.id), ['msg_1', 'msg_3']);
+    expect(indexed.first.failedReplyGroupId, 'turn_1');
+  });
+
+  test(
     'preserves both unreadable snapshots and rejects subsequent saves',
     () async {
       expect(await LunaChatStorage.load(), isNull);

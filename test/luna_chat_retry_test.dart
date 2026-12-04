@@ -85,21 +85,25 @@ Iterable<Map> _persistedMessages(
 }
 
 class _MemoryFixture implements RustLibApi {
-  _MemoryFixture(this.historyFile);
+  _MemoryFixture(this.historyFile, {this.restoredPendingUsers = false});
 
   final File historyFile;
+  final bool restoredPendingUsers;
   final observers = <Completer<MemoryMaintenanceDto>>[];
   final observerCalls =
       <({String conversation, int? request, bool flushTail})>[];
   final cancelled = <int>{};
   final indexed = <MemoryHistoryMessageDto>[];
+  final syncs = <MemoryHistorySyncDto>[];
+  final firstCheckpointRead = Completer<void>();
   int checkpointReads = 0;
+  int? timedCount;
   int cancelledRequests = 0;
   int _requestId = 0;
 
   MemoryCheckpointDto get _checkpoint => MemoryCheckpointDto(
     indexedCount: indexed.length,
-    timedCount: indexed.length,
+    timedCount: timedCount ?? indexed.length,
     lastMessageId: indexed.lastOrNull?.id ?? '',
     lastSentAtMs: indexed.lastOrNull?.sentAtMs ?? 0,
     lastIsUser: indexed.lastOrNull?.isUser ?? false,
@@ -118,6 +122,7 @@ class _MemoryFixture implements RustLibApi {
     required String cardId,
   }) async {
     checkpointReads++;
+    if (checkpointReads == 1) firstCheckpointRead.complete();
     return _checkpoint;
   }
 
@@ -131,13 +136,22 @@ class _MemoryFixture implements RustLibApi {
         historyFile,
         history.conversationId,
       ))
-        if (message['replyTurnId'] == null) message['id'],
+        if (message['replyTurnId'] == null ||
+            (restoredPendingUsers && message['sender'] == 'user'))
+          message['id'],
     };
     expect(
       available,
       containsAll(history.messages.map((message) => message.id)),
     );
-    if (history.reset) indexed.clear();
+    syncs.add(history);
+    if (history.reset) {
+      indexed.clear();
+      timedCount = null;
+    } else if (timedCount case final count?) {
+      final next = count + history.localMinutes.length;
+      timedCount = next == indexed.length ? null : next;
+    }
     indexed.addAll(history.messages);
     return _checkpoint;
   }
@@ -347,6 +361,98 @@ Future<void> _flush(WidgetTester tester) async {
 }
 
 void main() {
+  test(
+    'a synchronized startup checkpoint only decodes its anchor block',
+    () async {
+      final storage = await Directory.systemTemp.createTemp(
+        'luna_memory_cold_',
+      );
+      LunaChatStorage.storageDirOverride = storage.path;
+      addTearDown(() async {
+        LunaChatStorage.resetForTest();
+        await storage.delete(recursive: true);
+      });
+      final cardId = LunaRustBridge.activeCharacterCard.id;
+      final savedMessages = [
+        for (var i = 1; i <= 320; i++)
+          LunaChatMessage(
+            id: 'msg_$i',
+            sender: i == 2 ? LunaMessageSender.user : LunaMessageSender.ai,
+            sentAtMs: 1780000000000 + i,
+            sentAtOffsetMinutes: 0,
+            replyTurnId: const {2, 64, 65, 320}.contains(i) ? 'pending' : null,
+            replyState: i == 2 ? LunaReplyState.pending : null,
+          ),
+      ];
+      expect(
+        await LunaChatStorage.save(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'chat_1',
+                title: 'History',
+                characterCardId: cardId,
+              ),
+            ],
+            messagesByConversation: {'chat_1': savedMessages},
+            activeConversationId: 'chat_1',
+            conversationSeq: 1,
+            messageSeq: 320,
+          ),
+        ),
+        isTrue,
+      );
+      LunaChatStorage.resetForTest();
+      LunaChatStorage.storageDirOverride = storage.path;
+      final memory = _MemoryFixture(
+        File('${storage.path}/luna_core/chat_history.json'),
+        restoredPendingUsers: true,
+      );
+      memory.indexed.addAll([
+        for (final message in savedMessages)
+          if (message.isUser || message.replyTurnId == null)
+            MemoryHistoryMessageDto(
+              id: message.id,
+              isUser: message.isUser,
+              content: '',
+              images: 0,
+              recalled: false,
+              sentAtMs: message.sentAtMs!,
+              localDate: '',
+            ),
+      ]);
+      addTearDown(LunaRustBridge.useMockMemoryApi(memory));
+      final chat = LunaChatEngine();
+      addTearDown(chat.dispose);
+      await memory.firstCheckpointRead.future;
+      await Future<void>.delayed(Duration.zero);
+      expect(chat.historyHydrated, isTrue);
+      expect(LunaChatStorage.decodedMessageBlocksForTest, 1);
+      expect(memory.syncs, isEmpty);
+      expect(memory.indexed, hasLength(317));
+      expect(memory.indexed.last.id, 'msg_319');
+
+      memory.indexed.removeLast();
+      memory.timedCount = 314;
+      await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(cardId);
+      final increment = memory.syncs.single;
+      expect(increment.reset, isFalse);
+      expect(increment.expectedTimedCount, 314);
+      expect(increment.localMinutes, hasLength(2));
+      expect(increment.localMinutes, everyElement(isNotNull));
+      expect(increment.messages.map((message) => message.id), ['msg_319']);
+      expect(LunaChatStorage.decodedMessageBlocksForTest, 2);
+
+      memory.indexed.removeLast();
+      memory.indexed.add(memory.indexed.first);
+      await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(cardId);
+      expect(memory.syncs[1].reset, isTrue);
+      expect(memory.indexed, hasLength(317));
+      expect(memory.indexed[1].id, 'msg_2');
+      expect(memory.indexed.last.id, 'msg_319');
+    },
+  );
+
   testWidgets(
     'switching chats lets observers finish and flushes the old tail',
     (tester) async {
