@@ -17,11 +17,15 @@ void main() {
     addTearDown(controller.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        theme: buildLunaTheme(),
         home: Scaffold(
-          body: Center(
-            child: TextField(
-              controller: controller,
-              contextMenuBuilder: buildLunaTextMenu,
+          body: LunaBackdropStyle(
+            solidColor: const Color(LunaColors.warmIvoryArgb),
+            child: Center(
+              child: TextField(
+                controller: controller,
+                contextMenuBuilder: buildLunaTextMenu,
+              ),
             ),
           ),
         ),
@@ -39,12 +43,77 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('复制'), findsOneWidget);
     expect(find.text('粘贴'), findsOneWidget);
+    for (final label in ['复制', '粘贴', '全选']) {
+      final action = find.text(label);
+      expect(
+        tester.widget<Text>(action).style?.color,
+        LunaColors.ivoryForeground,
+      );
+      expect(
+        LunaBackdropStyle.glassToneOf(tester.element(action)),
+        LunaGlassTone.light,
+      );
+    }
     await tester.tap(find.text('全选'));
     await tester.pumpAndSettle();
     expect(
       controller.selection,
       const TextSelection(baseOffset: 0, extentOffset: 9),
     );
+  });
+
+  testWidgets('read-only selection follows the page glass tone', (
+    tester,
+  ) async {
+    const body = 'Memory sample';
+    for (final (surface, adaptive, tone, foreground) in [
+      (
+        const Color(LunaColors.warmIvoryArgb),
+        true,
+        LunaGlassTone.light,
+        LunaColors.ivoryForeground,
+      ),
+      (
+        const Color(LunaColors.warmIvoryArgb),
+        false,
+        LunaGlassTone.darkOverLight,
+        LunaColors.pureWhite,
+      ),
+      (
+        LunaColors.defaultBackground,
+        true,
+        LunaGlassTone.ambient,
+        LunaColors.pureWhite,
+      ),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: Scaffold(
+            body: LunaBackdropStyle(
+              solidColor: surface,
+              adaptiveGlass: adaptive,
+              child: const Center(
+                child: SelectableText(
+                  body,
+                  contextMenuBuilder: buildLunaTextMenu,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.longPress(find.byType(SelectableText));
+      await tester.pumpAndSettle();
+
+      final copy = find.text('复制');
+      expect(tester.widget<Text>(copy).style?.color, foreground);
+      expect(LunaBackdropStyle.glassToneOf(tester.element(copy)), tone);
+      expect(find.text('粘贴'), findsNothing);
+
+      tester.state<EditableTextState>(find.byType(EditableText)).hideToolbar();
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('sent message selection capsule follows the chat backdrop', (

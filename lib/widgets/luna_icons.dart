@@ -304,6 +304,30 @@ class LunaGlyph extends StatelessWidget {
          variant: expanded,
        );
 
+  const LunaGlyph.proactive({
+    Key? key,
+    double size = 20.0,
+    Color? color,
+  }) : this._(_drawProactive, size: size, color: color, key: key);
+
+  const LunaGlyph.scene({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+  }) : this._(_drawScene, size: size, color: color, key: key);
+
+  const LunaGlyph.bell({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+  }) : this._(_drawBell, size: size, color: color, key: key);
+
+  const LunaGlyph.battery({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+  }) : this._(_drawBattery, size: size, color: color, key: key);
+
   @visibleForTesting
   bool drawsSameGlyph(LunaGlyph other) => _draw == other._draw;
 
@@ -1619,4 +1643,124 @@ void _drawExpand(Canvas canvas, Size size, Color color, bool expanded) {
       ..lineTo(.68 * s, start),
     _stroke(color, .075 * s, cap: StrokeCap.round, join: StrokeJoin.round),
   );
+}
+
+void _drawProactive(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.115,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  // Minimalist rounded chat-sparkle glyph representing AI reaching out first.
+  final Path bubble = Path()
+    ..moveTo(w * 0.46, h * 0.18)
+    ..cubicTo(w * 0.22, h * 0.18, w * 0.14, h * 0.34, w * 0.14, h * 0.50)
+    ..cubicTo(w * 0.14, h * 0.59, w * 0.17, h * 0.66, w * 0.22, h * 0.71)
+    ..quadraticBezierTo(w * 0.21, h * 0.79, w * 0.17, h * 0.84)
+    ..quadraticBezierTo(w * 0.26, h * 0.82, w * 0.34, h * 0.78)
+    ..cubicTo(w * 0.39, h * 0.79, w * 0.44, h * 0.80, w * 0.49, h * 0.80)
+    ..cubicTo(w * 0.72, h * 0.80, w * 0.82, h * 0.68, w * 0.84, h * 0.54);
+  canvas.drawPath(bubble, stroke);
+
+  // Outgoing 4-point sparkle star at top-right.
+  final double sx = w * 0.76;
+  final double sy = h * 0.25;
+  final double r = w * 0.14;
+  final Path star = Path()
+    ..moveTo(sx, sy - r)
+    ..quadraticBezierTo(sx, sy, sx + r, sy)
+    ..quadraticBezierTo(sx, sy, sx, sy + r)
+    ..quadraticBezierTo(sx, sy, sx - r, sy)
+    ..quadraticBezierTo(sx, sy, sx, sy - r)
+    ..close();
+  canvas.drawPath(star, _fill(color));
+}
+
+void _drawScene(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.115,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  // Soft rounded pin & horizon arc representing daily living places & rhythm.
+  final Path pin = Path()
+    ..moveTo(w * 0.50, h * 0.84)
+    ..cubicTo(w * 0.50, h * 0.84, w * 0.22, h * 0.60, w * 0.22, h * 0.41)
+    ..arcToPoint(
+      Offset(w * 0.78, h * 0.41),
+      radius: Radius.circular(w * 0.28),
+      clockwise: true,
+    )
+    ..cubicTo(w * 0.78, h * 0.60, w * 0.50, h * 0.84, w * 0.50, h * 0.84)
+    ..close();
+  canvas.drawPath(pin, stroke);
+  canvas.drawCircle(Offset(w * 0.50, h * 0.41), w * 0.095, stroke);
+}
+
+void _drawBell(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.115,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  final Path bell = Path()
+    ..moveTo(w * 0.24, h * 0.66)
+    ..cubicTo(w * 0.27, h * 0.58, w * 0.27, h * 0.46, w * 0.28, h * 0.39)
+    ..cubicTo(w * 0.30, h * 0.24, w * 0.39, h * 0.17, w * 0.50, h * 0.17)
+    ..cubicTo(w * 0.61, h * 0.17, w * 0.70, h * 0.24, w * 0.72, h * 0.39)
+    ..cubicTo(w * 0.73, h * 0.46, w * 0.73, h * 0.58, w * 0.76, h * 0.66)
+    ..lineTo(w * 0.82, h * 0.71)
+    ..lineTo(w * 0.18, h * 0.71)
+    ..close();
+  canvas.drawPath(bell, stroke);
+  canvas.drawArc(
+    Rect.fromCenter(
+      center: Offset(w * 0.50, h * 0.73),
+      width: w * 0.20,
+      height: h * 0.18,
+    ),
+    0.15,
+    math.pi - 0.30,
+    false,
+    stroke,
+  );
+}
+
+void _drawBattery(Canvas canvas, Size size, Color color, bool _) {
+  final double w = size.width;
+  final double h = size.height;
+  final Paint stroke = _stroke(
+    color,
+    w * 0.115,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * 0.14, h * 0.28, w * 0.64, h * 0.44),
+      Radius.circular(w * 0.12),
+    ),
+    stroke,
+  );
+  canvas.drawLine(
+    Offset(w * 0.86, h * 0.42),
+    Offset(w * 0.86, h * 0.58),
+    stroke,
+  );
+  // Subtle lightning/charge accent inside.
+  final Path bolt = Path()
+    ..moveTo(w * 0.48, h * 0.38)
+    ..lineTo(w * 0.40, h * 0.51)
+    ..lineTo(w * 0.49, h * 0.51)
+    ..lineTo(w * 0.44, h * 0.62);
+  canvas.drawPath(bolt, stroke);
 }

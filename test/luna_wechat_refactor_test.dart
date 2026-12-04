@@ -325,6 +325,7 @@ void main() {
             marks: '',
             avatarPath: '',
             isDefault: false,
+            scene: '',
           ),
         ],
       );

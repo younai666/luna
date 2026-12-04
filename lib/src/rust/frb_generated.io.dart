@@ -8,6 +8,7 @@ import 'api/character_memory.dart';
 import 'api/chat_completion.dart';
 import 'api/image_generation.dart';
 import 'api/luna_core.dart';
+import 'api/proactive.dart';
 import 'api/provider_config.dart';
 
 import 'dart:async';
@@ -39,6 +40,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AppearanceConfigDto dco_decode_appearance_config_dto(dynamic raw);
 
   @protected
+  BackgroundInboxEventDto dco_decode_background_inbox_event_dto(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -62,10 +66,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatTimeContextDto dco_decode_box_autoadd_chat_time_context_dto(dynamic raw);
 
   @protected
+  DetachedJobStatusDto dco_decode_box_autoadd_detached_job_status_dto(
+    dynamic raw,
+  );
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
   ImageGenDirectiveDto dco_decode_box_autoadd_image_gen_directive_dto(
+    dynamic raw,
+  );
+
+  @protected
+  LiveCharacterStateDto dco_decode_box_autoadd_live_character_state_dto(
     dynamic raw,
   );
 
@@ -82,6 +96,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
+
+  @protected
+  SceneDraftRequestDto dco_decode_box_autoadd_scene_draft_request_dto(
+    dynamic raw,
+  );
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -116,6 +135,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionTestResultDto dco_decode_connection_test_result_dto(dynamic raw);
 
   @protected
+  DetachedJobStatusDto dco_decode_detached_job_status_dto(dynamic raw);
+
+  @protected
   EndpointValidationDto dco_decode_endpoint_validation_dto(dynamic raw);
 
   @protected
@@ -146,6 +168,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<BackgroundInboxEventDto> dco_decode_list_background_inbox_event_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<CharacterCardDto> dco_decode_list_character_card_dto(dynamic raw);
 
   @protected
@@ -158,6 +185,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChatTurnInput> dco_decode_list_chat_turn_input(dynamic raw);
+
+  @protected
+  List<DetachedJobStatusDto> dco_decode_list_detached_job_status_dto(
+    dynamic raw,
+  );
 
   @protected
   List<MemoryEntryDto> dco_decode_list_memory_entry_dto(dynamic raw);
@@ -177,6 +209,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<ProactiveRoleConfigDto> dco_decode_list_proactive_role_config_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<RecentMemoryBackgroundDto> dco_decode_list_recent_memory_background_dto(
     dynamic raw,
   );
@@ -191,6 +228,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyTargetInput> dco_decode_list_reply_target_input(dynamic raw);
+
+  @protected
+  LiveCharacterStateDto dco_decode_live_character_state_dto(dynamic raw);
 
   @protected
   LunaDownloadStatus dco_decode_luna_download_status(dynamic raw);
@@ -234,10 +274,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DetachedJobStatusDto? dco_decode_opt_box_autoadd_detached_job_status_dto(
+    dynamic raw,
+  );
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
   ImageGenDirectiveDto? dco_decode_opt_box_autoadd_image_gen_directive_dto(
+    dynamic raw,
+  );
+
+  @protected
+  LiveCharacterStateDto? dco_decode_opt_box_autoadd_live_character_state_dto(
     dynamic raw,
   );
 
@@ -280,6 +330,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PersonaLibraryDto dco_decode_persona_library_dto(dynamic raw);
 
   @protected
+  ProactiveRoleConfigDto dco_decode_proactive_role_config_dto(dynamic raw);
+
+  @protected
   ProviderConfigDto dco_decode_provider_config_dto(dynamic raw);
 
   @protected
@@ -309,6 +362,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ReplyTypingRhythm dco_decode_reply_typing_rhythm(dynamic raw);
 
   @protected
+  SceneDraftRequestDto dco_decode_scene_draft_request_dto(dynamic raw);
+
+  @protected
+  SceneDraftResultDto dco_decode_scene_draft_result_dto(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -331,6 +390,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AppearanceConfigDto sse_decode_appearance_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BackgroundInboxEventDto sse_decode_background_inbox_event_dto(
     SseDeserializer deserializer,
   );
 
@@ -368,10 +432,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DetachedJobStatusDto sse_decode_box_autoadd_detached_job_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
   ImageGenDirectiveDto sse_decode_box_autoadd_image_gen_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LiveCharacterStateDto sse_decode_box_autoadd_live_character_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -390,6 +464,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecallDirectiveDto sse_decode_box_autoadd_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SceneDraftRequestDto sse_decode_box_autoadd_scene_draft_request_dto(
     SseDeserializer deserializer,
   );
 
@@ -436,6 +515,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DetachedJobStatusDto sse_decode_detached_job_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   EndpointValidationDto sse_decode_endpoint_validation_dto(
     SseDeserializer deserializer,
   );
@@ -476,6 +560,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<BackgroundInboxEventDto> sse_decode_list_background_inbox_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<CharacterCardDto> sse_decode_list_character_card_dto(
     SseDeserializer deserializer,
   );
@@ -492,6 +581,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChatTurnInput> sse_decode_list_chat_turn_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DetachedJobStatusDto> sse_decode_list_detached_job_status_dto(
     SseDeserializer deserializer,
   );
 
@@ -517,6 +611,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<ProactiveRoleConfigDto> sse_decode_list_proactive_role_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<RecentMemoryBackgroundDto> sse_decode_list_recent_memory_background_dto(
     SseDeserializer deserializer,
   );
@@ -533,6 +632,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyTargetInput> sse_decode_list_reply_target_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LiveCharacterStateDto sse_decode_live_character_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -592,10 +696,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DetachedJobStatusDto? sse_decode_opt_box_autoadd_detached_job_status_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
   ImageGenDirectiveDto? sse_decode_opt_box_autoadd_image_gen_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  LiveCharacterStateDto? sse_decode_opt_box_autoadd_live_character_state_dto(
     SseDeserializer deserializer,
   );
 
@@ -646,6 +760,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ProactiveRoleConfigDto sse_decode_proactive_role_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ProviderConfigDto sse_decode_provider_config_dto(
     SseDeserializer deserializer,
   );
@@ -683,6 +802,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SceneDraftRequestDto sse_decode_scene_draft_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SceneDraftResultDto sse_decode_scene_draft_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -709,6 +838,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_appearance_config_dto(
     AppearanceConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_background_inbox_event_dto(
+    BackgroundInboxEventDto self,
     SseSerializer serializer,
   );
 
@@ -752,6 +887,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_detached_job_status_dto(
+    DetachedJobStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -760,6 +901,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_live_character_state_dto(
+    LiveCharacterStateDto self,
     SseSerializer serializer,
   );
 
@@ -784,6 +931,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_recall_directive_dto(
     RecallDirectiveDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_scene_draft_request_dto(
+    SceneDraftRequestDto self,
     SseSerializer serializer,
   );
 
@@ -842,6 +995,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_detached_job_status_dto(
+    DetachedJobStatusDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_endpoint_validation_dto(
     EndpointValidationDto self,
     SseSerializer serializer,
@@ -890,6 +1049,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_background_inbox_event_dto(
+    List<BackgroundInboxEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_character_card_dto(
     List<CharacterCardDto> self,
     SseSerializer serializer,
@@ -910,6 +1075,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_chat_turn_input(
     List<ChatTurnInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_detached_job_status_dto(
+    List<DetachedJobStatusDto> self,
     SseSerializer serializer,
   );
 
@@ -944,6 +1115,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_proactive_role_config_dto(
+    List<ProactiveRoleConfigDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_recent_memory_background_dto(
     List<RecentMemoryBackgroundDto> self,
     SseSerializer serializer,
@@ -964,6 +1141,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_reply_target_input(
     List<ReplyTargetInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_live_character_state_dto(
+    LiveCharacterStateDto self,
     SseSerializer serializer,
   );
 
@@ -1040,6 +1223,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_detached_job_status_dto(
+    DetachedJobStatusDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
     SseSerializer serializer,
@@ -1048,6 +1237,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_image_gen_directive_dto(
     ImageGenDirectiveDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_live_character_state_dto(
+    LiveCharacterStateDto? self,
     SseSerializer serializer,
   );
 
@@ -1109,6 +1304,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_proactive_role_config_dto(
+    ProactiveRoleConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_provider_config_dto(
     ProviderConfigDto self,
     SseSerializer serializer,
@@ -1159,6 +1360,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_reply_typing_rhythm(
     ReplyTypingRhythm self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_scene_draft_request_dto(
+    SceneDraftRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_scene_draft_result_dto(
+    SceneDraftResultDto self,
     SseSerializer serializer,
   );
 

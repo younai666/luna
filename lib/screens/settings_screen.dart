@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/screens/appearance_screen.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
+import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_updates.dart';
@@ -26,6 +29,8 @@ class SettingsScreen extends StatefulWidget {
   static const Key personaEntryKey = Key('luna_settings_persona_entry');
   static const Key memoryEntryKey = Key('luna_settings_memory_entry');
   static const Key appearanceEntryKey = Key('luna_settings_appearance_entry');
+  static const Key specialSectionKey = Key('luna_settings_special_section');
+  static const Key proactiveEntryKey = Key('luna_settings_proactive_entry');
   static const Key aboutRowKey = Key('luna_settings_about');
 
   @override
@@ -36,6 +41,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final ScrollController _scrollController = ScrollController();
   final Future<LunaAppInfo?> _appInfo = LunaUpdates.appInfo();
   bool _checking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(LunaRustBridge.loadProactiveConfigs());
+  }
 
   Future<void> _checkUpdate() async {
     if (_checking) return;
@@ -208,92 +219,140 @@ class _SettingsScreenState extends State<SettingsScreen> {
             : () => Navigator.of(context).maybePop(),
         alignTitleStart: widget.embeddedInTab,
       ),
-      children: [
-        LiquidGlassCard(
-          borderRadius: 26.0,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ValueListenableBuilder(
-                valueListenable: LunaRustBridge.personaLibrary,
-                builder: (_, library, _) => LunaSettingsRow(
-                  rowKey: SettingsScreen.personaEntryKey,
-                  icon: (color) => LunaGlyph.persona(size: 20, color: color),
-                  title: '人设集',
-                  trailingText: '${library.cards.length} 张',
-                  onTap: () => _pushScreen(const PersonaCollectionScreen()),
-                ),
-              ),
-              const LunaGlassCardDivider(indent: 52),
-              LunaSettingsRow(
-                rowKey: SettingsScreen.memoryEntryKey,
-                icon: (color) => LunaGlyph.memory(size: 20, color: color),
-                title: '记忆集',
-                onTap: () => _pushScreen(const MemoryCollectionScreen()),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 18),
-        // Capsule 2: `外观`
-        LiquidGlassCard(
-          borderRadius: 26.0,
-          rimIntensity: 0.60,
-          frostStrength: 0.40,
-          rimAngleRad: 0.64,
-          rimSpread: 0.04,
-          child: LunaSettingsRow(
-            rowKey: SettingsScreen.appearanceEntryKey,
-            icon: (color) => LunaGlyph.appearance(size: 20.0, color: color),
-            title: '外观',
-            onTap: () => _pushScreen(const AppearanceScreen()),
-          ),
-        ),
-
-        const SizedBox(height: 18.0),
-
-        LiquidGlassCard(
-          borderRadius: 26.0,
-          rimIntensity: 0.56,
-          frostStrength: 0.40,
-          rimAngleRad: -0.98,
-          rimSpread: 0.08,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              LunaSettingsRow(
-                rowKey: const Key('luna_settings_update'),
-                icon: (color) => LunaGlyph.systemUpdate(color: color, size: 20),
-                title: '检查更新',
-                trailingText: _checking ? '检查中…' : null,
-                onTap: _checkUpdate,
-              ),
-              const LunaGlassCardDivider(),
-              LunaSettingsRow(
-                rowKey: const Key('luna_settings_diagnostics'),
-                icon: (color) => LunaGlyph.receipt(color: color, size: 20),
-                title: '全局日志',
-                onTap: () => _pushScreen(const LunaDiagnosticsScreen()),
-              ),
-              const LunaGlassCardDivider(),
-              FutureBuilder<LunaAppInfo?>(
-                future: _appInfo,
-                builder: (_, snapshot) => Builder(
-                  builder: (anchor) => LunaSettingsRow(
-                    rowKey: SettingsScreen.aboutRowKey,
-                    icon: (color) => LunaGlyph.info(size: 20, color: color),
-                    title: '关于 Luna',
-                    trailingText: snapshot.data == null
-                        ? null
-                        : 'v${snapshot.data!.version}',
-                    onTap: () => _showAboutSheet(anchor),
+      buildChildren: (BuildContext context) {
+        final Color sectionInk = LunaBackdropStyle.pageForegroundOf(
+          context,
+        ).withValues(alpha: 0.62);
+        return [
+          LiquidGlassCard(
+            borderRadius: 26.0,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ValueListenableBuilder(
+                  valueListenable: LunaRustBridge.personaLibrary,
+                  builder: (_, library, _) => LunaSettingsRow(
+                    rowKey: SettingsScreen.personaEntryKey,
+                    icon: (color) => LunaGlyph.persona(size: 20, color: color),
+                    title: '人设集',
+                    trailingText: '${library.cards.length} 张',
+                    onTap: () => _pushScreen(const PersonaCollectionScreen()),
                   ),
                 ),
-              ),
-            ],
+                const LunaGlassCardDivider(indent: 52),
+                LunaSettingsRow(
+                  rowKey: SettingsScreen.memoryEntryKey,
+                  icon: (color) => LunaGlyph.memory(size: 20, color: color),
+                  title: '记忆集',
+                  onTap: () => _pushScreen(const MemoryCollectionScreen()),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+          const SizedBox(height: 18),
+          // Capsule 2: `外观`
+          LiquidGlassCard(
+            borderRadius: 26.0,
+            rimIntensity: 0.60,
+            frostStrength: 0.40,
+            rimAngleRad: 0.64,
+            rimSpread: 0.04,
+            child: LunaSettingsRow(
+              rowKey: SettingsScreen.appearanceEntryKey,
+              icon: (color) => LunaGlyph.appearance(size: 20.0, color: color),
+              title: '外观',
+              onTap: () => _pushScreen(const AppearanceScreen()),
+            ),
+          ),
+
+          const SizedBox(height: 18.0),
+
+          // Section: `特殊` (between `外观` and `检查更新`)
+          Padding(
+            key: SettingsScreen.specialSectionKey,
+            padding: const EdgeInsets.fromLTRB(12.0, 0.0, 12.0, 8.0),
+            child: Text(
+              '特殊',
+              style: TextStyle(
+                color: sectionInk,
+                fontSize: 13.0,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ),
+          LiquidGlassCard(
+            borderRadius: 26.0,
+            rimIntensity: 0.58,
+            frostStrength: 0.40,
+            rimAngleRad: -0.24,
+            rimSpread: 0.04,
+            child: ValueListenableBuilder<List<LunaProactiveRoleConfig>>(
+              valueListenable: LunaRustBridge.proactiveConfigs,
+              builder: (_, configs, _) {
+                final int enabledCount = configs
+                    .where((cfg) => cfg.enabled)
+                    .length;
+                return LunaSettingsRow(
+                  rowKey: SettingsScreen.proactiveEntryKey,
+                  icon: (color) =>
+                      LunaGlyph.proactive(size: 20.0, color: color),
+                  title: 'AI主动发消息',
+                  trailingText: enabledCount > 0
+                      ? '已开启 $enabledCount 个'
+                      : '已关闭',
+                  highlightValue: enabledCount > 0,
+                  onTap: () => _pushScreen(const ProactiveSettingsScreen()),
+                );
+              },
+            ),
+          ),
+
+          const SizedBox(height: 18.0),
+
+          LiquidGlassCard(
+            borderRadius: 26.0,
+            rimIntensity: 0.56,
+            frostStrength: 0.40,
+            rimAngleRad: -0.98,
+            rimSpread: 0.08,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LunaSettingsRow(
+                  rowKey: const Key('luna_settings_update'),
+                  icon: (color) => LunaGlyph.systemUpdate(color: color, size: 20),
+                  title: '检查更新',
+                  trailingText: _checking ? '检查中…' : null,
+                  onTap: _checkUpdate,
+                ),
+                const LunaGlassCardDivider(),
+                LunaSettingsRow(
+                  rowKey: const Key('luna_settings_diagnostics'),
+                  icon: (color) => LunaGlyph.receipt(color: color, size: 20),
+                  title: '全局日志',
+                  onTap: () => _pushScreen(const LunaDiagnosticsScreen()),
+                ),
+                const LunaGlassCardDivider(),
+                FutureBuilder<LunaAppInfo?>(
+                  future: _appInfo,
+                  builder: (_, snapshot) => Builder(
+                    builder: (anchor) => LunaSettingsRow(
+                      rowKey: SettingsScreen.aboutRowKey,
+                      icon: (color) => LunaGlyph.info(size: 20, color: color),
+                      title: '关于 Luna',
+                      trailingText: snapshot.data == null
+                          ? null
+                          : 'v${snapshot.data!.version}',
+                      onTap: () => _showAboutSheet(anchor),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ];
+      },
     );
   }
 }

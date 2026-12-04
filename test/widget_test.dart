@@ -431,6 +431,7 @@ void main() {
         marks: '',
         avatarPath: '',
         isDefault: false,
+        scene: '',
       );
       LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
         activeCardId: defaultCard.id,
@@ -586,6 +587,7 @@ void main() {
         marks: '',
         avatarPath: '',
         isDefault: false,
+        scene: '',
       );
       LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
         activeCardId: defaultCard.id,
@@ -1200,6 +1202,7 @@ void main() {
         marks: '',
         avatarPath: '',
         isDefault: false,
+        scene: '',
       ),
       setActive: true,
     );
@@ -1223,6 +1226,7 @@ void main() {
         marks: '',
         avatarPath: '',
         isDefault: false,
+        scene: '',
       ),
       setActive: true,
     );
@@ -1261,6 +1265,7 @@ void main() {
           marks: '',
           avatarPath: '',
           isDefault: true,
+          scene: '',
         ),
         setActive: true,
       );

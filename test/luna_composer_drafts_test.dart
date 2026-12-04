@@ -57,6 +57,7 @@ CharacterCardDto _roleCard(String id) => CharacterCardDto(
   marks: '',
   avatarPath: '',
   isDefault: id == 'first',
+  scene: '',
 );
 
 void _setRole(String id) {

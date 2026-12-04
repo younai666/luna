@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `anthropic_budget_tokens`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `binding`, `block_on_http`, `bound_slot`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clone_text_key`, `commit_state`, `compile_character_system_prompt`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `extract_upstream_error_message`, `finish_memory_deletion`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `key_pool`, `key`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `models_for_mut`, `models_for`, `new`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_card_models`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_model_key_binding`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CardModels`, `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `RuntimeKeyPool`, `TextRequestConfig`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `all_character_cards_snapshot`, `anthropic_budget_tokens`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `binding`, `block_on_http`, `bound_slot`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clear_runtime_vaults`, `clone_text_key`, `commit_state`, `compile_character_system_prompt`, `data_dir_clone`, `decode_and_set_runtime_vault`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name_for_card`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `ensure_headless_storage`, `enter`, `extract_upstream_error_message`, `finish_memory_deletion`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `key_pool`, `key`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `models_for_mut`, `models_for`, `new`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_card_models`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_model_key_binding`, `set_runtime_model_keys_internal`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CardModels`, `HeadlessVaultGuard`, `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `RuntimeKeyPool`, `TextRequestConfig`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`, `default`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
@@ -206,6 +206,17 @@ Future<PersonaLibraryDto> deleteCharacterCard({required String cardId}) =>
 Future<void> finishPendingCharacterDeletions() => RustLib.instance.api
     .crateApiProviderConfigFinishPendingCharacterDeletions();
 
+/// Generates or polishes an elastic L1 `scene` description using the role's configured BYOK model.
+Future<SceneDraftResultDto> generateCharacterSceneDraft({
+  required SceneDraftRequestDto request,
+  String? apiKeyOverride,
+  int? requestId,
+}) => RustLib.instance.api.crateApiProviderConfigGenerateCharacterSceneDraft(
+  request: request,
+  apiKeyOverride: apiKeyOverride,
+  requestId: requestId,
+);
+
 /// Loads persisted global appearance configuration.
 AppearanceConfigDto loadAppearanceConfig() =>
     RustLib.instance.api.crateApiProviderConfigLoadAppearanceConfig();
@@ -377,6 +388,11 @@ class CharacterCardDto {
   final String avatarPath;
   final bool isDefault;
 
+  /// Optional L1 static world/living-rhythm scene description (maps, regular spots,
+  /// elastic weekday/weekend routines & shared relationship setting).
+  /// Included in the static System Prompt prefix for Prompt Prefix Cache stability.
+  final String scene;
+
   const CharacterCardDto({
     required this.id,
     required this.name,
@@ -389,6 +405,7 @@ class CharacterCardDto {
     required this.marks,
     required this.avatarPath,
     required this.isDefault,
+    required this.scene,
   });
 
   static Future<CharacterCardDto> default_() =>
@@ -406,7 +423,8 @@ class CharacterCardDto {
       advancedPrompt.hashCode ^
       marks.hashCode ^
       avatarPath.hashCode ^
-      isDefault.hashCode;
+      isDefault.hashCode ^
+      scene.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -423,7 +441,8 @@ class CharacterCardDto {
           advancedPrompt == other.advancedPrompt &&
           marks == other.marks &&
           avatarPath == other.avatarPath &&
-          isDefault == other.isDefault;
+          isDefault == other.isDefault &&
+          scene == other.scene;
 }
 
 /// Result of running a live connectivity & auth probe against the upstream API.
@@ -759,4 +778,80 @@ enum ReasoningEffort {
 
   static Future<ReasoningEffort> default_() =>
       RustLib.instance.api.crateApiProviderConfigReasoningEffortDefault();
+}
+
+/// Request payload for "AI 帮写场景" (AI scene writer) using the role's BYOK model.
+class SceneDraftRequestDto {
+  final String? cardId;
+  final String name;
+  final String description;
+  final String characterSetting;
+  final String chatStyle;
+  final String currentScene;
+  final String userHint;
+
+  const SceneDraftRequestDto({
+    this.cardId,
+    required this.name,
+    required this.description,
+    required this.characterSetting,
+    required this.chatStyle,
+    required this.currentScene,
+    required this.userHint,
+  });
+
+  @override
+  int get hashCode =>
+      cardId.hashCode ^
+      name.hashCode ^
+      description.hashCode ^
+      characterSetting.hashCode ^
+      chatStyle.hashCode ^
+      currentScene.hashCode ^
+      userHint.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SceneDraftRequestDto &&
+          runtimeType == other.runtimeType &&
+          cardId == other.cardId &&
+          name == other.name &&
+          description == other.description &&
+          characterSetting == other.characterSetting &&
+          chatStyle == other.chatStyle &&
+          currentScene == other.currentScene &&
+          userHint == other.userHint;
+}
+
+/// Result of "AI 帮写场景" generation/polishing.
+class SceneDraftResultDto {
+  final bool ok;
+  final String sceneText;
+  final String errorMessage;
+  final String usedModel;
+
+  const SceneDraftResultDto({
+    required this.ok,
+    required this.sceneText,
+    required this.errorMessage,
+    required this.usedModel,
+  });
+
+  @override
+  int get hashCode =>
+      ok.hashCode ^
+      sceneText.hashCode ^
+      errorMessage.hashCode ^
+      usedModel.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SceneDraftResultDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          sceneText == other.sceneText &&
+          errorMessage == other.errorMessage &&
+          usedModel == other.usedModel;
 }

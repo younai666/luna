@@ -151,6 +151,49 @@ extension _LunaChatDispatch on LunaChatEngine {
               message.replyTurnId == null &&
               interjectedDuring.contains(message.replyGroupId),
         );
+    final bool userAskedForGif = _looksLikeGifRequest(latestUserTurnText);
+    final bool autoGenerateImage = LunaRustBridge.isImageProviderReadyFor(
+      card.id,
+    );
+    final String? systemPromptOverride = hasCompletedInterjection
+        ? LunaChatEngine._interjectionContext
+        : null;
+
+    if (chatCompletion == null &&
+        LunaBackgroundBridge.isDetachedExecutionAvailable) {
+      if (!LunaRustBridge.isLiveProviderReadyFor(card.id)) {
+        throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
+      }
+      unawaited(_recordUserActivityAndSyncSchedule(card.id, conversationId));
+      final String userMsgId = allMessages
+          .lastWhere((m) => m.isUser && m.replyTurnId == turn.id)
+          .id;
+      final String jobId = 'job_${turn.id}';
+      final Map<String, Object?> payload = _buildDetachedJobPayload(
+        jobId: jobId,
+        turn: turn,
+        card: card,
+        retainedStart: startIdx,
+        systemPromptOverride: systemPromptOverride,
+        turns: turns,
+        interactionContext: interactionContext,
+        timeContext: timeContext,
+        userMessageId: userMsgId,
+        userAskedForGif: userAskedForGif,
+        autoGenerateImage: autoGenerateImage,
+      );
+      final LunaNativeDetachedJob? submitted =
+          await LunaBackgroundBridge.submitDetachedJob(payload);
+      if (submitted != null) {
+        turn.detachedJobId = submitted.jobId;
+        await _waitForDetachedJob(turn: turn, jobId: submitted.jobId, gen: gen);
+        if (turn.detachedErrorEvent case final LunaEvent err) {
+          throw _LunaReplyFailure(err);
+        }
+        return;
+      }
+    }
+
     final complete = chatCompletion ?? LunaRustBridge.sendLiveChatMessage;
     final live = await complete(
       messages: turns,
@@ -160,9 +203,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       cardId: card.id,
       requestId: requestId,
       timeContext: timeContext,
-      systemPromptOverride: hasCompletedInterjection
-          ? LunaChatEngine._interjectionContext
-          : null,
+      systemPromptOverride: systemPromptOverride,
     );
 
     if (!_isCurrentReply(conversationId, gen)) return;
@@ -180,8 +221,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     _typingRhythm.apply(live.typingRhythm);
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
-    final bool userAskedForGif = _looksLikeGifRequest(latestUserTurnText);
-    if (LunaRustBridge.isImageProviderReadyFor(card.id)) {
+    if (autoGenerateImage) {
       if (imageDirective != null && userAskedForGif && !imageDirective.isGif) {
         imageDirective = ImageGenDirectiveDto(
           prompt: imageDirective.prompt,

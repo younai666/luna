@@ -276,6 +276,35 @@ pub async fn send_chat_completion(
     .unwrap_or_else(|| err_reply(0, 0, "请求已取消", String::new(), ReasoningEffort::Off))
 }
 
+#[flutter_rust_bridge::frb(ignore)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn complete_chat_internal(
+    messages: Vec<ChatTurnInput>,
+    conversation_id: Option<String>,
+    retained_start: u32,
+    system_prompt_override: Option<String>,
+    api_key_override: Option<Zeroizing<String>>,
+    card_id: Option<String>,
+    interaction_context: ChatInteractionContextDto,
+    local_time: Option<String>,
+    time_context: Option<ChatTimeContextDto>,
+    request_id: Option<u32>,
+) -> ChatReplyResultDto {
+    complete_chat(
+        messages,
+        conversation_id,
+        retained_start,
+        system_prompt_override,
+        api_key_override,
+        card_id,
+        interaction_context,
+        local_time,
+        time_context,
+        request_id,
+    )
+    .await
+}
+
 async fn complete_chat(
     messages: Vec<ChatTurnInput>,
     conversation_id: Option<String>,
@@ -377,7 +406,10 @@ async fn complete_chat(
     let source_time = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()));
     let source_at = source_time.map_or_else(now_ms, |time| time.timestamp_millis());
     let selected_at = device_time.as_ref().map_or_else(now_ms, |(_, time)| time.timestamp_millis());
-    let card_id = active_card.id;
+    let card_id = active_card.id.clone();
+    let timeline_card = active_card;
+    let timeline_now_ms = source_at.max(selected_at);
+    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
     let (memory, mut memory_unavailable) = if forget_request.is_some() {
         (DialogueContext::default(), false)
     } else {
@@ -415,6 +447,32 @@ async fn complete_chat(
         .then(|| search_grounding::plan(&clean_turns, query))
         .flatten();
     let time_gap = time_context.and_then(directives::time_gap_note);
+    let live_timeline_note = if !memory_command {
+        if let Ok(store) = Store::current() {
+            if let Ok((plan, live)) = crate::living_timeline::ensure_daily_plan_and_live_state(
+                &store,
+                &timeline_card,
+                timeline_now_ms,
+                timeline_offset_minutes,
+            )
+            .await
+            {
+                Some(crate::living_timeline::format_live_timeline_tail(
+                    timeline_now_ms,
+                    timeline_offset_minutes,
+                    time_gap.as_ref().map(directives::TimeGapNote::elapsed_text),
+                    &plan,
+                    &live,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let current_note = runtime_context_note(
         &memory,
         &quote_catalog,
@@ -422,6 +480,13 @@ async fn complete_chat(
         None,
         time_gap.as_ref(),
     );
+    let current_note = if let Some(live_tail) = live_timeline_note {
+        Some(update_runtime_context(current_note.as_deref(), |context| {
+            context.insert("live_timeline".into(), live_tail.into());
+        }))
+    } else {
+        current_note
+    };
 
     let memory_instruction = if let Some(target) = &forget_request {
         Some(serde_json::json!({
@@ -594,6 +659,21 @@ async fn complete_chat(
 
             let silent_completion =
                 reaction_emoji.is_none() && reply_text.is_empty() && image_gen_request.is_none();
+            if let Some(cue) = crate::living_timeline::detect_schedule_mutation(query, &reply_text) {
+                let card_for_replan = timeline_card.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Ok(store) = Store::current() {
+                        let _ = crate::living_timeline::apply_reactive_replan(
+                            &store,
+                            &card_for_replan,
+                            now_ms(),
+                            timeline_offset_minutes,
+                            &cue,
+                            crate::living_timeline::PlanSource::ChatMutation,
+                        );
+                    }
+                });
+            }
             ChatReplyResultDto {
                 ok: true,
                 status_code,
@@ -969,6 +1049,41 @@ fn update_runtime_context(
         .unwrap_or_default();
     update(&mut context);
     format!("[[{}:{}]]", directives::RUNTIME_CONTEXT_TAG, serde_json::Value::Object(context))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) async fn complete_plain_prompt(
+    card_id: Option<&str>,
+    api_key_override: Option<Zeroizing<String>>,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    temperature: f32,
+) -> Result<(String, String), (String, String)> {
+    let Some((provider, secret)) = text_request_config(card_id, api_key_override) else {
+        return Err(("未找到对应的角色卡".into(), String::new()));
+    };
+    let model = sanitize_model_id(&provider.primary_model);
+    let endpoint = normalize_and_validate_endpoint(provider.protocol, provider.base_url);
+    if !endpoint.is_valid {
+        return Err((endpoint.error_message, model));
+    }
+    if model.is_empty() || (secret.is_empty() && !endpoint.is_loopback) {
+        return Err(("请先配置文本模型与 API 密钥".into(), model));
+    }
+    let chat = ChatModel {
+        protocol: provider.protocol,
+        endpoint: &endpoint.chat_endpoint,
+        model: &model,
+        secret: &secret,
+        effort: ReasoningEffort::Off,
+        local_time: None,
+        reply_targets: None,
+    };
+    match chat.complete_text(system, user, max_tokens, temperature).await {
+        Ok((_, text)) => Ok((text, model)),
+        Err((_, msg)) => Err((recall::sanitize_error_detail(&redact_secret(&msg, &secret)), model)),
+    }
 }
 
 #[flutter_rust_bridge::frb(ignore)]

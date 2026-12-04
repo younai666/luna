@@ -19,6 +19,10 @@ class _LunaReplyTurn {
   final bool useLiveApi;
   int? responseStatus;
   int? responseLatencyMs;
+  String? detachedJobId;
+  bool stagedFromInbox = false;
+  bool completedDirectlyFromInbox = false;
+  LunaEvent? detachedErrorEvent;
 }
 
 class _LunaReplyFailure implements Exception {
@@ -68,6 +72,14 @@ class LunaChatEngine extends ChangeNotifier {
   final _encodedPhotoCache = <(String, int), List<LunaEncodedPhoto>>{};
   final _interactionRandom = math.Random();
   final List<_LunaReplyTurn> _replyQueue = [];
+  final Map<String, Completer<void>> _detachedJobCompleters =
+      <String, Completer<void>>{};
+  final Map<String, Set<String>> _runningDetachedJobIdsByCard =
+      <String, Set<String>>{};
+  final List<String> _mergedInboxEventIds = <String>[];
+  Future<void>? _inboxSyncInFlight;
+  bool _inboxSyncQueued = false;
+  bool _inboxSyncQueuedFromBackground = false;
   final ValueNotifier<LunaTopPillStatus> topPillStatus =
       ValueNotifier<LunaTopPillStatus>(LunaTopPillStatus.idle);
 
@@ -118,8 +130,11 @@ class LunaChatEngine extends ChangeNotifier {
   bool get restoredFeed => _restoredFeed;
   String? get activeCardId => _activeCardId;
   String? get activeConversationId => _activeConversationId;
+  String? get openCardId => _openCardId;
   String? get conversationEntryMessageId => _conversationEntryMessageId;
   LunaChatMessage? get recallPreview => _recallPreview;
+
+  Future<void> waitForHistoryReady() => _historyReady;
   LunaComposerDrafts get composerDrafts => _composerDrafts;
   List<LunaConversationSummary> get conversations =>
       List<LunaConversationSummary>.unmodifiable(_conversations);
@@ -151,17 +166,58 @@ class LunaChatEngine extends ChangeNotifier {
     }
     if (state == AppLifecycleState.resumed) {
       _chatPaused = false;
-      _drainReplyQueue();
+      if (_openCardId case final String openCardId) {
+        unawaited(LunaBackgroundBridge.setActiveForegroundRole(openCardId));
+      }
+      unawaited(_syncOnResume());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      if (_mergingReplyTurn != null &&
+          LunaBackgroundBridge.isDetachedExecutionAvailable) {
+        _finishMergeWindow();
+      }
       _chatPaused = true;
-      if (state == AppLifecycleState.detached && _cancelPendingReply()) {
+      unawaited(LunaBackgroundBridge.setActiveForegroundRole(null));
+      final bool activeIsDetached = _activeReplyTurn?.detachedJobId != null;
+      if (state == AppLifecycleState.detached &&
+          !activeIsDetached &&
+          _cancelPendingReply()) {
         _emit();
         _persistChatHistory();
       } else if (_historyHydrated && !_historyLoadFailed) {
         _runDetached(LunaChatStorage.flushPending(), LunaEvent.storageFailed);
       }
     }
+  }
+
+  Future<void> _syncOnResume() async {
+    await _historyReady;
+    if (_disposed) return;
+    await _syncBackgroundInboxInternal(fromBackground: true);
+    if (!_disposed && !_chatPaused) {
+      _drainReplyQueue();
+    }
+  }
+
+  Future<void> syncBackgroundInbox() async {
+    await _historyReady;
+    if (_disposed || _historyLoadFailed) return;
+    await _syncBackgroundInboxInternal(fromBackground: _chatPaused);
+  }
+
+  void handleNativeDetachedJobUpdated(LunaNativeDetachedJob job) {
+    if (_disposed) return;
+    if (job.cardId case final cardId? when cardId.isNotEmpty) {
+      if (job.isRunning) {
+        (_runningDetachedJobIdsByCard[cardId] ??= <String>{}).add(job.jobId);
+      } else {
+        _runningDetachedJobIdsByCard[cardId]?.remove(job.jobId);
+        if (_runningDetachedJobIdsByCard[cardId]?.isEmpty == true) {
+          _runningDetachedJobIdsByCard.remove(cardId);
+        }
+      }
+    }
+    unawaited(syncBackgroundInbox());
   }
 
   LunaConversationSummary? conversationForCard(String cardId) {
@@ -207,7 +263,17 @@ class LunaChatEngine extends ChangeNotifier {
     final String? nextConvId = conversationForCard(cardId)?.id;
     bool historyChanged = false;
     if (_activeCardId != cardId) {
-      historyChanged = _cancelPendingReply();
+      if (_activeReplyTurn?.detachedJobId != null) {
+        // Keep Android shortService running for the previous role; only detach
+        // the foreground UI watcher and reset local typing state.
+        final previousJobId = _activeReplyTurn!.detachedJobId!;
+        _replyGen++;
+        _activeReplyTurn = null;
+        _typingRhythm.stop(keepVisible: false);
+        _detachedJobCompleters.remove(previousJobId)?.complete();
+      } else {
+        historyChanged = _cancelPendingReply();
+      }
       if (previousConvId != null && previousConvId != nextConvId) {
         _scheduleMaintenance(previousConvId, flushTail: true);
       }
@@ -223,6 +289,10 @@ class LunaChatEngine extends ChangeNotifier {
       historyChanged = _setUnread(nextConvId, false) || historyChanged;
       _scheduleMaintenance(nextConvId);
     }
+    if (!_chatPaused) {
+      unawaited(LunaBackgroundBridge.setActiveForegroundRole(cardId));
+    }
+    _refreshTopPillForCurrentRole();
     _emit();
     if (historyChanged) unawaited(_persistChatHistory());
   }
@@ -230,6 +300,7 @@ class LunaChatEngine extends ChangeNotifier {
   void leaveRoleChat(String cardId, {bool fromDispose = false}) {
     if (_disposed || _openCardId != cardId) return;
     _openCardId = null;
+    unawaited(LunaBackgroundBridge.setActiveForegroundRole(null));
     unawaited(_composerDrafts.flush());
     final String? previousConvId = _activeConversationId;
     _conversationEntryMessageId = null;
@@ -501,12 +572,28 @@ class LunaChatEngine extends ChangeNotifier {
         _activeConversationId = conversationForCard(_activeCardId!)?.id;
       }
     }
+    if (Platform.isAndroid) {
+      await LunaRustBridge.ensureInitialized();
+      if (_disposed) return;
+    }
+    if (Platform.isAndroid || LunaRustBridge.hasBackgroundSyncSource) {
+      await _syncBackgroundInboxInternal(fromBackground: true);
+      if (_disposed) return;
+      if (_conversations.isNotEmpty) {
+        _restoredFeed = true;
+        if (_activeCardId != null) {
+          _activeConversationId = conversationForCard(_activeCardId!)?.id;
+        }
+      }
+    }
     _historyHydrated = true;
+    _refreshTopPillForCurrentRole();
     _emit();
 
-    if (snapshot != null) {
-      _memoryReconciliation = _reconcileMemory(snapshot.conversations);
-      _runDetached(_backfillMemory(snapshot), LunaEvent.memoryFailed);
+    if (snapshot != null || _conversations.isNotEmpty) {
+      final snap = _captureHistorySnapshot();
+      _memoryReconciliation = _reconcileMemory(_conversations.toList());
+      _runDetached(_backfillMemory(snap), LunaEvent.memoryFailed);
     }
   }
 
@@ -1033,6 +1120,15 @@ class LunaChatEngine extends ChangeNotifier {
                   message,
             ],
           );
+          if (turn.completedDirectlyFromInbox) {
+            if (_isCurrentReply(conversationId, gen)) {
+              _stopActiveReply();
+              LunaDiagnostics.record(LunaEvent.chatReady);
+              _scheduleMaintenance(conversationId);
+              _drainReplyQueue();
+            }
+            return;
+          }
         } else {
           final user = history[owner];
           _typingRhythm.begin(readCharacters: user.text.runes.length);
@@ -1252,6 +1348,10 @@ class LunaChatEngine extends ChangeNotifier {
       timer.cancel();
     }
     _cancelPendingReply(retryable: false, resetPill: false);
+    for (final completer in _detachedJobCompleters.values) {
+      if (!completer.isCompleted) completer.complete();
+    }
+    _detachedJobCompleters.clear();
     topPillStatus.dispose();
     super.dispose();
   }

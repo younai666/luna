@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_model_keys.dart';
@@ -10,9 +11,61 @@ import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/luna_core.dart';
+import 'package:luna/src/rust/api/proactive.dart' as rust_proactive;
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_appearance.dart';
+
+/// Lightweight proactive messaging state per character card (mirrors Rust
+/// `ProactiveRoleConfigDto` and defaults to `enabled: false` for all roles).
+@immutable
+class LunaProactiveRoleConfig {
+  const LunaProactiveRoleConfig({
+    required this.cardId,
+    this.enabled = false,
+    this.dailyCap = 2,
+    this.unreadBackoffLimit = 2,
+    this.consecutiveUnread = 0,
+    this.sentTodayCount = 0,
+    this.pausedForUnread = false,
+    this.nextWakeAtMs,
+    this.lastProactiveAtMs,
+  });
+
+  final String cardId;
+  final bool enabled;
+  final int dailyCap;
+  final int unreadBackoffLimit;
+  final int consecutiveUnread;
+  final int sentTodayCount;
+  final bool pausedForUnread;
+  final int? nextWakeAtMs;
+  final int? lastProactiveAtMs;
+
+  LunaProactiveRoleConfig copyWith({
+    bool? enabled,
+    int? dailyCap,
+    int? unreadBackoffLimit,
+    int? consecutiveUnread,
+    int? sentTodayCount,
+    bool? pausedForUnread,
+    int? nextWakeAtMs,
+    bool clearNextWake = false,
+    int? lastProactiveAtMs,
+  }) {
+    return LunaProactiveRoleConfig(
+      cardId: cardId,
+      enabled: enabled ?? this.enabled,
+      dailyCap: dailyCap ?? this.dailyCap,
+      unreadBackoffLimit: unreadBackoffLimit ?? this.unreadBackoffLimit,
+      consecutiveUnread: consecutiveUnread ?? this.consecutiveUnread,
+      sentTodayCount: sentTodayCount ?? this.sentTodayCount,
+      pausedForUnread: pausedForUnread ?? this.pausedForUnread,
+      nextWakeAtMs: clearNextWake ? null : (nextWakeAtMs ?? this.nextWakeAtMs),
+      lastProactiveAtMs: lastProactiveAtMs ?? this.lastProactiveAtMs,
+    );
+  }
+}
 
 /// Bridges Flutter UI interactions with Luna's Rust core (`rust_lib_luna`)
 /// over `flutter_rust_bridge` and coordinates Android Keystore
@@ -33,6 +86,7 @@ class LunaRustBridge {
     marks: '',
     avatarPath: '',
     isDefault: true,
+    scene: '',
   );
 
   static const int _fallbackImpressionLimit = 560;
@@ -42,6 +96,11 @@ class LunaRustBridge {
   static bool _modelApiReady = false;
 
   static bool get hasMemoryStorage => _initialized && _memoryStorageReady;
+
+  static bool get hasBackgroundSyncSource =>
+      hasMemoryStorage ||
+      listInboxEventsOverrideForTest != null ||
+      listActiveDetachedJobsOverrideForTest != null;
   static Future<void>? _initInFlight;
   static final Completer<void> _appearanceReady = Completer<void>();
   static String _status = 'uninitialized';
@@ -109,6 +168,44 @@ class LunaRustBridge {
   static ValueNotifier<ConnectionTestResultDto?> connectionTestFor(
     String cardId,
   ) => _connectionTests.putIfAbsent(cardId, () => ValueNotifier(null));
+
+  static final ValueNotifier<List<LunaProactiveRoleConfig>> proactiveConfigs =
+      ValueNotifier<List<LunaProactiveRoleConfig>>(
+        const <LunaProactiveRoleConfig>[],
+      );
+  static final Map<String, LunaProactiveRoleConfig> _fallbackProactive =
+      <String, LunaProactiveRoleConfig>{};
+
+  @visibleForTesting
+  static Future<SceneDraftResultDto> Function(SceneDraftRequestDto request)?
+  sceneWriterOverrideForTest;
+
+  @visibleForTesting
+  static Future<List<rust_proactive.BackgroundInboxEventDto>> Function()?
+  listInboxEventsOverrideForTest;
+
+  @visibleForTesting
+  static Future<void> Function(List<String> eventIds)?
+  ackInboxEventsOverrideForTest;
+
+  @visibleForTesting
+  static Future<List<rust_proactive.DetachedJobStatusDto>> Function()?
+  listActiveDetachedJobsOverrideForTest;
+
+  @visibleForTesting
+  static Future<rust_proactive.DetachedJobStatusDto?> Function(String jobId)?
+  getDetachedJobStatusOverrideForTest;
+
+  @visibleForTesting
+  static void resetProactiveTestOverrides() {
+    sceneWriterOverrideForTest = null;
+    listInboxEventsOverrideForTest = null;
+    ackInboxEventsOverrideForTest = null;
+    listActiveDetachedJobsOverrideForTest = null;
+    getDetachedJobStatusOverrideForTest = null;
+    _fallbackProactive.clear();
+    proactiveConfigs.value = const <LunaProactiveRoleConfig>[];
+  }
 
   static final ValueNotifier<CharacterMemoryVaultDto> activeCharacterMemory =
       ValueNotifier<CharacterMemoryVaultDto>(
@@ -434,7 +531,11 @@ class LunaRustBridge {
       }
       _status = engineStatus();
       _initialized = true;
-      if (_memoryStorageReady) unawaited(_finishPendingCardDeletions());
+      if (_memoryStorageReady) {
+        unawaited(_finishPendingCardDeletions());
+        unawaited(loadProactiveConfigs());
+        unawaited(LunaBackgroundBridge.syncAllProactiveSchedules());
+      }
       unawaited(_refreshActiveMemory());
       LunaDiagnostics.record(LunaEvent.engineReady);
     } catch (_) {
@@ -824,6 +925,7 @@ class LunaRustBridge {
       marks: card.marks.trim(),
       avatarPath: card.avatarPath.trim(),
       isDefault: card.isDefault,
+      scene: card.scene.trim(),
     );
     final List<CharacterCardDto> nextCards = <CharacterCardDto>[];
     bool replaced = false;
@@ -896,6 +998,7 @@ class LunaRustBridge {
         marks: '',
         avatarPath: '',
         isDefault: false,
+        scene: '',
       ),
       setActive: setActive,
     );
@@ -955,7 +1058,212 @@ class LunaRustBridge {
     _textModels.remove(cardId);
     _imageModels.remove(cardId);
     _connectionTests.remove(cardId);
+    _fallbackProactive.remove(cardId);
     _fallbackSlots.removeWhere((key, _) => key.$1 == cardId);
+  }
+
+  static String sceneForCard(String cardId) =>
+      characterCard(cardId)?.scene ?? '';
+
+  static Future<SceneDraftResultDto> generateSceneDraft({
+    String? cardId,
+    required String name,
+    required String description,
+    required String characterSetting,
+    required String chatStyle,
+    required String currentScene,
+    required String userHint,
+    int? requestId,
+  }) async {
+    await ensureInitialized();
+    final request = SceneDraftRequestDto(
+      cardId: cardId,
+      name: name,
+      description: description,
+      characterSetting: characterSetting,
+      chatStyle: chatStyle,
+      currentScene: currentScene,
+      userHint: userHint,
+    );
+    if (sceneWriterOverrideForTest case final override?) {
+      return override(request);
+    }
+    if (!_initialized || !_modelApiReady) {
+      return const SceneDraftResultDto(
+        ok: false,
+        sceneText: '',
+        errorMessage: '请先配置文本模型后再使用 AI 帮写场景',
+        usedModel: '',
+      );
+    }
+    return generateCharacterSceneDraft(
+      request: request,
+      apiKeyOverride: null,
+      requestId: requestId,
+    );
+  }
+
+  static LunaProactiveRoleConfig _fromProactiveDto(
+    rust_proactive.ProactiveRoleConfigDto dto,
+  ) => LunaProactiveRoleConfig(
+    cardId: dto.cardId,
+    enabled: dto.enabled,
+    dailyCap: dto.dailyCap,
+    unreadBackoffLimit: dto.unreadBackoffLimit,
+    consecutiveUnread: dto.consecutiveUnread,
+    sentTodayCount: dto.sentTodayCount,
+    pausedForUnread: dto.pausedForUnread,
+    nextWakeAtMs: dto.nextWakeAtMs?.toInt(),
+    lastProactiveAtMs: dto.lastProactiveAtMs?.toInt(),
+  );
+
+  static LunaProactiveRoleConfig proactiveConfigFor(String cardId) {
+    for (final cfg in proactiveConfigs.value) {
+      if (cfg.cardId == cardId) return cfg;
+    }
+    return _fallbackProactive[cardId] ??
+        LunaProactiveRoleConfig(cardId: cardId, enabled: false);
+  }
+
+  static Future<List<LunaProactiveRoleConfig>> loadProactiveConfigs() async {
+    await ensureInitialized();
+    if (_modelApiReady && hasMemoryStorage) {
+      try {
+        final now = DateTime.now();
+        final list = await rust_proactive.listProactiveRoleConfigs(
+          nowMs: now.millisecondsSinceEpoch,
+          localOffsetMinutes: now.timeZoneOffset.inMinutes,
+        );
+        final mapped = [for (final item in list) _fromProactiveDto(item)];
+        proactiveConfigs.value = List<LunaProactiveRoleConfig>.unmodifiable(
+          mapped,
+        );
+        return proactiveConfigs.value;
+      } on NoSuchMethodError {
+        // Headless mock API tests may omit proactive bindings.
+      }
+    }
+    final cards = personaLibrary.value.cards;
+    final result = <LunaProactiveRoleConfig>[
+      for (final card in cards)
+        _fallbackProactive[card.id] ??
+            LunaProactiveRoleConfig(cardId: card.id, enabled: false),
+    ];
+    proactiveConfigs.value = List<LunaProactiveRoleConfig>.unmodifiable(result);
+    return proactiveConfigs.value;
+  }
+
+  static Future<LunaProactiveRoleConfig> setRoleProactiveEnabled(
+    String cardId,
+    bool enabled,
+  ) async {
+    await ensureInitialized();
+    _requireCard(cardId);
+    if (_modelApiReady && hasMemoryStorage) {
+      final now = DateTime.now();
+      final updated = _fromProactiveDto(
+        await rust_proactive.setRoleProactiveEnabled(
+          cardId: cardId,
+          enabled: enabled,
+          nowMs: now.millisecondsSinceEpoch,
+          localOffsetMinutes: now.timeZoneOffset.inMinutes,
+        ),
+      );
+      await loadProactiveConfigs();
+      return updated;
+    }
+    final prev = proactiveConfigFor(cardId);
+    final next = prev.copyWith(enabled: enabled, clearNextWake: !enabled);
+    _fallbackProactive[cardId] = next;
+    await loadProactiveConfigs();
+    return next;
+  }
+
+  static Future<int?> recordUserMessageActivity({
+    required String cardId,
+    required String conversationId,
+  }) async {
+    if (_modelApiReady && hasMemoryStorage) {
+      final now = DateTime.now();
+      try {
+        final nextWake = await rust_proactive.recordUserMessageActivity(
+          cardId: cardId,
+          conversationId: conversationId,
+          nowMs: now.millisecondsSinceEpoch,
+          localOffsetMinutes: now.timeZoneOffset.inMinutes,
+        );
+        return nextWake?.toInt();
+      } catch (_) {
+        return proactiveConfigFor(cardId).nextWakeAtMs;
+      }
+    }
+    return proactiveConfigFor(cardId).nextWakeAtMs;
+  }
+
+  static Future<List<rust_proactive.BackgroundInboxEventDto>>
+  listPendingBackgroundInboxEvents() async {
+    if (listInboxEventsOverrideForTest case final override?) {
+      return override();
+    }
+    if (!hasMemoryStorage) {
+      return const <rust_proactive.BackgroundInboxEventDto>[];
+    }
+    try {
+      return await rust_proactive.listPendingInboxEvents();
+    } on NoSuchMethodError {
+      return const <rust_proactive.BackgroundInboxEventDto>[];
+    } on UnimplementedError {
+      return const <rust_proactive.BackgroundInboxEventDto>[];
+    }
+  }
+
+  static Future<void> ackBackgroundInboxEvents(List<String> eventIds) async {
+    if (eventIds.isEmpty) return;
+    if (ackInboxEventsOverrideForTest case final override?) {
+      await override(eventIds);
+      return;
+    }
+    if (!hasMemoryStorage) return;
+    try {
+      await rust_proactive.ackInboxEvents(eventIds: eventIds);
+    } on NoSuchMethodError {
+      // Headless mock API tests may omit proactive bindings.
+    } on UnimplementedError {
+      // Ignore in partial mocks.
+    }
+  }
+
+  static Future<List<rust_proactive.DetachedJobStatusDto>>
+  listRustActiveDetachedJobs() async {
+    if (listActiveDetachedJobsOverrideForTest case final override?) {
+      return override();
+    }
+    if (!hasMemoryStorage) {
+      return const <rust_proactive.DetachedJobStatusDto>[];
+    }
+    try {
+      return await rust_proactive.listActiveDetachedJobs();
+    } on NoSuchMethodError {
+      return const <rust_proactive.DetachedJobStatusDto>[];
+    } on UnimplementedError {
+      return const <rust_proactive.DetachedJobStatusDto>[];
+    }
+  }
+
+  static Future<rust_proactive.DetachedJobStatusDto?> getRustDetachedJobStatus(
+    String jobId,
+  ) async {
+    if (getDetachedJobStatusOverrideForTest case final override?) {
+      return override(jobId);
+    }
+    if (!hasMemoryStorage) return null;
+    try {
+      return await rust_proactive.getDetachedJobStatus(jobId: jobId);
+    } on NoSuchMethodError {
+      return null;
+    } on UnimplementedError {
+      return null;
+    }
   }
 
   static PersonaLibraryDto _publishFallbackPersona(PersonaLibraryDto nextLib) {

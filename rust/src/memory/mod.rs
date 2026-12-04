@@ -16,7 +16,7 @@ mod tests;
 pub(crate) use commands::{asks_to_remember, ForgetTarget, RememberNote};
 pub(crate) use jobs::{observe, reflect, refresh};
 pub(crate) use recall::{dialogue_context, DialogueContext, RecallQuery};
-pub(crate) use store::Store;
+pub(crate) use store::{ProactiveMemorySummary, RoleProactiveContext, Store};
 pub(crate) use timeline::asks_about_chat;
 
 pub(crate) const IMPRESSION_LIMIT: usize = 560;

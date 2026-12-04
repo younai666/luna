@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_action_capsule.dart';
 
 Widget buildLunaTextMenu(
@@ -36,12 +37,19 @@ Widget buildLunaTextMenu(
       ),
   ];
   if (actions.isEmpty) return const SizedBox.shrink();
-  return TextFieldTapRegion(
-    child: SizedBox.expand(
-      child: Stack(
-        children: [
-          LunaActionCapsule(anchor: anchors.primaryAnchor, actions: actions),
-        ],
+  // The root selection overlay does not inherit the field's backdrop.
+  final backdrop = editable.context
+      .getInheritedWidgetOfExactType<LunaBackdropStyle>();
+  return LunaBackdropStyle(
+    solidColor: backdrop?.solidColor,
+    adaptiveGlass: backdrop?.adaptiveGlass ?? true,
+    child: TextFieldTapRegion(
+      child: SizedBox.expand(
+        child: Stack(
+          children: [
+            LunaActionCapsule(anchor: anchors.primaryAnchor, actions: actions),
+          ],
+        ),
       ),
     ),
   );

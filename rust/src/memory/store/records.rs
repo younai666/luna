@@ -507,6 +507,11 @@ impl Store {
         self.write(None, |tx| {
             delete_contents(tx, card)?;
             tx.execute("DELETE FROM conversations WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM character_daily_plans WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM character_live_states WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM proactive_role_state WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM detached_jobs WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM background_inbox WHERE card_id=?1", [card])?;
             tx.execute("INSERT INTO role_memory(card_id,migrated,deleted) VALUES(?1,1,1)
                 ON CONFLICT(card_id) DO UPDATE SET deleted=1,impression='',manual_impression=0,epoch=epoch+1,revision=revision+1", [card])?;
             Ok(())

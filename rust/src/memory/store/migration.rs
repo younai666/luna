@@ -12,7 +12,7 @@ use crate::memory::input::{meta, signal, subject_boundary, Signal, MAX_NOTE, MOM
 use crate::memory::terms::{index, normalize};
 use crate::memory::{now_ms, IMPRESSION_LIMIT};
 
-pub(in crate::memory) const SCHEMA_VERSION: i64 = 5;
+pub(in crate::memory) const SCHEMA_VERSION: i64 = 6;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -33,33 +33,39 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     if version == 0 {
         tx.execute_batch(include_str!("history.sql"))?;
         tx.execute_batch(include_str!("records.sql"))?;
+        tx.execute_batch(include_str!("schema_v6.sql"))?;
     } else {
-        let now = now_ms();
-        let today = utc_day(now).ok_or("无法确定迁移日期")?;
-        if version < 2 {
-            tx.execute_batch(include_str!("../schema_v2.sql"))?;
-            tx.execute("UPDATE observations SET engaged_on=coalesce(
-                (SELECT max(d.local_date) FROM memory_activity_days d WHERE d.card_id=observations.card_id AND d.local_date<=?1),?1)",
-                [&today])?;
+        if version < 5 {
+            let now = now_ms();
+            let today = utc_day(now).ok_or("无法确定迁移日期")?;
+            if version < 2 {
+                tx.execute_batch(include_str!("../schema_v2.sql"))?;
+                tx.execute("UPDATE observations SET engaged_on=coalesce(
+                    (SELECT max(d.local_date) FROM memory_activity_days d WHERE d.card_id=observations.card_id AND d.local_date<=?1),?1)",
+                    [&today])?;
+            }
+            if version < 3 {
+                tx.execute_batch(include_str!("../schema_v3.sql"))?;
+            }
+            if version < 4 {
+                tx.execute_batch(include_str!("../schema_v4.sql"))?;
+            }
+            tx.execute_batch(include_str!("records.sql"))?;
+            migrate_observations(&tx, &today, now)?;
+            reindex_history(&tx)?;
+            tx.execute_batch(
+                "
+                DROP TABLE repeated_evidence;
+                DROP TABLE observation_fts;
+                DROP TABLE observations;
+                ALTER TABLE role_memory DROP COLUMN dirty;
+                UPDATE role_memory SET impression='' WHERE manual_impression=0;
+            ",
+            )?;
         }
-        if version < 3 {
-            tx.execute_batch(include_str!("../schema_v3.sql"))?;
+        if version < 6 {
+            tx.execute_batch(include_str!("schema_v6.sql"))?;
         }
-        if version < 4 {
-            tx.execute_batch(include_str!("../schema_v4.sql"))?;
-        }
-        tx.execute_batch(include_str!("records.sql"))?;
-        migrate_observations(&tx, &today, now)?;
-        reindex_history(&tx)?;
-        tx.execute_batch(
-            "
-            DROP TABLE repeated_evidence;
-            DROP TABLE observation_fts;
-            DROP TABLE observations;
-            ALTER TABLE role_memory DROP COLUMN dirty;
-            UPDATE role_memory SET impression='' WHERE manual_impression=0;
-        ",
-        )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

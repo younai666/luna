@@ -912,7 +912,8 @@ fn append_base64_bytes(input: &[u8], out: &mut String) {
     }
 }
 
-fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
     let mut vals: Vec<u8> = Vec::with_capacity(input.len());
     for b in input.bytes() {
         let v = match b {

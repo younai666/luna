@@ -273,6 +273,7 @@ CharacterCardDto _extraRole(String id, String name) => CharacterCardDto(
   marks: '',
   avatarPath: '',
   isDefault: false,
+  scene: '',
 );
 
 void _withTwoRoles(String secondId, String secondName) {

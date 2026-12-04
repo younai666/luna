@@ -1,11 +1,16 @@
 mod history;
 mod maintenance;
 mod migration;
+mod proactive;
 mod records;
+
+pub(crate) use proactive::{ProactiveMemorySummary, RoleProactiveContext};
 
 use std::fs;
 use std::ops::{Deref, DerefMut};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -99,8 +104,23 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(super) fn at(root: &Path) -> DbResult<Self> {
+    pub(crate) fn at(root: &Path) -> DbResult<Self> {
         Self::open(root.join("memory.sqlite3"), None)
+    }
+
+    pub(crate) fn read_with<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> DbResult<T>,
+    ) -> DbResult<T> {
+        let conn = self.connect(None)?;
+        read(&conn)
+    }
+
+    pub(crate) fn write_with<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> DbResult<T>,
+    ) -> DbResult<T> {
+        self.write(None, write)
     }
 
     pub(super) fn connect(&self, deadline: Option<Instant>) -> DbResult<Lease<'_>> {

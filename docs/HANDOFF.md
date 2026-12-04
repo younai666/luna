@@ -2,13 +2,17 @@
 
 ## Development checkpoint
 
-December 4, 2026. **luna Alpha 0.1** introduces the three-tab shell (`Luna` / `朋友圈` / `我`), one continuous chat per character, circular avatars, and per-character model and key settings. Chats reopen at the latest message. Returning to the list leaves a text reply or image request running. Unread chats rise within the unpinned group. Light-mode selection, composer controls, and header feedback use the updated glass styling and transitions.
+The December 5, 2026 local `main` checkpoint builds on `c47d167` (memory rewrite `8abd95b` + optimization merge `fb6a911`) with the pure-local BYOK **Living Character Timeline + Detached Uninterrupted Background Reply + Per-Role Proactive Messaging + Android Native MessagingStyle/RemoteInput** system, regenerated FRB bindings, R8 WorkManager/JNI keep rules, and the long-press text menu palette fix.
 
-- Public release title `luna Alpha 0.1`, Git tag `v1.0.1`, Android `versionName=1.0.1` and `versionCode=4011`. The previous [Beta 7](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) used `1.0.1-beta.7+4010`. Keeping the package ID `com.luna.luna.beta` and its original certificate lets both Android and the in-app updater accept the change.
-- Keep the original app installed and install the matching APK over it. The first launch consolidates ordinary and archived chats by character. It keeps messages and their original media paths and remaps colliding IDs and quotes. The composer shows the newest eligible conversation draft. Older drafts remain in the local manifest under the merged conversation ID.
-- Preserve `luna_state_v1.json`, conversation media, the role memory store, and Android Keystore bindings. The startup migration stages new draft scopes alongside the old scopes before committing history. See the [developer summary](DEV_SUMMARY.md#role-scoped-models-keys-and-storage-migration) and the [public update notes](releases/v1.0.1.md).
-- The SQLite memory rewrite lives under `rust/src/memory/`. The v5 migration keeps user-pinned notes, hand-edited impressions and indexed history. Auto-generated impressions from older schemas are regenerated from eligible evidence. The public Rust bridge does not need regeneration for this change. Run the ignored `live_memory_api_evaluation` in isolation with the three `LUNA_MEMORY_EVAL_*` variables to check the configured BYOK provider.
-- The integrated build reads old v1 chat snapshots and writes a v2 manifest with immutable message blocks. Preserve `luna_core/chat_history.json`, its `.bak` recovery copy when present, and `luna_core/chat_history_parts/` together with the conversation media. Keep a pre-upgrade copy when testing rollback to a build that reads only v1.
+- The published [luna Alpha 0.1 baseline](releases/v1.0.1.md) is `v1.0.1` at `9ee995c` and uses Android `1.0.1+4011`. The integrated checkpoint and its validation APKs are local.
+- Check `git status --short --branch` in the main checkout before resuming. All Rust (`196/196`), Flutter (`185/185`, `flutter analyze` 0 issues), and 3-ABI Android Release APK checks plus live-API Android 15 x86_64 emulator E2E passed. See the [verification record](DEV_SUMMARY.md#verification) for evidence and remaining device coverage.
+
+## Upgrade and rollback
+
+- Install the matching signed APK over the existing app. The Alpha 0.1 migration consolidates ordinary and archived chats per character, keeps existing image paths, and remaps colliding message IDs and quote links. Draft scopes are staged before the durable history commit. The composer restores the newest eligible draft, and older drafts remain in the local manifest under the merged conversation ID.
+- The integrated build reads v1 chat snapshots and writes a v2 manifest on the next history commit. Back up `luna_core/chat_history.json`, `luna_core/chat_history.json.bak` when present, and `luna_core/chat_history_parts/` together. Both manifests can reference the same message blocks. Keep the conversation media, composer draft data, `luna_state_v1.json`, and Android Keystore bindings in the same recovery scope.
+- SQLite upgrades schema v0–v5 to v6 in one transaction (`rust/src/memory/store/schema_v6.sql`). It preserves user-pinned notes, hand-edited impressions, and indexed history, and adds `role_daily_plans`, `role_live_state`, `proactive_role_state`, `background_inbox`, and `detached_jobs`. Background Rust/Kotlin execution writes only to `memory.sqlite3` (`background_inbox`), never directly to `chat_history.json`; Flutter merges and acknowledges pending inbox events atomically on cold start and `resumed`. Older auto-generated impressions are regenerated from eligible evidence. Take a coherent pre-upgrade snapshot of the app data, including `memory.sqlite3` and its WAL sidecar when present. Restore that snapshot when testing rollback to a build that expects older schemas.
+- `CharacterCardDto.scene` uses `#[serde(default)]` for seamless legacy `luna_state_v1.json` upgrades; all per-role proactive toggles and enhanced keepalive default to OFF. Keep `android/app/proguard-rules.pro` rules for `com.luna.luna.LunaNativeBridge`, `androidx.room.RoomDatabase`/`WorkDatabase_Impl`, `androidx.work.ListenableWorker`, and `androidx.startup.Initializer` intact whenever R8 `isMinifyEnabled = true` is enabled.
 
 ## Build and test
 
@@ -25,20 +29,31 @@ flutter test --no-pub tool/benchmark_chat_storage_test.dart
 cargo test --locked --manifest-path rust/Cargo.toml
 ```
 
-### Local Android validation build
-
-Use synthetic conversations on an isolated emulator (`emulator-5554` for desktop preview). Set `LUNA_LOCAL_TEST_SIGNING=true` and `LUNA_ISOLATED_TEST=true`, build the isolated x86_64 release APK (`com.luna.luna.validation`), and install over ADB:
+The integration regenerated `rust/src/frb_generated.rs` and `lib/src/rust/**` via `flutter_rust_bridge_codegen generate` (adding `api/proactive.dart`, `CharacterCardDto.scene`, and `generate_character_scene_draft`). To rerun the opt-in memory evaluation, set `LUNA_MEMORY_EVAL_BASE_URL`, `LUNA_MEMORY_EVAL_API_KEY`, and `LUNA_MEMORY_EVAL_MODEL` for the synthetic fixture and run this case by itself.
 
 ```sh
-flutter build apk --release --no-pub --target-platform android-x64
-adb -s emulator-5554 install -r build/app/outputs/flutter-apk/app-release.apk
+cargo test --locked --manifest-path rust/Cargo.toml live_memory_api_evaluation -- --ignored --nocapture
 ```
+
+### Local Android validation build
+
+Use synthetic conversations on an isolated emulator. Set `LUNA_LOCAL_TEST_SIGNING=true`, `LUNA_ISOLATED_TEST=true`, and `LUNA_COMPACT_APK=true` to reproduce the three compact validation APKs for `com.luna.luna.validation`. Use `apksigner` from Android SDK Build Tools and install the x86_64 package over a validation build with the same certificate.
+
+```sh
+flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
+apksigner verify --verbose --print-certs build/app/outputs/flutter-apk/app-x86_64-release.apk
+adb -s emulator-5554 install -r build/app/outputs/flutter-apk/app-x86_64-release.apk
+```
+
+Use Phone MCP to verify: (1) `我` → `特殊 / AI主动发消息` default-OFF toggles & battery guide, (2) Persona `场景` `AI 帮写场景` + persistence, (3) sending a message and immediately going Home / swiping away from Recents (`onTaskRemoved`) with uninterrupted completion and native `MessagingStyle` notification, (4) inline `RemoteInput` quick reply + cold/warm deep-link merge, and (5) existing chat/memory page retention (`暂无新记忆可整理` after refreshing an empty role).
 
 See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
 ## GitHub release channel
 
 Keep the package ID and signing fingerprint in `android/github-release.properties`. Bump the app version and Android version code together, and build all three ABIs from the same tag on `main` with the same version code.
+
+Published Alpha 0.1 uses `com.luna.luna.beta`, `versionName=1.0.1`, and `versionCode=4011`. The previous [Beta 7](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) used `1.0.1-beta.7+4010`. Keeping the package ID and original certificate preserves the Android and in-app upgrade path.
 
 Use the [release workflow](../.github/workflows/release.yml) or build locally with Python 3.11+, `ANDROID_HOME`, `LUNA_PUBLIC_BETA=true`, and `LUNA_COMPACT_APK=true` using the original keystore (`android/key.properties` or `LUNA_KEYSTORE_*` env vars). Set `RELEASE_TAG` to the new release tag.
 

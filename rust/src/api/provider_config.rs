@@ -382,6 +382,11 @@ pub struct CharacterCardDto {
     pub avatar_path: String,
     #[serde(default)]
     pub is_default: bool,
+    /// Optional L1 static world/living-rhythm scene description (maps, regular spots,
+    /// elastic weekday/weekend routines & shared relationship setting).
+    /// Included in the static System Prompt prefix for Prompt Prefix Cache stability.
+    #[serde(default)]
+    pub scene: String,
 }
 
 impl Default for CharacterCardDto {
@@ -398,8 +403,30 @@ impl Default for CharacterCardDto {
             marks: String::new(),
             avatar_path: String::new(),
             is_default: true,
+            scene: String::new(),
         }
     }
+}
+
+/// Request payload for "AI 帮写场景" (AI scene writer) using the role's BYOK model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneDraftRequestDto {
+    pub card_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub character_setting: String,
+    pub chat_style: String,
+    pub current_scene: String,
+    pub user_hint: String,
+}
+
+/// Result of "AI 帮写场景" generation/polishing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneDraftResultDto {
+    pub ok: bool,
+    pub scene_text: String,
+    pub error_message: String,
+    pub used_model: String,
 }
 
 /// Complete collection of roleplay character cards and active card pointer.
@@ -650,14 +677,172 @@ pub fn init_storage(data_dir: String) -> Result<ProviderConfigDto, String> {
     Ok(load_provider_config(None))
 }
 
-/// Hydrates one encrypted vault pool in zeroizing runtime memory.
-#[flutter_rust_bridge::frb(sync)]
-pub fn set_runtime_model_keys(image: bool, slot_ids: Vec<String>, secrets: Vec<String>, legacy_slot: Option<String>) {
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn ensure_headless_storage(data_dir: &str) -> Result<(), String> {
+    let trimmed = data_dir.trim();
+    if trimmed.is_empty() {
+        return Err("Storage directory path cannot be empty.".to_string());
+    }
+    let config_dir = PathBuf::from(trimmed).join(CONFIG_SUBDIR);
+    let _writer = STATE_WRITES.lock().unwrap_or_else(|error| error.into_inner());
+    fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Failed to prepare config directory: {e}"))?;
+    let state_path = config_dir.join(STATE_FILE_NAME);
+    let mut state = match fs::read(&state_path) {
+        Ok(raw) => serde_json::from_slice::<PersistedState>(&raw)
+            .map_err(|error| format!("无法读取配置：{error}"))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => PersistedState::default(),
+        Err(error) => return Err(format!("无法读取配置：{error}")),
+    };
+    sanitize_persisted_state(&mut state);
+    *STORAGE_DIR.lock().unwrap_or_else(|error| error.into_inner()) = Some(config_dir);
+    *state_mutex().lock().unwrap_or_else(|error| error.into_inner()) = state;
+    Ok(())
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn data_dir_clone() -> Option<PathBuf> {
+    storage_dir_clone().and_then(|dir| dir.parent().map(PathBuf::from))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn all_character_cards_snapshot() -> Vec<CharacterCardDto> {
+    let mut guard = state_mutex()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    ensure_character_cards_locked(&mut guard);
+    guard.character_cards.clone()
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn display_name_for_card(card: &CharacterCardDto) -> String {
+    let remark = card.remark_name.trim();
+    if !remark.is_empty() {
+        remark.to_owned()
+    } else {
+        card.name.trim().to_owned()
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn decode_and_set_runtime_vault(image: bool, vault_json: &[u8]) -> Result<(), String> {
+    if vault_json.is_empty() {
+        set_runtime_model_keys(image, Vec::new(), Vec::new(), None);
+        return Ok(());
+    }
+    #[derive(Deserialize)]
+    struct VaultEnvelope {
+        version: i32,
+        value: String,
+    }
+    #[derive(Deserialize)]
+    struct KeySetV2V3 {
+        keys: Vec<String>,
+        #[serde(default)]
+        active: Option<usize>,
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        #[serde(default)]
+        legacy: Option<String>,
+    }
+    let raw_str = Zeroizing::new(
+        std::str::from_utf8(vault_json)
+            .map_err(|_| "密钥编码无效".to_string())?
+            .to_owned(),
+    );
+    let trimmed = raw_str.trim();
+    if trimmed.is_empty() {
+        set_runtime_model_keys_internal(image, Vec::new(), Vec::new(), None);
+        return Ok(());
+    }
+    let env: VaultEnvelope = serde_json::from_str(trimmed)
+        .map_err(|_| "无法解析密钥容器".to_string())?;
+    match env.version {
+        1 => {
+            set_runtime_model_keys_internal(
+                image,
+                vec!["legacy-0".to_string()],
+                vec![env.value],
+                Some("legacy-0".to_string()),
+            );
+        }
+        2 | 3 => {
+            let ks: KeySetV2V3 = serde_json::from_str(&env.value)
+                .map_err(|_| "无法解析密钥集合".to_string())?;
+            let ids = match ks.ids {
+                Some(ids) if ids.len() == ks.keys.len() => ids,
+                _ => (0..ks.keys.len()).map(|i| format!("legacy-{i}")).collect(),
+            };
+            let legacy = ks.legacy.or_else(|| ks.active.and_then(|i| ids.get(i).cloned()));
+            set_runtime_model_keys_internal(image, ids, ks.keys, legacy);
+        }
+        _ => return Err("不支持的密钥版本".to_string()),
+    }
+    Ok(())
+}
+
+static FOREGROUND_KEYS_INITIALIZED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static HEADLESS_VAULT_USERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) struct HeadlessVaultGuard;
+
+#[flutter_rust_bridge::frb(ignore)]
+impl HeadlessVaultGuard {
+    pub(crate) fn enter(text_vault: &[u8], image_vault: &[u8]) -> Result<Self, String> {
+        HEADLESS_VAULT_USERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let guard = Self;
+        if !text_vault.is_empty() {
+            decode_and_set_runtime_vault(false, text_vault)?;
+        }
+        if !image_vault.is_empty() {
+            decode_and_set_runtime_vault(true, image_vault)?;
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for HeadlessVaultGuard {
+    fn drop(&mut self) {
+        if HEADLESS_VAULT_USERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1
+            && !FOREGROUND_KEYS_INITIALIZED.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            clear_runtime_vaults();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_foreground_keys_flag_for_test() {
+    FOREGROUND_KEYS_INITIALIZED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn clear_runtime_vaults() {
+    set_runtime_model_keys_internal(false, Vec::new(), Vec::new(), None);
+    set_runtime_model_keys_internal(true, Vec::new(), Vec::new(), None);
+}
+
+fn set_runtime_model_keys_internal(
+    image: bool,
+    slot_ids: Vec<String>,
+    secrets: Vec<String>,
+    legacy_slot: Option<String>,
+) {
     let keys = slot_ids.into_iter().zip(secrets.into_iter().map(Zeroizing::new))
         .map(|(id, secret)| (id, normalize_secret(secret)))
         .filter(|(_, secret)| !secret.is_empty())
         .collect();
     *key_pool(image).lock().unwrap_or_else(|e| e.into_inner()) = RuntimeKeyPool { legacy_slot, keys };
+}
+
+/// Hydrates one encrypted vault pool in zeroizing runtime memory.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_runtime_model_keys(image: bool, slot_ids: Vec<String>, secrets: Vec<String>, legacy_slot: Option<String>) {
+    FOREGROUND_KEYS_INITIALIZED.store(true, std::sync::atomic::Ordering::SeqCst);
+    set_runtime_model_keys_internal(image, slot_ids, secrets, legacy_slot);
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -1561,7 +1746,96 @@ fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDto {
         marks: truncate_chars(card.marks.trim(), 4 * 1024),
         avatar_path: truncate_chars(card.avatar_path.trim(), 512),
         is_default: card.is_default,
+        scene: truncate_chars(card.scene.trim(), 8 * 1024),
     }
+}
+
+const SCENE_WRITER_SYSTEM_PROMPT: &str = "你是一个专业的伴侣角色设定助手，负责为角色撰写或润色「生活场景与日常作息（L1 静态世界观与节律）」。\n\
+要求：\n\
+1. 必须描写【弹性、长期的生活节律与活动地图】：例如居住环境与街区氛围、常去地点（咖啡馆/便利店/工作室/散步路线等）、工作日与周末各自的大致作息倾向、以及与用户之间的空间/相处关系设定。\n\
+2. 严禁写成「此时此刻正坐在窗边」「今天刚加班回来」等凝固在单一瞬间的实时状态！实时时间、天气和当下在做什么会由动态日程引擎每天自动生成。\n\
+3. 语言贴合角色身份与口吻，用自然精炼的段落或简明要点呈现（建议 120~360 字），可直接保存使用。\n\
+4. 只输出场景设定正文，不要包含标题、解释、引号或 Markdown 代码块。";
+
+/// Generates or polishes an elastic L1 `scene` description using the role's configured BYOK model.
+pub async fn generate_character_scene_draft(
+    request: SceneDraftRequestDto,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+) -> SceneDraftResultDto {
+    crate::request_tasks::run(request_id, async move {
+        let mut sections = Vec::new();
+        if !request.name.trim().is_empty() {
+            sections.push(format!("角色名称：{}", request.name.trim()));
+        }
+        if !request.description.trim().is_empty() {
+            sections.push(format!("角色简介：{}", request.description.trim()));
+        }
+        if !request.character_setting.trim().is_empty() {
+            sections.push(format!("核心人设：{}", request.character_setting.trim()));
+        }
+        if !request.chat_style.trim().is_empty() {
+            sections.push(format!("对话风格：{}", request.chat_style.trim()));
+        }
+        if !request.current_scene.trim().is_empty() {
+            sections.push(format!("现有场景草稿（请在此基础上保留亮点并润色补充）：\n{}", request.current_scene.trim()));
+        }
+        if !request.user_hint.trim().is_empty() {
+            sections.push(format!("用户补充要求：{}", request.user_hint.trim()));
+        }
+        if sections.is_empty() {
+            sections.push("请为一位温柔自然的深夜陪伴角色构思日常居住环境、常去地点与弹性作息节律。".to_string());
+        }
+        let user_prompt = sections.join("\n\n");
+        let card_ref = request.card_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        // If creating a new unsaved card, fall back to active/default card's model config.
+        let effective_card = card_ref.filter(|id| {
+            let state = state_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            state.models_for(Some(id)).is_some()
+        });
+        match crate::api::chat_completion::complete_plain_prompt(
+            effective_card,
+            api_key_override.map(Zeroizing::new),
+            SCENE_WRITER_SYSTEM_PROMPT,
+            &user_prompt,
+            700,
+            0.7,
+        )
+        .await
+        {
+            Ok((text, used_model)) => {
+                let cleaned = strip_thinking_blocks(&text).trim().to_string();
+                if cleaned.is_empty() {
+                    SceneDraftResultDto {
+                        ok: false,
+                        scene_text: String::new(),
+                        error_message: "模型未返回有效的场景内容".to_string(),
+                        used_model,
+                    }
+                } else {
+                    SceneDraftResultDto {
+                        ok: true,
+                        scene_text: truncate_chars(&cleaned, 8 * 1024),
+                        error_message: String::new(),
+                        used_model,
+                    }
+                }
+            }
+            Err((err, used_model)) => SceneDraftResultDto {
+                ok: false,
+                scene_text: String::new(),
+                error_message: err,
+                used_model,
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|| SceneDraftResultDto {
+        ok: false,
+        scene_text: String::new(),
+        error_message: "请求已取消".to_string(),
+        used_model: String::new(),
+    })
 }
 
 fn ensure_character_cards_locked(state: &mut PersistedState) {
@@ -1614,6 +1888,9 @@ fn compile_character_system_prompt(card: &CharacterCardDto, chat_format: bool) -
     }
     if !card.character_setting.trim().is_empty() {
         sections.push(format!("[核心人设]\n{}", card.character_setting.trim()));
+    }
+    if !card.scene.trim().is_empty() {
+        sections.push(format!("[生活场景与日常作息]\n{}", card.scene.trim()));
     }
     if !card.chat_style.trim().is_empty() {
         sections.push(format!("[对话风格与称呼]\n{}", card.chat_style.trim()));
@@ -3309,6 +3586,7 @@ mod tests {
                 marks: "仅测试备注，绝不能进入提示词".to_string(),
                 avatar_path: "  /data/luna_avatars/egg.png  ".to_string(),
                 is_default: false,
+                scene: "住在老城区带小阳台的公寓，常去楼下深夜便利店和巷口猫咪咖啡馆。工作日白天节奏紧凑、傍晚习惯散步放空；周末睡到自然醒，爱窝在沙发看老电影。与用户同城异居，日常随时分享琐碎。".to_string(),
             },
             true,
         )
@@ -3316,17 +3594,20 @@ mod tests {
         assert_eq!(lib.cards.len(), 2);
         let saved_card = lib.cards.iter().find(|c| c.name == "小蛋仔").unwrap();
         assert_eq!(saved_card.avatar_path, "/data/luna_avatars/egg.png");
+        assert!(saved_card.scene.contains("深夜便利店"));
         let (_, compiled) = character_reply_context(None).unwrap();
         assert!(compiled.contains("小蛋仔"));
+        assert!(compiled.contains("深夜便利店"));
         assert!(compiled.contains(DEFAULT_IMMERSIVE_PROMPT));
         assert!(!compiled.contains("仅测试备注"));
         assert!(!compiled.contains("/data/luna_avatars/egg.png"));
 
-        // Verify legacy character card JSON without `avatar_path` deserializes cleanly.
+        // Verify legacy character card JSON without `avatar_path` or `scene` deserializes cleanly.
         let legacy_json = r#"{"id":"legacy_1","name":"旧角色","remark_name":"","description":"","character_setting":"","opening_statement":"","chat_style":"","advanced_prompt":"","marks":"","is_default":false}"#;
         let legacy_card: CharacterCardDto = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(legacy_card.id, "legacy_1");
         assert_eq!(legacy_card.avatar_path, "");
+        assert_eq!(legacy_card.scene, "");
 
         select_active_character_card("luna_default".to_string()).unwrap();
         delete_character_card(lib.active_card_id).unwrap();

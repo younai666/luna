@@ -1,0 +1,433 @@
+package com.luna.luna
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+internal object LunaNotificationManager {
+    const val CHANNEL_MESSAGES = "luna_messages"
+    const val CHANNEL_BACKGROUND_TASK = "luna_background_task"
+    const val CHANNEL_KEEPALIVE = "luna_keepalive"
+
+    const val FOREGROUND_TASK_NOTIFICATION_ID = 9001
+    const val KEEPALIVE_NOTIFICATION_ID = 9002
+
+    const val ACTION_QUICK_REPLY = "com.luna.luna.ACTION_QUICK_REPLY"
+    const val EXTRA_CARD_ID = "luna_card_id"
+    const val EXTRA_DISPLAY_NAME = "luna_display_name"
+    const val EXTRA_AVATAR_PATH = "luna_avatar_path"
+    const val EXTRA_DEEP_LINK_CARD_ID = "luna_deep_link_card_id"
+    const val KEY_QUICK_REPLY_TEXT = "luna_quick_reply_text"
+
+    private const val MAX_STAGED_MESSAGES = 10
+    private const val SEGMENT_DELAY_MS = 1300L
+    private const val AVATAR_SIZE_PX = 128
+
+    private val roleMessages =
+        ConcurrentHashMap<String, MutableList<NotificationCompat.MessagingStyle.Message>>()
+
+    private val avatarCache = object : LruCache<String, Bitmap>(12) {}
+
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+
+        val messageChannel = NotificationChannel(
+            CHANNEL_MESSAGES,
+            "AI 消息",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "来自 Luna 角色的回复与主动消息"
+            enableVibration(true)
+            setShowBadge(true)
+        }
+
+        val taskChannel = NotificationChannel(
+            CHANNEL_BACKGROUND_TASK,
+            "后台生成",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "保持 AI 回复与生图在后台稳定完成"
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
+
+        val keepaliveChannel = NotificationChannel(
+            CHANNEL_KEEPALIVE,
+            "后台保活",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "可选的后台调度保活通知"
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
+
+        manager.createNotificationChannel(messageChannel)
+        manager.createNotificationChannel(taskChannel)
+        manager.createNotificationChannel(keepaliveChannel)
+    }
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED &&
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    fun buildForegroundTaskNotification(context: Context, subtitle: String): Notification {
+        ensureChannels(context)
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+        val contentIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                context,
+                FOREGROUND_TASK_NOTIFICATION_ID,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+        return NotificationCompat.Builder(context, CHANNEL_BACKGROUND_TASK)
+            .setSmallIcon(R.drawable.ic_luna_notification)
+            .setContentTitle("Luna")
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
+            .build()
+    }
+
+    fun buildKeepaliveNotification(context: Context): Notification {
+        ensureChannels(context)
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+        val contentIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                context,
+                KEEPALIVE_NOTIFICATION_ID,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+        return NotificationCompat.Builder(context, CHANNEL_KEEPALIVE)
+            .setSmallIcon(R.drawable.ic_luna_notification)
+            .setContentTitle("Luna 后台守护")
+            .setContentText("已开启增强保活，仅按独立计划唤醒角色")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
+            .build()
+    }
+
+    fun clearRoleNotification(context: Context, cardId: String) {
+        if (cardId.isBlank()) return
+        roleMessages.remove(cardId)
+        val notifId = LunaRoleRegistry.getOrAssignRoleIntId(context, cardId)
+        try {
+            NotificationManagerCompat.from(context).cancel(notifId)
+        } catch (_: SecurityException) {
+            // Ignore.
+        }
+    }
+
+    fun recordQuickReplyUserMessage(
+        context: Context,
+        cardId: String,
+        displayName: String,
+        avatarPath: String?,
+        userText: String
+    ) {
+        if (cardId.isBlank() || userText.isBlank()) return
+        val userPerson = Person.Builder()
+            .setName("我")
+            .setKey("luna_user")
+            .build()
+        val msg = NotificationCompat.MessagingStyle.Message(
+            userText,
+            System.currentTimeMillis(),
+            userPerson
+        )
+        appendMessage(cardId, msg)
+        postMessagingNotification(
+            context = context,
+            cardId = cardId,
+            displayName = displayName,
+            avatarPath = avatarPath,
+            silentUpdate = true
+        )
+    }
+
+    /**
+     * Delivers segmented bubbles sequentially into the role's MessagingStyle card.
+     * Bubble 0 alerts with sound/vibration when [alertFirst] is true; follow-up bubbles
+     * sleep ~1.3s and update the same notification silently.
+     */
+    fun deliverRoleBubbles(
+        context: Context,
+        cardId: String,
+        displayName: String,
+        avatarPath: String?,
+        bubbles: List<String>,
+        hasImage: Boolean = false,
+        alertFirst: Boolean = true
+    ) {
+        if (cardId.isBlank()) return
+        if (LunaForegroundState.isViewingRole(cardId)) return
+        if (!hasNotificationPermission(context)) return
+
+        val effectiveBubbles = bubbles
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty {
+                if (hasImage) listOf("[图片]") else emptyList()
+            }
+        if (effectiveBubbles.isEmpty()) return
+
+        val rolePerson = buildRolePerson(cardId, displayName, avatarPath)
+        for (index in effectiveBubbles.indices) {
+            if (index > 0) {
+                try {
+                    Thread.sleep(SEGMENT_DELAY_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return
+                }
+            }
+            if (LunaForegroundState.isViewingRole(cardId)) {
+                clearRoleNotification(context, cardId)
+                return
+            }
+            val text = effectiveBubbles[index]
+            val msg = NotificationCompat.MessagingStyle.Message(
+                text,
+                System.currentTimeMillis(),
+                rolePerson
+            )
+            appendMessage(cardId, msg)
+            val silent = !(index == 0 && alertFirst)
+            postMessagingNotification(
+                context = context,
+                cardId = cardId,
+                displayName = displayName,
+                avatarPath = avatarPath,
+                silentUpdate = silent
+            )
+        }
+    }
+
+    private fun appendMessage(
+        cardId: String,
+        message: NotificationCompat.MessagingStyle.Message
+    ) {
+        val list = roleMessages.computeIfAbsent(cardId) { mutableListOf() }
+        synchronized(list) {
+            list.add(message)
+            while (list.size > MAX_STAGED_MESSAGES) {
+                list.removeAt(0)
+            }
+        }
+    }
+
+    private fun postMessagingNotification(
+        context: Context,
+        cardId: String,
+        displayName: String,
+        avatarPath: String?,
+        silentUpdate: Boolean
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val safeName = displayName.ifBlank { "Luna" }
+        val userPerson = Person.Builder()
+            .setName("我")
+            .setKey("luna_user")
+            .build()
+        val rolePerson = buildRolePerson(cardId, safeName, avatarPath)
+        val style = NotificationCompat.MessagingStyle(userPerson)
+            .setConversationTitle(safeName)
+            .setGroupConversation(false)
+
+        val list = roleMessages[cardId]
+        val snapshot = if (list != null) {
+            synchronized(list) { list.toList() }
+        } else {
+            emptyList()
+        }
+        if (snapshot.isEmpty()) return
+        for (item in snapshot) {
+            style.addMessage(item)
+        }
+
+        val notifId = LunaRoleRegistry.getOrAssignRoleIntId(context, cardId)
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("luna://chat/$cardId")
+            putExtra(EXTRA_DEEP_LINK_CARD_ID, cardId)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val tapPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val remoteInput = RemoteInput.Builder(KEY_QUICK_REPLY_TEXT)
+            .setLabel("回复 $safeName...")
+            .build()
+        val replyIntent = Intent(context, LunaNotificationReplyReceiver::class.java).apply {
+            action = ACTION_QUICK_REPLY
+            data = Uri.parse("luna://quick-reply/$cardId")
+            putExtra(EXTRA_CARD_ID, cardId)
+            putExtra(EXTRA_DISPLAY_NAME, safeName)
+            if (!avatarPath.isNullOrBlank()) {
+                putExtra(EXTRA_AVATAR_PATH, avatarPath)
+            }
+        }
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId,
+            replyIntent,
+            replyFlags
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_luna_reply,
+            "回复",
+            replyPendingIntent
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .setShowsUserInterface(false)
+            .build()
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_luna_notification)
+            .setStyle(style)
+            .setContentIntent(tapPendingIntent)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOnlyAlertOnce(silentUpdate)
+            .setSilent(silentUpdate)
+            .addAction(replyAction)
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS revoked concurrently.
+        }
+    }
+
+    private fun buildRolePerson(cardId: String, displayName: String, avatarPath: String?): Person {
+        val builder = Person.Builder()
+            .setName(displayName.ifBlank { "Luna" })
+            .setKey(cardId)
+        loadCircularAvatar(avatarPath)?.let { bmp ->
+            builder.setIcon(IconCompat.createWithBitmap(bmp))
+        }
+        return builder.build()
+    }
+
+    private fun loadCircularAvatar(avatarPath: String?): Bitmap? {
+        if (avatarPath.isNullOrBlank()) return null
+        val file = File(avatarPath)
+        if (!file.isFile) return null
+        val cacheKey = "${file.absolutePath}:${file.lastModified()}"
+        avatarCache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
+
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sampleSize = 1
+            val minSide = minOf(bounds.outWidth, bounds.outHeight)
+            while (minSide / (sampleSize * 2) >= AVATAR_SIZE_PX) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+            val circular = try {
+                toCircularBitmap(decoded, AVATAR_SIZE_PX)
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+            avatarCache.put(cacheKey, circular)
+            circular
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun toCircularBitmap(source: Bitmap, sizePx: Int): Bitmap {
+        val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+
+        val scale = maxOf(
+            sizePx.toFloat() / source.width.toFloat(),
+            sizePx.toFloat() / source.height.toFloat()
+        )
+        val dx = (sizePx - source.width * scale) * 0.5f
+        val dy = (sizePx - source.height * scale) * 0.5f
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(dx, dy)
+        }
+        shader.setLocalMatrix(matrix)
+        paint.shader = shader
+
+        val radius = sizePx * 0.5f
+        canvas.drawCircle(radius, radius, radius, paint)
+        return output
+    }
+}

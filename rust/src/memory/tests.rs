@@ -1281,7 +1281,7 @@ fn schema_v1_to_v4_upgrade_keeps_index_pins_and_manual_impression() {
         assert_eq!(
             conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
                 .unwrap(),
-            5
+            6
         );
         assert_eq!(
             conn.query_row(

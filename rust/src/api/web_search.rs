@@ -995,6 +995,23 @@ pub(crate) fn sanitize_search_query(raw: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) async fn quick_city_weather(hint_text: &str) -> Option<String> {
+    let city = weather::extract_known_city(hint_text)?;
+    let query = format!("{city} 今天天气");
+    let location = weather::normalized_location(&query)?;
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let hit = tokio::time::timeout(Duration::from_millis(1500), weather::search(&location, deadline))
+        .await
+        .ok()??;
+    let line = hit.snippet.lines().next().unwrap_or(&hit.snippet).trim();
+    if line.is_empty() {
+        None
+    } else {
+        Some(format!("{city}：{}", line.chars().take(80).collect::<String>()))
+    }
+}
+
 fn contains_cjk(text: &str) -> bool {
     text.chars().any(|c| {
         ('\u{4E00}'..='\u{9FFF}').contains(&c)

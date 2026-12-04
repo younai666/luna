@@ -21,6 +21,7 @@ CharacterCardDto _role(String id, String name) => CharacterCardDto(
   marks: '',
   avatarPath: '',
   isDefault: false,
+  scene: '',
 );
 
 class _MemoryApi extends RustLibApi {

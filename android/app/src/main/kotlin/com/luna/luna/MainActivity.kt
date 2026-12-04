@@ -13,6 +13,7 @@ class MainActivity : FlutterActivity() {
     private val media = LunaMediaBridge(this, tasks)
     private val vault = LunaVaultBridge(this, tasks, media)
     private val updates = LunaUpdateBridge(this, tasks)
+    private val background = LunaBackgroundBridge(this, tasks)
 
     private var providerVpnObserver: ProviderVpnObserver? = null
 
@@ -22,6 +23,14 @@ class MainActivity : FlutterActivity() {
             // Flutter paints focus on its controls. The Android view spans the entire screen.
             findViewById<FlutterView>(FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
         }
+        LunaNotificationManager.ensureChannels(applicationContext)
+        handleLaunchIntent(intent, isWarmLaunch = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent, isWarmLaunch = true)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -32,12 +41,26 @@ class MainActivity : FlutterActivity() {
         updates.configure(flutterEngine)
         media.configure(flutterEngine)
         vault.configure(flutterEngine)
+        background.configure(flutterEngine)
     }
 
     override fun onStart() {
         super.onStart()
         // Silent, zero-jank background cache hygiene on launch/foreground.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        LunaForegroundState.isAppInForeground = true
+        LunaForegroundState.activeRoleCardId?.let { activeId ->
+            LunaNotificationManager.clearRoleNotification(this, activeId)
+        }
+    }
+
+    override fun onPause() {
+        LunaForegroundState.isAppInForeground = false
+        super.onPause()
     }
 
     override fun onStop() {
@@ -56,9 +79,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        LunaForegroundState.isAppInForeground = false
         providerVpnObserver?.close()
         providerVpnObserver = null
         tasks.isActivityDestroyed = true
+        background.close()
         media.interruptPicker()
         updates.close()
         media.interruptExports()
@@ -70,7 +95,11 @@ class MainActivity : FlutterActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        media.onRequestPermissionsResult(requestCode, grantResults)
+        if (requestCode == LunaBackgroundBridge.REQ_NOTIFICATION_PERMISSION) {
+            background.onRequestPermissionsResult(requestCode, grantResults)
+        } else {
+            media.onRequestPermissionsResult(requestCode, grantResults)
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -81,5 +110,26 @@ class MainActivity : FlutterActivity() {
         } else {
             media.onActivityResult(requestCode, resultCode, data)
         }
+    }
+
+    private fun handleLaunchIntent(intent: Intent?, isWarmLaunch: Boolean) {
+        val cardId = extractDeepLinkCardId(intent) ?: return
+        LunaNotificationManager.clearRoleNotification(this, cardId)
+        if (isWarmLaunch) {
+            LunaForegroundState.notifyDeepLinkToFlutter(cardId)
+        } else {
+            LunaForegroundState.setPendingDeepLink(cardId)
+        }
+    }
+
+    private fun extractDeepLinkCardId(intent: Intent?): String? {
+        if (intent == null) return null
+        val fromExtra = intent.getStringExtra(LunaNotificationManager.EXTRA_DEEP_LINK_CARD_ID)
+        if (!fromExtra.isNullOrBlank()) return fromExtra
+        val uri = intent.data ?: return null
+        if (uri.scheme == "luna" && uri.host == "chat") {
+            return uri.lastPathSegment?.takeIf { it.isNotBlank() }
+        }
+        return null
     }
 }

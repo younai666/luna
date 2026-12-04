@@ -35,6 +35,11 @@ class _LunaHomePageState extends State<LunaHomePage>
         if (mounted) showLunaToast(context, message, isError: isError);
       },
     );
+    LunaBackgroundBridge.ensureHandlerRegistered();
+    LunaBackgroundBridge.onNotificationDeepLink = _handleNotificationDeepLink;
+    LunaBackgroundBridge.onDetachedJobUpdated =
+        _engine.handleNativeDetachedJobUpdated;
+    unawaited(_consumeInitialDeepLink());
     _tabOpacities = List<AnimationController>.generate(
       _tabCount,
       (int i) => AnimationController(
@@ -49,12 +54,56 @@ class _LunaHomePageState extends State<LunaHomePage>
 
   @override
   void dispose() {
+    if (identical(
+      LunaBackgroundBridge.onNotificationDeepLink,
+      _handleNotificationDeepLink,
+    )) {
+      LunaBackgroundBridge.onNotificationDeepLink = null;
+    }
+    if (identical(
+      LunaBackgroundBridge.onDetachedJobUpdated,
+      _engine.handleNativeDetachedJobUpdated,
+    )) {
+      LunaBackgroundBridge.onDetachedJobUpdated = null;
+    }
     WidgetsBinding.instance.removeObserver(this);
     for (final AnimationController controller in _tabOpacities) {
       controller.dispose();
     }
     _engine.dispose();
     super.dispose();
+  }
+
+  Future<void> _consumeInitialDeepLink() async {
+    final String? cardId = await LunaBackgroundBridge.consumeInitialDeepLink();
+    if (!mounted || cardId == null) return;
+    await _handleNotificationDeepLink(cardId);
+  }
+
+  Future<void> _handleNotificationDeepLink(String cardId) async {
+    await _engine.waitForHistoryReady();
+    if (!mounted) return;
+    if (LunaRustBridge.characterCard(cardId) == null) {
+      await LunaRustBridge.ensureInitialized();
+      if (!mounted || LunaRustBridge.characterCard(cardId) == null) return;
+    }
+    await _engine.syncBackgroundInbox();
+    if (!mounted) return;
+    unawaited(LunaBackgroundBridge.clearRoleNotification(cardId));
+    if (_engine.openCardId == cardId) {
+      unawaited(LunaBackgroundBridge.setActiveForegroundRole(cardId));
+      return;
+    }
+    if (_selectedTab != 0) {
+      _selectTab(0);
+    }
+    final NavigatorState? nav = Navigator.maybeOf(context);
+    if (nav != null && nav.canPop()) {
+      nav.popUntil((Route<dynamic> route) => route.isFirst);
+    }
+    if (mounted) {
+      _openRoleChat(cardId);
+    }
   }
 
   @override

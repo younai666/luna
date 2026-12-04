@@ -73,6 +73,12 @@ pub(super) struct TimeGapNote {
     elapsed: String,
 }
 
+impl TimeGapNote {
+    pub(super) fn elapsed_text(&self) -> &str {
+        &self.elapsed
+    }
+}
+
 pub(super) fn time_gap_note(context: &ChatTimeContextDto) -> Option<TimeGapNote> {
     let gap = current_message_gap(context).filter(|gap| gap.is_break(CHAT_SEPARATOR_GAP))?;
     Some(TimeGapNote {

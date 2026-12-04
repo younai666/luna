@@ -136,6 +136,22 @@ pub(crate) fn has_known_weather_place(query: &str) -> bool {
     })
 }
 
+pub(crate) fn extract_known_city(text: &str) -> Option<&'static str> {
+    for &city in MAINLAND_CITIES {
+        if text.contains(city) {
+            return Some(city);
+        }
+    }
+    for (aliases, _) in OTHER_CITIES {
+        for &alias in *aliases {
+            if text.contains(alias) {
+                return Some(alias);
+            }
+        }
+    }
+    None
+}
+
 fn city_region(name: &str) -> Option<(&'static str, &'static str)> {
     if MAINLAND_CITIES
         .iter()

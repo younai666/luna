@@ -11,6 +11,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
@@ -31,6 +32,15 @@ class PersonaScreen extends StatefulWidget {
   static const Key remarkNameFieldKey = Key('luna_persona_remark_name');
   static const Key descriptionFieldKey = Key('luna_persona_description');
   static const Key promptFieldKey = Key('luna_persona_prompt');
+  static const Key sceneFieldKey = Key('luna_persona_scene');
+  static const Key aiSceneButtonKey = Key('luna_persona_ai_scene_btn');
+  static const Key aiSceneDialogKey = Key('luna_persona_ai_scene_dialog');
+  static const Key aiSceneHintFieldKey = Key('luna_persona_ai_scene_hint');
+  static const Key aiSceneGenerateButtonKey = Key(
+    'luna_persona_ai_scene_generate',
+  );
+  static const Key aiScenePreviewFieldKey = Key('luna_persona_ai_scene_preview');
+  static const Key aiSceneApplyButtonKey = Key('luna_persona_ai_scene_apply');
   static const Key chatStyleFieldKey = Key('luna_persona_chat_style');
   static const Key advancedPromptFieldKey = Key('luna_persona_advanced');
   static const Key marksFieldKey = Key('luna_persona_marks');
@@ -45,6 +55,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
   late final TextEditingController _remarkNameController;
   late final TextEditingController _descriptionController;
   late final TextEditingController _settingController;
+  late final TextEditingController _sceneController;
   late final TextEditingController _chatStyleController;
   late final TextEditingController _advancedController;
   late final TextEditingController _marksController;
@@ -70,6 +81,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
       _remarkNameController = TextEditingController();
       _descriptionController = TextEditingController();
       _settingController = TextEditingController();
+      _sceneController = TextEditingController();
       _chatStyleController = TextEditingController();
       _advancedController = TextEditingController();
       _marksController = TextEditingController();
@@ -83,6 +95,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
       _descriptionController = TextEditingController(text: active?.description);
       _settingController = TextEditingController(
         text: active?.characterSetting,
+      );
+      _sceneController = TextEditingController(
+        text: LunaRustBridge.sceneForCard(_editingCardId),
       );
       _chatStyleController = TextEditingController(text: active?.chatStyle);
       _advancedController = TextEditingController(text: active?.advancedPrompt);
@@ -105,6 +120,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
     _remarkNameController.dispose();
     _descriptionController.dispose();
     _settingController.dispose();
+    _sceneController.dispose();
     _chatStyleController.dispose();
     _advancedController.dispose();
     _marksController.dispose();
@@ -118,6 +134,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
     _remarkNameController.text = card.remarkName;
     _descriptionController.text = card.description;
     _settingController.text = card.characterSetting;
+    _sceneController.text = LunaRustBridge.sceneForCard(card.id);
     _chatStyleController.text = card.chatStyle;
     _advancedController.text = card.advancedPrompt;
     _marksController.text = card.marks;
@@ -189,6 +206,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
           marks: card.marks,
           avatarPath: nextAvatarPath,
           isDefault: card.isDefault,
+          scene: card.scene,
         ),
         setActive: false,
         existingOnly: true,
@@ -231,6 +249,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
             marks: _marksController.text,
             avatarPath: _avatarPath,
             isDefault: false,
+            scene: _sceneController.text,
           ),
           setActive: false,
           existingOnly: false,
@@ -269,6 +288,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
           marks: _marksController.text,
           avatarPath: _avatarPath,
           isDefault: card.isDefault,
+          scene: _sceneController.text,
         ),
         setActive: false,
         existingOnly: true,
@@ -432,11 +452,37 @@ class _PersonaScreenState extends State<PersonaScreen> {
     );
   }
 
+  Future<void> _openAiSceneWriter(BuildContext anchor) async {
+    if (_isSaving) return;
+    HapticFeedback.selectionClick();
+    FocusManager.instance.primaryFocus?.unfocus();
+    final String? result = await showLunaGlassPopup<String>(
+      anchor,
+      builder: (_) => _AiSceneWriterDialog(
+        cardId: widget.isCreating ? null : _editingCardId,
+        name: _nameController.text.trim().isNotEmpty
+            ? _nameController.text.trim()
+            : _defaultDraftName,
+        description: _descriptionController.text.trim(),
+        characterSetting: _settingController.text.trim(),
+        chatStyle: _chatStyleController.text.trim(),
+        currentScene: _sceneController.text.trim(),
+      ),
+    );
+    if (!mounted || result == null) return;
+    setState(() {
+      _sceneController.text = result.trim();
+    });
+    showLunaToast(context, '已填入场景草稿，记得右上角保存');
+  }
+
   Widget _multilineSection(
     BuildContext context, {
     required Key fieldKey,
     required Widget icon,
     required String title,
+    String? badge,
+    Widget? trailing,
     required TextEditingController controller,
     required String hint,
     required int minLines,
@@ -461,6 +507,18 @@ class _PersonaScreenState extends State<PersonaScreen> {
                   fontWeight: FontWeight.w600,
                 ),
               ),
+              if (badge != null) ...[
+                const SizedBox(width: 7.0),
+                Text(
+                  badge,
+                  style: TextStyle(
+                    color: foreground.withAlpha(0x88),
+                    fontSize: 12.0,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+              if (trailing != null) ...[const Spacer(), trailing],
             ],
           ),
           const SizedBox(height: 10.0),
@@ -587,7 +645,74 @@ class _PersonaScreenState extends State<PersonaScreen> {
 
               const SizedBox(height: 16.0),
 
-              // Card 3: 对话风格与称呼
+              // Card 3: 场景（选填 + AI 帮写场景）
+              Builder(
+                builder: (BuildContext cardCtx) {
+                  final Color accent = Theme.of(cardCtx).colorScheme.primary;
+                  final bool isLight =
+                      LunaBackdropStyle.glassToneOf(cardCtx) ==
+                      LunaGlassTone.light;
+                  return LiquidGlassCard(
+                    borderRadius: 26.0,
+                    rimIntensity: 0.60,
+                    frostStrength: 0.38,
+                    rimAngleRad: -0.34,
+                    child: _multilineSection(
+                      cardCtx,
+                      fieldKey: PersonaScreen.sceneFieldKey,
+                      icon: LunaGlyph.scene(size: 18.5, color: foreground),
+                      title: '场景',
+                      badge: '选填',
+                      trailing: LunaElasticPress(
+                        child: GestureDetector(
+                          key: PersonaScreen.aiSceneButtonKey,
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => _openAiSceneWriter(cardCtx),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11.0,
+                              vertical: 5.5,
+                            ),
+                            decoration: ShapeDecoration(
+                              color: foreground.withValues(
+                                alpha: isLight ? 0.09 : 0.13,
+                              ),
+                              shape: const StadiumBorder(),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                LunaGlyph.sparkleStar(
+                                  size: 14.0,
+                                  color: accent,
+                                  filled: true,
+                                ),
+                                const SizedBox(width: 5.0),
+                                Text(
+                                  'AI 帮写场景',
+                                  style: TextStyle(
+                                    color: foreground,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      controller: _sceneController,
+                      hint: '居住地图、常去地点、工作日与周末弹性作息、共同生活设定（选填）…',
+                      minLines: 3,
+                      maxLines: 10,
+                    ),
+                  );
+                },
+              ),
+
+              const SizedBox(height: 16.0),
+
+              // Card 4: 对话风格与称呼
               LiquidGlassCard(
                 borderRadius: 26.0,
                 rimIntensity: 0.60,
@@ -681,6 +806,349 @@ class _PersonaScreenState extends State<PersonaScreen> {
           ),
         ];
       },
+    );
+  }
+}
+
+class _AiSceneWriterDialog extends StatefulWidget {
+  const _AiSceneWriterDialog({
+    required this.cardId,
+    required this.name,
+    required this.description,
+    required this.characterSetting,
+    required this.chatStyle,
+    required this.currentScene,
+  });
+
+  final String? cardId;
+  final String name;
+  final String description;
+  final String characterSetting;
+  final String chatStyle;
+  final String currentScene;
+
+  @override
+  State<_AiSceneWriterDialog> createState() => _AiSceneWriterDialogState();
+}
+
+class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
+  final TextEditingController _hintController = TextEditingController();
+  final TextEditingController _previewController = TextEditingController();
+
+  bool _generating = false;
+  bool _hasResult = false;
+  String? _errorText;
+  String? _usedModel;
+  int? _activeRequestId;
+
+  @override
+  void dispose() {
+    LunaRustBridge.cancelRequest(_activeRequestId);
+    _hintController.dispose();
+    _previewController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _generate() async {
+    if (_generating) return;
+    HapticFeedback.selectionClick();
+    FocusManager.instance.primaryFocus?.unfocus();
+    final int? reqId = LunaRustBridge.beginRequest();
+    setState(() {
+      _activeRequestId = reqId;
+      _generating = true;
+      _errorText = null;
+    });
+    try {
+      final result = await LunaRustBridge.generateSceneDraft(
+        cardId: widget.cardId,
+        name: widget.name,
+        description: widget.description,
+        characterSetting: widget.characterSetting,
+        chatStyle: widget.chatStyle,
+        currentScene: widget.currentScene,
+        userHint: _hintController.text.trim(),
+        requestId: reqId,
+      );
+      if (!mounted) return;
+      if (result.ok && result.sceneText.trim().isNotEmpty) {
+        setState(() {
+          _previewController.text = result.sceneText.trim();
+          _hasResult = true;
+          _usedModel = result.usedModel.trim().isEmpty
+              ? null
+              : result.usedModel.trim();
+        });
+      } else {
+        setState(() {
+          _errorText = result.errorMessage.trim().isNotEmpty
+              ? result.errorMessage.trim()
+              : '场景生成失败，请稍后重试';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _errorText = '$error');
+      }
+    } finally {
+      LunaRustBridge.cancelRequest(reqId);
+      if (_activeRequestId == reqId) {
+        _activeRequestId = null;
+      }
+      if (mounted) {
+        setState(() => _generating = false);
+      }
+    }
+  }
+
+  void _apply() {
+    final String text = _previewController.text.trim();
+    if (text.isEmpty) return;
+    HapticFeedback.selectionClick();
+    Navigator.of(context).pop(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final Color accent = Theme.of(context).colorScheme.primary;
+    final bool isLight =
+        LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+    final bool hasExisting = widget.currentScene.trim().isNotEmpty;
+
+    return Dialog(
+      key: PersonaScreen.aiSceneDialogKey,
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18.0, vertical: 16.0),
+      constraints: const BoxConstraints(maxWidth: 460.0),
+      child: LiquidGlassCard(
+        borderRadius: 28.0,
+        fillOpacity: 0.0,
+        accentTint: 0.0,
+        frostStrength: 0.62,
+        rimIntensity: 0.76,
+        child: ColoredBox(
+          color: isLight
+              ? Colors.white.withValues(alpha: 0.74)
+              : Colors.black.withValues(alpha: 0.56),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 14.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    LunaGlyph.sparkleStar(
+                      size: 18.0,
+                      color: accent,
+                      filled: true,
+                    ),
+                    const SizedBox(width: 8.0),
+                    Expanded(
+                      child: Text(
+                        'AI 帮写场景',
+                        style: TextStyle(
+                          color: foreground,
+                          fontSize: 17.0,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6.0),
+                Text(
+                  hasExisting
+                      ? '将结合「${widget.name}」的人设与当前场景，润色为有弹性作息与生活气息的场景设定。'
+                      : '将根据「${widget.name}」的人设，自动构思居住环境、常去地点与弹性作息。',
+                  style: TextStyle(
+                    color: foreground.withValues(alpha: 0.68),
+                    fontSize: 12.8,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 12.0),
+                TextField(
+                  key: PersonaScreen.aiSceneHintFieldKey,
+                  controller: _hintController,
+                  contextMenuBuilder: buildLunaTextMenu,
+                  minLines: 1,
+                  maxLines: 3,
+                  style: TextStyle(color: foreground, fontSize: 14.0),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    filled: true,
+                    fillColor: foreground.withValues(alpha: 0.09),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 13.0,
+                      vertical: 11.0,
+                    ),
+                    hintText: '补充偏好或要求（可选，如：住在江边、周末常去旧书店）…',
+                    hintStyle: TextStyle(
+                      color: foreground.withAlpha(0x98),
+                      fontSize: 13.2,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16.0),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+                LunaGlassReveal(
+                  child: (_generating || _errorText != null || _hasResult)
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 14.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              if (_generating)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 10.0,
+                                  ),
+                                  child: Text(
+                                    '正在结合人设构思生活场景…',
+                                    style: TextStyle(
+                                      color: foreground.withValues(alpha: 0.78),
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                ),
+                              if (_errorText != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8.0),
+                                  child: Text(
+                                    _errorText!,
+                                    style: TextStyle(
+                                      color: lunaSettingsErrorColor(context),
+                                      fontSize: 13.0,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                              if (_hasResult) ...[
+                                Row(
+                                  children: <Widget>[
+                                    Text(
+                                      '生成预览（可自由修改）',
+                                      style: TextStyle(
+                                        color: foreground.withValues(
+                                          alpha: 0.76,
+                                        ),
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (_usedModel != null) ...[
+                                      const Spacer(),
+                                      Text(
+                                        _usedModel!,
+                                        style: TextStyle(
+                                          color: foreground.withValues(
+                                            alpha: 0.50,
+                                          ),
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 8.0),
+                                TextField(
+                                  key: PersonaScreen.aiScenePreviewFieldKey,
+                                  controller: _previewController,
+                                  contextMenuBuilder: buildLunaTextMenu,
+                                  minLines: 4,
+                                  maxLines: 9,
+                                  style: TextStyle(
+                                    color: foreground,
+                                    fontSize: 13.8,
+                                    height: 1.5,
+                                  ),
+                                  decoration: InputDecoration(
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: foreground.withValues(
+                                      alpha: 0.09,
+                                    ),
+                                    contentPadding: const EdgeInsets.all(12.0),
+                                    border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(16.0),
+                                      borderSide: BorderSide.none,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        )
+                      : null,
+                ),
+                const SizedBox(height: 14.0),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8.0,
+                  runSpacing: 8.0,
+                  children: <Widget>[
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: foreground.withValues(alpha: 0.78),
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('取消'),
+                    ),
+                    TextButton(
+                      key: PersonaScreen.aiSceneGenerateButtonKey,
+                      style: TextButton.styleFrom(
+                        foregroundColor: foreground,
+                        backgroundColor: foreground.withValues(alpha: 0.12),
+                        shape: const StadiumBorder(),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14.0,
+                          vertical: 8.0,
+                        ),
+                      ),
+                      onPressed: _generating ? null : _generate,
+                      child: Text(
+                        _generating
+                            ? '生成中…'
+                            : (_hasResult
+                                  ? '重新生成'
+                                  : (hasExisting ? '润色场景' : '开始生成')),
+                      ),
+                    ),
+                    if (_hasResult && !_generating)
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: _previewController,
+                        builder: (BuildContext context, value, _) {
+                          final bool canApply = value.text.trim().isNotEmpty;
+                          return TextButton(
+                            key: PersonaScreen.aiSceneApplyButtonKey,
+                            style: TextButton.styleFrom(
+                              foregroundColor: LunaColors.onFill(accent),
+                              backgroundColor: canApply
+                                  ? accent
+                                  : foreground.withValues(alpha: 0.12),
+                              shape: const StadiumBorder(),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16.0,
+                                vertical: 8.0,
+                              ),
+                            ),
+                            onPressed: canApply ? _apply : null,
+                            child: const Text('应用到场景'),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

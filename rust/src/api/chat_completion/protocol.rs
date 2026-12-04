@@ -109,6 +109,22 @@ impl ChatModel<'_> {
             .map(|(_, content)| content)
     }
 
+    pub(super) async fn complete_text(
+        &self,
+        system: &str,
+        input: &str,
+        max_tokens: u32,
+        temperature: f32,
+    ) -> Reply {
+        let mut payload = self.json_payload(system, input, max_tokens);
+        if self.protocol == ApiProtocol::Gemini {
+            payload["generationConfig"]["temperature"] = json!(temperature);
+        } else {
+            payload["temperature"] = json!(temperature);
+        }
+        self.send(payload).await
+    }
+
     fn json_payload(&self, system: &str, input: &str, max_tokens: u32) -> Value {
         match self.protocol {
             ApiProtocol::OpenAiCompatible => json!({

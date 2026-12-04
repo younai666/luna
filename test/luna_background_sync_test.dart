@@ -1,0 +1,607 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:luna/main.dart';
+import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/luna_chat_list_screen.dart';
+import 'package:luna/screens/persona_screen.dart';
+import 'package:luna/screens/startup_agreement.dart';
+import 'package:luna/services/luna_background_bridge.dart';
+import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/src/rust/api/character_memory.dart';
+import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/api/proactive.dart';
+import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_input_bar.dart';
+import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_top_status_pill.dart';
+
+import 'support/luna_test_io.dart';
+
+class _SyncMemoryMock extends RustLibApi {
+  final List<String> syncedConvIds = <String>[];
+
+  @override
+  Future<void> crateApiCharacterMemoryReconcileMemoryHistory({
+    required List<String> conversationIds,
+  }) async {}
+
+  @override
+  Future<MemoryCheckpointDto> crateApiCharacterMemoryReadMemoryCheckpoint({
+    required String conversationId,
+    required String cardId,
+  }) async => const MemoryCheckpointDto(
+    indexedCount: 0,
+    timedCount: 0,
+    lastMessageId: '',
+    lastSentAtMs: 0,
+    lastIsUser: false,
+    historyVersion: 0,
+    retainedStart: 0,
+  );
+
+  @override
+  Future<MemoryCheckpointDto>
+  crateApiCharacterMemorySyncConversationMemoryHistory({
+    required MemoryHistorySyncDto history,
+  }) async {
+    syncedConvIds.add(history.conversationId);
+    return MemoryCheckpointDto(
+      indexedCount: history.messages.length,
+      timedCount: history.messages.length,
+      lastMessageId: history.messages.lastOrNull?.id ?? '',
+      lastSentAtMs: history.messages.lastOrNull?.sentAtMs ?? 0,
+      lastIsUser: history.messages.lastOrNull?.isUser ?? false,
+      historyVersion: 1,
+      retainedStart: 0,
+    );
+  }
+
+  @override
+  int crateApiLunaCoreStartLunaRequest() => 1;
+
+  @override
+  void crateApiLunaCoreCancelLunaRequest({required int id}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Future<void> _drainDiskIo(WidgetTester tester) async {
+  bool? flushed;
+  unawaited(LunaChatStorage.flushPending().then((v) => flushed = v));
+  for (int i = 0; i < 60; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
+    if (flushed != null && i >= 3) break;
+  }
+}
+
+Future<void> _mountAppWithStorage(WidgetTester tester) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildLunaTheme(),
+      home: const LunaHomePage(),
+    ),
+  );
+  for (int i = 0; i < 60; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
+  }
+  await _drainDiskIo(tester);
+  for (int i = 0; i < 15; i++) {
+    await tester.pump(const Duration(milliseconds: 40));
+  }
+}
+
+Future<void> _lifecycle(WidgetTester tester, AppLifecycleState state) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    SystemChannels.lifecycle.name,
+    SystemChannels.lifecycle.codec.encodeMessage(state.toString()),
+    (_) {},
+  );
+}
+
+void main() {
+  final messenger =
+      TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+  const vaultChannel = MethodChannel('com.luna.luna/vault');
+  const bgChannel = MethodChannel('com.luna.luna/background');
+
+  setUp(() {
+    LunaBackgroundBridge.resetForTest();
+    LunaRustBridge.resetProactiveTestOverrides();
+    messenger.setMockMethodCallHandler(vaultChannel, (call) async {
+      if (call.method == 'loadAgreementVersion') {
+        return LunaStartupAgreement.version;
+      }
+      return null;
+    });
+  });
+
+  tearDown(() {
+    LunaBackgroundBridge.resetForTest();
+    LunaRustBridge.resetProactiveTestOverrides();
+    LunaChatStorage.resetForTest();
+    messenger.setMockMethodCallHandler(vaultChannel, null);
+    messenger.setMockMethodCallHandler(bgChannel, null);
+  });
+
+  testWidgets(
+    'Cold start atomically merges detached_reply, proactive, and quick_reply before ack, sorts list, sets unread, and queues memory',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('luna_inbox_merge_');
+      LunaChatStorage.storageDirOverride = tempDir.path;
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final originalLib = LunaRustBridge.personaLibrary.value;
+      final defaultCard = originalLib.cards.first;
+      const roleB = CharacterCardDto(
+        id: 'role_pro',
+        name: '夏树',
+        remarkName: '',
+        description: '',
+        characterSetting: '',
+        openingStatement: '',
+        chatStyle: '',
+        advancedPrompt: '',
+        marks: '',
+        avatarPath: '',
+        isDefault: false,
+        scene: '住在海边小镇，周末喜欢去灯塔散步。',
+      );
+      LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
+        activeCardId: defaultCard.id,
+        cards: [defaultCard, roleB],
+      );
+      addTearDown(() => LunaRustBridge.personaLibrary.value = originalLib);
+
+      // Persist pre-existing snapshot with an in-flight user bubble `msg_1`.
+      await tester.runAsync(() async {
+        await LunaChatStorage.save(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'chat_1',
+                title: '刚刚出发了',
+                characterCardId: defaultCard.id,
+              ),
+            ],
+            messagesByConversation: {
+              'chat_1': const [
+                LunaChatMessage(
+                  id: 'msg_1',
+                  sender: LunaMessageSender.user,
+                  text: '刚刚出发了',
+                  sentAtMs: 1000,
+                  replyTurnId: 'msg_1',
+                  replyState: LunaReplyState.pending,
+                ),
+              ],
+            },
+            activeConversationId: null,
+            conversationSeq: 1,
+            messageSeq: 1,
+          ),
+        );
+      });
+
+      final memoryMock = _SyncMemoryMock();
+      final disposeMock = LunaRustBridge.useMockMemoryApi(memoryMock);
+      addTearDown(disposeMock);
+
+      final imgFile = File('${tempDir.path}/bg_photo.png')
+        ..writeAsBytesSync(<int>[1, 2, 3, 4]);
+
+      final pendingEvents = <BackgroundInboxEventDto>[
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_reply_1',
+          kind: 'detached_reply',
+          cardId: defaultCard.id,
+          conversationId: 'chat_1',
+          replyTurnId: 'msg_1',
+          aiSegments: const ['路上注意安全呀', '到了和我说一声'],
+          postImageSegments: const ['顺便给你看窗外'],
+          reactionEmoji: '🫶',
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImagePath: imgFile.path,
+          generatedImageMime: 'image/png',
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: 2000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+        const BackgroundInboxEventDto(
+          seq: 2,
+          eventId: 'evt_pro_1',
+          kind: 'proactive',
+          cardId: 'role_pro',
+          conversationId: '',
+          aiSegments: ['海边起风啦', '你想不想看日落？'],
+          postImageSegments: [],
+          segmentQuotes: [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: 5000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+        const BackgroundInboxEventDto(
+          seq: 3,
+          eventId: 'evt_qr_1',
+          kind: 'quick_reply',
+          cardId: 'role_pro',
+          conversationId: '',
+          userMessageId: 'qr_user_1',
+          userText: '想看呀，等我下班',
+          userSentAtMs: 6000,
+          aiSegments: ['好呀，我就在长椅这里等你'],
+          postImageSegments: [],
+          segmentQuotes: [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: 7000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      ];
+
+      final ackedIds = <String>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async =>
+          List<BackgroundInboxEventDto>.from(pendingEvents);
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async {
+        ackedIds.addAll(ids);
+        pendingEvents.removeWhere((e) => ids.contains(e.eventId));
+      };
+      LunaRustBridge.listActiveDetachedJobsOverrideForTest = () async =>
+          const <DetachedJobStatusDto>[];
+
+      messenger.setMockMethodCallHandler(bgChannel, (call) async => null);
+
+      await _mountAppWithStorage(tester);
+
+      // All 3 events were acked only after disk save succeeded.
+      expect(ackedIds, ['evt_reply_1', 'evt_pro_1', 'evt_qr_1']);
+      expect(pendingEvents, isEmpty);
+
+      // role_pro (7000ms) sorted ABOVE defaultCard (2000ms) and has an unread badge.
+      final roleBKey = find.byKey(LunaChatListScreen.roleTileKey('role_pro'));
+      final defaultKey = find.byKey(
+        LunaChatListScreen.roleTileKey(defaultCard.id),
+      );
+      expect(
+        tester.getTopLeft(roleBKey).dy,
+        lessThan(tester.getTopLeft(defaultKey).dy),
+      );
+      expect(
+        find.descendant(of: roleBKey, matching: find.byType(Badge)),
+        findsOneWidget,
+      );
+      expect(find.text('好呀，我就在长椅这里等你'), findsOneWidget);
+
+      // Memory sync queued & ran for both conversations.
+      expect(memoryMock.syncedConvIds, contains('chat_1'));
+
+      // Open defaultCard chat -> retry button is gone, reaction & segments & image present.
+      await tester.tap(defaultKey);
+      await tester.pumpAndSettle();
+      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+      expect(find.text('路上注意安全呀'), findsOneWidget);
+      expect(find.text('到了和我说一声'), findsOneWidget);
+      expect(find.text('顺便给你看窗外'), findsOneWidget);
+      expect(find.text('🫶'), findsOneWidget);
+
+      // Verify persisted snapshot on disk contains all merged messages.
+      await _drainDiskIo(tester);
+      final saved = await tester.runAsync(LunaChatStorage.load);
+      expect(
+        saved!.messagesByConversation['chat_1']!.where((m) => !m.isUser).length,
+        4, // 2 pre + 1 image + 1 post
+      );
+      expect(
+        saved.messagesByConversation['chat_1']!.first.replyState,
+        isNull,
+      );
+
+      // Open role_pro chat -> unread clears and quick_reply + proactive bubbles show.
+      await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(roleBKey);
+      await tester.pumpAndSettle();
+      expect(find.text('海边起风啦'), findsOneWidget);
+      expect(find.text('想看呀，等我下班'), findsOneWidget);
+      expect(find.text('好呀，我就在长椅这里等你'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Inbox events are NOT acked if chat_history.json persistence fails',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('luna_ack_guard_');
+      LunaChatStorage.storageDirOverride = tempDir.path;
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final defaultCard = LunaRustBridge.defaultCharacterCardId;
+      // Block chat_history.json write by creating a directory at `.tmp` path.
+      Directory('${tempDir.path}/luna_core/chat_history.json.tmp')
+          .createSync(recursive: true);
+
+      final ackedIds = <String>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_unacked',
+          kind: 'proactive',
+          cardId: defaultCard,
+          conversationId: '',
+          aiSegments: const ['别丢了这条消息'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: 3000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      ];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async {
+        ackedIds.addAll(ids);
+      };
+      messenger.setMockMethodCallHandler(bgChannel, (call) async => null);
+
+      await tester.pumpWidget(const LunaApp());
+      await tester.pumpAndSettle();
+
+      expect(ackedIds, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Detached lifecycle flushes merge window into shortService job, survives paused/detached, and re-attaches mid-generation on restart',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('luna_detached_');
+      LunaChatStorage.storageDirOverride = tempDir.path;
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      LunaBackgroundBridge.isAndroidOverride = true;
+      final defaultCard = LunaRustBridge.activeCharacterCard;
+      final prevModel = LunaRustBridge.textModelFor(defaultCard.id).value;
+      LunaRustBridge.textModelFor(defaultCard.id).value = const ProviderConfigDto(
+        protocol: ApiProtocol.openAiCompatible,
+        baseUrl: 'http://localhost:8080/v1',
+        primaryModel: 'test-model',
+        models: [],
+        hasApiKey: true,
+        apiKeyPreview: 'sk-***',
+        contextLength: 128000,
+        contextThreshold: 100000,
+        reasoningEffort: ReasoningEffort.off,
+      );
+      addTearDown(
+        () => LunaRustBridge.textModelFor(defaultCard.id).value = prevModel,
+      );
+
+      final submittedPayloads = <Map<String, dynamic>>[];
+      var activeJobs = <DetachedJobStatusDto>[];
+      final pendingEvents = <BackgroundInboxEventDto>[];
+
+      LunaRustBridge.listInboxEventsOverrideForTest = () async =>
+          List<BackgroundInboxEventDto>.from(pendingEvents);
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async {
+        pendingEvents.removeWhere((e) => ids.contains(e.eventId));
+      };
+      LunaRustBridge.listActiveDetachedJobsOverrideForTest = () async =>
+          List<DetachedJobStatusDto>.from(activeJobs);
+
+      messenger.setMockMethodCallHandler(bgChannel, (call) async {
+        if (call.method == 'submitDetachedJob') {
+          final decoded =
+              jsonDecode(call.arguments as String) as Map<String, dynamic>;
+          submittedPayloads.add(decoded);
+          final jobId = decoded['job_id'] as String;
+          activeJobs = [
+            DetachedJobStatusDto(
+              jobId: jobId,
+              kind: 'chat_reply',
+              cardId: defaultCard.id,
+              conversationId: decoded['conversation_id'] as String,
+              replyTurnId: decoded['reply_turn_id'] as String?,
+              status: 'running',
+              errorMessage: '',
+              createdAtMs: 1000,
+              updatedAtMs: 1000,
+            ),
+          ];
+          return <String, Object?>{'jobId': jobId, 'status': 'running'};
+        }
+        if (call.method == 'listActiveDetachedJobs') {
+          return [
+            for (final j in activeJobs)
+              <String, Object?>{
+                'jobId': j.jobId,
+                'kind': j.kind,
+                'cardId': j.cardId,
+                'conversationId': j.conversationId,
+                'replyTurnId': j.replyTurnId,
+                'status': j.status,
+              },
+          ];
+        }
+        return null;
+      });
+
+      await _mountAppWithStorage(tester);
+
+      await tester.tap(
+        find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
+      );
+      await tester.pumpAndSettle();
+      await waitForComposer(tester);
+
+      // Send a message and IMMEDIATELY go to Home (`paused`) and `detached`
+      // inside the 2.2s merge window.
+      await tester.enterText(find.byType(TextField), '立刻切后台也能发出去');
+      await tester.pump();
+      await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+      await tester.pump();
+
+      await _lifecycle(tester, AppLifecycleState.paused);
+      await _drainDiskIo(tester);
+      await _lifecycle(tester, AppLifecycleState.detached);
+      await _drainDiskIo(tester);
+
+      // Merge window flushed immediately -> submitted detached job to Android.
+      expect(submittedPayloads, hasLength(1));
+      expect(submittedPayloads.single['card_id'], defaultCard.id);
+      expect(submittedPayloads.single['reply_turn_id'], 'msg_1');
+      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+
+      // Simulate cold restart while `job_msg_1` is STILL running in shortService.
+      await _lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await _mountAppWithStorage(tester);
+      expect(find.byKey(LunaChatListScreen.screenKey), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Re-attached cleanly: pending user message has NO red retry icon, and top pill shows typing!
+      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+      final pill = tester.widget<LunaTopStatusLiquidPill>(
+        find.byKey(LunaChatScreen.topCenterCapsuleKey),
+      );
+      expect(pill.effectiveStatus, LunaTopPillStatus.typing);
+
+      // Now shortService completes in background and notifies Flutter.
+      activeJobs = const [];
+      pendingEvents.add(
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_detached_done',
+          kind: 'detached_reply',
+          cardId: defaultCard.id,
+          conversationId: 'chat_1',
+          replyTurnId: 'msg_1',
+          aiSegments: const ['后台顺利生成完啦'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: 5000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      );
+
+      final nativeMsg = const StandardMethodCodec().encodeMethodCall(
+        MethodCall('onDetachedJobUpdated', <String, Object?>{
+          'jobId': submittedPayloads.single['job_id'],
+          'cardId': defaultCard.id,
+          'status': 'completed',
+        }),
+      );
+      await messenger.handlePlatformMessage(
+        'com.luna.luna/background',
+        nativeMsg,
+        (_) {},
+      );
+      await _drainDiskIo(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.text('后台顺利生成完啦'), findsOneWidget);
+      final settledPill = tester.widget<LunaTopStatusLiquidPill>(
+        find.byKey(LunaChatScreen.topCenterCapsuleKey),
+      );
+      expect(settledPill.effectiveStatus, LunaTopPillStatus.idle);
+    },
+  );
+
+  testWidgets(
+    'Persona AI 帮写场景 generates preview, allows editing, applies to 场景 field, and persists',
+    (tester) async {
+      final defaultCard = LunaRustBridge.activeCharacterCard;
+      SceneDraftRequestDto? capturedRequest;
+      LunaRustBridge.sceneWriterOverrideForTest = (req) async {
+        capturedRequest = req;
+        return const SceneDraftResultDto(
+          ok: true,
+          sceneText: '住在城南老洋房二楼，平日午后在阳台上晒太阳，周末常去街角咖啡馆。',
+          errorMessage: '',
+          usedModel: 'deepseek-test',
+        );
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: PersonaScreen(cardId: defaultCard.id),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(PersonaScreen.sceneFieldKey),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(PersonaScreen.aiSceneButtonKey));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(PersonaScreen.aiSceneHintFieldKey),
+        '喜欢阳台的植物',
+      );
+      await tester.tap(find.byKey(PersonaScreen.aiSceneGenerateButtonKey));
+      await tester.pumpAndSettle();
+
+      expect(capturedRequest?.userHint, '喜欢阳台的植物');
+      expect(
+        find.text('住在城南老洋房二楼，平日午后在阳台上晒太阳，周末常去街角咖啡馆。'),
+        findsOneWidget,
+      );
+
+      // Edit preview freely before applying.
+      await tester.enterText(
+        find.byKey(PersonaScreen.aiScenePreviewFieldKey),
+        '住在城南老洋房二楼，阳台养着龟背竹，周末常去街角咖啡馆。',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(PersonaScreen.aiSceneApplyButtonKey));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(PersonaScreen.saveButtonKey));
+      await tester.pumpAndSettle();
+
+      expect(
+        LunaRustBridge.sceneForCard(defaultCard.id),
+        '住在城南老洋房二楼，阳台养着龟背竹，周末常去街角咖啡馆。',
+      );
+    },
+  );
+}

@@ -93,6 +93,9 @@ class LunaChatStorage {
   @visibleForTesting
   static String? storageDirOverride;
 
+  static bool get isPersistenceAvailable =>
+      Platform.isAndroid || storageDirOverride != null;
+
   @visibleForTesting
   static int decodedMessageBlocksForTest = 0;
 
