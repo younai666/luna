@@ -1032,8 +1032,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                             child: SizedBox(
                               width: 44,
                               height: 40,
-                              child: Icon(
-                                Icons.close_rounded,
+                              child: LunaGlyph.close(
                                 size: 16,
                                 color: foreground.withAlpha(0xC0),
                               ),

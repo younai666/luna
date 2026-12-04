@@ -114,8 +114,7 @@ class _SwipeToReplyState extends State<_SwipeToReply>
                       ),
                       child: SizedBox.square(
                         dimension: 30,
-                        child: Icon(
-                          Icons.reply_rounded,
+                        child: LunaGlyph.reply(
                           size: 19,
                           color: Color(0xE6F5F5F7),
                         ),

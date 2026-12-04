@@ -59,6 +59,31 @@ class _ChatFixture {
   }
 }
 
+Iterable<Map> _persistedMessages(
+  File manifest, [
+  String? conversationId,
+]) sync* {
+  final saved = jsonDecode(manifest.readAsStringSync()) as Map;
+  if (saved['version'] == 1) {
+    for (final MapEntry(:key, :value)
+        in (saved['messagesByConversation'] as Map).entries) {
+      if (conversationId == null || key == conversationId) {
+        yield* (value as List).cast<Map>();
+      }
+    }
+  } else {
+    for (final MapEntry(:key, :value) in (saved['blocks'] as Map).entries) {
+      if (conversationId != null && key != conversationId) continue;
+      for (final block in (value as List).cast<List>()) {
+        final contents = File.fromUri(
+          manifest.uri.resolve('chat_history_parts/${block.first}'),
+        );
+        yield* (jsonDecode(contents.readAsStringSync()) as List).cast<Map>();
+      }
+    }
+  }
+}
+
 class _MemoryFixture implements RustLibApi {
   _MemoryFixture(this.historyFile);
 
@@ -101,12 +126,11 @@ class _MemoryFixture implements RustLibApi {
   crateApiCharacterMemorySyncConversationMemoryHistory({
     required MemoryHistorySyncDto history,
   }) async {
-    final saved = jsonDecode(historyFile.readAsStringSync()) as Map;
-    final messages =
-        (saved['messagesByConversation'] as Map)[history.conversationId]
-            as List;
     final available = {
-      for (final message in messages.cast<Map>())
+      for (final message in _persistedMessages(
+        historyFile,
+        history.conversationId,
+      ))
         if (message['replyTurnId'] == null) message['id'],
     };
     expect(
@@ -543,8 +567,10 @@ void main() {
       '那说说近况吧',
     ]);
     await _flush(tester);
-    final history = File('${storage.path}/luna_core/chat_history.json')
-        .readAsStringSync();
+    final history = jsonEncode(
+      _persistedMessages(File('${storage.path}/luna_core/chat_history.json'))
+          .toList(),
+    );
     expect(history, isNot(contains('CHAT_TIME')));
     expect(history, isNot(contains('time_gap')));
     expect(history, contains('那说说近况吧'));

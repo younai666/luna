@@ -439,9 +439,7 @@ class _AppearancePreview extends StatelessWidget {
                               ? Stack(
                                   fit: StackFit.expand,
                                   children: [
-                                    LunaCoverFileImage(
-                                      path: existingPath,
-                                    ),
+                                    LunaCoverFileImage(path: existingPath),
                                     const ColoredBox(color: Color(0x88000000)),
                                   ],
                                 )
@@ -479,8 +477,7 @@ class _AppearancePreview extends StatelessWidget {
                                   ),
                                   child: SizedBox.square(
                                     dimension: 30,
-                                    child: Icon(
-                                      Icons.arrow_upward_rounded,
+                                    child: LunaGlyph.upArrow(
                                       color: LunaColors.onFill(accent),
                                       size: 17,
                                     ),

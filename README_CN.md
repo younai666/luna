@@ -10,7 +10,7 @@
 ---
 
 <p align="center">
-  <img src="assets/icon/luna_icon.png" alt="Luna 月亮猫猫图标" width="112">
+  <img src="assets/icon/luna_icon.webp" alt="Luna 月亮猫猫图标" width="112">
 </p>
 
 <h1 align="center">Luna</h1>
@@ -41,10 +41,10 @@
 <br>
 
 <p align="center">
-  <a href="docs/images/beta5/hero-1-imessage.png"><img src="docs/images/beta5/hero-1-imessage.png" width="23.5%" alt="极夜纯黑配苹果晴空蓝气泡：多轮英文长聊、分组气泡、引用回复与爱心表情反应"></a>
-  <a href="docs/images/beta5/hero-3-ivory-draft.png"><img src="docs/images/beta5/hero-3-ivory-draft.png" width="23.5%" alt="暖象牙白日间模式配松石绿气泡：表情反应与输入框引用草稿"></a>
-  <a href="docs/images/beta5/hero-2-image-chat.png"><img src="docs/images/beta5/hero-2-image-chat.png" width="23.5%" alt="午夜深海蓝配薰衣草靛紫气泡：聊天中实时 AI 生图、引用图片与爱心表情反应"></a>
-  <a href="docs/images/beta5/hero-4-search-chat.png"><img src="docs/images/beta5/hero-4-search-chat.png" width="23.5%" alt="冰雾浅蓝白配玫瑰珊瑚红气泡：轻快多轮短句互动、引用与表情反应"></a>
+  <a href="docs/images/beta5/hero-1-imessage.webp"><img src="docs/images/beta5/hero-1-imessage.webp" width="23.5%" alt="极夜纯黑配苹果晴空蓝气泡：多轮英文长聊、分组气泡、引用回复与爱心表情反应"></a>
+  <a href="docs/images/beta5/hero-3-ivory-draft.webp"><img src="docs/images/beta5/hero-3-ivory-draft.webp" width="23.5%" alt="暖象牙白日间模式配松石绿气泡：表情反应与输入框引用草稿"></a>
+  <a href="docs/images/beta5/hero-2-image-chat.webp"><img src="docs/images/beta5/hero-2-image-chat.webp" width="23.5%" alt="午夜深海蓝配薰衣草靛紫气泡：聊天中实时 AI 生图、引用图片与爱心表情反应"></a>
+  <a href="docs/images/beta5/hero-4-search-chat.webp"><img src="docs/images/beta5/hero-4-search-chat.webp" width="23.5%" alt="冰雾浅蓝白配玫瑰珊瑚红气泡：轻快多轮短句互动、引用与表情反应"></a>
 </p>
 
 <p align="center">
@@ -64,9 +64,9 @@
 打字打到一半切去干别的？未发出的草稿、引用条和选好的照片都会按会话稳稳留着，切角色、重启 App 都不丢。网络抽风了也不慌，原消息旁一键重试，不产生重复垃圾历史。隔了 20 分钟或跨了一天再回来聊，聊天流会自动插入清爽的本地时间分隔线，角色也真的能感知你们隔了多久才续上话茬。
 
 <p align="center">
-  <a href="docs/images/beta5/hero-1-imessage.png"><img src="docs/images/beta5/hero-1-imessage.png" width="31%" alt="极夜纯黑沉浸多轮对话、分组气泡、引用与爱心表情反应"></a>
-  <a href="docs/images/beta5/feature-quote-menu.png"><img src="docs/images/beta5/feature-quote-menu.png" width="31%" alt="长按气泡呼出 Liquid Glass 液态玻璃操作菜单（复制/全选/引用）"></a>
-  <a href="docs/images/beta5/hero-4-search-chat.png"><img src="docs/images/beta5/hero-4-search-chat.png" width="31%" alt="冰雾浅蓝白模式下的轻快短句多轮互动、引用回复与爱心表情反应"></a>
+  <a href="docs/images/beta5/hero-1-imessage.webp"><img src="docs/images/beta5/hero-1-imessage.webp" width="31%" alt="极夜纯黑沉浸多轮对话、分组气泡、引用与爱心表情反应"></a>
+  <a href="docs/images/beta5/feature-quote-menu.webp"><img src="docs/images/beta5/feature-quote-menu.webp" width="31%" alt="长按气泡呼出 Liquid Glass 液态玻璃操作菜单（复制/全选/引用）"></a>
+  <a href="docs/images/beta5/hero-4-search-chat.webp"><img src="docs/images/beta5/hero-4-search-chat.webp" width="31%" alt="冰雾浅蓝白模式下的轻快短句多轮互动、引用回复与爱心表情反应"></a>
 </p>
 
 ---
@@ -76,8 +76,8 @@
 聊起京都雨夜亮着暖灯的旧书店，顺口让角色发一张照片过来——Luna 会直接调用你配置的生图模型，把刚画好的画面自然送进聊天流。你也可以随手发一张相册照片、**直接引用图片接着聊**，或者点开全屏沉浸看图、一键保存原图到本地相册。
 
 <p align="center">
-  <a href="docs/images/beta5/hero-2-image-chat.png"><img src="docs/images/beta5/hero-2-image-chat.png" width="32%" alt="聊天中实时生成雨夜京都古本屋照片，并支持引用图片继续聊与爱心表情反应"></a>
-  <a href="docs/images/beta5/feature-photo-viewer.png"><img src="docs/images/beta5/feature-photo-viewer.png" width="32%" alt="全屏高清沉浸式看图器"></a>
+  <a href="docs/images/beta5/hero-2-image-chat.webp"><img src="docs/images/beta5/hero-2-image-chat.webp" width="32%" alt="聊天中实时生成雨夜京都古本屋照片，并支持引用图片继续聊与爱心表情反应"></a>
+  <a href="docs/images/beta5/feature-photo-viewer.webp"><img src="docs/images/beta5/feature-photo-viewer.webp" width="32%" alt="全屏高清沉浸式看图器"></a>
 </p>
 
 ---
@@ -89,8 +89,8 @@
 所有记忆对你完全透明可控：想让 TA 永远记住的就点亮**星标置顶**，核心印象随时可改，近期语境随时可删，也可以一键清空。一切只存在你手机本地，不上传任何云端。
 
 <p align="center">
-  <a href="docs/images/beta5/feature-memory.png"><img src="docs/images/beta5/feature-memory.png" width="32%" alt="角色记忆摘要页：核心印象、近期语境、置顶与活跃记忆流"></a>
-  <a href="docs/images/beta5/hero-3-ivory-draft.png"><img src="docs/images/beta5/hero-3-ivory-draft.png" width="32%" alt="暖象牙白日间模式下的跨话题自然聊天与输入框引用草稿"></a>
+  <a href="docs/images/beta5/feature-memory.webp"><img src="docs/images/beta5/feature-memory.webp" width="32%" alt="角色记忆摘要页：核心印象、近期语境、置顶与活跃记忆流"></a>
+  <a href="docs/images/beta5/hero-3-ivory-draft.webp"><img src="docs/images/beta5/hero-3-ivory-draft.webp" width="32%" alt="暖象牙白日间模式下的跨话题自然聊天与输入框引用草稿"></a>
 </p>
 
 ---
@@ -102,9 +102,9 @@ Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边�
 模型接入完全开放：支持 **OpenAI 兼容**、**Anthropic** 与 **Gemini** 协议，文本模型与生图模型密钥独立管理。还内置免费联网搜索（实时天气、海内外新闻、B 站 / X / 抖音等公开索引），外加应用内 SHA-256 校验更新与脱敏日志导出。
 
 <p align="center">
-  <a href="docs/images/beta5/feature-appearance.png"><img src="docs/images/beta5/feature-appearance.png" width="30%" alt="外观设置页：实时气泡预览、强调色与独立背景/气泡自定义调色盘"></a>
-  <a href="docs/images/beta5/feature-providers.png"><img src="docs/images/beta5/feature-providers.png" width="30%" alt="暖象牙白主题下的模型配置页：文本模型与生图模型双通道独立配置"></a>
-  <a href="docs/images/beta5/feature-settings-beta5.png"><img src="docs/images/beta5/feature-settings-beta5.png" width="30%" alt="冰雾浅蓝白主题下的设置页：外观、记忆摘要、检查更新、全局日志与 Beta 5 版本号"></a>
+  <a href="docs/images/beta5/feature-appearance.webp"><img src="docs/images/beta5/feature-appearance.webp" width="30%" alt="外观设置页：实时气泡预览、强调色与独立背景/气泡自定义调色盘"></a>
+  <a href="docs/images/beta5/feature-providers.webp"><img src="docs/images/beta5/feature-providers.webp" width="30%" alt="暖象牙白主题下的模型配置页：文本模型与生图模型双通道独立配置"></a>
+  <a href="docs/images/beta5/feature-settings-beta5.webp"><img src="docs/images/beta5/feature-settings-beta5.webp" width="30%" alt="冰雾浅蓝白主题下的设置页：外观、记忆摘要、检查更新、全局日志与 Beta 5 版本号"></a>
 </p>
 
 ---

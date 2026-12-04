@@ -2111,7 +2111,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                               LunaGlassTone.light
                           ? const Color(0xFFAA3549)
                           : Theme.of(context).colorScheme.error,
-                      icon: const Icon(Icons.error_outline_rounded),
+                      icon: Builder(
+                        builder: (context) => LunaGlyph.warning(
+                          size: IconTheme.of(context).size ?? 24,
+                          color: IconTheme.of(context).color,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2862,9 +2867,6 @@ class _PhotoPreviewBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isGif =
-        photo.path.toLowerCase().endsWith('.gif') ||
-        photo.name.toLowerCase().endsWith('.gif');
     final preview = Container(
       width: width,
       height: height,
@@ -2877,15 +2879,11 @@ class _PhotoPreviewBubble extends StatelessWidget {
         borderRadius: BorderRadius.circular(17.5),
         child: photo.path.isEmpty
             ? _fallback()
-            : isGif
-            ? Image(
-                image: LunaOriginalFileImage(File(photo.path)),
-                fit: BoxFit.cover,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => _fallback(),
-              )
             : LunaCoverFileImage(
                 path: photo.path,
+                resizeGif:
+                    photo.path.toLowerCase().endsWith('.gif') ||
+                    photo.name.toLowerCase().endsWith('.gif'),
                 errorBuilder: (_, _, _) => _fallback(),
               ),
       ),

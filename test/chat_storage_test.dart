@@ -43,6 +43,13 @@ LunaChatHistorySnapshot _snapshot(
   messageSeq: 1,
 );
 
+File _firstBlock(File manifest) {
+  final catalog = jsonDecode(manifest.readAsStringSync()) as Map;
+  final blocks = (catalog['blocks'] as Map).values.first as List;
+  final name = (blocks.first as List).first;
+  return File.fromUri(manifest.uri.resolve('chat_history_parts/$name'));
+}
+
 void main() {
   late Directory storage;
   late File history;
@@ -61,14 +68,10 @@ void main() {
   });
 
   test('reports an avatar copy failure before recording a new path', () async {
-    final source = await File('${storage.path}/picked.png').writeAsBytes([
-      1,
-      2,
-      3,
-    ]);
-    final blockedDirectory = await File(
-      '${storage.path}/luna_avatars',
-    ).writeAsString('fixture blocking directory creation');
+    final source = await File('${storage.path}/picked.png')
+        .writeAsBytes([1, 2, 3]);
+    final blockedDirectory = await File('${storage.path}/luna_avatars')
+        .writeAsString('fixture blocking directory creation');
 
     await expectLater(
       LunaChatStorage.persistCharacterAvatar(
@@ -152,7 +155,7 @@ void main() {
         await LunaChatStorage.save(_snapshot('', messages: messages)),
         isTrue,
       );
-      final raw = await history.readAsString();
+      final raw = await _firstBlock(history).readAsString();
       expect(raw, contains('"replyToMessageId":"msg_1"'));
       expect(raw, isNot(contains('REPLY_QUOTE')));
       expect(raw, isNot(contains('LOCAL_TIME')));
@@ -338,15 +341,21 @@ void main() {
       ];
       expect(await LunaChatStorage.flushPending(), isTrue);
       expect(await Future.wait(writes), everyElement(isTrue));
-      expect(await history.readAsString(), contains('most recent'));
-      expect(await history.readAsString(), isNot(contains('intermediate')));
+      expect(
+        await _firstBlock(history).readAsString(),
+        contains('most recent'),
+      );
+      expect(
+        await _firstBlock(history).readAsString(),
+        isNot(contains('intermediate')),
+      );
       await history.writeAsString('incomplete');
       final restored = await LunaChatStorage.load();
       expect(
         restored?.messagesByConversation['chat_1']?.single.text,
         'previous',
       );
-      expect(await history.readAsString(), contains('previous'));
+      expect(await _firstBlock(history).readAsString(), contains('previous'));
       final files = await history.parent.list().toList();
       final quarantined = files.whereType<File>().singleWhere(
         (file) =>
@@ -354,7 +363,109 @@ void main() {
       );
       expect(await quarantined.readAsString(), 'incomplete');
       expect(await LunaChatStorage.save(_snapshot('after recovery')), isTrue);
-      expect(await backup.readAsString(), contains('previous'));
+      expect(await _firstBlock(backup).readAsString(), contains('previous'));
+    },
+  );
+
+  test(
+    'a damaged message block restores the immediately preceding manifest',
+    () async {
+      expect(await LunaChatStorage.save(_snapshot('before')), isTrue);
+      expect(await LunaChatStorage.save(_snapshot('after')), isTrue);
+      await _firstBlock(history).writeAsString('[]');
+      final restored = await LunaChatStorage.load();
+      expect(restored!.messagesByConversation['chat_1']!.single.text, 'before');
+      expect(backup.existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'upgrades v1 history and only replaces blocks changed by an append',
+    () async {
+      await history.parent.create(recursive: true);
+      await history.writeAsString(
+        jsonEncode({
+          'version': 1,
+          'activeConversationId': 'chat_1',
+          'conversationSeq': 2,
+          'messageSeq': 66,
+          'sentComposerDrafts': {'chat/chat_1': 5},
+          'conversations': [
+            {
+              'id': 'chat_1',
+              'title': 'Current',
+              'characterCardId': 'luna_default',
+            },
+            {
+              'id': 'chat_2',
+              'title': 'Other',
+              'isPinned': true,
+              'hasUnread': true,
+            },
+          ],
+          'messagesByConversation': {
+            'chat_1': [
+              for (var i = 1; i <= 65; i++)
+                {'id': 'msg_$i', 'text': 'Original $i', 'sender': 'user'},
+            ],
+            'chat_2': [
+              {'id': 'msg_66', 'text': 'Other role', 'sender': 'user'},
+            ],
+          },
+        }),
+      );
+      final loaded = (await LunaChatStorage.load())!;
+      expect(await LunaChatStorage.save(loaded), isTrue);
+      final originalCatalog = (jsonDecode(await history.readAsString()) as Map);
+      expect(originalCatalog['version'], 2);
+      expect((jsonDecode(await backup.readAsString()) as Map)['version'], 1);
+
+      final updated = LunaChatHistorySnapshot(
+        conversations: loaded.conversations,
+        messagesByConversation: {
+          ...loaded.messagesByConversation,
+          'chat_1': [
+            ...loaded.messagesByConversation['chat_1']!,
+            const LunaChatMessage(
+              id: 'msg_67',
+              sender: LunaMessageSender.ai,
+              text: 'Reply',
+              replyToMessageId: 'msg_64',
+            ),
+          ],
+        },
+        activeConversationId: loaded.activeConversationId,
+        conversationSeq: 2,
+        messageSeq: 67,
+        sentComposerDrafts: loaded.sentComposerDrafts,
+      );
+      expect(await LunaChatStorage.save(updated), isTrue);
+      final nextCatalog =
+          (jsonDecode(await history.readAsString()) as Map)['blocks'] as Map;
+      final originalBlocks = originalCatalog['blocks'] as Map;
+      expect(nextCatalog['chat_2'], originalBlocks['chat_2']);
+      expect(
+        (nextCatalog['chat_1'] as List).first,
+        (originalBlocks['chat_1'] as List).first,
+      );
+      expect(
+        (nextCatalog['chat_1'] as List).last,
+        isNot((originalBlocks['chat_1'] as List).last),
+      );
+      LunaChatStorage.resetForTest();
+      LunaChatStorage.storageDirOverride = storage.path;
+      final restored = (await LunaChatStorage.load())!;
+      expect(
+        restored.messagesByConversation['chat_1']!.last.replyToMessageId,
+        'msg_64',
+      );
+      expect(
+        restored.messagesByConversation['chat_2']!.single.text,
+        'Other role',
+      );
+      expect(restored.sentComposerDrafts, {'chat/chat_1': 5});
+      expect(restored.conversations.last.isPinned, isTrue);
+      expect(restored.conversations.last.hasUnread, isTrue);
     },
   );
 
@@ -380,11 +491,11 @@ void main() {
     () async {
       expect(await LunaChatStorage.save(_snapshot('older')), isTrue);
       await history.rename(backup.path);
-      await history.writeAsString('{"version":2}');
+      await history.writeAsString('{"version":999}');
       await expectLater(LunaChatStorage.load(), throwsUnsupportedError);
       expect(await LunaChatStorage.save(_snapshot('new')), isFalse);
-      expect(await history.readAsString(), '{"version":2}');
-      expect(await backup.readAsString(), contains('older'));
+      expect(await history.readAsString(), '{"version":999}');
+      expect(await _firstBlock(backup).readAsString(), contains('older'));
     },
   );
 
@@ -420,8 +531,8 @@ void main() {
         await LunaChatStorage.save(snapshot, discardBackup: true),
         isFalse,
       );
-      expect(await history.readAsString(), contains('previous'));
-      expect(await backup.readAsString(), contains('old'));
+      expect(await _firstBlock(history).readAsString(), contains('previous'));
+      expect(await _firstBlock(backup).readAsString(), contains('old'));
 
       messages[0] = const LunaChatMessage(
         id: 'msg_1',
@@ -452,7 +563,7 @@ void main() {
     final queued = LunaChatStorage.save(_snapshot('newest'));
     expect(identical(inFlight, queued), isTrue);
     expect(await queued, isTrue);
-    expect(await history.readAsString(), contains('newest'));
+    expect(await _firstBlock(history).readAsString(), contains('newest'));
     expect(await backup.exists(), isFalse);
   });
 

@@ -247,31 +247,62 @@ class LunaGlyph extends StatelessWidget {
     double size = 23.0,
     Color? color,
     bool filled = false,
+  }) : this._(_drawMeTab, variant: filled, size: size, color: color, key: key);
+
+  const LunaGlyph.camera({Key? key, double size = 19.0, Color? color})
+    : this._(_drawCamera, size: size, color: color, key: key);
+
+  const LunaGlyph.addPerson({Key? key, double size = 19.0, Color? color})
+    : this._(_drawAddPerson, size: size, color: color, key: key);
+
+  const LunaGlyph.groupChat({Key? key, double size = 19.0, Color? color})
+    : this._(_drawGroupChat, size: size, color: color, key: key);
+
+  const LunaGlyph.copy({Key? key, double size = 18.0, Color? color})
+    : this._(_drawCopy, size: size, color: color, key: key);
+
+  const LunaGlyph.download({Key? key, double size = 19.0, Color? color})
+    : this._(_drawDownload, size: size, color: color, key: key);
+
+  const LunaGlyph.systemUpdate({Key? key, double size = 20.0, Color? color})
+    : this._(_drawSystemUpdate, size: size, color: color, key: key);
+
+  const LunaGlyph.receipt({Key? key, double size = 20.0, Color? color})
+    : this._(_drawReceipt, size: size, color: color, key: key);
+
+  const LunaGlyph.tag({Key? key, double size = 18.0, Color? color})
+    : this._(_drawTag, size: size, color: color, key: key);
+
+  const LunaGlyph.filter({Key? key, double size = 18.0, Color? color})
+    : this._(_drawFilter, size: size, color: color, key: key);
+
+  const LunaGlyph.warning({Key? key, double size = 20.0, Color? color})
+    : this._(_drawWarning, size: size, color: color, key: key);
+
+  const LunaGlyph.dot({Key? key, double size = 7.0, Color? color})
+    : this._(_drawDot, size: size, color: color, key: key);
+
+  const LunaGlyph.close({Key? key, double size = 18.0, Color? color})
+    : this._(_drawClose, size: size, color: color, key: key);
+
+  const LunaGlyph.reply({Key? key, double size = 19.0, Color? color})
+    : this._(_drawReply, size: size, color: color, key: key);
+
+  const LunaGlyph.more({Key? key, double size = 21.0, Color? color})
+    : this._(_drawMore, size: size, color: color, key: key);
+
+  const LunaGlyph.expand({
+    Key? key,
+    double size = 24.0,
+    Color? color,
+    bool expanded = false,
   }) : this._(
-         _drawMeTab,
-         variant: filled,
+         _drawExpand,
          size: size,
          color: color,
          key: key,
+         variant: expanded,
        );
-
-  const LunaGlyph.camera({
-    Key? key,
-    double size = 19.0,
-    Color? color,
-  }) : this._(_drawCamera, size: size, color: color, key: key);
-
-  const LunaGlyph.addPerson({
-    Key? key,
-    double size = 19.0,
-    Color? color,
-  }) : this._(_drawAddPerson, size: size, color: color, key: key);
-
-  const LunaGlyph.groupChat({
-    Key? key,
-    double size = 19.0,
-    Color? color,
-  }) : this._(_drawGroupChat, size: size, color: color, key: key);
 
   @visibleForTesting
   bool drawsSameGlyph(LunaGlyph other) => _draw == other._draw;
@@ -1275,11 +1306,7 @@ void _drawMomentsTab(Canvas canvas, Size size, Color color, bool filled) {
   canvas.drawPath(sakura, stroke);
 
   // Cozy plump sakura center dot matching chatTab's inner dots.
-  canvas.drawCircle(
-    Offset(cx, cy),
-    w * (filled ? 0.078 : 0.068),
-    _fill(color),
-  );
+  canvas.drawCircle(Offset(cx, cy), w * (filled ? 0.078 : 0.068), _fill(color));
 }
 
 void _drawMeTab(Canvas canvas, Size size, Color color, bool filled) {
@@ -1314,10 +1341,7 @@ void _drawMeTab(Canvas canvas, Size size, Color color, bool filled) {
     ..quadraticBezierTo(w * 0.81, h * 0.83, w * 0.74, h * 0.83)
     ..close();
   if (filled) {
-    canvas.drawPath(
-      shoulders,
-      _fill(color.withValues(alpha: color.a * 0.16)),
-    );
+    canvas.drawPath(shoulders, _fill(color.withValues(alpha: color.a * 0.16)));
   }
   canvas.drawPath(shoulders, stroke);
 }
@@ -1408,4 +1432,191 @@ void _drawGroupChat(Canvas canvas, Size size, Color color, bool _) {
   canvas.drawCircle(Offset(w * 0.35, h * 0.49), dotR, dot);
   canvas.drawCircle(Offset(w * 0.50, h * 0.49), dotR, dot);
   canvas.drawCircle(Offset(w * 0.65, h * 0.49), dotR, dot);
+}
+
+void _drawCopy(Canvas canvas, Size size, Color color, bool _) {
+  final s = size.width / 24;
+  final paint = _stroke(color, 2 * s, cap: StrokeCap.round);
+  canvas.save();
+  canvas.scale(s);
+  paint.strokeWidth = 1.85;
+  canvas.drawRRect(
+    RRect.fromLTRBR(8, 7, 20, 21, const Radius.circular(2.2)),
+    paint,
+  );
+  canvas.drawPath(
+    Path()
+      ..moveTo(5, 17)
+      ..quadraticBezierTo(3.5, 17, 3.5, 15.2)
+      ..lineTo(3.5, 4.8)
+      ..quadraticBezierTo(3.5, 3, 5.3, 3)
+      ..lineTo(15, 3),
+    paint,
+  );
+  canvas.restore();
+}
+
+void _drawDownload(Canvas canvas, Size size, Color color, bool _) =>
+    _drawLowerArrow(canvas, size, color, false);
+
+void _drawSystemUpdate(Canvas canvas, Size size, Color color, bool _) =>
+    _drawLowerArrow(canvas, size, color, true);
+
+void _drawLowerArrow(Canvas canvas, Size size, Color color, bool frame) {
+  canvas.save();
+  canvas.scale(size.width / 24);
+  final paint = _stroke(
+    color,
+    2.0,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawPath(
+    Path()
+      ..moveTo(12, 3.4)
+      ..lineTo(12, 15.3)
+      ..moveTo(8.2, 11.6)
+      ..lineTo(12, 15.5)
+      ..lineTo(15.8, 11.6),
+    paint,
+  );
+  canvas.drawPath(
+    frame
+        ? (Path()
+            ..moveTo(7, 7.5)
+            ..lineTo(3.7, 7.5)
+            ..lineTo(3.7, 20)
+            ..lineTo(20.3, 20)
+            ..lineTo(20.3, 7.5)
+            ..lineTo(17, 7.5))
+        : (Path()
+            ..moveTo(5, 20)
+            ..lineTo(19, 20)),
+    paint,
+  );
+  canvas.restore();
+}
+
+void _drawReceipt(Canvas canvas, Size size, Color color, bool _) {
+  canvas.save();
+  canvas.scale(size.width / 24);
+  final paint = _stroke(
+    color,
+    1.9,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawPath(
+    Path()
+      ..moveTo(5.2, 21)
+      ..lineTo(5.2, 3.5)
+      ..lineTo(8.5, 5.3)
+      ..lineTo(12, 3.5)
+      ..lineTo(15.5, 5.3)
+      ..lineTo(18.8, 3.5)
+      ..lineTo(18.8, 21)
+      ..lineTo(15.5, 19.2)
+      ..lineTo(12, 21)
+      ..lineTo(8.5, 19.2)
+      ..close(),
+    paint,
+  );
+  for (final y in [8.8, 12.0, 15.2]) {
+    canvas.drawLine(Offset(8.8, y), Offset(15.2, y), paint);
+  }
+  canvas.restore();
+}
+
+void _drawTag(Canvas canvas, Size size, Color color, bool _) {
+  canvas.save();
+  canvas.scale(size.width / 24);
+  canvas.drawPath(
+    Path()
+      ..moveTo(4.4, 6.5)
+      ..lineTo(15.5, 6.5)
+      ..quadraticBezierTo(16.6, 6.5, 17.2, 7.5)
+      ..lineTo(20.5, 12)
+      ..lineTo(17.2, 16.5)
+      ..quadraticBezierTo(16.6, 17.5, 15.5, 17.5)
+      ..lineTo(4.4, 17.5)
+      ..quadraticBezierTo(3.4, 17.5, 3.4, 16.5)
+      ..lineTo(3.4, 7.5)
+      ..quadraticBezierTo(3.4, 6.5, 4.4, 6.5)
+      ..close(),
+    _stroke(color, 1.9, join: StrokeJoin.round),
+  );
+  canvas.restore();
+}
+
+void _drawFilter(Canvas canvas, Size size, Color color, bool _) {
+  final s = size.width / 24;
+  final paint = _stroke(color, 1.9 * s, cap: StrokeCap.round);
+  for (final (y, half) in [(7.0, 8.0), (12.0, 5.0), (17.0, 2.0)]) {
+    canvas.drawLine(
+      Offset((12 - half) * s, y * s),
+      Offset((12 + half) * s, y * s),
+      paint,
+    );
+  }
+}
+
+void _drawWarning(Canvas canvas, Size size, Color color, bool _) {
+  final s = size.width / 24;
+  final paint = _stroke(color, 1.9 * s, cap: StrokeCap.round);
+  canvas.drawCircle(Offset(12 * s, 12 * s), 8.7 * s, paint);
+  canvas.drawLine(Offset(12 * s, 7.6 * s), Offset(12 * s, 12.7 * s), paint);
+  canvas.drawCircle(Offset(12 * s, 16.2 * s), 1.05 * s, _fill(color));
+}
+
+void _drawDot(Canvas canvas, Size size, Color color, bool _) =>
+    canvas.drawCircle(size.center(Offset.zero), size.width * .42, _fill(color));
+
+void _drawClose(Canvas canvas, Size size, Color color, bool _) {
+  final s = size.width;
+  final paint = _stroke(color, .095 * s, cap: StrokeCap.round);
+  canvas.drawLine(Offset(.28 * s, .28 * s), Offset(.72 * s, .72 * s), paint);
+  canvas.drawLine(Offset(.72 * s, .28 * s), Offset(.28 * s, .72 * s), paint);
+}
+
+void _drawReply(Canvas canvas, Size size, Color color, bool _) {
+  canvas.save();
+  canvas.scale(size.width / 24);
+  final paint = _stroke(
+    color,
+    2.1,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawPath(
+    Path()
+      ..moveTo(10.1, 6)
+      ..lineTo(5.1, 11)
+      ..lineTo(10.1, 16)
+      ..moveTo(5.4, 11)
+      ..lineTo(13, 11)
+      ..quadraticBezierTo(19, 11, 19.5, 17.8),
+    paint,
+  );
+  canvas.restore();
+}
+
+void _drawMore(Canvas canvas, Size size, Color color, bool _) {
+  final s = size.width;
+  final paint = _fill(color);
+  for (final x in [.25, .50, .75]) {
+    canvas.drawCircle(Offset(s * x, s / 2), s * .07, paint);
+  }
+}
+
+void _drawExpand(Canvas canvas, Size size, Color color, bool expanded) {
+  final s = size.width;
+  final start = s * (expanded ? .58 : .42);
+  final tip = s - start;
+  canvas.drawPath(
+    Path()
+      ..moveTo(.32 * s, start)
+      ..lineTo(.5 * s, tip)
+      ..lineTo(.68 * s, start),
+    _stroke(color, .075 * s, cap: StrokeCap.round, join: StrokeJoin.round),
+  );
 }

@@ -1,0 +1,820 @@
+package com.luna.luna
+
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.system.Os
+import android.util.Base64
+import android.util.Base64InputStream
+import android.webkit.MimeTypeMap
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+
+internal class LunaMediaBridge(private val activity: Activity, private val tasks: LunaChannelTasks) {
+    companion object {
+        private const val MEDIA_CHANNEL = "com.luna.luna/media"
+        private const val REQ_PICK_PHOTO = 4102
+        private const val REQ_SAVE_PHOTO = 4103
+        private const val REQ_EXPORT_LOG = 4104
+        private const val PICKED_PHOTOS_DIR = "picked_photos"
+        private const val BACKGROUNDS_DIR = "luna_backgrounds"
+        private const val MAX_PHOTO_BYTES = 48L * 1024L * 1024L
+        private const val MAX_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
+        private const val MAX_CACHED_PHOTOS = 24
+        private const val MAX_CACHE_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val COPY_BUFFER_BYTES = 16 * 1024
+        private const val VISION_MAX_LONG_EDGE_PX = 1536
+        private const val VISION_RAW_PASSTHROUGH_BYTES = 1536L * 1024L
+        private const val VISION_JPEG_QUALITY = 86
+        private const val VISION_SLICE_OVERLAP_PX = 24
+        private const val VISION_MAX_SLICES = 4
+
+        private val backgroundLock = Any()
+        private val controlCharacters = Regex("[\\p{Cntrl}]")
+        private val invalidExtensionCharacters = Regex("[^a-z0-9]")
+        private val invalidStemCharacters = Regex("[^A-Za-z0-9_-]")
+        private val repeatedUnderscores = Regex("_+")
+
+        private val ALLOWED_IMAGE_EXTENSIONS = setOf(
+            "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "avif"
+        )
+    }
+
+    private var pendingPhotoResult: MethodChannel.Result? = null
+    private var pendingPhotoSave: Pair<String, MethodChannel.Result>? = null
+    private var pendingLogExport: Pair<ByteArray, MethodChannel.Result>? = null
+
+    private val fileSequence = AtomicInteger(0)
+
+    fun configure(flutterEngine: FlutterEngine) {
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            MEDIA_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pickPhoto" -> {
+                    if (pendingPhotoResult != null) {
+                        result.error("ALREADY_ACTIVE", "Photo picker is already open.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingPhotoResult = result
+                    launchPhotoPicker()
+                }
+                "encodePhotoForVision", "encodePhotoSlicesForVision" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing photo path.", null)
+                        return@setMethodCallHandler
+                    }
+                    tasks.executeIo(tasks.mediaExecutor) {
+                        try {
+                            val encoded = if (call.method == "encodePhotoForVision") {
+                                encodePhotoForVision(path)
+                            } else {
+                                encodePhotoSlicesForVision(path, call.argument<Int>("count") ?: 0)
+                            }
+                            tasks.postSuccess(result, encoded)
+                        } catch (e: Exception) {
+                            tasks.postError(
+                                result,
+                                "ENCODE_FAILED",
+                                e.message ?: "Failed to encode photo."
+                            )
+                        }
+                    }
+                }
+                "saveOriginalToGallery" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("SAVE_PHOTO", "Missing original photo.", null)
+                    } else if (Build.VERSION.SDK_INT < 29 &&
+                        activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        if (pendingPhotoSave != null) {
+                            result.error("SAVE_PHOTO", "Another save is awaiting permission.", null)
+                        } else {
+                            pendingPhotoSave = path to result
+                            activity.requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQ_SAVE_PHOTO)
+                        }
+                    } else {
+                        saveOriginalToGallery(path, result)
+                    }
+                }
+                "exportDiagnostics" -> {
+                    val text = call.arguments as? String
+                    if (text.isNullOrBlank() || text.length > 64 * 1024) {
+                        result.error("EXPORT_LOG", "Invalid diagnostic log.", null)
+                    } else {
+                        exportDiagnostics(text.toByteArray(StandardCharsets.UTF_8), result)
+                    }
+                }
+                "saveGeneratedMedia" -> {
+                    val b64 = call.argument<String>("base64")
+                    val mime = call.argument<String>("mimeType") ?: "image/png"
+                    val isSprite = call.argument<Boolean>("isSpriteSheetForGif") ?: false
+                    if (b64.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing generated image base64.", null)
+                        return@setMethodCallHandler
+                    }
+                    tasks.executeIo(tasks.mediaExecutor) {
+                        try {
+                            val saved = saveGeneratedMediaFile(b64, mime, isSprite)
+                            tasks.postSuccess(
+                                result,
+                                mapOf(
+                                    "path" to saved.first.absolutePath,
+                                    "name" to saved.second
+                                )
+                            )
+                        } catch (e: Exception) {
+                            tasks.postError(
+                                result,
+                                "SAVE_MEDIA_FAILED",
+                                e.message ?: "Failed to save generated media."
+                            )
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    fun interruptPicker() {
+        pendingPhotoResult?.let { callback ->
+            pendingPhotoResult = null
+            callback.success(null)
+        }
+    }
+
+    fun interruptExports() {
+        pendingPhotoSave?.let { (_, callback) ->
+            pendingPhotoSave = null
+            callback.error("SAVE_PHOTO", "Save request was interrupted.", null)
+        }
+        pendingLogExport?.let { (_, callback) ->
+            pendingLogExport = null
+            callback.error("EXPORT_LOG", "Export request was interrupted.", null)
+        }
+    }
+
+    fun persistBackgroundImage(sourcePath: String, slot: String): String =
+        synchronized(backgroundLock) { persistBackgroundImageFile(sourcePath, slot).absolutePath }
+
+    fun deleteBackgroundImage(slot: String, onlyPath: String?) {
+        synchronized(backgroundLock) { deleteBackgroundImageSlot(slot, onlyPath) }
+    }
+
+    fun clearPickedPhotosCache(): Pair<Int, Long> {
+        val dir = File(activity.cacheDir, PICKED_PHOTOS_DIR)
+        val files = dir.listFiles() ?: return Pair(0, 0L)
+        var count = 0
+        var bytes = 0L
+        for (f in files) {
+            if (f.isFile) {
+                val sz = f.length().coerceAtLeast(0L)
+                if (f.delete()) {
+                    count++
+                    bytes += sz
+                }
+            }
+        }
+        return Pair(count, bytes)
+    }
+
+    private fun persistBackgroundImageFile(sourcePath: String, slot: String): File {
+        val src = resolveAllowedMediaFile(sourcePath, cacheOnly = true)
+        return src.inputStream().use { input ->
+            require(input.channel.size() in 1..MAX_PHOTO_BYTES) { "Photo size out of allowed range." }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFileDescriptor(input.fd, null, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+                "Source file is not a valid image."
+            }
+            val bgDir = File(activity.filesDir, BACKGROUNDS_DIR).apply { mkdirs() }
+            val tmp = File.createTempFile("${slot}_bg_", ".tmp", bgDir)
+            val dest = File(bgDir, "${tmp.nameWithoutExtension}.img")
+            try {
+                FileOutputStream(tmp).use { output ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= MAX_PHOTO_BYTES) { "Photo size out of allowed range." }
+                        output.write(buffer, 0, count)
+                    }
+                    output.fd.sync()
+                }
+                Os.rename(tmp.path, dest.path)
+            } finally {
+                tmp.delete()
+            }
+            dest
+        }
+    }
+
+    private fun deleteBackgroundImageSlot(slot: String, onlyPath: String?) {
+        File(activity.filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
+            if (file.isFile && file.extension == "img" && file.name.startsWith("${slot}_bg_") &&
+                (onlyPath == null || file.absolutePath == onlyPath)) {
+                Os.remove(file.path)
+            }
+        }
+    }
+
+    fun scheduleSilentCacheMaintenance(pruneVault: () -> Unit) {
+        try {
+            tasks.executeIo(tasks.mediaExecutor) {
+                val photoDir = File(activity.cacheDir, PICKED_PHOTOS_DIR)
+                if (photoDir.isDirectory) {
+                    prunePickedPhotosCache(photoDir, keepFile = null)
+                }
+                // A recreated Activity may still have a writer for either directory.
+                synchronized(backgroundLock) {
+                    File(activity.filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
+                        if (file.extension == "tmp" && "_bg_" in file.name && file.isFile) {
+                            file.delete()
+                        }
+                    }
+                }
+                pruneVault()
+            }
+        } catch (_: Exception) {
+            // Best-effort silent maintenance.
+        }
+    }
+
+    private fun launchPhotoPicker() {
+        val primaryIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+            }
+        } else {
+            createFallbackGetContentIntent()
+        }
+
+        try {
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(primaryIntent, REQ_PICK_PHOTO)
+        } catch (e: ActivityNotFoundException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(createFallbackGetContentIntent(), REQ_PICK_PHOTO)
+                    return
+                } catch (fallbackErr: Exception) {
+                    failPendingPhoto("PICKER_UNAVAILABLE", "No photo picker available.")
+                    return
+                }
+            }
+            failPendingPhoto("PICKER_UNAVAILABLE", "No photo picker available.")
+        } catch (e: Exception) {
+            failPendingPhoto("PICKER_UNAVAILABLE", "Unable to open photo picker.")
+        }
+    }
+
+    private fun createFallbackGetContentIntent(): Intent {
+        return Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+    }
+
+    private fun failPendingPhoto(code: String, message: String) {
+        val callback = pendingPhotoResult ?: return
+        pendingPhotoResult = null
+        callback.error(code, message, null)
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != REQ_SAVE_PHOTO) return
+        val (path, callback) = pendingPhotoSave ?: return
+        pendingPhotoSave = null
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            saveOriginalToGallery(path, callback)
+        } else {
+            callback.error("SAVE_PHOTO", "Gallery permission denied.", null)
+        }
+    }
+
+    private fun resolveAllowedMediaFile(rawPath: String, cacheOnly: Boolean = false): File {
+        val file = File(rawPath).canonicalFile
+        val picked = File(activity.cacheDir.canonicalFile, PICKED_PHOTOS_DIR)
+        val inAllowedRoot = file.path.startsWith(picked.path + File.separator) ||
+            (!cacheOnly && file.path.startsWith(
+                File(activity.filesDir, "luna_chat_media").canonicalPath + File.separator
+            ))
+        require(file.isFile && inAllowedRoot) {
+            "Access denied for photo path."
+        }
+        return file
+    }
+
+    private fun saveOriginalToGallery(path: String, result: MethodChannel.Result) {
+        tasks.executeIo(tasks.mediaExecutor) {
+            try {
+                val source = resolveAllowedMediaFile(path)
+                val extension = source.extension.lowercase(Locale.ROOT)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                require(extension in ALLOWED_IMAGE_EXTENSIONS && mime?.startsWith("image/") == true)
+                writeSharedFile(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, source.name, mime,
+                    "${Environment.DIRECTORY_PICTURES}/Luna"
+                ) { out -> source.inputStream().buffered().use { it.copyTo(out) } }
+                tasks.postSuccess(result, null)
+            } catch (_: Exception) {
+                tasks.postError(result, "SAVE_PHOTO", "Could not save original photo.")
+            }
+        }
+    }
+
+    private fun exportDiagnostics(data: ByteArray, result: MethodChannel.Result) {
+        val filename = "Luna-logs-${System.currentTimeMillis()}.txt"
+        if (Build.VERSION.SDK_INT >= 29) {
+            tasks.executeIo(tasks.mediaExecutor) {
+                try {
+                    writeSharedFile(MediaStore.Downloads.EXTERNAL_CONTENT_URI, filename, "text/plain", Environment.DIRECTORY_DOWNLOADS) {
+                        it.write(data)
+                    }
+                    tasks.postSuccess(result, "downloads")
+                } catch (_: Exception) {
+                    tasks.postError(result, "EXPORT_LOG", "Could not write diagnostics.")
+                }
+            }
+        } else if (pendingLogExport != null) {
+            result.error("EXPORT_LOG", "Another export is open.", null)
+        } else {
+            pendingLogExport = data to result
+            try {
+                activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, filename)
+                }, REQ_EXPORT_LOG)
+            } catch (_: ActivityNotFoundException) {
+                pendingLogExport = null
+                result.error("EXPORT_LOG", "No file picker is available.", null)
+            }
+        }
+    }
+
+    private fun writeSharedFile(
+        collection: Uri, filename: String, mime: String, directory: String,
+        write: (OutputStream) -> Unit
+    ) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+        val resolver = activity.contentResolver
+        val uri = resolver.insert(collection, values) ?: error("Could not create media entry.")
+        try {
+            val output = resolver.openOutputStream(uri) ?: error("Could not open media entry.")
+            output.use(write)
+            if (Build.VERSION.SDK_INT >= 29) {
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                check(resolver.update(uri, values, null, null) == 1)
+            }
+        } catch (error: Exception) {
+            resolver.delete(uri, null, null)
+            throw error
+        }
+    }
+
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_EXPORT_LOG) {
+            val (bytes, callback) = pendingLogExport ?: return
+            pendingLogExport = null
+            val target = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (target == null) {
+                callback.success(null)
+            } else {
+                tasks.executeIo(tasks.mediaExecutor) {
+                    try {
+                        val out = activity.contentResolver.openOutputStream(target) ?: error("Could not open destination.")
+                        out.use { it.write(bytes) }
+                        tasks.postSuccess(callback, "document")
+                    } catch (_: Exception) {
+                        tasks.postError(callback, "EXPORT_LOG", "Could not write diagnostics.")
+                    }
+                }
+            }
+            return
+        }
+        if (requestCode != REQ_PICK_PHOTO) return
+
+        val callback = pendingPhotoResult ?: return
+        pendingPhotoResult = null
+
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            callback.success(null)
+            return
+        }
+
+        tasks.executeIo(tasks.mediaExecutor) {
+            try {
+                val picked = copyUriToCache(uri)
+                tasks.postSuccess(
+                    callback,
+                    mapOf(
+                        "path" to picked.first.absolutePath,
+                        "name" to picked.second
+                    )
+                )
+            } catch (e: Exception) {
+                tasks.postError(callback, "COPY_FAILED", e.message ?: "Failed to import photo.")
+            }
+        }
+    }
+
+    private fun copyUriToCache(uri: Uri): Pair<File, String> {
+        val resolver = activity.contentResolver
+        val mime = resolver.getType(uri)?.lowercase(Locale.ROOT)
+        if (mime != null && !mime.startsWith("image/") && mime != "application/octet-stream") {
+            throw IllegalArgumentException("Selected item is not an image.")
+        }
+
+        var rawDisplayName: String? = null
+        var declaredSize: Long = -1L
+
+        resolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) {
+                    rawDisplayName = cursor.getString(nameIdx)
+                }
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    declaredSize = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+
+        if (declaredSize > MAX_PHOTO_BYTES) {
+            throw IllegalStateException("Selected image exceeds 48 MiB limit.")
+        }
+
+        val sanitizedDisplayName = sanitizeDisplayName(rawDisplayName)
+        val ext = resolveExtension(mime, sanitizedDisplayName)
+        val finalDisplayName = sanitizedDisplayName ?: "photo_${System.currentTimeMillis()}.$ext"
+        val safeStem = sanitizeFileStem(finalDisplayName)
+
+        val dir = File(activity.cacheDir, PICKED_PHOTOS_DIR).apply { mkdirs() }
+        val uniqueName = "${System.currentTimeMillis()}_${fileSequence.incrementAndGet()}_${safeStem}.$ext"
+        val outFile = File(dir, uniqueName)
+
+        // Defense-in-depth against path traversal.
+        val canonicalDir = dir.canonicalPath
+        val canonicalOut = outFile.canonicalPath
+        if (!canonicalOut.startsWith("$canonicalDir${File.separator}")) {
+            throw SecurityException("Invalid output photo path.")
+        }
+
+        try {
+            var totalBytes = 0L
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        totalBytes += read
+                        if (totalBytes > MAX_PHOTO_BYTES) {
+                            throw IllegalStateException("Selected image exceeds 48 MiB limit.")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: throw IllegalStateException("Unable to open image stream.")
+
+            if (totalBytes <= 0L) {
+                throw IllegalStateException("Selected image is empty.")
+            }
+
+            // Validate image headers without allocating bitmap pixel memory.
+            val bounds = BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            BitmapFactory.decodeFile(outFile.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                throw IllegalStateException("Selected file is not a supported image.")
+            }
+        } catch (t: Throwable) {
+            outFile.delete()
+            throw t
+        }
+
+        prunePickedPhotosCache(dir, keepFile = outFile)
+        return Pair(outFile, finalDisplayName)
+    }
+
+    private fun sanitizeDisplayName(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val leaf = raw
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(controlCharacters, "")
+            .trim()
+            .trimStart('.')
+        if (leaf.isEmpty() || leaf == "." || leaf == "..") return null
+        return if (leaf.length > 80) leaf.take(80) else leaf
+    }
+
+    private fun resolveExtension(mime: String?, displayName: String?): String {
+        if (mime != null) {
+            val fromMime = MimeTypeMap.getSingleton()
+                .getExtensionFromMimeType(mime)
+                ?.lowercase(Locale.ROOT)
+                ?.replace(invalidExtensionCharacters, "")
+            if (!fromMime.isNullOrEmpty() && fromMime.length <= 8) {
+                return fromMime
+            }
+        }
+        val fromName = displayName
+            ?.substringAfterLast('.', missingDelimiterValue = "")
+            ?.lowercase(Locale.ROOT)
+            ?.replace(invalidExtensionCharacters, "")
+        if (!fromName.isNullOrEmpty() && ALLOWED_IMAGE_EXTENSIONS.contains(fromName)) {
+            return fromName
+        }
+        return "jpg"
+    }
+
+    private fun sanitizeFileStem(displayName: String): String {
+        val withoutExt = displayName.substringBeforeLast('.', displayName)
+        val cleaned = withoutExt
+            .replace(invalidStemCharacters, "_")
+            .replace(repeatedUnderscores, "_")
+            .trim('_', '-', '.')
+        if (cleaned.isEmpty()) return "photo"
+        return if (cleaned.length > 48) cleaned.take(48) else cleaned
+    }
+
+    private fun resolveVisionPhoto(rawPath: String): File {
+        val file = resolveAllowedMediaFile(rawPath)
+        val length = file.length()
+        if (length <= 0L || length > MAX_PHOTO_BYTES) {
+            throw IllegalArgumentException("Photo size out of allowed range.")
+        }
+        return file
+    }
+
+    private fun visionPhotoBounds(file: File): BitmapFactory.Options {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Unsupported or corrupted image file.")
+        }
+        return bounds
+    }
+
+    private fun encodePhotoForVision(rawPath: String): Map<String, Any> {
+        val file = resolveVisionPhoto(rawPath)
+        val bounds = visionPhotoBounds(file)
+        val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+        val detectedMime = bounds.outMimeType?.lowercase(Locale.ROOT)
+        val passthroughMime = when (detectedMime) {
+            "image/png", "image/jpeg", "image/webp", "image/gif" -> detectedMime
+            "image/jpg" -> "image/jpeg"
+            else -> null
+        }
+        // Preserve crisp lossless pixels for moderately sized PNG/JPEG/WEBP/GIF
+        // (e.g. screenshots with small text), otherwise resize + JPEG-compress.
+        if (passthroughMime != null &&
+            file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
+            longEdge <= VISION_MAX_LONG_EDGE_PX
+        ) {
+            val rawBytes = file.readBytes()
+            val b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+            return mapOf("mimeType" to passthroughMime, "base64" to b64)
+        }
+
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, visionDecodeOptions(longEdge))
+            ?: throw IllegalStateException("Failed to decode image.")
+        val encoded = mutableMapOf<String, Any>(
+            "mimeType" to "image/jpeg", "base64" to encodeVisionJpeg(decoded)
+        )
+        // Screenshots may be sliced. Leave animated and other formats on the
+        // existing whole-image path.
+        if (longEdge > VISION_MAX_LONG_EDGE_PX &&
+            (detectedMime == "image/png" || detectedMime == "image/jpeg" || detectedMime == "image/jpg")
+        ) {
+            encoded["sliceWidth"] = bounds.outWidth
+            encoded["sliceHeight"] = bounds.outHeight
+        }
+        return encoded
+    }
+
+    @Suppress("DEPRECATION") // The two-argument region decoder supports Android API 24–30.
+    private fun encodePhotoSlicesForVision(rawPath: String, count: Int): List<Map<String, String>> {
+        if (count !in 2..VISION_MAX_SLICES) return emptyList()
+        val file = resolveVisionPhoto(rawPath)
+        val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            ?: return emptyList()
+        try {
+            val vertical = decoder.height >= decoder.width
+            val longEdge = maxOf(decoder.width, decoder.height)
+            val shortEdge = minOf(decoder.width, decoder.height)
+            val overlap = VISION_SLICE_OVERLAP_PX / 2
+            return List(count) { index ->
+                val start = (longEdge.toLong() * index / count).toInt() -
+                    if (index == 0) 0 else overlap
+                val end = (longEdge.toLong() * (index + 1) / count).toInt() +
+                    if (index == count - 1) 0 else overlap
+                val region = if (vertical) Rect(0, start, shortEdge, end)
+                    else Rect(start, 0, end, shortEdge)
+                val decoded = decoder.decodeRegion(
+                    region, visionDecodeOptions(maxOf(region.width(), region.height()))
+                ) ?: throw IllegalStateException("Failed to decode photo slice.")
+                mapOf("mimeType" to "image/jpeg", "base64" to encodeVisionJpeg(decoded))
+            }
+        } finally {
+            decoder.recycle()
+        }
+    }
+
+    private fun visionDecodeOptions(longEdge: Int): BitmapFactory.Options {
+        var sampleSize = 1
+        while ((longEdge / (sampleSize * 2)) >= VISION_MAX_LONG_EDGE_PX) {
+            sampleSize *= 2
+        }
+        return BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+    }
+
+    private fun encodeVisionJpeg(decoded: Bitmap): String {
+        var scaled: Bitmap = decoded
+        try {
+            val curLong = maxOf(decoded.width, decoded.height)
+            if (curLong > VISION_MAX_LONG_EDGE_PX) {
+                val ratio = VISION_MAX_LONG_EDGE_PX.toFloat() / curLong.toFloat()
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) decoded.recycle()
+            }
+            val out = object : ByteArrayOutputStream(64 * 1024) {
+                fun toBase64(): String = Base64.encodeToString(buf, 0, count, Base64.NO_WRAP)
+            }
+            scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, out)
+            return out.toBase64()
+        } finally {
+            if (scaled !== decoded && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+            if (!decoded.isRecycled) {
+                decoded.recycle()
+            }
+        }
+    }
+
+    private fun saveGeneratedMediaFile(
+        base64Data: String,
+        mimeType: String,
+        isSpriteSheetForGif: Boolean
+    ): Pair<File, String> {
+        val dir = File(activity.cacheDir, PICKED_PHOTOS_DIR).apply { mkdirs() }
+        val seq = fileSequence.incrementAndGet()
+        val ts = System.currentTimeMillis()
+        val cleanMime = mimeType.lowercase(Locale.ROOT)
+        val isSprite = isSpriteSheetForGif && cleanMime != "image/gif"
+        val ext = when (cleanMime) {
+            "image/gif" -> "gif"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val fileName = if (isSprite) "luna_gif_${ts}_${seq}.gif" else "luna_img_${ts}_${seq}.$ext"
+        val outFile = File(dir, fileName)
+        val decodedFile = File.createTempFile("luna_media_", ".tmp", dir)
+        var committed = false
+        try {
+            writeBase64Media(base64Data, decodedFile)
+            if (isSprite) {
+                val sprite = LunaGifEncoder.decodeGifSprite(decodedFile)
+                try {
+                    outFile.outputStream().buffered().use { out ->
+                        LunaGifEncoder.encodeSpriteSheetToAnimatedGif(sprite, delayCentiseconds = 26, out = out)
+                    }
+                } finally {
+                    sprite.recycle()
+                }
+            } else if (!decodedFile.renameTo(outFile)) {
+                throw IllegalStateException("Failed to commit generated media.")
+            }
+            committed = true
+        } finally {
+            decodedFile.delete()
+            if (!committed) outFile.delete()
+        }
+        prunePickedPhotosCache(dir, keepFile = outFile)
+        return Pair(outFile, fileName)
+    }
+
+    private fun writeBase64Media(data: String, target: File) {
+        val source = object : InputStream() {
+            private var offset = 0
+
+            override fun read(): Int = if (offset < data.length) data[offset++].code and 0xFF else -1
+
+            override fun read(bytes: ByteArray, start: Int, count: Int): Int {
+                if (count == 0) return 0
+                if (offset >= data.length) return -1
+                val length = minOf(count, data.length - offset)
+                for (i in 0 until length) {
+                    bytes[start + i] = data[offset + i].code.toByte()
+                }
+                offset += length
+                return length
+            }
+        }
+        Base64InputStream(source, Base64.DEFAULT).use { input ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_PHOTO_BYTES) {
+                        throw IllegalArgumentException("Generated media exceeds 48 MiB limit.")
+                    }
+                    output.write(buffer, 0, count)
+                }
+                if (total == 0L) throw IllegalArgumentException("Generated media is empty.")
+            }
+        }
+    }
+
+    private fun prunePickedPhotosCache(dir: File, keepFile: File?) {
+        val files = dir.listFiles() ?: return
+        val cutoffMs = System.currentTimeMillis() - MAX_CACHE_AGE_MS
+        val keepPath = keepFile?.absolutePath
+
+        val activeFiles = mutableListOf<File>()
+        for (file in files) {
+            if (keepPath != null && file.absolutePath == keepPath) {
+                activeFiles.add(file)
+                continue
+            }
+            if (!file.isFile || file.lastModified() < cutoffMs) {
+                file.delete()
+            } else {
+                activeFiles.add(file)
+            }
+        }
+
+        // Sort newest-first; keep keepFile (if any) and prune oldest files past count or byte caps.
+        activeFiles.sortByDescending { it.lastModified() }
+        var keptCount = 0
+        var keptBytes = 0L
+        for (file in activeFiles) {
+            val size = file.length().coerceAtLeast(0L)
+            val isKeep = keepPath != null && file.absolutePath == keepPath
+            if (isKeep || (keptCount < MAX_CACHED_PHOTOS && keptBytes + size <= MAX_CACHE_TOTAL_BYTES)) {
+                keptCount++
+                keptBytes += size
+            } else {
+                file.delete()
+            }
+        }
+    }
+}
