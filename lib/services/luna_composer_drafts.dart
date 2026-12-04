@@ -26,6 +26,7 @@ class LunaComposerDrafts {
 
   static String chatScope(String id) => 'chat/$id';
   static String roleScope(String id) => 'role/$id';
+  static String _mergedDraftPrefix(String id) => 'merged/$id/';
 
   Map<String, int> get sentRevisions => Map.unmodifiable(_sent);
 
@@ -120,7 +121,11 @@ class LunaComposerDrafts {
       final checkedPhotos = photosByScope[scope] ?? const [];
       final photos = checkedPhotos.whereType<LunaPickedPhoto>().toList();
       if (photos.length != checkedPhotos.length) _dirty = true;
-      final chatId = scope.startsWith('chat/') ? scope.substring(5) : null;
+      final chatId = switch (scope) {
+        _ when scope.startsWith('chat/') => scope.substring(5),
+        _ when scope.startsWith('merged/') => scope.split('/')[1],
+        _ => null,
+      };
       if (chatId != null && !chats.contains(chatId)) {
         _retiredPhotos.addAll(photos);
         _dirty = true;
@@ -202,9 +207,15 @@ class LunaComposerDrafts {
 
   Future<void> forgetConversation(String id) {
     final scope = chatScope(id);
-    final draft = this[scope];
-    if (draft != null) _retiredPhotos.addAll(draft.photos);
-    if (_entries.remove(scope) != null) _dirty = true;
+    final prefix = _mergedDraftPrefix(id);
+    _entries.removeWhere((key, draft) {
+      if (key != scope && !key.startsWith(prefix)) return false;
+      if (draft.revision > (_sent[key] ?? 0)) {
+        _retiredPhotos.addAll(draft.photos);
+      }
+      _dirty = true;
+      return true;
+    });
     _sent.remove(scope);
     return flush();
   }
@@ -231,10 +242,14 @@ class LunaComposerDrafts {
           (throw StateError('Cannot migrate unreadable composer drafts.'));
       for (final MapEntry(key: targetId, value: sources)
           in sourcesByTarget.entries) {
+        final targetScope = chatScope(targetId);
         for (final sourceId in sources.reversed) {
           final draft = this[chatScope(sourceId)];
           if (draft == null) continue;
-          migrated[chatScope(targetId)] = (
+          final scope = migrated.containsKey(targetScope)
+              ? '${_mergedDraftPrefix(targetId)}$sourceId'
+              : targetScope;
+          migrated[scope] = (
             revision: ++_revision,
             text: draft.text,
             quoteId:
@@ -242,7 +257,6 @@ class LunaComposerDrafts {
                 draft.quoteId,
             photos: draft.photos,
           );
-          break;
         }
       }
       if (migrated.isNotEmpty) {

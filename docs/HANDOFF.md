@@ -2,9 +2,11 @@
 
 ## Development checkpoint
 
-December 4, 2026. `main` carries the WeChat-style 3-tab refactor (`Luna` / `朋友圈` / `我`), single continuous chat per character (sidebar and multi-session UI removed with lossless legacy merge), circular character avatars (`avatar_path`), floating crystal Liquid Glass dock, single-pass Impeller metaball `+` / `...` droplet menus, deferred confirm-to-create role flow, role-scoped models and Keys, light warm-ivory default appearance, and unified spring motion. See the [developer summary](DEV_SUMMARY.md) for architecture contracts and [verification](DEV_SUMMARY.md#verification) for test and emulator results.
+December 4, 2026. **luna Alpha 0.1** introduces the three-tab shell (`Luna` / `朋友圈` / `我`), one continuous chat per character, circular avatars, and per-character model and key settings. Chats reopen at the latest message. Returning to the list leaves a text reply or image request running. Unread chats rise within the unpinned group. Light-mode selection, composer controls, and header feedback use the updated glass styling and transitions.
 
-The published baseline for this checkpoint is [Beta 7](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) (`1.0.1-beta.7+4010`, commit `8715b7d`). The Beta channel uses `com.luna.luna.beta` and its original signing certificate for in-place upgrades.
+- Public release title `luna Alpha 0.1`, Git tag `v1.0.1`, Android `versionName=1.0.1` and `versionCode=4011`. The previous [Beta 7](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7) used `1.0.1-beta.7+4010`. Keeping the package ID `com.luna.luna.beta` and its original certificate lets both Android and the in-app updater accept the change.
+- Keep the original app installed and install the matching APK over it. The first launch consolidates ordinary and archived chats by character. It keeps messages and their original media paths and remaps colliding IDs and quotes. The composer shows the newest eligible conversation draft. Older drafts remain in the local manifest under the merged conversation ID.
+- Preserve `luna_state_v1.json`, conversation media, the role memory store, and Android Keystore bindings. The startup migration stages new draft scopes alongside the old scopes before committing history. See the [developer summary](DEV_SUMMARY.md#role-scoped-models-keys-and-storage-migration) and the [public update notes](releases/v1.0.1.md).
 
 ## Build and test
 
@@ -38,10 +40,12 @@ Keep the package ID and signing fingerprint in `android/github-release.propertie
 Use the [release workflow](../.github/workflows/release.yml) or build locally with Python 3.11+, `ANDROID_HOME`, `LUNA_PUBLIC_BETA=true`, and `LUNA_COMPACT_APK=true` using the original keystore (`android/key.properties` or `LUNA_KEYSTORE_*` env vars):
 
 ```sh
-python tool/prepare_github_release.py v1.0.1-beta.7 --check-version
+python tool/prepare_github_release.py v1.0.1 --check-version
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64
-python tool/prepare_github_release.py v1.0.1-beta.7
+python tool/prepare_github_release.py v1.0.1
 ```
 
-Verify the three APKs and `SHA256SUMS.txt` before publishing, then test an in-place upgrade from the previous signed Beta on an isolated emulator.
+Verify all three APKs and `SHA256SUMS.txt` before publishing. Use the previous signed Beta in a disposable Android emulator, then install the candidate over it and check the migrated data. For this release, use the custom title and [reviewed bilingual release notes](releases/v1.0.1.md), attach the three per-ABI APKs and checksums, and mark the release Latest. Confirm the repository home page and the public downloads after publication.
+
+The signed release passed a Beta 7 → Alpha 0.1 in-place upgrade on an Android 15 x86_64 emulator. Phone MCP verified two legacy chats in one timeline, the original photo and pin, the draft with quote, the existing role memory, and the text and image model selections. The migrated key authenticated a text reply and a background image-generation request. See [verification](DEV_SUMMARY.md#verification) for coverage.

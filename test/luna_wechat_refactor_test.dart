@@ -167,6 +167,15 @@ void main() {
       final stagedPhoto = await drafts.stagePhoto(
         LunaPickedPhoto(path: srcPhoto.path, name: 'draft.png'),
       );
+      final earlierPhoto = await drafts.stagePhoto(
+        LunaPickedPhoto(path: srcPhoto.path, name: 'earlier-draft.png'),
+      );
+      drafts.update(
+        LunaComposerDrafts.chatScope('chat_1'),
+        text: '旧会话里的另一份草稿',
+        quoteId: 'msg_1',
+        photos: [earlierPhoto],
+      );
       drafts.update(
         LunaComposerDrafts.chatScope('chat_2'),
         text: '接着午安这句聊',
@@ -210,8 +219,16 @@ void main() {
       expect(draft.text, '接着午安这句聊');
       expect(draft.quoteId, defaultMsgs[2].id);
       expect(draft.photos, [stagedPhoto]);
+      final earlierDraft = restoredDrafts['merged/chat_4/chat_1']!;
+      expect(earlierDraft.text, '旧会话里的另一份草稿');
+      expect(earlierDraft.quoteId, defaultMsgs[0].id);
+      expect(earlierDraft.photos, [earlierPhoto]);
       await restoredDrafts.flush();
       expect(File(stagedPhoto.path).existsSync(), isTrue);
+      expect(File(earlierPhoto.path).existsSync(), isTrue);
+      await restoredDrafts.forgetConversation('chat_4');
+      expect(File(stagedPhoto.path).existsSync(), isFalse);
+      expect(File(earlierPhoto.path).existsSync(), isFalse);
 
       final historyPhoto =
           committed!.messagesByConversation['chat_4']!.first.photos.single;

@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7"><img src="https://img.shields.io/badge/Release-v1.0.1--beta.7-2563EB?style=flat-square&logo=android&logoColor=white" alt="Release v1.0.1-beta.7"></a>
+  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/Release-Alpha%200.1-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/Stack-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%C2%B7%20BYOK-EC4899?style=flat-square" alt="Local-First BYOK">
@@ -29,10 +29,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7"><strong>Download Beta 7</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/latest"><strong>Download luna Alpha 0.1</strong></a> ·
   <a href="#qq-group">QQ Group</a> ·
   <a href="#why-luna-feels-different">Features</a> ·
-  <a href="#whats-new-in-beta-7">What's New</a> ·
+  <a href="#whats-new-in-alpha-01">What's New</a> ·
   <a href="#install-on-android">Install</a> ·
   <a href="docs/PRIVACY.md">Privacy</a> ·
   <a href="README_CN.md"><strong>简体中文</strong></a>
@@ -109,29 +109,30 @@ Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endp
 
 ---
 
-## What's New in Beta 7
+## What's New in Alpha 0.1
 
-- **Smaller download and faster history reads.** Beta 7 ships compact APKs for three Android ABIs and restores chat history and drafts with less decoding work.
-- **Reduced rendering and media work.** The feed reuses soft-edge filters and chat indexes, limits image decode sizes, and creates archived rows as they come into view.
-- **More public search sources and finer memory controls.** Search adds dedicated sources for encyclopedias, package versions, exchange rates, news, and community results. Memory compacts in larger batches, indexes verified notes with aliases, and handles explicit requests to forget.
+- **A continuous chat per character.** Each chat reopens at the latest message. Text replies and image generation keep running when you return to the list. Unread replies get an avatar dot, and pinned chats keep top priority.
+- **Settings per character.** Pick an avatar and manage the character's persona, memory, text model, image model, and key bindings together.
+- **Refined Light mode and animations.** The copy capsule follows the selection, the composer controls are more legible, and save and update feedback transitions smoothly.
+- **Automatic migration.** Chats and archived chats for each character join one timeline, carrying over messages, photos, quotes, pins, and the most recent conversation draft.
 
-See the [Beta 7 release notes](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7).
+See the full [Alpha 0.1 release notes](docs/releases/v1.0.1.md).
 
 ---
 
 ## Install on Android
 
-Luna requires **Android 7.0 (API 24) or later**. Download the corresponding signed APK from the [Beta 7 release](https://github.com/younai666/luna/releases/tag/v1.0.1-beta.7).
+Luna requires **Android 7.0 (API 24) or later**. Download the corresponding signed APK from the [Alpha 0.1 release](https://github.com/younai666/luna/releases/tag/v1.0.1).
 
 | APK | Best for |
 | --- | --- |
-| `Luna-1.0.1-beta.7-arm64-v8a.apk` | Most modern Android phones and tablets *(recommended)* |
-| `Luna-1.0.1-beta.7-armeabi-v7a.apk` | Older 32-bit ARM Android devices |
-| `Luna-1.0.1-beta.7-x86_64.apk` | x86_64 Android emulators |
+| `Luna-1.0.1-arm64-v8a.apk` | Most modern Android phones and tablets *(recommended)* |
+| `Luna-1.0.1-armeabi-v7a.apk` | Older 32-bit ARM Android devices |
+| `Luna-1.0.1-x86_64.apk` | x86_64 Android emulators |
 
-1. **Install or upgrade:** Open the APK and confirm. Installing over an earlier official Luna Beta preserves all your chats, characters, memories, appearance, and encrypted keys.
-2. **Plug in your model:** Open the sidebar → **自定义** *(Customize)* → **文本模型** *(Text model)*. Paste your provider URL and API key, fetch models, and pick your favorite. *(Optional: configure **生图模型** for in-chat image generation!)*
-3. **Stay up to date:** Head to **设置** *(Settings)* → **检查更新** *(Check for updates)* anytime for future releases with SHA-256 verification.
+1. **Install or upgrade.** Open the APK while the official Beta is still installed. Luna organizes your existing chats on the first launch.
+2. **Connect your model.** Open a character's chat and tap its settings button. Choose **模型 → 文本模型** *(Models → Text model)*, enter the provider URL and API key, and select a model. Set up **生图模型** *(Image model)* in the same menu for image generation.
+3. **Stay up to date.** Open **我 → 检查更新** *(Me → Check for updates)* to download and verify future releases.
 
 ---
 
