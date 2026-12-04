@@ -199,8 +199,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       bottomPadding: bottomPad < 32.0 ? 32.0 : bottomPad,
       header: LunaGlassPageHeader(
         title: widget.embeddedInTab ? '我' : '设置',
-        backButtonKey:
-            widget.embeddedInTab ? null : SettingsScreen.backButtonKey,
+        backButtonKey: widget.embeddedInTab
+            ? null
+            : SettingsScreen.backButtonKey,
         backRimAngleRad: -0.32,
         onBack: widget.embeddedInTab
             ? null
@@ -262,11 +263,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               LunaSettingsRow(
                 rowKey: const Key('luna_settings_update'),
-                icon: (color) => Icon(
-                  Icons.system_update_alt_rounded,
-                  color: color,
-                  size: 20,
-                ),
+                icon: (color) => LunaGlyph.systemUpdate(color: color, size: 20),
                 title: '检查更新',
                 trailingText: _checking ? '检查中…' : null,
                 onTap: _checkUpdate,
@@ -274,8 +271,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const LunaGlassCardDivider(),
               LunaSettingsRow(
                 rowKey: const Key('luna_settings_diagnostics'),
-                icon: (color) =>
-                    Icon(Icons.receipt_long_outlined, color: color, size: 20),
+                icon: (color) => LunaGlyph.receipt(color: color, size: 20),
                 title: '全局日志',
                 onTap: () => _pushScreen(const LunaDiagnosticsScreen()),
               ),

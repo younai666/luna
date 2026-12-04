@@ -182,9 +182,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     if (history == null || LunaRustBridge.characterCard(cardId) == null) {
       return null;
     }
-    final messages = history
-        .where((message) => message.replyTurnId == null)
-        .toList(growable: false);
+    final messages = LunaChatStorage.messagesForMemory(history);
     var checkpoint = await LunaRustBridge.conversationMemoryCheckpoint(
       conversationId: conversationId,
       cardId: cardId,

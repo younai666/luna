@@ -6,6 +6,7 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_icons.dart';
 
 class LunaDiagnosticsScreen extends StatefulWidget {
   const LunaDiagnosticsScreen({super.key});
@@ -94,7 +95,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
   Widget _action(
     BuildContext context,
     String label,
-    IconData icon,
+    LunaGlyph Function(Color) icon,
     VoidCallback? onTap,
   ) {
     final ink = LunaBackdropStyle.glassForegroundOf(context);
@@ -107,11 +108,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
           rimIntensity: .53,
           semanticsLabel: label,
           onTap: onTap ?? () {},
-          child: Icon(
-            icon,
-            size: 19,
-            color: ink.withValues(alpha: onTap == null ? .38 : 1),
-          ),
+          child: icon(ink.withValues(alpha: onTap == null ? .38 : 1)),
         ),
       ),
     );
@@ -138,13 +135,9 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
                     ...LunaEvent.values.map((event) => event.category).toSet(),
                   ])
                     LunaSettingsRow(
-                      icon: (_) => Icon(
-                        category == (_category ?? '')
-                            ? Icons.check_rounded
-                            : Icons.label_outline,
-                        size: 18,
-                        color: ink,
-                      ),
+                      icon: (_) => category == (_category ?? '')
+                          ? LunaGlyph.check(size: 18, color: ink)
+                          : LunaGlyph.tag(size: 18, color: ink),
                       title: category.isEmpty ? '全部分类' : category,
                       showChevron: false,
                       onTap: () => Navigator.pop(context, category),
@@ -199,7 +192,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
                       foregroundColor: ink,
                       minimumSize: const Size(0, 44),
                     ),
-                    icon: const Icon(Icons.filter_list_rounded, size: 18),
+                    icon: LunaGlyph.filter(size: 18, color: ink),
                     label: Text(
                       _category ?? '全部分类',
                       maxLines: 1,
@@ -216,13 +209,13 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
               _action(
                 context,
                 '复制当前日志',
-                Icons.copy_rounded,
+                (color) => LunaGlyph.copy(size: 19, color: color),
                 visible.isEmpty ? null : () => _copyLogs(visible),
               ),
               _action(
                 context,
                 '下载日志',
-                Icons.download_rounded,
+                (color) => LunaGlyph.download(size: 19, color: color),
                 visible.isEmpty || _exporting
                     ? null
                     : () => _exportLogs(visible),
@@ -230,7 +223,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
               _action(
                 context,
                 '清空日志',
-                Icons.delete_outline_rounded,
+                (color) => LunaGlyph.trash(size: 19, color: color),
                 all.isEmpty ? null : () => _clear(context),
               ),
             ],
@@ -265,13 +258,9 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
           Semantics(
             expanded: open,
             child: LunaSettingsRow(
-              icon: (color) => Icon(
-                entry.event.warning
-                    ? Icons.error_outline_rounded
-                    : Icons.circle,
-                size: entry.event.warning ? 17 : 7,
-                color: entry.event.warning ? color : muted,
-              ),
+              icon: (color) => entry.event.warning
+                  ? LunaGlyph.warning(size: 17, color: color)
+                  : LunaGlyph.dot(size: 7, color: muted),
               title: entry.event.label,
               trailingText: _time(entry.time),
               onTap: () => setState(() => _expanded = open ? null : entry),
@@ -295,7 +284,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
                         child: TextButton.icon(
                           onPressed: () => _copyLogs([entry]),
                           style: TextButton.styleFrom(foregroundColor: ink),
-                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          icon: LunaGlyph.copy(size: 16, color: ink),
                           label: const Text('复制本条'),
                         ),
                       ),

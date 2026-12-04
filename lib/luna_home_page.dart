@@ -1,0 +1,289 @@
+part of 'main.dart';
+
+class LunaHomePage extends StatefulWidget {
+  const LunaHomePage({super.key, this.chatCompletion});
+
+  @visibleForTesting
+  final LunaChatCompletion? chatCompletion;
+
+  static const Key tabLunaKey = Key('luna_tab_luna');
+  static const Key tabMomentsKey = Key('luna_tab_moments');
+  static const Key tabMeKey = Key('luna_tab_me');
+
+  @override
+  State<LunaHomePage> createState() => _LunaHomePageState();
+}
+
+class _LunaHomePageState extends State<LunaHomePage>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  static const int _tabCount = 3;
+  static const Duration _tabFadeInDuration = Duration(milliseconds: 260);
+  static const Duration _tabFadeOutDuration = Duration(milliseconds: 210);
+
+  late final LunaChatEngine _engine;
+  late final List<AnimationController> _tabOpacities;
+  int _selectedTab = 0;
+  bool _creatingRole = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _engine = LunaChatEngine(
+      chatCompletion: widget.chatCompletion,
+      onToast: (message, {bool isError = false}) {
+        if (mounted) showLunaToast(context, message, isError: isError);
+      },
+    );
+    _tabOpacities = List<AnimationController>.generate(
+      _tabCount,
+      (int i) => AnimationController(
+        vsync: this,
+        value: i == _selectedTab ? 1.0 : 0.0,
+        duration: _tabFadeInDuration,
+        reverseDuration: _tabFadeOutDuration,
+      ),
+      growable: false,
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final AnimationController controller in _tabOpacities) {
+      controller.dispose();
+    }
+    _engine.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _engine.handleMemoryPressure();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _engine.handleLifecycleState(state);
+  }
+
+  void _selectTab(int nextIndex) {
+    if (nextIndex == _selectedTab || nextIndex < 0 || nextIndex >= _tabCount) {
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    final bool disable = MediaQuery.disableAnimationsOf(context);
+    setState(() => _selectedTab = nextIndex);
+    for (int i = 0; i < _tabCount; i++) {
+      final AnimationController ctrl = _tabOpacities[i];
+      if (disable) {
+        ctrl.value = i == nextIndex ? 1.0 : 0.0;
+      } else if (i == nextIndex) {
+        ctrl.animateTo(1.0, curve: Curves.easeOutCubic);
+      } else {
+        ctrl.animateTo(0.0, curve: Curves.easeInOutCubic);
+      }
+    }
+  }
+
+  void _openRoleChat(String cardId) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(_engine.enterRoleChat(cardId));
+    Navigator.of(context).push<void>(
+      LunaGlassPageRoute<void>(
+        builder: (_) => LunaChatScreen(cardId: cardId, engine: _engine),
+      ),
+    );
+  }
+
+  Future<void> _createRole() async {
+    if (_creatingRole) return;
+    setState(() => _creatingRole = true);
+    try {
+      final bool? created = await Navigator.of(context).push<bool>(
+        LunaGlassPageRoute<bool>(
+          builder: (_) => const PersonaScreen(isCreating: true),
+        ),
+      );
+      if (created == true && mounted) {
+        showLunaToast(context, '已添加角色', anchor: LunaToastAnchor.floating);
+      }
+    } catch (_) {
+      if (mounted) showLunaToast(context, '无法添加角色', isError: true);
+    } finally {
+      if (mounted) setState(() => _creatingRole = false);
+    }
+  }
+
+  Future<void> _deleteRole(String cardId) async {
+    try {
+      await _engine.deleteRoleChat(cardId);
+      await LunaRustBridge.deleteCharacterCardEntry(cardId);
+      if (mounted) {
+        showLunaToast(
+          context,
+          '已删除角色',
+          isDestructive: true,
+          anchor: LunaToastAnchor.floating,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        showLunaToast(
+          context,
+          '删除角色失败',
+          isError: true,
+          anchor: LunaToastAnchor.floating,
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<LunaDockDestination> destinations = <LunaDockDestination>[
+      LunaDockDestination(
+        key: LunaHomePage.tabLunaKey,
+        label: 'Luna',
+        icon: (color, selected) =>
+            LunaGlyph.chatTab(size: 22.5, color: color, filled: selected),
+      ),
+      LunaDockDestination(
+        key: LunaHomePage.tabMomentsKey,
+        label: '朋友圈',
+        icon: (color, selected) =>
+            LunaGlyph.momentsTab(size: 22.5, color: color, filled: selected),
+      ),
+      LunaDockDestination(
+        key: LunaHomePage.tabMeKey,
+        label: '我',
+        icon: (color, selected) =>
+            LunaGlyph.meTab(size: 22.5, color: color, filled: selected),
+      ),
+    ];
+
+    return ValueListenableBuilder<AppearanceConfigDto>(
+      valueListenable: LunaRustBridge.appearanceConfig,
+      builder: (context, appearance, _) {
+        final bool onChatBackdrop = _selectedTab == 0;
+        final String bgImagePath = onChatBackdrop
+            ? appearance.chatBgImagePath
+            : appearance.settingsBgImagePath;
+        final Color dockBackdropColor = Color(
+          onChatBackdrop ? appearance.chatBgColor : appearance.settingsBgColor,
+        );
+
+        final List<Widget> tabPages = <Widget>[
+          ListenableBuilder(
+            listenable: _engine,
+            builder: (context, _) => LunaChatListScreen(
+              conversations: _engine.conversations,
+              messagesByConversation: _engine.messagesByConversation,
+              draftPreviewFor: _engine.draftPreviewForCard,
+              onOpenRole: _openRoleChat,
+              onCreateRole: _createRole,
+              onTogglePinRole: _engine.togglePinRole,
+              onClearRoleChat: (cardId) async {
+                await _engine.clearRoleChat(cardId);
+                if (context.mounted) {
+                  showLunaToast(
+                    context,
+                    '已清空聊天记录',
+                    anchor: LunaToastAnchor.floating,
+                  );
+                }
+              },
+              onDeleteRole: _deleteRole,
+            ),
+          ),
+          const MomentsScreen(),
+          const SettingsScreen(embeddedInTab: true),
+        ];
+
+        return Scaffold(
+          backgroundColor: dockBackdropColor,
+          resizeToAvoidBottomInset: false,
+          body: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              Positioned.fill(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  color: dockBackdropColor,
+                ),
+              ),
+              for (int i = 0; i < _tabCount; i++)
+                _LunaCrossFadeTabSlot(
+                  key: ValueKey<int>(i),
+                  active: i == _selectedTab,
+                  animation: _tabOpacities[i],
+                  child: tabPages[i],
+                ),
+              Positioned(
+                left: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                child: LunaBackdropStyle(
+                  solidColor: bgImagePath.isNotEmpty ? null : dockBackdropColor,
+                  adaptiveGlass: true,
+                  child: LunaFloatingNavigationDock(
+                    destinations: destinations,
+                    selectedIndex: _selectedTab,
+                    accentColor: Color(appearance.accentColor),
+                    onSelected: _selectTab,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Persistent tab viewport slot that smoothly cross-fades (opacity + gentle
+/// depth scale) between tabs while keeping each tab's state & scroll offset
+/// alive and taking zero hit-test or ticker cost once fully hidden.
+class _LunaCrossFadeTabSlot extends StatelessWidget {
+  const _LunaCrossFadeTabSlot({
+    super.key,
+    required this.active,
+    required this.animation,
+    required this.child,
+  });
+
+  final bool active;
+  final Animation<double> animation;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      child: RepaintBoundary(child: child),
+      builder: (context, cachedChild) {
+        final double v = animation.value.clamp(0.0, 1.0);
+        final bool hidden = !active && v <= 0.004;
+        return Offstage(
+          offstage: hidden,
+          child: TickerMode(
+            enabled: !hidden,
+            child: IgnorePointer(
+              ignoring: !active,
+              child: ExcludeSemantics(
+                excluding: !active,
+                child: Opacity(opacity: v, child: cachedChild),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Dedicated single-role continuous chat screen pushed via [LunaGlassPageRoute].
+/// Top bar: back button (`←`), Liquid Glass character name/typing pill, and
+/// role settings gear (`⚙`). Zero sidebar drawer or "new chat" concept.

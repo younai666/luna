@@ -10,7 +10,7 @@
 ---
 
 <p align="center">
-  <img src="assets/icon/luna_icon.png" alt="Luna crescent-and-cat icon" width="112">
+  <img src="assets/icon/luna_icon.webp" alt="Luna crescent-and-cat icon" width="112">
 </p>
 
 <h1 align="center">Luna</h1>
@@ -41,10 +41,10 @@
 <br>
 
 <p align="center">
-  <a href="docs/images/beta5/hero-1-imessage.png"><img src="docs/images/beta5/hero-1-imessage.png" width="23.5%" alt="OLED pure black chat with Apple blue bubbles, quoted reply, heart reaction, and grouped bubbles"></a>
-  <a href="docs/images/beta5/hero-3-ivory-draft.png"><img src="docs/images/beta5/hero-3-ivory-draft.png" width="23.5%" alt="Warm ivory day mode with jade bubbles, heart reaction, and a saved quoted draft in the Liquid Glass composer"></a>
-  <a href="docs/images/beta5/hero-2-image-chat.png"><img src="docs/images/beta5/hero-2-image-chat.png" width="23.5%" alt="Midnight ocean blue chat featuring live AI image generation, image quote, and heart reaction"></a>
-  <a href="docs/images/beta5/hero-4-search-chat.png"><img src="docs/images/beta5/hero-4-search-chat.png" width="23.5%" alt="Ice-mist light mode with rose-coral bubbles, snappy multi-turn texting, quote reply, and heart reaction"></a>
+  <a href="docs/images/beta5/hero-1-imessage.webp"><img src="docs/images/beta5/hero-1-imessage.webp" width="23.5%" alt="OLED pure black chat with Apple blue bubbles, quoted reply, heart reaction, and grouped bubbles"></a>
+  <a href="docs/images/beta5/hero-3-ivory-draft.webp"><img src="docs/images/beta5/hero-3-ivory-draft.webp" width="23.5%" alt="Warm ivory day mode with jade bubbles, heart reaction, and a saved quoted draft in the Liquid Glass composer"></a>
+  <a href="docs/images/beta5/hero-2-image-chat.webp"><img src="docs/images/beta5/hero-2-image-chat.webp" width="23.5%" alt="Midnight ocean blue chat featuring live AI image generation, image quote, and heart reaction"></a>
+  <a href="docs/images/beta5/hero-4-search-chat.webp"><img src="docs/images/beta5/hero-4-search-chat.webp" width="23.5%" alt="Ice-mist light mode with rose-coral bubbles, snappy multi-turn texting, quote reply, and heart reaction"></a>
 </p>
 
 <p align="center">
@@ -64,9 +64,9 @@ Replies arrive in natural, grouped bubbles with realistic typing pauses — not 
 Walk away mid-sentence? Your unsent text, attached quote, and picked photos stay saved per conversation across role switches and app restarts. If the network hiccups, tap retry right next to your original bubble without duplicating history. And when hours pass between messages, Luna quietly places clean local time dividers and keeps your character aware of the gap (without confusing a 20-minute break in texting for how long you spent walking by the river).
 
 <p align="center">
-  <a href="docs/images/beta5/hero-1-imessage.png"><img src="docs/images/beta5/hero-1-imessage.png" width="31%" alt="Immersive multi-turn chat with grouped bubbles, quote reply, heart reaction, and Liquid Glass bar"></a>
-  <a href="docs/images/beta5/feature-quote-menu.png"><img src="docs/images/beta5/feature-quote-menu.png" width="31%" alt="Liquid Glass floating action menu on long-press with Copy, Select All, and Quote"></a>
-  <a href="docs/images/beta5/hero-4-search-chat.png"><img src="docs/images/beta5/hero-4-search-chat.png" width="31%" alt="Snappy multi-turn banter in Ice-Mist light theme with quote and heart reaction"></a>
+  <a href="docs/images/beta5/hero-1-imessage.webp"><img src="docs/images/beta5/hero-1-imessage.webp" width="31%" alt="Immersive multi-turn chat with grouped bubbles, quote reply, heart reaction, and Liquid Glass bar"></a>
+  <a href="docs/images/beta5/feature-quote-menu.webp"><img src="docs/images/beta5/feature-quote-menu.webp" width="31%" alt="Liquid Glass floating action menu on long-press with Copy, Select All, and Quote"></a>
+  <a href="docs/images/beta5/hero-4-search-chat.webp"><img src="docs/images/beta5/hero-4-search-chat.webp" width="31%" alt="Snappy multi-turn banter in Ice-Mist light theme with quote and heart reaction"></a>
 </p>
 
 ---
@@ -76,8 +76,8 @@ Walk away mid-sentence? Your unsent text, attached quote, and picked photos stay
 Talk about a rainy Kyoto bookshop, and ask your character to send you a photo of it — Luna routes image requests directly to your configured image model and drops the result straight into the feed. You can also attach photos from your gallery, quote an image to keep riffing on it, or tap to zoom full-screen and save the original straight to your phone.
 
 <p align="center">
-  <a href="docs/images/beta5/hero-2-image-chat.png"><img src="docs/images/beta5/hero-2-image-chat.png" width="32%" alt="Live AI-generated rainy Kyoto bookshop photo inside the chat with quoted image reply and heart reaction"></a>
-  <a href="docs/images/beta5/feature-photo-viewer.png"><img src="docs/images/beta5/feature-photo-viewer.png" width="32%" alt="Full-screen immersive photo viewer"></a>
+  <a href="docs/images/beta5/hero-2-image-chat.webp"><img src="docs/images/beta5/hero-2-image-chat.webp" width="32%" alt="Live AI-generated rainy Kyoto bookshop photo inside the chat with quoted image reply and heart reaction"></a>
+  <a href="docs/images/beta5/feature-photo-viewer.webp"><img src="docs/images/beta5/feature-photo-viewer.webp" width="32%" alt="Full-screen immersive photo viewer"></a>
 </p>
 
 ---
@@ -89,8 +89,8 @@ Every character keeps a **560-character Core Impression** and a searchable **SQL
 You stay in full control: pin the details that matter, edit the core impression, prune recent context passages, or wipe a character's memory in one tap. And when you switch back to an earlier thread, saved drafts and time-aware recall pick up right where you left off.
 
 <p align="center">
-  <a href="docs/images/beta5/feature-memory.png"><img src="docs/images/beta5/feature-memory.png" width="32%" alt="Character memory screen with core impression, pinned notes, active stream, and recent context"></a>
-  <a href="docs/images/beta5/hero-3-ivory-draft.png"><img src="docs/images/beta5/hero-3-ivory-draft.png" width="32%" alt="Warm ivory chat with heart reaction and a saved quoted draft ready in the composer"></a>
+  <a href="docs/images/beta5/feature-memory.webp"><img src="docs/images/beta5/feature-memory.webp" width="32%" alt="Character memory screen with core impression, pinned notes, active stream, and recent context"></a>
+  <a href="docs/images/beta5/hero-3-ivory-draft.webp"><img src="docs/images/beta5/hero-3-ivory-draft.webp" width="32%" alt="Warm ivory chat with heart reaction and a saved quoted draft ready in the composer"></a>
 </p>
 
 ---
@@ -102,9 +102,9 @@ Luna ships with a custom **GLSL Liquid Glass** interface and soft-edge composer 
 Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endpoints with separate keys for text and image models. Luna also includes built-in free public web lookup (weather, news, and indexed posts) when a conversation calls for real-world context, plus in-app release updates and sanitized diagnostic logs.
 
 <p align="center">
-  <a href="docs/images/beta5/feature-appearance.png"><img src="docs/images/beta5/feature-appearance.png" width="30%" alt="Appearance editor with live bubble preview, accent swatches, and custom HSV color palettes"></a>
-  <a href="docs/images/beta5/feature-providers.png"><img src="docs/images/beta5/feature-providers.png" width="30%" alt="Warm ivory model configuration screen with independent text and image providers"></a>
-  <a href="docs/images/beta5/feature-settings-beta5.png"><img src="docs/images/beta5/feature-settings-beta5.png" width="30%" alt="Ice-mist settings screen with Appearance, Memory, Updates, Global Logs, and Beta 5 version"></a>
+  <a href="docs/images/beta5/feature-appearance.webp"><img src="docs/images/beta5/feature-appearance.webp" width="30%" alt="Appearance editor with live bubble preview, accent swatches, and custom HSV color palettes"></a>
+  <a href="docs/images/beta5/feature-providers.webp"><img src="docs/images/beta5/feature-providers.webp" width="30%" alt="Warm ivory model configuration screen with independent text and image providers"></a>
+  <a href="docs/images/beta5/feature-settings-beta5.webp"><img src="docs/images/beta5/feature-settings-beta5.webp" width="30%" alt="Ice-mist settings screen with Appearance, Memory, Updates, Global Logs, and Beta 5 version"></a>
 </p>
 
 ---

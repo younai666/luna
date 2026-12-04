@@ -81,10 +81,24 @@ void main() {
       await LunaChatStorage.save(snapshot);
       await LunaChatStorage.load();
       await LunaChatStorage.save(snapshot);
-      final file = File('${folder.path}/luna_core/chat_history.json');
+      final files = Directory(
+        [folder.path, 'luna_core'].join(Platform.pathSeparator),
+      );
+      Map<String, ({int bytes, DateTime modified})> committedFiles() {
+        return {
+          for (final file in files.listSync(recursive: true).whereType<File>())
+            if (!file.path.endsWith('.tmp'))
+              file.path: (
+                bytes: file.lengthSync(),
+                modified: file.lastModifiedSync(),
+              ),
+        };
+      }
 
       final reads = <Map<String, double>>[];
       final writes = <Map<String, double>>[];
+      final writeBytes = <int>[];
+      var current = snapshot;
       for (int i = 0; i < 7; i++) {
         reads.add(
           await _measure(() async {
@@ -92,18 +106,51 @@ void main() {
             expect(result?.messagesByConversation.length, conversationCount);
           }),
         );
+        final before = committedFiles();
+        final seq = current.messageSeq + 1;
+        final updated = LunaChatHistorySnapshot(
+          conversations: current.conversations,
+          messagesByConversation: {
+            ...current.messagesByConversation,
+            'chat_40': [
+              ...current.messagesByConversation['chat_40']!,
+              LunaChatMessage(
+                id: 'msg_$seq',
+                sender: LunaMessageSender.user,
+                text: body,
+              ),
+            ],
+          },
+          activeConversationId: current.activeConversationId,
+          conversationSeq: current.conversationSeq,
+          messageSeq: seq,
+        );
         writes.add(
           await _measure(() async {
-            await LunaChatStorage.save(snapshot);
-            await LunaChatStorage.flushPending();
+            expect(await LunaChatStorage.save(updated), isTrue);
+            expect(await LunaChatStorage.flushPending(), isTrue);
           }),
+        );
+        current = updated;
+        final after = committedFiles();
+        writeBytes.add(
+          after.entries.fold(
+            0,
+            (total, entry) => before[entry.key] == entry.value
+                ? total
+                : total + entry.value.bytes,
+          ),
         );
       }
       // The test runner includes print output in its report.
       // ignore: avoid_print
       print(
         jsonEncode({
-          'file_bytes': await file.length(),
+          'committed_bytes': (committedFiles()).values.fold(
+            0,
+            (total, file) => total + file.bytes,
+          ),
+          'write_bytes': writeBytes,
           'reads': reads,
           'writes': writes,
         }),

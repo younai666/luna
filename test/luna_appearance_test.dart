@@ -298,7 +298,7 @@ void main() {
       expect(api.persisted.userBubbleColor, _retired.userBubbleColor);
       expect(_selected(tester, _choice('aiBubble')), isTrue);
 
-      final path = File('assets/icon/luna_icon.png').absolute.path;
+      final path = File('assets/icon/luna_icon.webp').absolute.path;
       final prior = AppearanceConfigDto(
         presetId: _retired.presetId,
         accentColor: _retired.accentColor,
@@ -341,7 +341,7 @@ void main() {
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(media, (call) async {
         expect(call.method, 'pickPhoto');
-        return {'path': path, 'name': 'luna_icon.png'};
+        return {'path': path, 'name': 'luna_icon.webp'};
       });
       messenger.setMockMethodCallHandler(vault, (call) async {
         expect(call.method, 'persistBackgroundImage');
