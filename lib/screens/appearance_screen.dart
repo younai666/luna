@@ -7,6 +7,7 @@ import 'package:luna/services/luna_secure_vault.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_color_palette.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
@@ -393,7 +394,6 @@ class _AppearancePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Color(config.accentColor);
     return LiquidGlassCard(
       borderRadius: 26,
       rimAngleRad: 0.26,
@@ -425,72 +425,72 @@ class _AppearancePreview extends StatelessWidget {
             )
           : ClipRRect(
               borderRadius: BorderRadius.circular(18),
-              child: ColoredBox(
-                key: const Key('luna_appearance_chat_preview'),
-                color: Color(config.chatBgColor),
-                child: SizedBox(
-                  height: 111,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: LunaWallpaperAvailability(
-                          path: config.chatBgImagePath,
-                          builder: (_, existingPath) => existingPath != null
-                              ? Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    LunaCoverFileImage(path: existingPath),
-                                    const ColoredBox(color: Color(0x88000000)),
-                                  ],
-                                )
-                              : const SizedBox.shrink(),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(13, 12, 12, 11),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: _bubble(
-                                '晚风好温柔',
-                                Color(config.userBubbleColor),
-                                isUser: true,
+              child: LunaWallpaperAvailability(
+                path: config.chatBgImagePath,
+                builder: (_, existingPath) {
+                  final chatColor = Color(config.chatBgColor);
+                  return ColoredBox(
+                    key: const Key('luna_appearance_chat_preview'),
+                    color: chatColor,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 111),
+                      child: Stack(
+                        fit: StackFit.passthrough,
+                        children: [
+                          if (existingPath != null)
+                            Positioned.fill(
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  LunaCoverFileImage(path: existingPath),
+                                  const ColoredBox(color: Color(0x88000000)),
+                                ],
                               ),
                             ),
-                            Row(
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(13, 12, 12, 11),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Flexible(
+                                Align(
+                                  alignment: Alignment.centerRight,
                                   child: _bubble(
-                                    '一起出去走走？',
-                                    Color(config.aiBubbleColor),
-                                    isUser: false,
+                                    '晚风好温柔',
+                                    Color(config.userBubbleColor),
+                                    isUser: true,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: accent,
-                                  ),
-                                  child: SizedBox.square(
-                                    dimension: 30,
-                                    child: LunaGlyph.upArrow(
-                                      color: LunaColors.onFill(accent),
-                                      size: 17,
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Flexible(
+                                      child: _bubble(
+                                        '一起出去走走？',
+                                        Color(config.aiBubbleColor),
+                                        isUser: false,
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(width: 8),
+                                    LunaBackdropStyle(
+                                      solidColor: existingPath == null
+                                          ? chatColor
+                                          : null,
+                                      child: LunaSendButtonFace(
+                                        accent: Color(config.accentColor),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                },
               ),
             ),
     );

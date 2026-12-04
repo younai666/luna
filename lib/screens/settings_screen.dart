@@ -29,8 +29,7 @@ class SettingsScreen extends StatefulWidget {
   static const Key personaEntryKey = Key('luna_settings_persona_entry');
   static const Key memoryEntryKey = Key('luna_settings_memory_entry');
   static const Key appearanceEntryKey = Key('luna_settings_appearance_entry');
-  static const Key specialSectionKey = Key('luna_settings_special_section');
-  static const Key proactiveEntryKey = Key('luna_settings_proactive_entry');
+  static const Key specialEntryKey = Key('luna_settings_special_entry');
   static const Key aboutRowKey = Key('luna_settings_about');
 
   @override
@@ -41,12 +40,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final ScrollController _scrollController = ScrollController();
   final Future<LunaAppInfo?> _appInfo = LunaUpdates.appInfo();
   bool _checking = false;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(LunaRustBridge.loadProactiveConfigs());
-  }
 
   Future<void> _checkUpdate() async {
     if (_checking) return;
@@ -220,9 +213,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         alignTitleStart: widget.embeddedInTab,
       ),
       buildChildren: (BuildContext context) {
-        final Color sectionInk = LunaBackdropStyle.pageForegroundOf(
-          context,
-        ).withValues(alpha: 0.62);
         return [
           LiquidGlassCard(
             borderRadius: 26.0,
@@ -250,64 +240,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 18),
-          // Capsule 2: `外观`
-          LiquidGlassCard(
-            borderRadius: 26.0,
-            rimIntensity: 0.60,
-            frostStrength: 0.40,
-            rimAngleRad: 0.64,
-            rimSpread: 0.04,
-            child: LunaSettingsRow(
+          _settingsCapsule(
+            LunaSettingsRow(
               rowKey: SettingsScreen.appearanceEntryKey,
               icon: (color) => LunaGlyph.appearance(size: 20.0, color: color),
               title: '外观',
               onTap: () => _pushScreen(const AppearanceScreen()),
             ),
           ),
-
           const SizedBox(height: 18.0),
-
-          // Section: `特殊` (between `外观` and `检查更新`)
-          Padding(
-            key: SettingsScreen.specialSectionKey,
-            padding: const EdgeInsets.fromLTRB(12.0, 0.0, 12.0, 8.0),
-            child: Text(
-              '特殊',
-              style: TextStyle(
-                color: sectionInk,
-                fontSize: 13.0,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-              ),
+          _settingsCapsule(
+            LunaSettingsRow(
+              rowKey: SettingsScreen.specialEntryKey,
+              icon: (color) => LunaGlyph.sparkleStar(color: color),
+              title: '特殊',
+              onTap: () => _pushScreen(const SpecialSettingsScreen()),
             ),
           ),
-          LiquidGlassCard(
-            borderRadius: 26.0,
-            rimIntensity: 0.58,
-            frostStrength: 0.40,
-            rimAngleRad: -0.24,
-            rimSpread: 0.04,
-            child: ValueListenableBuilder<List<LunaProactiveRoleConfig>>(
-              valueListenable: LunaRustBridge.proactiveConfigs,
-              builder: (_, configs, _) {
-                final int enabledCount = configs
-                    .where((cfg) => cfg.enabled)
-                    .length;
-                return LunaSettingsRow(
-                  rowKey: SettingsScreen.proactiveEntryKey,
-                  icon: (color) =>
-                      LunaGlyph.proactive(size: 20.0, color: color),
-                  title: 'AI主动发消息',
-                  trailingText: enabledCount > 0
-                      ? '已开启 $enabledCount 个'
-                      : '已关闭',
-                  highlightValue: enabledCount > 0,
-                  onTap: () => _pushScreen(const ProactiveSettingsScreen()),
-                );
-              },
-            ),
-          ),
-
           const SizedBox(height: 18.0),
 
           LiquidGlassCard(
@@ -356,3 +305,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
+
+class SpecialSettingsScreen extends StatefulWidget {
+  const SpecialSettingsScreen({super.key});
+
+  static const Key screenKey = Key('luna_special_settings_screen');
+  static const Key backButtonKey = Key('luna_special_settings_back');
+  static const Key proactiveEntryKey = Key('luna_settings_proactive_entry');
+
+  @override
+  State<SpecialSettingsScreen> createState() => _SpecialSettingsScreenState();
+}
+
+class _SpecialSettingsScreenState extends State<SpecialSettingsScreen> {
+  final _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(LunaRustBridge.loadProactiveConfigs());
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LunaSettingsPage(
+      screenKey: SpecialSettingsScreen.screenKey,
+      controller: _scrollController,
+      adaptiveGlass: true,
+      header: LunaGlassPageHeader(
+        title: '特殊',
+        backButtonKey: SpecialSettingsScreen.backButtonKey,
+        onBack: () => Navigator.of(context).maybePop(),
+      ),
+      children: [
+        ValueListenableBuilder<List<LunaProactiveRoleConfig>>(
+          valueListenable: LunaRustBridge.proactiveConfigs,
+          builder: (_, configs, _) {
+            final enabledCount = configs
+                .where((config) => config.enabled)
+                .length;
+            return _settingsCapsule(
+              LunaSettingsRow(
+                rowKey: SpecialSettingsScreen.proactiveEntryKey,
+                icon: (color) => LunaGlyph.proactive(color: color),
+                title: 'AI主动发消息',
+                trailingText: enabledCount > 0 ? '已开启 $enabledCount 个' : '已关闭',
+                highlightValue: enabledCount > 0,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).push<void>(
+                    LunaGlassPageRoute<void>(
+                      builder: (_) => const ProactiveSettingsScreen(),
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+Widget _settingsCapsule(LunaSettingsRow row) => LiquidGlassCard(
+  borderRadius: 26.0,
+  rimIntensity: 0.60,
+  frostStrength: 0.40,
+  rimAngleRad: 0.64,
+  rimSpread: 0.04,
+  child: row,
+);

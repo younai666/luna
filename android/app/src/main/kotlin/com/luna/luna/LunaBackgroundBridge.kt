@@ -18,10 +18,12 @@ internal class LunaBackgroundBridge(
     companion object {
         private const val BACKGROUND_CHANNEL = "com.luna.luna/background"
         const val REQ_NOTIFICATION_PERMISSION = 4201
+        const val REQ_BATTERY_PERMISSION = 4202
     }
 
     private var channel: MethodChannel? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
+    private var pendingBatteryPermissionResult: MethodChannel.Result? = null
 
     fun configure(flutterEngine: FlutterEngine) {
         val methodChannel = MethodChannel(
@@ -189,17 +191,7 @@ internal class LunaBackgroundBridge(
                     result.success(LunaBatteryOptimizationHelper.isIgnoringBatteryOptimizations(activity))
                 }
 
-                "requestIgnoreBatteryOptimizations" -> {
-                    result.success(LunaBatteryOptimizationHelper.requestIgnoreBatteryOptimizations(activity))
-                }
-
-                "getBatteryOptimizationGuideInfo" -> {
-                    result.success(LunaBatteryOptimizationHelper.getGuideInfo(activity))
-                }
-
-                "openRomBatterySettings" -> {
-                    result.success(LunaBatteryOptimizationHelper.openRomBatterySettings(activity))
-                }
+                "openBatteryPermissionSettings" -> openBatteryPermissionSettings(result)
 
                 "isEnhancedKeepaliveEnabled" -> {
                     result.success(LunaRoleRegistry.isEnhancedKeepaliveEnabled(activity))
@@ -228,6 +220,29 @@ internal class LunaBackgroundBridge(
         callback.success(granted)
     }
 
+    private fun openBatteryPermissionSettings(result: MethodChannel.Result) {
+        if (pendingBatteryPermissionResult != null) {
+            result.success(true)
+            return
+        }
+        if (!LunaBatteryOptimizationHelper.isIgnoringBatteryOptimizations(activity)) {
+            pendingBatteryPermissionResult = result
+            if (LunaBatteryOptimizationHelper.requestIgnoreBatteryOptimizations(activity, REQ_BATTERY_PERMISSION)) {
+                return
+            }
+            pendingBatteryPermissionResult = null
+        }
+        result.success(LunaBatteryOptimizationHelper.openAppDetailsSettings(activity))
+    }
+
+    fun onBatteryPermissionResult() {
+        val callback = pendingBatteryPermissionResult ?: return
+        pendingBatteryPermissionResult = null
+        // The system action does not return a reliable permission result code.
+        val allowed = LunaBatteryOptimizationHelper.isIgnoringBatteryOptimizations(activity)
+        callback.success(allowed || LunaBatteryOptimizationHelper.openAppDetailsSettings(activity))
+    }
+
     fun close() {
         LunaForegroundState.attachChannel(null)
         channel?.setMethodCallHandler(null)
@@ -236,6 +251,8 @@ internal class LunaBackgroundBridge(
             pendingNotificationPermissionResult = null
             callback.success(LunaNotificationManager.hasNotificationPermission(activity))
         }
+        pendingBatteryPermissionResult?.success(false)
+        pendingBatteryPermissionResult = null
     }
 
     private fun openAppNotificationSettings(): Boolean {

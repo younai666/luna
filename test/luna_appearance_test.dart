@@ -19,6 +19,7 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
@@ -181,6 +182,71 @@ void main() {
     expect(lunaDefaultAppearance.userBubbleColor, LunaColors.defaultUserBubbleArgb);
     expect(lunaDefaultAppearance.aiBubbleColor, LunaColors.defaultAiBubbleArgb);
   });
+
+  testWidgets(
+    'appearance preview matches the enabled send button in both themes',
+    (tester) async {
+      await _setup(tester, lunaDefaultAppearance);
+      final draft = TextEditingController(text: '草稿');
+      addTearDown(draft.dispose);
+
+      final face = find.byType(LunaSendButtonFace);
+      final arrow = find.descendant(of: face, matching: find.byType(LunaGlyph));
+      final circle = find.descendant(
+        of: face,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Container &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration! as BoxDecoration).shape == BoxShape.circle,
+        ),
+      );
+
+      for (final (chatColor, settingsColor, arrowColor) in [
+        (LunaColors.warmIvoryArgb, 0xFF000000, LunaColors.pureBlack),
+        (0xFF000000, LunaColors.warmIvoryArgb, LunaColors.pureWhite),
+      ]) {
+        LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
+          presetId: lunaDefaultAppearance.presetId,
+          accentColor: lunaDefaultAppearance.accentColor,
+          chatBgColor: chatColor,
+          chatBgImagePath: '',
+          settingsBgColor: settingsColor,
+          settingsBgImagePath: '',
+          userBubbleColor: lunaDefaultAppearance.userBubbleColor,
+          aiBubbleColor: lunaDefaultAppearance.aiBubbleColor,
+        );
+        await _pump(tester, const AppearanceScreen());
+        final previewCircle = tester.widget<Container>(circle).decoration;
+        final previewArrow = tester.widget<LunaGlyph>(arrow);
+        expect(tester.getSize(circle), const Size.square(40));
+        expect(tester.getSize(arrow), const Size.square(18));
+        expect(tester.getCenter(arrow), tester.getCenter(circle));
+        expect(previewArrow.color, arrowColor);
+
+        await _pump(
+          tester,
+          Scaffold(
+            body: LunaPageBackdrop(
+              isChat: true,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: LiquidGlassInputBar(controller: draft, onSend: (_) {}),
+              ),
+            ),
+          ),
+        );
+        final composerArrow = tester.widget<LunaGlyph>(arrow);
+        expect(tester.widget<Container>(circle).decoration, previewCircle);
+        expect(tester.getSize(circle), const Size.square(40));
+        expect(tester.getSize(arrow), const Size.square(18));
+        expect(tester.getCenter(arrow), tester.getCenter(circle));
+        expect(composerArrow.drawsSameGlyph(previewArrow), isTrue);
+        expect(composerArrow.color, previewArrow.color);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets(
     'presets, custom preview and gallery persist through the same appearance session',

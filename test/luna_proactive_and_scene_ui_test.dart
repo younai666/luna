@@ -37,69 +37,87 @@ void main() {
     messenger.setMockMethodCallHandler(bgChannel, null);
   });
 
-  testWidgets(
-    '我 page places 特殊 / AI主动发消息 strictly between 外观 and 检查更新 in light & dark themes',
-    (tester) async {
-      final originalAppearance = LunaRustBridge.appearanceConfig.value;
-      addTearDown(() {
-        LunaRustBridge.appearanceConfig.value = originalAppearance;
-      });
+  testWidgets('我 and 特殊 show level-appropriate rows in light and dark themes', (
+    tester,
+  ) async {
+    final originalAppearance = LunaRustBridge.appearanceConfig.value;
+    addTearDown(() {
+      LunaRustBridge.appearanceConfig.value = originalAppearance;
+    });
 
-      messenger.setMockMethodCallHandler(bgChannel, (call) async => null);
+    messenger.setMockMethodCallHandler(bgChannel, (call) async => null);
 
-      for (final bgColor in [
-        LunaColors.warmIvoryArgb,
-        LunaColors.defaultBackgroundArgb,
-      ]) {
-        LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
-          presetId: lunaDefaultAppearance.presetId,
-          accentColor: lunaDefaultAppearance.accentColor,
-          chatBgColor: bgColor,
-          chatBgImagePath: '',
-          settingsBgColor: bgColor,
-          settingsBgImagePath: '',
-          userBubbleColor: lunaDefaultAppearance.userBubbleColor,
-          aiBubbleColor: lunaDefaultAppearance.aiBubbleColor,
-        );
+    for (final bgColor in [
+      LunaColors.warmIvoryArgb,
+      LunaColors.defaultBackgroundArgb,
+    ]) {
+      LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
+        presetId: lunaDefaultAppearance.presetId,
+        accentColor: lunaDefaultAppearance.accentColor,
+        chatBgColor: bgColor,
+        chatBgImagePath: '',
+        settingsBgColor: bgColor,
+        settingsBgImagePath: '',
+        userBubbleColor: lunaDefaultAppearance.userBubbleColor,
+        aiBubbleColor: lunaDefaultAppearance.aiBubbleColor,
+      );
 
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildLunaTheme(),
-            home: const SettingsScreen(embeddedInTab: true),
-          ),
-        );
-        await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: const SettingsScreen(embeddedInTab: true),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-        final appearanceRect = tester.getRect(
-          find.byKey(SettingsScreen.appearanceEntryKey),
-        );
-        final specialHeaderRect = tester.getRect(find.text('特殊'));
-        final proactiveRect = tester.getRect(
-          find.byKey(SettingsScreen.proactiveEntryKey),
-        );
-        final updateRect = tester.getRect(
-          find.byKey(const Key('luna_settings_update')),
-        );
+      final appearanceRect = tester.getRect(
+        find.byKey(SettingsScreen.appearanceEntryKey),
+      );
+      final specialEntry = find.byKey(SettingsScreen.specialEntryKey);
+      final specialRect = tester.getRect(specialEntry);
+      final updateRect = tester.getRect(
+        find.byKey(const Key('luna_settings_update')),
+      );
 
-        expect(specialHeaderRect.top, greaterThan(appearanceRect.bottom));
-        expect(proactiveRect.top, greaterThan(specialHeaderRect.bottom));
-        expect(updateRect.top, greaterThan(proactiveRect.bottom));
-        expect(find.text('特殊'), findsOneWidget);
-        expect(find.text('AI主动发消息'), findsOneWidget);
-        expect(find.text('已关闭'), findsOneWidget);
-        expect(
-          find.byWidgetPredicate(
+      expect(specialRect.top, greaterThan(appearanceRect.bottom));
+      expect(updateRect.top, greaterThan(specialRect.bottom));
+      expect(specialRect.size, appearanceRect.size);
+      expect(specialRect.left, appearanceRect.left);
+      expect(find.text('特殊'), findsOneWidget);
+      expect(find.text('AI主动发消息'), findsNothing);
+      expect(
+        find.descendant(
+          of: specialEntry,
+          matching: find.byWidgetPredicate(
             (w) =>
-                w is LunaGlyph && w.drawsSameGlyph(const LunaGlyph.proactive()),
+                w is LunaGlyph &&
+                w.drawsSameGlyph(const LunaGlyph.sparkleStar()),
           ),
-          findsOneWidget,
-        );
-      }
-    },
-  );
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(specialEntry);
+      await tester.pumpAndSettle();
+      expect(find.byKey(SpecialSettingsScreen.screenKey), findsOneWidget);
+      expect(find.text('特殊'), findsOneWidget);
+      expect(find.text('AI主动发消息'), findsOneWidget);
+      expect(find.text('已关闭'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is LunaGlyph && w.drawsSameGlyph(const LunaGlyph.proactive()),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(SpecialSettingsScreen.backButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.byKey(SettingsScreen.screenKey), findsOneWidget);
+    }
+  });
 
   testWidgets(
-    'ProactiveSettingsScreen defaults all switches OFF, syncs schedules, and expands ROM battery guide',
+    'Proactive settings sync role switches and refresh system permissions on resume',
     (tester) async {
       final calls = <MethodCall>[];
       bool notifGranted = false;
@@ -118,17 +136,9 @@ void main() {
           case 'requestNotificationPermission':
             notifGranted = true;
             return true;
-          case 'getBatteryOptimizationGuideInfo':
-            return <String, Object?>{
-              'romFamily': 'xiaomi',
-              'manufacturer': 'Xiaomi',
-              'isIgnoringBattery': batteryIgnored,
-              'hasOemAutostartScreen': true,
-            };
-          case 'requestIgnoreBatteryOptimizations':
-            batteryIgnored = true;
-            return true;
-          case 'openRomBatterySettings':
+          case 'isIgnoringBatteryOptimizations':
+            return batteryIgnored;
+          case 'openBatteryPermissionSettings':
             return true;
           case 'isEnhancedKeepaliveEnabled':
             return keepalive;
@@ -176,7 +186,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(SettingsScreen.proactiveEntryKey));
+      await tester.tap(find.byKey(SettingsScreen.specialEntryKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(SpecialSettingsScreen.proactiveEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(ProactiveSettingsScreen.screenKey), findsOneWidget);
 
@@ -230,19 +242,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已开启'), findsOneWidget);
 
-      // Expand battery guide -> reveals Xiaomi HyperOS guidance & actions.
-      expect(find.byKey(ProactiveSettingsScreen.batteryGuideKey), findsNothing);
+      final guide = find.byKey(ProactiveSettingsScreen.batteryGuideKey);
+      expect(find.text('未允许'), findsOneWidget);
+      expect(guide, findsOneWidget);
+      expect(find.textContaining('允许不受电池优化限制'), findsOneWidget);
       await tester.tap(find.byKey(ProactiveSettingsScreen.batteryRowKey));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(ProactiveSettingsScreen.batteryGuideKey),
-        findsOneWidget,
+        calls.where((c) => c.method == 'openBatteryPermissionSettings'),
+        hasLength(1),
       );
-      expect(find.textContaining('小米 / HyperOS'), findsOneWidget);
 
-      await tester.tap(find.text('前往系统设置'));
+      // The user changes both permissions in system settings.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      batteryIgnored = true;
+      notifGranted = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(calls.any((c) => c.method == 'openRomBatterySettings'), isTrue);
+      expect(find.text('已允许'), findsOneWidget);
+      expect(guide, findsNothing);
+      expect(find.text('去开启'), findsOneWidget);
 
       // Toggle enhanced keepalive ON.
       await tester.tap(find.byKey(ProactiveSettingsScreen.keepaliveSwitchKey));
@@ -255,6 +274,10 @@ void main() {
             .value,
         isTrue,
       );
+
+      await tester.tap(find.byKey(ProactiveSettingsScreen.backButtonKey));
+      await tester.pumpAndSettle();
+      expect(find.text('已开启 1 个'), findsOneWidget);
     },
   );
 

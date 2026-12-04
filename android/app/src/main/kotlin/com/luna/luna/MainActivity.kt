@@ -105,10 +105,10 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == LunaUpdateBridge.REQ_UPDATE_PERMISSION) {
-            updates.onActivityResult()
-        } else {
-            media.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            LunaUpdateBridge.REQ_UPDATE_PERMISSION -> updates.onActivityResult()
+            LunaBackgroundBridge.REQ_BATTERY_PERMISSION -> background.onBatteryPermissionResult()
+            else -> media.onActivityResult(requestCode, resultCode, data)
         }
     }
 

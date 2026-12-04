@@ -19,51 +19,6 @@ class LunaNotificationPermissionStatus {
   final bool shouldShowRationale;
 }
 
-/// OEM / ROM battery optimization guidance metadata for Chinese ROMs & stock Android.
-@immutable
-class LunaBatteryOptimizationGuideInfo {
-  const LunaBatteryOptimizationGuideInfo({
-    required this.romFamily,
-    required this.manufacturer,
-    required this.isIgnoringBattery,
-    required this.hasOemAutostartScreen,
-  });
-
-  final String romFamily;
-  final String manufacturer;
-  final bool isIgnoringBattery;
-  final bool hasOemAutostartScreen;
-
-  String get displayRomLabel {
-    switch (romFamily.toLowerCase()) {
-      case 'xiaomi':
-      case 'miui':
-      case 'hyperos':
-        return '小米 / HyperOS';
-      case 'huawei':
-      case 'honor':
-      case 'emui':
-      case 'magicos':
-        return '华为 / 荣耀';
-      case 'oppo':
-      case 'realme':
-      case 'oneplus':
-      case 'coloros':
-        return 'OPPO / 一加 / 真我';
-      case 'vivo':
-      case 'iqoo':
-      case 'originos':
-      case 'funtouch':
-        return 'vivo / iQOO';
-      case 'samsung':
-      case 'oneui':
-        return '三星 One UI';
-      default:
-        return manufacturer.trim().isNotEmpty ? manufacturer.trim() : 'Android';
-    }
-  }
-}
-
 /// Live or recently finished detached background job snapshot from Android.
 @immutable
 class LunaNativeDetachedJob {
@@ -302,37 +257,9 @@ class LunaBackgroundBridge {
     fallback: true,
   );
 
-  static Future<bool> requestIgnoreBatteryOptimizations() => _invoke<bool>(
-    'requestIgnoreBatteryOptimizations',
-    fallback: false,
-  );
-
-  static Future<LunaBatteryOptimizationGuideInfo>
-  getBatteryOptimizationGuideInfo() async {
-    final raw = await _invoke<Map<Object?, Object?>?>(
-      'getBatteryOptimizationGuideInfo',
-      fallback: null,
-    );
-    if (raw == null) {
-      return const LunaBatteryOptimizationGuideInfo(
-        romFamily: 'android',
-        manufacturer: 'Android',
-        isIgnoringBattery: true,
-        hasOemAutostartScreen: false,
-      );
-    }
-    return LunaBatteryOptimizationGuideInfo(
-      romFamily: (raw['romFamily'] as String? ?? 'android').trim(),
-      manufacturer: (raw['manufacturer'] as String? ?? 'Android').trim(),
-      isIgnoringBattery: raw['isIgnoringBattery'] == true,
-      hasOemAutostartScreen: raw['hasOemAutostartScreen'] == true,
-    );
-  }
-
-  static Future<bool> openRomBatterySettings() => _invoke<bool>(
-    'openRomBatterySettings',
-    fallback: false,
-  );
+  /// Opens the system exemption prompt or application details as appropriate.
+  static Future<bool> openBatteryPermissionSettings() =>
+      _invoke<bool>('openBatteryPermissionSettings', fallback: false);
 
   static Future<bool> isEnhancedKeepaliveEnabled() => _invoke<bool>(
     'isEnhancedKeepaliveEnabled',

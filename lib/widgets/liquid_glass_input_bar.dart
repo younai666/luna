@@ -115,7 +115,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   static const double _minBarHeight = 56.0;
   static const double _barRadius = 28.0;
   static const double _expandedBarRadius = 26.0;
-  static const double _buttonSize = 40.0;
+  static const double _buttonSize = LunaSendButtonFace.size;
   static const double _buttonInset = 8.0;
 
   // Secondary floating mini-capsule geometry (above left side of the typing bar).
@@ -660,7 +660,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
             (draft.text.trim().isNotEmpty || _hasPhotos);
         return _SakuraSendButton(
           key: LiquidGlassInputBar.sendButtonKey,
-          size: _buttonSize,
           launchAnimation: _sendLaunchController,
           onTap: canSend ? _handleSendTap : null,
         );
@@ -1337,12 +1336,10 @@ class _LiquidPlusButton extends StatelessWidget {
 class _SakuraSendButton extends StatefulWidget {
   const _SakuraSendButton({
     super.key,
-    required this.size,
     required this.launchAnimation,
     required this.onTap,
   });
 
-  final double size;
   final Animation<double> launchAnimation;
   final VoidCallback? onTap;
 
@@ -1363,21 +1360,6 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final light = LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
-    const lightInk = LunaColors.ivoryForeground;
-    final idleFill = light
-        ? Color.alphaBlend(
-            lightInk.withValues(alpha: .08),
-            Color.lerp(
-              LunaBackdropStyle.solidColorOf(context),
-              LunaColors.pureWhite,
-              .5,
-            )!,
-          )
-        : const Color(0x1AFFFFFF);
-    final borderColor = light
-        ? lightInk.withValues(alpha: .15)
-        : const Color(0x26FFFFFF);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -1394,103 +1376,127 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
           curve: Curves.easeOutCubic,
           child: ValueListenableBuilder<AppearanceConfigDto>(
             valueListenable: LunaRustBridge.appearanceConfig,
-            builder: (context, cfg, _) {
-              final accent = Color(cfg.accentColor);
-              final activeGlyph = accent.computeLuminance() > 0.72
-                  ? LunaColors.pureBlack
-                  : LunaColors.pureWhite;
-              return TweenAnimationBuilder<double>(
-                tween: Tween<double>(end: enabled ? 1.0 : 0.0),
-                duration: reduceMotion
-                    ? Duration.zero
-                    : Duration(milliseconds: enabled ? 150 : 140),
-                curve: Curves.easeOutCubic,
-                builder: (context, tint, _) {
-                  final fill = Color.alphaBlend(
-                    accent.withValues(alpha: accent.a * tint),
-                    idleFill,
-                  );
-                  final Color glyph;
-                  if (light) {
-                    glyph = LunaColors.isLight(fill)
-                        ? Color.lerp(
-                            lightInk.withValues(alpha: .72),
-                            LunaColors.pureBlack,
-                            tint,
-                          )!
-                        : LunaColors.pureWhite;
-                  } else {
-                    glyph = Color.lerp(
-                      const Color(0x70FFFFFF),
-                      activeGlyph,
-                      tint,
-                    )!;
-                  }
-                  return AnimatedBuilder(
-                    animation: widget.launchAnimation,
-                    child: LunaGlyph.upArrow(size: 18.0, color: glyph),
-                    builder: (context, arrow) {
-                      final double t = widget.launchAnimation.value;
-                      final double pulse =
-                          math.sin(t * math.pi * 2.0) * math.exp(-t * 3.8);
-                      final double sx = 1.0 - 0.075 * pulse;
-                      final double sy = 1.0 + 0.085 * pulse;
-
-                      double arrowY = 0.0;
-                      double arrowOpacity = 1.0;
-                      if (t > 0.001 && t < 0.999) {
-                        if (t < 0.42) {
-                          final double u = Curves.easeInCubic.transform(
-                            t / 0.42,
-                          );
-                          arrowY = -14.0 * u;
-                          arrowOpacity = (1.0 - u * 1.15).clamp(0.0, 1.0);
-                        } else {
-                          final double u = Curves.easeOutBack.transform(
-                            ((t - 0.42) / 0.58).clamp(0.0, 1.0),
-                          );
-                          arrowY = 12.0 * (1.0 - u);
-                          arrowOpacity = ((t - 0.42) / 0.25).clamp(0.0, 1.0);
-                        }
-                      }
-
-                      return Transform(
-                        alignment: Alignment.center,
-                        transform: Matrix4.diagonal3Values(sx, sy, 1.0),
-                        child: ClipOval(
-                          child: Container(
-                            width: widget.size,
-                            height: widget.size,
-                            decoration: BoxDecoration(
-                              color: fill,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: borderColor,
-                                width: 0.6,
-                              ),
-                            ),
-                            child: Center(
-                              child: FadeTransition(
-                                opacity: AlwaysStoppedAnimation<double>(
-                                  arrowOpacity,
-                                ),
-                                child: Transform.translate(
-                                  offset: Offset(0.0, arrowY),
-                                  child: arrow,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  );
-                },
-              );
-            },
+            builder: (context, cfg, _) => TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: enabled ? 1.0 : 0.0),
+              duration: reduceMotion
+                  ? Duration.zero
+                  : Duration(milliseconds: enabled ? 150 : 140),
+              curve: Curves.easeOutCubic,
+              builder: (context, tint, _) => LunaSendButtonFace(
+                accent: Color(cfg.accentColor),
+                tint: tint,
+                launchAnimation: widget.launchAnimation,
+              ),
+            ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Shared send-button visuals for the composer and the appearance preview.
+class LunaSendButtonFace extends StatelessWidget {
+  const LunaSendButtonFace({
+    super.key,
+    required this.accent,
+    this.tint = 1.0,
+    this.launchAnimation = kAlwaysDismissedAnimation,
+  });
+
+  static const double size = 40.0;
+
+  final Color accent;
+  final double tint;
+  final Animation<double> launchAnimation;
+
+  @override
+  Widget build(BuildContext context) {
+    final light = LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+    const lightInk = LunaColors.ivoryForeground;
+    final idleFill = light
+        ? Color.alphaBlend(
+            lightInk.withValues(alpha: .08),
+            Color.lerp(
+              LunaBackdropStyle.solidColorOf(context),
+              LunaColors.pureWhite,
+              .5,
+            )!,
+          )
+        : const Color(0x1AFFFFFF);
+    final borderColor = light
+        ? lightInk.withValues(alpha: .15)
+        : const Color(0x26FFFFFF);
+    final fill = Color.alphaBlend(
+      accent.withValues(alpha: accent.a * tint),
+      idleFill,
+    );
+    final Color glyph;
+    if (light) {
+      glyph = LunaColors.isLight(fill)
+          ? Color.lerp(
+              lightInk.withValues(alpha: .72),
+              LunaColors.pureBlack,
+              tint,
+            )!
+          : LunaColors.pureWhite;
+    } else {
+      final activeGlyph = accent.computeLuminance() > 0.72
+          ? LunaColors.pureBlack
+          : LunaColors.pureWhite;
+      glyph = Color.lerp(const Color(0x70FFFFFF), activeGlyph, tint)!;
+    }
+
+    return AnimatedBuilder(
+      animation: launchAnimation,
+      child: LunaGlyph.upArrow(color: glyph),
+      builder: (context, arrow) {
+        final double t = launchAnimation.value;
+        final double pulse = math.sin(t * math.pi * 2.0) * math.exp(-t * 3.8);
+        final double sx = 1.0 - 0.075 * pulse;
+        final double sy = 1.0 + 0.085 * pulse;
+
+        double arrowY = 0.0;
+        double arrowOpacity = 1.0;
+        if (t > 0.001 && t < 0.999) {
+          if (t < 0.42) {
+            final double u = Curves.easeInCubic.transform(t / 0.42);
+            arrowY = -14.0 * u;
+            arrowOpacity = (1.0 - u * 1.15).clamp(0.0, 1.0);
+          } else {
+            final double u = Curves.easeOutBack.transform(
+              ((t - 0.42) / 0.58).clamp(0.0, 1.0),
+            );
+            arrowY = 12.0 * (1.0 - u);
+            arrowOpacity = ((t - 0.42) / 0.25).clamp(0.0, 1.0);
+          }
+        }
+
+        return Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.diagonal3Values(sx, sy, 1.0),
+          child: ClipOval(
+            child: Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                color: fill,
+                shape: BoxShape.circle,
+                border: Border.all(color: borderColor, width: 0.6),
+              ),
+              child: Center(
+                child: FadeTransition(
+                  opacity: AlwaysStoppedAnimation<double>(arrowOpacity),
+                  child: Transform.translate(
+                    offset: Offset(0.0, arrowY),
+                    child: arrow,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

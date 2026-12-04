@@ -14,7 +14,7 @@ import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_glass_switch.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
-/// Minimalist secondary screen for 「特殊 → AI主动发消息」.
+/// Settings for 「特殊 → AI主动发消息」.
 ///
 /// All per-role toggles and optional enhanced keepalive mode default to OFF
 /// to guarantee explicit user consent and zero surprise BYOK API spending.
@@ -37,12 +37,8 @@ class ProactiveSettingsScreen extends StatefulWidget {
 }
 
 class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
-  late final AnimationController _batteryChevron = AnimationController(
-    vsync: this,
-    value: 0.0,
-  );
 
   LunaNotificationPermissionStatus _notifStatus =
       const LunaNotificationPermissionStatus(
@@ -50,15 +46,10 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
         canRequest: false,
         shouldShowRationale: false,
       );
-  LunaBatteryOptimizationGuideInfo _batteryGuide =
-      const LunaBatteryOptimizationGuideInfo(
-        romFamily: 'android',
-        manufacturer: 'Android',
-        isIgnoringBattery: true,
-        hasOemAutostartScreen: false,
-      );
+  bool? _batteryAllowed;
+  bool _openingBatterySettings = false;
+  int _statusRefreshGeneration = 0;
   bool _enhancedKeepalive = false;
-  bool _batteryExpanded = false;
   final Set<String> _busyCardIds = <String>{};
   bool _togglingKeepalive = false;
 
@@ -73,7 +64,6 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
   void dispose() {
     dismissLunaToast();
     WidgetsBinding.instance.removeObserver(this);
-    _batteryChevron.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -93,16 +83,17 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
   }
 
   Future<void> _refreshSystemStatuses() async {
+    final generation = ++_statusRefreshGeneration;
     final results = await (
       LunaBackgroundBridge.getNotificationPermissionStatus(),
-      LunaBackgroundBridge.getBatteryOptimizationGuideInfo(),
+      LunaBackgroundBridge.isIgnoringBatteryOptimizations(),
       LunaBackgroundBridge.isEnhancedKeepaliveEnabled(),
     ).wait;
-    if (!mounted) return;
+    if (!mounted || generation != _statusRefreshGeneration) return;
     setState(() {
       _notifStatus = results.$1;
-      _batteryGuide = results.$2;
-      _enhancedKeepalive = results.$3;
+      _batteryAllowed = results.$2;
+      if (!_togglingKeepalive) _enhancedKeepalive = results.$3;
     });
   }
 
@@ -159,29 +150,23 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
     }
   }
 
-  void _toggleBatteryGuide() {
+  Future<void> _handleBatteryTap() async {
+    if (_openingBatterySettings) return;
     HapticFeedback.selectionClick();
-    final next = !_batteryExpanded;
-    setState(() => _batteryExpanded = next);
-    LunaGlassMotion.settle(
-      _batteryChevron,
-      next ? 1.0 : 0.0,
-      reverse: !next,
-      disableAnimations: MediaQuery.disableAnimationsOf(context),
-    );
-  }
-
-  Future<void> _requestBatteryWhitelist() async {
-    HapticFeedback.selectionClick();
-    await LunaBackgroundBridge.requestIgnoreBatteryOptimizations();
-    await _refreshSystemStatuses();
-  }
-
-  Future<void> _openRomBatterySettings() async {
-    HapticFeedback.selectionClick();
-    final opened = await LunaBackgroundBridge.openRomBatterySettings();
-    if (!opened && mounted) {
-      showLunaToast(context, '请手动前往系统设置允许后台运行', isError: true);
+    setState(() => _openingBatterySettings = true);
+    try {
+      final handled =
+          await LunaBackgroundBridge.openBatteryPermissionSettings();
+      if (!mounted) return;
+      if (handled) {
+        await _refreshSystemStatuses();
+      } else {
+        showLunaToast(context, '无法打开系统设置', isError: true);
+      }
+    } on PlatformException {
+      if (mounted) showLunaToast(context, '无法打开系统设置', isError: true);
+    } finally {
+      if (mounted) setState(() => _openingBatterySettings = false);
     }
   }
 
@@ -203,35 +188,6 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
       }
     } finally {
       if (mounted) setState(() => _togglingKeepalive = false);
-    }
-  }
-
-  String _romGuideCopy(LunaBatteryOptimizationGuideInfo guide) {
-    switch (guide.romFamily.toLowerCase()) {
-      case 'xiaomi':
-      case 'miui':
-      case 'hyperos':
-        return '在「应用设置 → 省电策略」中设为无限制，并开启「自启动」以防后台被冻结。';
-      case 'huawei':
-      case 'honor':
-      case 'emui':
-      case 'magicos':
-        return '在「应用启动管理」中关闭自动管理，手动开启「允许自启动」与「允许后台活动」。';
-      case 'oppo':
-      case 'realme':
-      case 'oneplus':
-      case 'coloros':
-        return '在「耗电管理」中开启「允许完全后台行为」，并在权限隐私中开启「自启动」。';
-      case 'vivo':
-      case 'iqoo':
-      case 'originos':
-      case 'funtouch':
-        return '在「电池 → 后台耗电管理」中设为「允许后台高耗电」，并开启「自启动」。';
-      case 'samsung':
-      case 'oneui':
-        return '在「电池 → 后台使用限制」中将 Luna 设为「不受限制」，避免深度休眠。';
-      default:
-        return '将 Luna 加入系统电池优化白名单，可减少后台定时唤醒被系统延迟。';
     }
   }
 
@@ -259,8 +215,6 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
       buildChildren: (BuildContext context) {
         final Color pageInk = LunaBackdropStyle.pageForegroundOf(context);
         final Color glassInk = LunaBackdropStyle.glassForegroundOf(context);
-        final bool isLight =
-            LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
 
         return <Widget>[
           Padding(
@@ -364,63 +318,27 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                 LunaSettingsRow(
                   rowKey: ProactiveSettingsScreen.batteryRowKey,
                   icon: (color) => LunaGlyph.battery(size: 20.0, color: color),
-                  title: '省电与后台白名单',
-                  trailingText: _batteryGuide.isIgnoringBattery ? '已加入' : '去设置',
-                  highlightValue: !_batteryGuide.isIgnoringBattery,
-                  chevronProgress: _batteryChevron,
-                  onTap: _toggleBatteryGuide,
+                  title: '后台运行权限',
+                  trailingText: switch (_batteryAllowed) {
+                    true => '已允许',
+                    false => '未允许',
+                    null => null,
+                  },
+                  highlightValue: _batteryAllowed == false,
+                  onTap: _openingBatterySettings ? null : _handleBatteryTap,
                 ),
                 LunaGlassReveal(
-                  child: _batteryExpanded
+                  child: _batteryAllowed == false
                       ? Padding(
                           key: ProactiveSettingsScreen.batteryGuideKey,
-                          padding: const EdgeInsets.fromLTRB(
-                            18.0,
-                            2.0,
-                            18.0,
-                            16.0,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              Text(
-                                '${_batteryGuide.displayRomLabel} 后台保活建议',
-                                style: TextStyle(
-                                  color: glassInk,
-                                  fontSize: 13.0,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6.0),
-                              Text(
-                                _romGuideCopy(_batteryGuide),
-                                style: TextStyle(
-                                  color: glassInk.withValues(alpha: 0.72),
-                                  fontSize: 12.6,
-                                  height: 1.45,
-                                ),
-                              ),
-                              const SizedBox(height: 12.0),
-                              Wrap(
-                                spacing: 8.0,
-                                runSpacing: 8.0,
-                                children: <Widget>[
-                                  if (!_batteryGuide.isIgnoringBattery)
-                                    _ActionPill(
-                                      label: '申请白名单',
-                                      foreground: glassInk,
-                                      isLight: isLight,
-                                      onTap: _requestBatteryWhitelist,
-                                    ),
-                                  _ActionPill(
-                                    label: '前往系统设置',
-                                    foreground: glassInk,
-                                    isLight: isLight,
-                                    onTap: _openRomBatterySettings,
-                                  ),
-                                ],
-                              ),
-                            ],
+                          padding: const EdgeInsets.fromLTRB(52, 0, 18, 14),
+                          child: Text(
+                            '允许不受电池优化限制，并在系统设置中开启后台运行与自启动，以减少漏收消息。',
+                            style: TextStyle(
+                              color: glassInk.withValues(alpha: 0.72),
+                              fontSize: 12.6,
+                              height: 1.45,
+                            ),
                           ),
                         )
                       : null,
@@ -460,9 +378,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                             ),
                             const SizedBox(height: 2.0),
                             Text(
-                              '默认关闭 · 减少国产系统清理后台唤醒',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              '容易漏收消息时开启，会略微增加耗电',
                               style: TextStyle(
                                 color: glassInk.withAlpha(0x9E),
                                 fontSize: 12.5,
@@ -559,45 +475,6 @@ class _RoleProactiveRow extends StatelessWidget {
             onChanged: onChanged,
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ActionPill extends StatelessWidget {
-  const _ActionPill({
-    required this.label,
-    required this.foreground,
-    required this.isLight,
-    required this.onTap,
-  });
-
-  final String label;
-  final Color foreground;
-  final bool isLight;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return LunaElasticPress(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 8.0),
-          decoration: ShapeDecoration(
-            color: foreground.withValues(alpha: isLight ? 0.10 : 0.14),
-            shape: const StadiumBorder(),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: foreground,
-              fontSize: 13.0,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
       ),
     );
   }
