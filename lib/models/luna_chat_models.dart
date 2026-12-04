@@ -126,6 +126,7 @@ class LunaConversationSummary {
     this.characterCardId,
     this.isPinned = false,
     this.isArchived = false,
+    this.hasUnread = false,
   });
 
   final String id;
@@ -133,6 +134,7 @@ class LunaConversationSummary {
   final String? characterCardId;
   final bool isPinned;
   final bool isArchived;
+  final bool hasUnread;
 
   String characterCardIdOr(String defaultId) {
     final id = characterCardId;
@@ -144,6 +146,7 @@ class LunaConversationSummary {
     String? characterCardId,
     bool? isPinned,
     bool? isArchived,
+    bool? hasUnread,
   }) {
     return LunaConversationSummary(
       id: id,
@@ -151,6 +154,7 @@ class LunaConversationSummary {
       characterCardId: characterCardId ?? this.characterCardId,
       isPinned: isPinned ?? this.isPinned,
       isArchived: isArchived ?? this.isArchived,
+      hasUnread: hasUnread ?? this.hasUnread,
     );
   }
 }

@@ -1334,9 +1334,7 @@ class _LiquidPlusButton extends StatelessWidget {
   }
 }
 
-/// Right independent Sakura Pink circular send button with a plump, rounded,
-/// cute & minimalist pure-white upward arrow (`↑`), zero halo color-banding,
-/// and a bespoke liquid upward-launch boost on tap.
+/// Right circular send button with a theme-aware arrow and liquid launch.
 class _SakuraSendButton extends StatefulWidget {
   const _SakuraSendButton({
     super.key,
@@ -1366,6 +1364,21 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final light = LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+    const lightInk = LunaColors.ivoryForeground;
+    final idleFill = light
+        ? Color.alphaBlend(
+            lightInk.withValues(alpha: .08),
+            Color.lerp(
+              LunaBackdropStyle.solidColorOf(context),
+              LunaColors.pureWhite,
+              .5,
+            )!,
+          )
+        : const Color(0x1AFFFFFF);
+    final borderColor = light
+        ? lightInk.withValues(alpha: .15)
+        : const Color(0x26FFFFFF);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -1396,18 +1409,27 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
                 builder: (context, tint, _) {
                   final fill = Color.alphaBlend(
                     accent.withValues(alpha: accent.a * tint),
-                    const Color(0x1AFFFFFF),
+                    idleFill,
                   );
+                  final Color glyph;
+                  if (light) {
+                    glyph = LunaColors.isLight(fill)
+                        ? Color.lerp(
+                            lightInk.withValues(alpha: .72),
+                            LunaColors.pureBlack,
+                            tint,
+                          )!
+                        : LunaColors.pureWhite;
+                  } else {
+                    glyph = Color.lerp(
+                      const Color(0x70FFFFFF),
+                      activeGlyph,
+                      tint,
+                    )!;
+                  }
                   return AnimatedBuilder(
                     animation: widget.launchAnimation,
-                    child: LunaGlyph.upArrow(
-                      size: 18.0,
-                      color: Color.lerp(
-                        const Color(0x70FFFFFF),
-                        activeGlyph,
-                        tint,
-                      )!,
-                    ),
+                    child: LunaGlyph.upArrow(size: 18.0, color: glyph),
                     builder: (context, arrow) {
                       final double t = widget.launchAnimation.value;
                       final double pulse =
@@ -1444,7 +1466,7 @@ class _SakuraSendButtonState extends State<_SakuraSendButton> {
                               color: fill,
                               shape: BoxShape.circle,
                               border: Border.all(
-                                color: const Color(0x26FFFFFF),
+                                color: borderColor,
                                 width: 0.6,
                               ),
                             ),

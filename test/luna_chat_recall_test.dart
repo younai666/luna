@@ -119,11 +119,13 @@ void main() {
     );
     final draft = history.last;
     await _showFeed(tester, history, pendingRecall: draft.id);
+    await tester.pumpAndSettle();
     final scrollable = tester.state<ScrollableState>(
       find.byType(Scrollable).first,
     );
     scrollable.position.jumpTo(280);
     await tester.pumpAndSettle();
+    expect(scrollable.position.pixels, closeTo(280, 0.1));
     await _showFeed(tester, [
       ...history.take(history.length - 1),
       draft.copyWith(text: '', recall: (text: draft.text, atMs: 161000)),

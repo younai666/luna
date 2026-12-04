@@ -718,6 +718,75 @@ void main() {
   });
 
   testWidgets(
+    'Opening and reopening a long role chat lands on its latest message',
+    (tester) async {
+      final root = Directory.systemTemp.createTempSync('luna_chat_entry_');
+      LunaChatStorage.storageDirOverride = root.path;
+      addTearDown(() {
+        LunaChatStorage.resetForTest();
+        root.deleteSync(recursive: true);
+      });
+      const chatId = 'chat_1';
+      final messages = [
+        for (var i = 0; i < 120; i++)
+          LunaChatMessage(
+            id: 'msg_${i + 1}',
+            sender: i.isEven ? LunaMessageSender.user : LunaMessageSender.ai,
+            text: List.filled(i < 60 ? 1 : i % 8 + 2, '历史消息 $i').join('\n'),
+          ),
+        const LunaChatMessage(
+          id: 'msg_121',
+          sender: LunaMessageSender.ai,
+          text: '最新一条消息',
+        ),
+      ];
+      final saved = await tester.runAsync(
+        () => LunaChatStorage.save(
+          LunaChatHistorySnapshot(
+            conversations: const [
+              LunaConversationSummary(
+                id: chatId,
+                title: '会话入口测试',
+                characterCardId: 'luna_default',
+              ),
+            ],
+            messagesByConversation: {chatId: messages},
+            activeConversationId: null,
+            conversationSeq: 1,
+            messageSeq: messages.length,
+          ),
+        ),
+      );
+      expect(saved, isTrue);
+      await tester.runAsync(() async {
+        final loading = LunaChatStorage.load();
+        await tester.pumpWidget(const LunaApp());
+        await loading;
+      });
+      await pumpUntilIo(
+        tester,
+        () => find.text('最新一条消息').evaluate().isNotEmpty,
+      );
+      await tester.pumpAndSettle();
+
+      final latest = find.byKey(LunaChatFeed.aiBubbleKey('msg_121'));
+      await _openRoleChat(tester, 'luna_default');
+      expect(latest.hitTestable(), findsOneWidget);
+      expect(find.text('历史消息 0'), findsNothing);
+
+      final feed = find.byKey(LunaChatFeed.feedListKey);
+      await tester.drag(feed, const Offset(0, 520));
+      await tester.pumpAndSettle();
+      expect(latest.hitTestable(), findsNothing);
+      await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+      await tester.pumpAndSettle();
+
+      await _openRoleChat(tester, 'luna_default');
+      expect(latest.hitTestable(), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'Chat feed orders messages top-down starting below top header and supports scrolling on long chats',
     (WidgetTester tester) async {
       await tester.pumpWidget(const LunaApp());

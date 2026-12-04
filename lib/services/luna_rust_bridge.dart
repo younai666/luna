@@ -68,20 +68,6 @@ class LunaRustBridge {
   static ValueNotifier<ProviderConfigDto> get providerConfig =>
       textModelFor(activeCharacterCard.id);
 
-  static final ValueNotifier<AppSettingsDto> appSettings =
-      ValueNotifier<AppSettingsDto>(
-        const AppSettingsDto(
-          hapticsEnabled: true,
-          softGlassRim: false,
-          autoSaveDraft: true,
-        ),
-      );
-
-  static final ValueNotifier<PersonaConfigDto> personaConfig =
-      ValueNotifier<PersonaConfigDto>(
-        const PersonaConfigDto(name: 'Luna', systemPrompt: ''),
-      );
-
   static final ValueNotifier<PersonaLibraryDto> personaLibrary =
       ValueNotifier<PersonaLibraryDto>(
         const PersonaLibraryDto(
@@ -439,9 +425,7 @@ class LunaRustBridge {
         _readVault(_imageModelKeys),
       ).wait;
       appearanceConfig.value = loadAppearanceConfig();
-      appSettings.value = loadAppSettings();
       personaLibrary.value = loadPersonaLibrary();
-      personaConfig.value = loadPersonaConfig();
       _appearanceReady.complete();
 
       await secrets;
@@ -525,10 +509,8 @@ class LunaRustBridge {
   }
 
   static String protocolDefaultBaseUrl(ApiProtocol protocol) {
-    if (_initialized) {
-      try {
-        return defaultBaseUrlForProtocol(protocol: protocol);
-      } catch (_) {}
+    if (_modelApiReady) {
+      return defaultBaseUrlForProtocol(protocol: protocol);
     }
     switch (protocol) {
       case ApiProtocol.openAiCompatible:
@@ -572,15 +554,9 @@ class LunaRustBridge {
     required ApiProtocol protocol,
     required String rawBaseUrl,
   }) {
-    if (_initialized) {
-      try {
-        return normalizeAndValidateEndpoint(
-          protocol: protocol,
-          rawBaseUrl: rawBaseUrl,
-        );
-      } catch (_) {}
-    }
-    return _fallbackValidateEndpoint(protocol, rawBaseUrl);
+    return _modelApiReady
+        ? normalizeAndValidateEndpoint(protocol: protocol, rawBaseUrl: rawBaseUrl)
+        : _fallbackValidateEndpoint(protocol, rawBaseUrl);
   }
 
   /// Persists non-sensitive provider configuration in Rust and (if provided)
@@ -813,28 +789,6 @@ class LunaRustBridge {
     return result;
   }
 
-  /// Persists non-sensitive app settings in Rust core.
-  static Future<AppSettingsDto> updateAppSettings(
-    AppSettingsDto nextSettings,
-  ) async {
-    await ensureInitialized();
-    appSettings.value = nextSettings;
-    if (_initialized) {
-      try {
-        final AppSettingsDto saved = await saveAppSettings(
-          settings: nextSettings,
-        );
-        appSettings.value = saved;
-        return saved;
-      } catch (error) {
-        if (kDebugMode) {
-          debugPrint('[LunaRustBridge] saveAppSettings failed: $error');
-        }
-      }
-    }
-    return nextSettings;
-  }
-
   /// Creates or updates a structured Operit-inspired roleplay character card.
   static Future<PersonaLibraryDto> saveCharacterCardEntry(
     CharacterCardDto card, {
@@ -849,7 +803,6 @@ class LunaRustBridge {
         setActive: setActive,
       );
       personaLibrary.value = lib;
-      personaConfig.value = loadPersonaConfig();
       await _refreshActiveMemory();
       return lib;
     }
@@ -908,7 +861,6 @@ class LunaRustBridge {
             cardId: cardId,
           );
           personaLibrary.value = lib;
-          personaConfig.value = loadPersonaConfig();
           await _refreshActiveMemory();
           return lib;
         }
@@ -974,7 +926,6 @@ class LunaRustBridge {
               }
             }
             personaLibrary.value = library;
-            personaConfig.value = loadPersonaConfig();
             await _refreshActiveMemory();
           }
         }
@@ -1010,10 +961,6 @@ class LunaRustBridge {
   static PersonaLibraryDto _publishFallbackPersona(PersonaLibraryDto nextLib) {
     personaLibrary.value = nextLib;
     final CharacterCardDto active = activeCharacterCard;
-    personaConfig.value = PersonaConfigDto(
-      name: active.name,
-      systemPrompt: active.characterSetting,
-    );
     activeCharacterMemory.value = _fallbackMemoryFor(active.id, active.name);
     return nextLib;
   }
@@ -1056,18 +1003,16 @@ class LunaRustBridge {
     required ImageApiProtocol protocol,
     required String rawBaseUrl,
   }) {
-    if (_initialized) {
-      try {
-        return normalizeAndValidateImageEndpoint(
-          protocol: protocol,
-          rawBaseUrl: rawBaseUrl,
-        );
-      } catch (_) {}
+    if (_modelApiReady) {
+      return normalizeAndValidateImageEndpoint(
+        protocol: protocol,
+        rawBaseUrl: rawBaseUrl,
+      );
     }
     final ApiProtocol baseProto = protocol == ImageApiProtocol.geminiImage
         ? ApiProtocol.gemini
         : ApiProtocol.openAiCompatible;
-    return validateEndpoint(protocol: baseProto, rawBaseUrl: rawBaseUrl);
+    return _fallbackValidateEndpoint(baseProto, rawBaseUrl);
   }
 
   static Future<ImageProviderConfigDto> saveImageConfiguration({

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
-import 'dart:io' show Platform;
+import 'dart:io' show FileSystemException, Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -179,7 +179,6 @@ class LunaChatEngine extends ChangeNotifier {
   final Set<String> _maintaining = {};
   final _memoryIndexing = <String, Future<List<LunaChatMessage>?>>{};
   final Map<String, Timer> _reflectionTimers = {};
-  final Set<String> _pendingComposerPickScopes = <String>{};
   int _composerPickToken = 0;
   final Map<String, int> _composerPickTokenByScope = <String, int>{};
   final _encodedPhotoCache = <(String, int), List<LunaEncodedPhoto>>{};
@@ -203,6 +202,8 @@ class LunaChatEngine extends ChangeNotifier {
 
   String? _activeCardId;
   String? _activeConversationId;
+  // The reply session can outlive its chat route while the list is visible.
+  String? _openCardId;
   String? _conversationEntryMessageId;
   int _conversationSeq = 0;
   int _messageSeq = 0;
@@ -273,7 +274,7 @@ class LunaChatEngine extends ChangeNotifier {
       if (state == AppLifecycleState.detached && _cancelPendingReply()) {
         _emit();
         _persistChatHistory();
-      } else if (_historyHydrated) {
+      } else if (_historyHydrated && !_historyLoadFailed) {
         _runDetached(LunaChatStorage.flushPending(), LunaEvent.storageFailed);
       }
     }
@@ -312,14 +313,17 @@ class LunaChatEngine extends ChangeNotifier {
   }
 
   Future<void> enterRoleChat(String cardId) async {
+    if (_disposed) return;
+    _openCardId = cardId;
     if (!_historyHydrated) {
       await _historyReady;
     }
-    if (_disposed || _historyLoadFailed) return;
+    if (_disposed || _historyLoadFailed || _openCardId != cardId) return;
     final String? previousConvId = _activeConversationId;
     final String? nextConvId = conversationForCard(cardId)?.id;
+    bool historyChanged = false;
     if (_activeCardId != cardId) {
-      _cancelPendingReply();
+      historyChanged = _cancelPendingReply();
       if (previousConvId != null && previousConvId != nextConvId) {
         _scheduleMaintenance(previousConvId, flushTail: true);
       }
@@ -332,18 +336,18 @@ class LunaChatEngine extends ChangeNotifier {
       unawaited(LunaRustBridge.selectCharacterCard(cardId));
     }
     if (nextConvId != null) {
+      historyChanged = _setUnread(nextConvId, false) || historyChanged;
       _scheduleMaintenance(nextConvId);
     }
     _emit();
+    if (historyChanged) unawaited(_persistChatHistory());
   }
 
   void leaveRoleChat(String cardId, {bool fromDispose = false}) {
-    if (_disposed || _activeCardId != cardId) return;
+    if (_disposed || _openCardId != cardId) return;
+    _openCardId = null;
     unawaited(_composerDrafts.flush());
     final String? previousConvId = _activeConversationId;
-    _cancelPendingReply();
-    _activeCardId = null;
-    _activeConversationId = null;
     _conversationEntryMessageId = null;
     if (previousConvId != null) {
       _scheduleMaintenance(previousConvId, flushTail: true);
@@ -355,10 +359,20 @@ class LunaChatEngine extends ChangeNotifier {
     }
   }
 
+  bool _setUnread(String conversationId, bool hasUnread) {
+    final index = _conversations.indexWhere(
+      (conv) => conv.id == conversationId,
+    );
+    if (index < 0 || _conversations[index].hasUnread == hasUnread) return false;
+    _conversations[index] = _conversations[index].copyWith(
+      hasUnread: hasUnread,
+    );
+    return true;
+  }
+
   Future<void> attachComposerPhoto(String scope) async {
     if (_disposed || !_historyHydrated || _historyLoadFailed) return;
     final int token = ++_composerPickToken;
-    _pendingComposerPickScopes.add(scope);
     _composerPickTokenByScope[scope] = token;
     try {
       final picked = await LunaPhotoPicker.pickPhoto();
@@ -389,18 +403,17 @@ class LunaChatEngine extends ChangeNotifier {
     } finally {
       if (_composerPickTokenByScope[scope] == token) {
         _composerPickTokenByScope.remove(scope);
-        _pendingComposerPickScopes.remove(scope);
       }
     }
   }
 
   void cancelComposerPhotoPick(String scope) {
     _composerPickTokenByScope.remove(scope);
-    _pendingComposerPickScopes.remove(scope);
   }
 
-  void togglePinRole(String cardId) {
-    if (_historyLoadFailed) return;
+  Future<void> togglePinRole(String cardId) async {
+    if (!_historyHydrated) await _historyReady;
+    if (_disposed || _historyLoadFailed) return;
     HapticFeedback.selectionClick();
     final existing = conversationForCard(cardId);
     if (existing != null) {
@@ -446,6 +459,7 @@ class LunaChatEngine extends ChangeNotifier {
       if (idx != -1) {
         _conversations[idx] = conv.copyWith(
           title: LunaRustBridge.displayNameFor(cardId),
+          hasUnread: false,
         );
       }
       _messagesByConversation[convId] = const <LunaChatMessage>[];
@@ -479,7 +493,7 @@ class LunaChatEngine extends ChangeNotifier {
 
   Future<void> deleteRoleChat(String cardId) async {
     await _historyReady;
-    if (_disposed) return;
+    if (_disposed || _historyLoadFailed) return;
     final conv = conversationForCard(cardId);
     final List<LunaChatMessage> oldMessages = conv == null
         ? const <LunaChatMessage>[]
@@ -496,6 +510,7 @@ class LunaChatEngine extends ChangeNotifier {
     if (_activeCardId == cardId) {
       _activeCardId = null;
     }
+    if (_openCardId == cardId) _openCardId = null;
     _evictCachedPhotos(oldMessages);
     _emit();
 
@@ -561,10 +576,22 @@ class LunaChatEngine extends ChangeNotifier {
           ? LunaRustBridge.ensureAppearanceReady()
           : Future<void>.value(),
     ).wait.then((result) => result.$1);
-    final LunaChatHistorySnapshot? rawSaved;
+    LunaChatHistorySnapshot? snapshot;
     try {
       await _composerDrafts.restore(history);
-      rawSaved = await history;
+      snapshot = await history;
+      if (_disposed) return;
+      if (snapshot != null && !snapshot.isEmpty) {
+        final merged = LunaChatStorage.consolidateByCharacterCard(
+          snapshot,
+          defaultCardId: LunaRustBridge.defaultCharacterCardId,
+        );
+        if (merged.changed) {
+          await _composerDrafts.commitConversationMerge(merged);
+          unawaited(_composerDrafts.flush());
+        }
+        snapshot = merged.snapshot;
+      }
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.storageFailed);
       if (_disposed) return;
@@ -576,34 +603,16 @@ class LunaChatEngine extends ChangeNotifier {
     }
     if (_disposed) return;
 
-    LunaChatHistorySnapshot? effective = rawSaved;
-    LunaChatMergeResult? merged;
-    if (rawSaved != null && !rawSaved.isEmpty) {
-      merged = LunaChatStorage.consolidateByCharacterCard(
-        rawSaved,
-        defaultCardId: LunaRustBridge.defaultCharacterCardId,
-      );
-      effective = merged.changed
-          ? await LunaChatStorage.migrateMergedConversationMedia(merged)
-          : merged.snapshot;
-      if (merged.mergedSourceIdsByTarget.isNotEmpty) {
-        await _composerDrafts.migrateMergedConversations(
-          merged.mergedSourceIdsByTarget,
-        );
-      }
-    }
-    if (_disposed) return;
-
-    if (effective != null && !effective.isEmpty) {
+    if (snapshot != null && !snapshot.isEmpty) {
       _restoredFeed = true;
       _conversations
         ..clear()
-        ..addAll(effective.conversations);
+        ..addAll(snapshot.conversations);
       _messagesByConversation
         ..clear()
-        ..addAll(effective.messagesByConversation);
-      _conversationSeq = effective.conversationSeq;
-      _messageSeq = effective.messageSeq;
+        ..addAll(snapshot.messagesByConversation);
+      _conversationSeq = snapshot.conversationSeq;
+      _messageSeq = snapshot.messageSeq;
       if (_activeCardId != null) {
         _activeConversationId = conversationForCard(_activeCardId!)?.id;
       }
@@ -611,22 +620,9 @@ class LunaChatEngine extends ChangeNotifier {
     _historyHydrated = true;
     _emit();
 
-    if (effective != null) {
-      if (merged != null && merged.changed) {
-        final legacyIds = [
-          for (final list in merged.mergedSourceIdsByTarget.values) ...list,
-        ];
-        _runDetached(
-          _persistChatHistory().then((committed) async {
-            if (committed && legacyIds.isNotEmpty) {
-              await LunaChatStorage.cleanupMergedConversationMedia(legacyIds);
-            }
-          }),
-          LunaEvent.storageFailed,
-        );
-      }
-      _memoryReconciliation = _reconcileMemory(effective.conversations);
-      _runDetached(_backfillMemory(effective), LunaEvent.memoryFailed);
+    if (snapshot != null) {
+      _memoryReconciliation = _reconcileMemory(snapshot.conversations);
+      _runDetached(_backfillMemory(snapshot), LunaEvent.memoryFailed);
     }
   }
 
@@ -836,11 +832,15 @@ class LunaChatEngine extends ChangeNotifier {
     if (savedPhoto == null) {
       throw const _LunaReplyFailure(LunaEvent.mediaSaveFailed);
     }
-    final photos = await LunaChatStorage.persistConversationPhotos(
-      conversationId: conversationId,
-      photos: [savedPhoto],
-    );
-    return photos.single;
+    try {
+      final photos = await LunaChatStorage.persistConversationPhotos(
+        conversationId: conversationId,
+        photos: [savedPhoto],
+      );
+      return photos.single;
+    } on FileSystemException {
+      throw const _LunaReplyFailure(LunaEvent.mediaSaveFailed);
+    }
   }
 
   bool _isCurrentReply(String conversationId, int gen) =>
@@ -997,6 +997,7 @@ class LunaChatEngine extends ChangeNotifier {
         replyDeferred: false,
         clearReaction: true,
       );
+      if (_openCardId == null) _setUnread(conversationId, true);
       if (draft == null) {
         current[index] = delivered;
         _saveReplyMessages(conversationId, current);
@@ -1688,7 +1689,7 @@ class LunaChatEngine extends ChangeNotifier {
 
     final String singleLine = trimmedText.replaceAll('\n', ' ').trim();
     final String titleSource = singleLine.isNotEmpty ? singleLine : '图片对话';
-    final List<int> titleRunes = titleSource.runes.toList(growable: false);
+    final titleRunes = titleSource.runes.take(27).toList(growable: false);
     final String summaryTitle = titleRunes.length > 26
         ? '${String.fromCharCodes(titleRunes.take(26))}…'
         : titleSource;
@@ -1924,11 +1925,7 @@ class _LunaHomePageState extends State<LunaHomePage>
         ),
       );
       if (created == true && mounted) {
-        showLunaToast(
-          context,
-          '已添加角色',
-          anchor: LunaToastAnchor.floating,
-        );
+        showLunaToast(context, '已添加角色', anchor: LunaToastAnchor.floating);
       }
     } catch (_) {
       if (mounted) showLunaToast(context, '无法添加角色', isError: true);
@@ -2110,11 +2107,7 @@ class _LunaCrossFadeTabSlot extends StatelessWidget {
 /// Top bar: back button (`←`), Liquid Glass character name/typing pill, and
 /// role settings gear (`⚙`). Zero sidebar drawer or "new chat" concept.
 class LunaChatScreen extends StatefulWidget {
-  const LunaChatScreen({
-    super.key,
-    required this.cardId,
-    required this.engine,
-  });
+  const LunaChatScreen({super.key, required this.cardId, required this.engine});
 
   final String cardId;
   final LunaChatEngine engine;
@@ -2143,6 +2136,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
   String? _composerScope;
   bool _editedBeforeRestore = false;
   bool _isPhotoMenuOpen = false;
+  bool _leftChat = false;
 
   LunaComposerDrafts get _composerDrafts => widget.engine.composerDrafts;
   LunaComposerDraft? get _composerDraft =>
@@ -2164,7 +2158,9 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
   void dispose() {
     LunaRustBridge.personaLibrary.removeListener(_handlePersonaLibraryChanged);
     widget.engine.removeListener(_handleEngineChanged);
-    widget.engine.leaveRoleChat(widget.cardId, fromDispose: true);
+    if (!_leftChat) {
+      widget.engine.leaveRoleChat(widget.cardId, fromDispose: true);
+    }
     _composerController.dispose();
     _inputBarVisibleHeight.dispose();
     super.dispose();
@@ -2327,7 +2323,8 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
 
   void _handleBackInvoked(bool didPop, Object? _) {
     if (didPop) {
-      unawaited(_composerDrafts.flush());
+      _leftChat = true;
+      widget.engine.leaveRoleChat(widget.cardId);
       return;
     }
     if (_isPhotoMenuOpen) {
@@ -2382,8 +2379,10 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                             onReply: _quoteMessage,
                             onRetry: conv == null
                                 ? null
-                                : (id) =>
-                                      widget.engine.retryReply(widget.cardId, id),
+                                : (id) => widget.engine.retryReply(
+                                    widget.cardId,
+                                    id,
+                                  ),
                             replyPreviewVisible: replySource != null,
                             inputBarHeightListenable: _inputBarVisibleHeight,
                             suppressNextEntranceAnimation:
@@ -2426,7 +2425,8 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                                 setState(() => _isPhotoMenuOpen = open);
                               }
                             },
-                            onVisibleHeightChanged: _handleInputBarHeightChanged,
+                            onVisibleHeightChanged:
+                                _handleInputBarHeightChanged,
                           ),
                         ),
                       ),
@@ -2481,8 +2481,8 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                                         widget.engine.topPillStatus,
                                     builder: (context, status, _) =>
                                         LunaTopStatusLiquidPill(
-                                          key:
-                                              LunaChatScreen.topCenterCapsuleKey,
+                                          key: LunaChatScreen
+                                              .topCenterCapsuleKey,
                                           displayName: name,
                                           isTyping:
                                               status != LunaTopPillStatus.idle,

@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_action_capsule.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
@@ -44,22 +47,31 @@ void main() {
     );
   });
 
-  testWidgets('sent message uses the liquid copy and select-all menu', (
+  testWidgets('sent message selection capsule follows the chat backdrop', (
     tester,
   ) async {
     const text = 'one two three';
+    final backdrop = ValueNotifier(const Color(LunaColors.warmIvoryArgb));
+    addTearDown(backdrop.dispose);
+    String? replyId;
     await tester.pumpWidget(
-      const MaterialApp(
+      MaterialApp(
         home: Scaffold(
-          body: LunaChatFeed(
-            conversationId: 'fixture',
-            messages: [
-              LunaChatMessage(
-                id: 'sent',
-                sender: LunaMessageSender.user,
-                text: text,
-              ),
-            ],
+          body: ValueListenableBuilder<Color>(
+            valueListenable: backdrop,
+            builder: (context, color, child) =>
+                LunaBackdropStyle(solidColor: color, child: child!),
+            child: LunaChatFeed(
+              conversationId: 'fixture',
+              messages: const [
+                LunaChatMessage(
+                  id: 'sent',
+                  sender: LunaMessageSender.user,
+                  text: text,
+                ),
+              ],
+              onReply: (id) => replyId = id,
+            ),
           ),
         ),
       ),
@@ -69,6 +81,80 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(LunaChatFeed.copyCapsuleKey), findsOneWidget);
     expect(find.byKey(LunaChatFeed.selectAllCapsuleKey), findsOneWidget);
+    final labels = ['复制', '全选', '引用'].map(find.text).toList();
+    for (final label in labels) {
+      expect(
+        tester.widget<Text>(label).style?.color,
+        LunaColors.ivoryForeground,
+      );
+    }
+
+    backdrop.value = LunaColors.defaultBackground;
+    await tester.pumpAndSettle();
+    for (final label in labels) {
+      expect(tester.widget<Text>(label).style?.color, LunaColors.pureWhite);
+    }
+
+    await tester.tap(find.byKey(LunaChatFeed.replyCapsuleKey));
+    await tester.pumpAndSettle();
+    expect(replyId, 'sent');
+    expect(find.byKey(LunaChatFeed.copyCapsuleKey), findsNothing);
+  });
+
+  testWidgets('selection drag moves the glass and action labels together', (
+    tester,
+  ) async {
+    const message = 'Earlier words are followed by several other words';
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: LunaChatFeed(
+            conversationId: 'fixture',
+            messages: [
+              LunaChatMessage(
+                id: 'sent',
+                sender: LunaMessageSender.user,
+                text: message,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPressAt(
+      tester.getTopLeft(find.text(message)) + const Offset(8, 8),
+    );
+    await tester.pumpAndSettle();
+
+    final glass = find.descendant(
+      of: find.byType(LunaActionCapsule),
+      matching: find.byType(LiquidGlassBackdrop),
+    );
+    final copy = find.text('复制');
+    final start = tester.getCenter(glass);
+    final labelOffset = tester.getCenter(copy) - start;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(LunaChatFeed.selectionEndHandleKey)),
+    );
+    await gesture.moveBy(const Offset(95, 0));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    final moving = tester.getCenter(glass);
+    expect(moving.dx, greaterThan(start.dx));
+    expect(
+      (tester.getCenter(copy) - moving - labelOffset).distance,
+      lessThan(.1),
+    );
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final settled = tester.getCenter(glass);
+    expect(settled.dx, greaterThan(moving.dx));
+    expect(
+      (tester.getCenter(copy) - settled - labelOffset).distance,
+      lessThan(.1),
+    );
   });
 
   testWidgets('save action hands the original source path to Android', (

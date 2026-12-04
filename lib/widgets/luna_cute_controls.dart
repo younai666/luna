@@ -408,6 +408,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
   Timer? _hideTimer;
 
   String _toastMessage = '';
+  double _toastWidth = 76.0;
   bool _toastIsError = false;
   bool _toastActive = false;
   int _animGen = 0;
@@ -465,6 +466,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
 
     setState(() {
       _toastMessage = message;
+      _toastWidth = targetW;
       _toastIsError = isError;
       _toastActive = true;
     });
@@ -585,10 +587,15 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
         final title = Text(
           widget.title,
           style: titleStyle,
-          textAlign: widget.alignTitleStart ? TextAlign.start : TextAlign.center,
+          textAlign: widget.alignTitleStart
+              ? TextAlign.start
+              : TextAlign.center,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         );
+        final titleAlignment = widget.alignTitleStart && widget.onBack == null
+            ? Alignment.centerLeft
+            : Alignment.center;
         final Color veilBase =
             LunaBackdropStyle.solidColorOf(context) ??
             (cfg.settingsBgImagePath.isEmpty &&
@@ -634,6 +641,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                 12.0,
               ),
               child: SizedBox(
+                width: double.infinity,
                 height: 46.0,
                 child: Stack(
                   alignment: Alignment.center,
@@ -687,6 +695,10 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                             76.0,
                             maxW + 12.0,
                           );
+                          final double textLayoutW = math.min(
+                            _toastWidth,
+                            maxW,
+                          );
                           final double speedNorm =
                               (_widthController.velocity.abs() / 360.0).clamp(
                                 0.0,
@@ -700,12 +712,19 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                             0.0,
                             1.0,
                           );
-                          final double toastTextOpacity =
-                              ((morph - 0.32) / 0.53).clamp(0.0, 1.0);
+                          final double toastTextOpacity = math.min(
+                            ((morph - 0.32) / 0.53).clamp(0.0, 1.0),
+                            ((capsuleW - textLayoutW + 12.0) / 12.0).clamp(
+                              0.0,
+                              1.0,
+                            ),
+                          );
 
                           return Stack(
-                            alignment: Alignment.center,
+                            alignment: titleAlignment,
                             children: <Widget>[
+                              // Keep the toast's anchor when the title fades out.
+                              const SizedBox(width: double.infinity),
                               if (titleOpacity > 0.01)
                                 IgnorePointer(
                                   child: Opacity(
@@ -733,24 +752,32 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                                           liveRegion: true,
                                           label: _toastMessage,
                                           excludeSemantics: true,
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal:
-                                                  _toastHorizontalPadding,
-                                            ),
-                                            child: Center(
-                                              child: Opacity(
-                                                opacity: toastTextOpacity,
-                                                child: Text(
-                                                  _toastMessage,
-                                                  maxLines: 2,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  textAlign: TextAlign.center,
-                                                  style: _toastTextStyle
-                                                      .copyWith(
-                                                        color: glassForeground,
-                                                      ),
+                                          // The reveal clips one stable text
+                                          // layout instead of reflowing it.
+                                          child: OverflowBox(
+                                            minWidth: textLayoutW,
+                                            maxWidth: textLayoutW,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal:
+                                                        _toastHorizontalPadding,
+                                                  ),
+                                              child: Center(
+                                                child: Opacity(
+                                                  opacity: toastTextOpacity,
+                                                  child: Text(
+                                                    _toastMessage,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    textAlign: TextAlign.center,
+                                                    style: _toastTextStyle
+                                                        .copyWith(
+                                                          color:
+                                                              glassForeground,
+                                                        ),
+                                                  ),
                                                 ),
                                               ),
                                             ),

@@ -28,6 +28,58 @@ Finder _glyph(LunaGlyph glyph) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('header toasts keep their text layout and anchor during entry', (
+    tester,
+  ) async {
+    const trigger = Key('show-toast');
+    final capsule = find.byKey(LunaGlassPageHeader.titleToastCapsuleKey);
+    for (final start in [false, true]) {
+      final title = start ? '我' : '生图模型';
+      final message = start ? '当前已是最新版本' : '已保存生图配置';
+      await tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey(start),
+          home: Scaffold(
+            body: Column(
+              children: [
+                LunaGlassPageHeader(title: title, alignTitleStart: start),
+                Builder(
+                  builder: (context) => TextButton(
+                    key: trigger,
+                    onPressed: () => showLunaToast(context, message),
+                    child: const Text('显示提示'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final restingTitle = tester.getRect(find.text(title));
+      final label = find.text(message);
+      await tester.tap(find.byKey(trigger));
+      final textHeights = <double>[];
+      for (var frame = 0; frame < 24; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (label.evaluate().isEmpty) continue;
+        textHeights.add(tester.getSize(label).height);
+        final bounds = tester.getRect(capsule);
+        expect(
+          start ? bounds.left : bounds.center.dx,
+          closeTo(start ? restingTitle.left : restingTitle.center.dx, .1),
+        );
+      }
+      expect(textHeights.length, greaterThan(3));
+      expect(textHeights, everyElement(closeTo(textHeights.last, .1)));
+      expect(textHeights.last, lessThan(24));
+      dismissLunaToast();
+      await tester.pumpAndSettle();
+      expect(capsule, findsNothing);
+      expect(find.text(title), findsOneWidget);
+    }
+  });
+
   testWidgets('settings rows pin chevrons with different titles and values', (
     tester,
   ) async {
@@ -248,6 +300,64 @@ void main() {
     await tester.pumpAndSettle();
     expect(sent.last.text, 'Lantern');
     expect(sendEnabled(), isFalse);
+  });
+
+  testWidgets('light composer keeps the empty and enabled send arrow legible', (
+    tester,
+  ) async {
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    final sent = <LunaOutgoingMessage>[];
+    const ivory = Color(LunaColors.warmIvoryArgb);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLunaTheme(),
+        home: Scaffold(
+          backgroundColor: ivory,
+          body: LunaBackdropStyle(
+            solidColor: ivory,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: LiquidGlassInputBar(
+                controller: controller,
+                onSend: sent.add,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final send = find.byKey(LiquidGlassInputBar.sendButtonKey);
+    final arrow = find.descendant(
+      of: send,
+      matching: _glyph(const LunaGlyph.upArrow()),
+    );
+    void expectDarkLegibleArrow() {
+      final fill = _sendFill(tester);
+      final ink = Color.alphaBlend(
+        tester.widget<LunaGlyph>(arrow).color!,
+        fill,
+      );
+      expect(
+        (fill.computeLuminance() + .05) / (ink.computeLuminance() + .05),
+        greaterThan(4.5),
+      );
+    }
+
+    final idle = _sendFill(tester);
+    expectDarkLegibleArrow();
+    await tester.tap(send);
+    expect(sent, isEmpty);
+
+    await tester.enterText(find.byType(TextField), 'Ready');
+    await tester.pumpAndSettle();
+    expect(_sendFill(tester), LunaColors.sakuraPink);
+    expectDarkLegibleArrow();
+    await tester.tap(send);
+    expect(sent.single.text, 'Ready');
+    await tester.pumpAndSettle();
+    expect(_sendFill(tester), idle);
   });
 
   testWidgets('About Luna has one settings entry and retains the sheet', (

@@ -65,6 +65,7 @@ class LunaRoleListEntry {
     required this.conversationSeq,
     required this.isPinned,
     required this.hasMessages,
+    this.hasUnread = false,
   });
 
   final CharacterCardDto card;
@@ -75,31 +76,12 @@ class LunaRoleListEntry {
   final int conversationSeq;
   final bool isPinned;
   final bool hasMessages;
-}
-
-/// Extensible action entry for the top-right `+` Liquid Glass dropdown island
-/// on the `Luna` tab.
-@immutable
-class LunaHomePlusAction {
-  const LunaHomePlusAction({
-    required this.id,
-    required this.label,
-    required this.icon,
-    required this.onSelected,
-    this.dismissOnTap = true,
-  });
-
-  final String id;
-  final String label;
-  final Widget Function(Color color) icon;
-  final VoidCallback onSelected;
-  final bool dismissOnTap;
+  final bool hasUnread;
 }
 
 enum _RoleMenuAction { togglePin, clearChat, deleteRole }
 
-/// Tab 1 (`Luna`): WeChat-style character message list sorted by pinned first,
-/// then most recent message time descending.
+/// Tab 1 (`Luna`): chats ordered by pin status, unread status, and recency.
 class LunaChatListScreen extends StatefulWidget {
   const LunaChatListScreen({
     super.key,
@@ -111,7 +93,6 @@ class LunaChatListScreen extends StatefulWidget {
     required this.onTogglePinRole,
     required this.onClearRoleChat,
     required this.onDeleteRole,
-    this.extraPlusActions = const <LunaHomePlusAction>[],
   });
 
   final List<LunaConversationSummary> conversations;
@@ -122,7 +103,6 @@ class LunaChatListScreen extends StatefulWidget {
   final ValueChanged<String> onTogglePinRole;
   final Future<void> Function(String cardId) onClearRoleChat;
   final Future<void> Function(String cardId) onDeleteRole;
-  final List<LunaHomePlusAction> extraPlusActions;
 
   static const Key screenKey = Key('luna_chat_list_screen');
   static const Key plusButtonKey = Key('luna_home_plus_button');
@@ -155,18 +135,16 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     for (int i = 0; i < library.cards.length; i++) {
       final CharacterCardDto card = library.cards[i];
       final LunaConversationSummary? conv = convByCard[card.id];
-      final List<LunaChatMessage> rawMsgs = conv == null
-          ? const <LunaChatMessage>[]
-          : (widget.messagesByConversation[conv.id] ??
-                const <LunaChatMessage>[]);
-      final List<LunaChatMessage> visible = rawMsgs
-          .where((m) => !m.replyDeferred)
-          .toList(growable: false);
-      final LunaChatMessage? lastMsg = visible.isEmpty ? null : visible.last;
+      final messages =
+          widget.messagesByConversation[conv?.id] ?? const <LunaChatMessage>[];
+      LunaChatMessage? lastMsg;
       int? lastTime;
-      for (final m in visible.reversed) {
-        if (m.sentAtMs != null && m.sentAtMs! > 0) {
-          lastTime = m.sentAtMs;
+      for (final message in messages.reversed) {
+        if (message.replyDeferred) continue;
+        lastMsg ??= message;
+        final sentAt = message.sentAtMs;
+        if (sentAt != null && sentAt > 0) {
+          lastTime = sentAt;
           break;
         }
       }
@@ -189,7 +167,8 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
           lastMessageAtMs: lastTime,
           conversationSeq: seq,
           isPinned: conv?.isPinned == true,
-          hasMessages: visible.isNotEmpty,
+          hasMessages: lastMsg != null,
+          hasUnread: conv?.hasUnread == true,
         ),
       ));
     }
@@ -197,6 +176,9 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     items.sort((a, b) {
       if (a.entry.isPinned != b.entry.isPinned) {
         return a.entry.isPinned ? -1 : 1;
+      }
+      if (a.entry.hasUnread != b.entry.hasUnread) {
+        return a.entry.hasUnread ? -1 : 1;
       }
       final int? ta = a.entry.lastMessageAtMs;
       final int? tb = b.entry.lastMessageAtMs;
@@ -239,35 +221,21 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     return '轻触开始聊天';
   }
 
-  List<LunaFluidMenuAction<LunaHomePlusAction>> _buildPlusMenuActions(
+  List<LunaFluidMenuAction<VoidCallback>> _buildPlusMenuActions(
     BuildContext _,
-  ) {
-    final List<LunaHomePlusAction> allActions = <LunaHomePlusAction>[
-      LunaHomePlusAction(
-        id: 'add_role',
-        label: '添加角色',
-        icon: (color) => LunaGlyph.addPerson(size: 18.5, color: color),
-        onSelected: widget.onCreateRole,
-      ),
-      LunaHomePlusAction(
-        id: 'start_group_chat',
-        label: '发起群聊',
-        icon: (color) => LunaGlyph.groupChat(size: 18.5, color: color),
-        onSelected: () {},
-        dismissOnTap: false,
-      ),
-      ...widget.extraPlusActions,
-    ];
-    return <LunaFluidMenuAction<LunaHomePlusAction>>[
-      for (final action in allActions)
-        LunaFluidMenuAction<LunaHomePlusAction>(
-          value: action,
-          label: action.label,
-          icon: action.icon,
-          dismissOnTap: action.dismissOnTap,
-        ),
-    ];
-  }
+  ) => [
+    LunaFluidMenuAction(
+      value: widget.onCreateRole,
+      label: '添加角色',
+      icon: (color) => LunaGlyph.addPerson(size: 18.5, color: color),
+    ),
+    LunaFluidMenuAction(
+      value: () {},
+      label: '发起群聊',
+      icon: (color) => LunaGlyph.groupChat(size: 18.5, color: color),
+      dismissOnTap: false,
+    ),
+  ];
 
   Future<void> _openRoleContextMenu(
     BuildContext tileContext,
@@ -445,7 +413,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                         children: <Widget>[
                           LunaGlyph.wordmark(height: 25.5, color: pageInk),
                           const Spacer(),
-                          LunaLiquidDropletButton<LunaHomePlusAction>(
+                          LunaLiquidDropletButton<VoidCallback>(
                             buttonKey: LunaChatListScreen.plusButtonKey,
                             menuKey: LunaChatListScreen.plusMenuKey,
                             size: 44.0,
@@ -457,7 +425,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                             iconBuilder: (_, color) =>
                                 LunaGlyph.plus(size: 19.0, color: color),
                             actionsBuilder: _buildPlusMenuActions,
-                            onSelected: (action) => action.onSelected(),
+                            onSelected: (action) => action(),
                           ),
                         ],
                       ),
@@ -583,11 +551,27 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: <Widget>[
-                          LunaCharacterAvatar(
-                            cardId: entry.card.id,
-                            displayName: entry.displayName,
-                            avatarPath: entry.card.avatarPath,
-                            size: 50.0,
+                          Stack(
+                            children: [
+                              LunaCharacterAvatar(
+                                cardId: entry.card.id,
+                                displayName: entry.displayName,
+                                avatarPath: entry.card.avatarPath,
+                                size: 50.0,
+                              ),
+                              if (entry.hasUnread)
+                                Positioned(
+                                  top: 1,
+                                  right: 1,
+                                  child: Semantics(
+                                    label: '有未读消息',
+                                    child: const Badge(
+                                      smallSize: 10,
+                                      backgroundColor: Color(0xFFF04438),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           const SizedBox(width: 13.0),
                           Expanded(

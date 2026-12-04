@@ -35,7 +35,7 @@ Finder _chevrons() => find.byWidgetPredicate(
 
 void main() {
   test(
-    'consolidateByCharacterCard merges multi-conversations chronologically, remaps colliding IDs/quotes, and migrates media losslessly',
+    'legacy history and quoted photo drafts survive an interrupted conversation merge',
     () async {
       final tempRoot = Directory.systemTemp.createTempSync('luna_merge_unit_');
       LunaChatStorage.storageDirOverride = tempRoot.path;
@@ -44,8 +44,7 @@ void main() {
         if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
       });
 
-      final srcPhoto = File('${tempRoot.path}/pic.png')
-        ..writeAsBytesSync(_kPng);
+      final srcPhoto = File('${tempRoot.path}/pic.png')..writeAsBytesSync(_kPng);
       final promotedA = await LunaChatStorage.persistConversationPhotos(
         conversationId: 'chat_1',
         photos: [LunaPickedPhoto(path: srcPhoto.path, name: 'pic.png')],
@@ -94,6 +93,7 @@ void main() {
               id: 'msg_1',
               sender: LunaMessageSender.user,
               text: '午安',
+              replyGroupId: 'msg_1',
               sentAtMs: 3000,
             ),
             const LunaChatMessage(
@@ -101,6 +101,8 @@ void main() {
               sender: LunaMessageSender.ai,
               text: '午安回复',
               replyToMessageId: 'msg_1',
+              replyGroupId: 'msg_1',
+              replyTurnId: 'msg_1',
               reactionEmoji: '✨',
               sentAtMs: 4000,
             ),
@@ -154,21 +156,71 @@ void main() {
       expect(defaultMsgs.map((m) => m.id).toSet().length, 4);
       expect(defaultMsgs[1].replyToMessageId, defaultMsgs[0].id);
       expect(defaultMsgs[3].replyToMessageId, defaultMsgs[2].id);
+      expect(defaultMsgs[2].replyGroupId, defaultMsgs[2].id);
+      expect(defaultMsgs[3].replyGroupId, defaultMsgs[2].id);
+      expect(defaultMsgs[3].replyTurnId, defaultMsgs[2].id);
       expect(defaultMsgs[3].reactionEmoji, '✨');
 
-      // Media migration copies into new folder before cleanup removes old folder.
-      final migratedSnap = await LunaChatStorage.migrateMergedConversationMedia(
-        merged,
+      expect(await LunaChatStorage.save(legacy), isTrue);
+      final drafts = LunaComposerDrafts();
+      await drafts.restore(legacy);
+      final stagedPhoto = await drafts.stagePhoto(
+        LunaPickedPhoto(path: srcPhoto.path, name: 'draft.png'),
       );
-      final newPhotoPath =
-          migratedSnap.messagesByConversation['chat_4']!.first.photos.first.path;
-      expect(newPhotoPath, contains('chat_4'));
-      expect(File(newPhotoPath).existsSync(), isTrue);
+      drafts.update(
+        LunaComposerDrafts.chatScope('chat_2'),
+        text: '接着午安这句聊',
+        quoteId: 'msg_1',
+        photos: [stagedPhoto],
+      );
+      await drafts.flush();
+      final blockedWrite = await Directory(
+        '${tempRoot.path}/luna_core/chat_history.json.tmp',
+      ).create();
+      await expectLater(
+        drafts.commitConversationMerge(merged),
+        throwsA(isA<FileSystemException>()),
+      );
+      await blockedWrite.delete();
 
-      await LunaChatStorage.cleanupMergedConversationMedia(
-        merged.mergedSourceIdsByTarget.values.expand((ids) => ids),
+      // A fresh process still sees the original draft and history.
+      LunaChatStorage.resetForTest();
+      LunaChatStorage.storageDirOverride = tempRoot.path;
+      final legacyHistory = await LunaChatStorage.load();
+      expect(legacyHistory?.conversations.map((chat) => chat.id), [
+        'chat_1',
+        'chat_2',
+        'chat_3',
+      ]);
+      final resumed = LunaComposerDrafts();
+      await resumed.restore(legacyHistory);
+      final oldDraft = resumed[LunaComposerDrafts.chatScope('chat_2')]!;
+      expect(oldDraft.text, '接着午安这句聊');
+      expect(oldDraft.quoteId, 'msg_1');
+      expect(oldDraft.photos, [stagedPhoto]);
+      await resumed.flush();
+      expect(File(stagedPhoto.path).existsSync(), isTrue);
+
+      // A restart after the history commit, before draft cleanup, selects the new scope.
+      await resumed.commitConversationMerge(merged);
+      final committed = await LunaChatStorage.load();
+      final restoredDrafts = LunaComposerDrafts();
+      await restoredDrafts.restore(committed);
+      final draft = restoredDrafts[LunaComposerDrafts.chatScope('chat_4')]!;
+      expect(draft.text, '接着午安这句聊');
+      expect(draft.quoteId, defaultMsgs[2].id);
+      expect(draft.photos, [stagedPhoto]);
+      await restoredDrafts.flush();
+      expect(File(stagedPhoto.path).existsSync(), isTrue);
+
+      final historyPhoto =
+          committed!.messagesByConversation['chat_4']!.first.photos.single;
+      expect(historyPhoto.path, promotedA.single.path);
+      expect(File(historyPhoto.path).readAsBytesSync(), _kPng);
+      await LunaChatStorage.deleteConversationMedia(
+        'chat_4',
+        deletedMessages: defaultMsgs,
       );
-      expect(File(newPhotoPath).existsSync(), isTrue);
       expect(File(promotedA.first.path).existsSync(), isFalse);
     },
   );

@@ -13,6 +13,7 @@ import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
@@ -155,6 +156,32 @@ class _MemoryFixture implements RustLibApi {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ImageFixture implements RustLibApi {
+  final result = Completer<GeneratedImageResultDto>();
+  String? requestedCardId;
+
+  @override
+  int crateApiLunaCoreStartLunaRequest() => 1;
+
+  @override
+  void crateApiLunaCoreCancelLunaRequest({required int id}) {}
+
+  @override
+  Future<GeneratedImageResultDto> crateApiImageGenerationGenerateLunaImage({
+    required String prompt,
+    required bool isGif,
+    ChatImageInput? referenceImage,
+    String? apiKeyOverride,
+    String? cardId,
+  }) {
+    requestedCardId = cardId;
+    return result.future;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 ChatReplyResultDto _reply(
   List<String> segments, {
   int status = 200,
@@ -165,6 +192,7 @@ ChatReplyResultDto _reply(
   int latencyMs = 20,
   bool silentCompletion = false,
   RecallDirectiveDto? recallDirective,
+  ImageGenDirectiveDto? imageGenRequest,
   ReplyTypingRhythm typingRhythm = ReplyTypingRhythm.steady,
 }) => ChatReplyResultDto(
   ok: error == null,
@@ -178,6 +206,7 @@ ChatReplyResultDto _reply(
   replyToMessageId: replyToMessageId,
   segmentQuotes: segmentQuotes,
   recallDirective: recallDirective,
+  imageGenRequest: imageGenRequest,
   typingRhythm: typingRhythm,
   memoryUnavailable: false,
   errorMessage: error ?? '',
@@ -990,6 +1019,269 @@ void main() {
     expect(_retry('msg_1'), findsNothing);
     expect(find.text('切后台之前的消息'), findsOneWidget);
     expect(find.text('接上了'), findsOneWidget);
+  });
+
+  testWidgets('a reply keeps running on the list and marks the chat unread', (
+    tester,
+  ) async {
+    final storage = Directory.systemTemp.createTempSync('luna_unread_reply_');
+    LunaChatStorage.storageDirOverride = storage.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      storage.deleteSync(recursive: true);
+    });
+    const cardId = 'luna_default';
+    final fixture = _ChatFixture();
+    final role = find.byKey(LunaChatListScreen.roleTileKey(cardId));
+    final unread = find.descendant(of: role, matching: find.byType(Badge));
+    await _mount(tester, fixture, cardId: cardId);
+    await _send(tester, '返回列表前发出的消息');
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(_pillStatus(tester), LunaTopPillStatus.typing);
+
+    await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+    await tester.pumpAndSettle();
+    await tester.tap(role);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(_pillStatus(tester), LunaTopPillStatus.typing);
+    expect(_retry('msg_1'), findsNothing);
+    await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+    await tester.pumpAndSettle();
+    expect(unread, findsNothing);
+
+    fixture.calls.single.result.complete(_reply(['返回列表后收到的回复']));
+    await _finishMotion(tester);
+    expect(unread, findsOneWidget);
+    expect(find.text('返回列表后收到的回复'), findsOneWidget);
+    await _flush(tester);
+    final unreadHistory = await tester.runAsync<LunaChatHistorySnapshot?>(
+      LunaChatStorage.load,
+    );
+    expect(unreadHistory?.conversations.single.hasUnread, isTrue);
+
+    await tester.tap(role);
+    await tester.pumpAndSettle();
+    expect(find.text('返回列表后收到的回复'), findsOneWidget);
+    expect(_retry('msg_1'), findsNothing);
+    await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+    await tester.pumpAndSettle();
+    expect(unread, findsNothing);
+    await _flush(tester);
+    final readHistory = await tester.runAsync<LunaChatHistorySnapshot?>(
+      LunaChatStorage.load,
+    );
+    expect(readHistory?.conversations.single.hasUnread, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await readDurableDrafts(tester);
+  });
+
+  testWidgets('image generation delivers its saved photo after leaving chat', (
+    tester,
+  ) async {
+    final storage = Directory.systemTemp.createTempSync('luna_unread_image_');
+    LunaChatStorage.storageDirOverride = storage.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      storage.deleteSync(recursive: true);
+    });
+    const cardId = 'luna_default';
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
+        '/x8AAwMCAO+vmioAAAAASUVORK5CYII=';
+    final source = File('${storage.path}/fixture.png')
+      ..writeAsBytesSync(base64Decode(png));
+    const media = MethodChannel('com.luna.luna/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(media, (call) async {
+      expect(call.method, 'saveGeneratedMedia');
+      return {'path': source.path, 'name': 'fixture.png'};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(media, null));
+    final config = LunaRustBridge.imageModelFor(cardId);
+    final original = config.value;
+    config.value = const ImageProviderConfigDto(
+      protocol: ImageApiProtocol.openAiImages,
+      baseUrl: 'http://127.0.0.1:8888/v1',
+      primaryModel: 'fixture',
+      models: [],
+      quality: ImageQuality.auto,
+      hasApiKey: false,
+      apiKeyPreview: '',
+      inheritsTextApiKey: false,
+    );
+    addTearDown(() => config.value = original);
+    final image = _ImageFixture();
+    addTearDown(LunaRustBridge.useMockMemoryApi(image));
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture, cardId: cardId);
+    await _send(tester, '生成一张测试图片');
+    fixture.calls.single.result.complete(
+      _reply(
+        [],
+        imageGenRequest: const ImageGenDirectiveDto(
+          prompt: 'fixture image',
+          isGif: false,
+          useImg2Img: false,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(image.requestedCardId, cardId);
+    await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+    await tester.pumpAndSettle();
+    expect(find.byType(Badge), findsNothing);
+
+    image.result.complete(
+      const GeneratedImageResultDto(
+        ok: true,
+        statusCode: 200,
+        latencyMs: 20,
+        mimeType: 'image/png',
+        base64Data: png,
+        isSpriteSheetForGif: false,
+        errorMessage: '',
+        usedModel: 'fixture',
+      ),
+    );
+    await pumpUntilIo(tester, () => find.byType(Badge).evaluate().isNotEmpty);
+    expect(find.text('[图片]'), findsOneWidget);
+    await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
+    await tester.pumpAndSettle();
+    expect(_retry('msg_1'), findsNothing);
+    expect(_feedMessages(tester).last.isUser, isFalse);
+    expect(_feedMessages(tester).last.photos.single.name, 'fixture.png');
+    await _flush(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await readDurableDrafts(tester);
+  });
+
+  testWidgets('an unread chat slides to the first unpinned slot', (
+    tester,
+  ) async {
+    const unreadCardId = 'unread_role';
+    const readCardId = 'read_role';
+    final library = LunaRustBridge.personaLibrary.value;
+    final defaultCard = library.cards.first;
+    LunaRustBridge.personaLibrary.value = PersonaLibraryDto(
+      activeCardId: defaultCard.id,
+      cards: [
+        defaultCard,
+        _extraRole(unreadCardId, '新消息角色'),
+        _extraRole(readCardId, '已读角色'),
+      ],
+    );
+    addTearDown(() => LunaRustBridge.personaLibrary.value = library);
+
+    const pinned = LunaConversationSummary(
+      id: 'chat_1',
+      title: '置顶角色',
+      isPinned: true,
+      characterCardId: 'luna_default',
+    );
+    const incoming = LunaConversationSummary(
+      id: 'chat_2',
+      title: '新消息角色',
+      characterCardId: unreadCardId,
+    );
+    const read = LunaConversationSummary(
+      id: 'chat_3',
+      title: '已读角色',
+      characterCardId: readCardId,
+    );
+    var hasUnread = false;
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLunaTheme(),
+        home: StatefulBuilder(
+          builder: (_, setState) {
+            update = setState;
+            return LunaChatListScreen(
+              conversations: [
+                pinned,
+                incoming.copyWith(hasUnread: hasUnread),
+                read,
+              ],
+              messagesByConversation: const {
+                'chat_2': [
+                  LunaChatMessage(
+                    id: 'earlier',
+                    text: '早先的消息',
+                    sender: LunaMessageSender.ai,
+                    sentAtMs: 1000,
+                  ),
+                  LunaChatMessage(
+                    id: 'visible',
+                    text: '最后一条可见消息',
+                    sender: LunaMessageSender.ai,
+                  ),
+                  LunaChatMessage(
+                    id: 'queued',
+                    text: '尚未投递的消息',
+                    sender: LunaMessageSender.ai,
+                    sentAtMs: 3000,
+                    replyDeferred: true,
+                  ),
+                ],
+                'chat_3': [
+                  LunaChatMessage(
+                    id: 'read',
+                    text: '另一条已读消息',
+                    sender: LunaMessageSender.ai,
+                    sentAtMs: 2000,
+                  ),
+                ],
+              },
+              draftPreviewFor: (_) => null,
+              onOpenRole: (_) => update(() => hasUnread = false),
+              onCreateRole: () {},
+              onTogglePinRole: (_) {},
+              onClearRoleChat: (_) async {},
+              onDeleteRole: (_) async {},
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final moving = find.text('新消息角色');
+    final pinnedName = find.text(LunaRustBridge.displayNameFor(defaultCard.id));
+    final readName = find.text('已读角色');
+    final badge = find.descendant(
+      of: find.byKey(LunaChatListScreen.roleTileKey(unreadCardId)),
+      matching: find.byType(Badge),
+    );
+    final before = tester.getTopLeft(moving).dy;
+    final firstUnpinned = tester.getTopLeft(readName).dy;
+    final top = tester.getTopLeft(pinnedName).dy;
+    expect(top, lessThan(firstUnpinned));
+    expect(firstUnpinned, lessThan(before));
+    expect(find.text('最后一条可见消息'), findsOneWidget);
+    expect(find.text('尚未投递的消息'), findsNothing);
+
+    update(() => hasUnread = true);
+    await tester.pump();
+    expect(badge, findsOneWidget);
+    expect(tester.getTopLeft(moving).dy, closeTo(before, 1));
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.getTopLeft(pinnedName).dy, closeTo(top, 1));
+    expect(
+      tester.getTopLeft(moving).dy,
+      inExclusiveRange(firstUnpinned, before),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(pinnedName).dy, closeTo(top, 1));
+    expect(tester.getTopLeft(moving).dy, closeTo(firstUnpinned, 1));
+    expect(tester.getTopLeft(readName).dy, closeTo(before, 1));
+
+    await tester.tap(moving);
+    await tester.pumpAndSettle();
+    expect(badge, findsNothing);
+    expect(tester.getTopLeft(pinnedName).dy, closeTo(top, 1));
+    expect(tester.getTopLeft(readName).dy, closeTo(firstUnpinned, 1));
+    expect(tester.getTopLeft(moving).dy, closeTo(before, 1));
   });
 
   testWidgets(

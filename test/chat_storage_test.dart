@@ -60,6 +60,66 @@ void main() {
     await storage.delete(recursive: true);
   });
 
+  test('reports an avatar copy failure before recording a new path', () async {
+    final source = await File('${storage.path}/picked.png').writeAsBytes([
+      1,
+      2,
+      3,
+    ]);
+    final blockedDirectory = await File(
+      '${storage.path}/luna_avatars',
+    ).writeAsString('fixture blocking directory creation');
+
+    await expectLater(
+      LunaChatStorage.persistCharacterAvatar(
+        cardId: 'luna_default',
+        sourcePath: source.path,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    await blockedDirectory.delete();
+    final saved = await LunaChatStorage.persistCharacterAvatar(
+      cardId: 'luna_default',
+      sourcePath: source.path,
+    );
+    expect(
+      await File(saved).parent.resolveSymbolicLinks(),
+      await Directory('${storage.path}/luna_avatars').resolveSymbolicLinks(),
+    );
+    expect(await File(saved).readAsBytes(), [1, 2, 3]);
+  });
+
+  test('a failed photo promotion removes the copies from that batch', () async {
+    final source = await File('${storage.path}/picked.png').writeAsBytes([1]);
+    final photo = LunaPickedPhoto(path: source.path, name: 'picked.png');
+    final existing = await LunaChatStorage.persistConversationPhotos(
+      conversationId: 'chat_1',
+      photos: [photo],
+    );
+
+    await expectLater(
+      LunaChatStorage.persistConversationPhotos(
+        conversationId: 'chat_1',
+        photos: [
+          photo,
+          LunaPickedPhoto(
+            path: '${storage.path}/missing.png',
+            name: 'missing.png',
+          ),
+        ],
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    final original = File(existing.single.path);
+    final remaining = await original.parent
+        .list()
+        .map((file) => file.path)
+        .toList();
+    expect(remaining, [original.path]);
+  });
+
   test('history writes the same JSON UTF-8 bytes', () async {
     const text = '草稿🌙\n\u0000"\\\ud800';
     expect(await LunaChatStorage.save(_snapshot(text)), isTrue);

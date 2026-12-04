@@ -361,7 +361,7 @@ class MainActivity : FlutterActivity() {
                 "loadAgreementVersion" -> runChannelOperation(
                     result, "AGREEMENT_READ_FAILED", "Failed to read agreement version."
                 ) {
-                    val file = File(vaultDirectory(), AGREEMENT_VERSION_FILE)
+                    val file = File(noBackupFilesDir, AGREEMENT_VERSION_FILE)
                     if (file.isFile) file.readText().toIntOrNull()?.coerceAtLeast(0) ?: 0 else 0
                 }
                 "saveAgreementVersion" -> {
@@ -486,11 +486,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun vaultDirectory(): File =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) noBackupFilesDir else filesDir
-
     private fun saveAgreementVersion(version: Int) {
-        val directory = vaultDirectory()
+        val directory = noBackupFilesDir
         val target = File(directory, AGREEMENT_VERSION_FILE)
         val temporary = File.createTempFile(AGREEMENT_VERSION_FILE, ".tmp", directory)
         try {
@@ -505,7 +502,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun vaultFile(slot: String): File = File(
-        vaultDirectory(),
+        noBackupFilesDir,
         when (slot) {
             "text" -> VAULT_FILE_NAME
             "image" -> VAULT_IMAGE_FILE_NAME
@@ -713,7 +710,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 synchronized(vaultLock) {
-                    vaultDirectory().listFiles()?.forEach { file ->
+                    noBackupFilesDir.listFiles()?.forEach { file ->
                         val name = file.name
                         if (name.endsWith(".tmp") &&
                             (name.startsWith("$VAULT_FILE_NAME.") ||

@@ -218,81 +218,104 @@ class LunaComposerDrafts {
     return flush();
   }
 
-  /// Migrates unsent drafts from legacy merged conversations onto their new
-  /// unified target conversation scope (preferring the newest legacy draft).
-  Future<void> migrateMergedConversations(
-    Map<String, List<String>> mergedSourceIdsByTarget,
-  ) {
-    if (mergedSourceIdsByTarget.isEmpty) return Future<void>.value();
-    var touched = false;
-    for (final MapEntry(key: targetId, value: sources)
-        in mergedSourceIdsByTarget.entries) {
-      final targetScope = chatScope(targetId);
-      LunaComposerDraft? chosen;
-      for (final oldId in sources.reversed) {
-        final oldScope = chatScope(oldId);
-        final draft = this[oldScope];
-        if (draft != null && chosen == null) {
-          chosen = draft;
-        } else if (draft != null) {
-          _retiredPhotos.addAll(draft.photos);
+  /// Keep both draft scopes on disk until the merged history is committed.
+  /// After an interruption, restore selects the scopes in the durable history.
+  Future<void> commitConversationMerge(
+    LunaChatMergeResult merged,
+  ) => LunaChatStorage._queueMediaOperation(() async {
+    final sourcesByTarget = merged.mergedSourceIdsByTarget;
+    final migrated = <String, LunaComposerDraft>{};
+    if (sourcesByTarget.isNotEmpty) {
+      final dir =
+          _storageDir ??
+          (throw StateError('Cannot migrate unreadable composer drafts.'));
+      for (final MapEntry(key: targetId, value: sources)
+          in sourcesByTarget.entries) {
+        for (final sourceId in sources.reversed) {
+          final draft = this[chatScope(sourceId)];
+          if (draft == null) continue;
+          migrated[chatScope(targetId)] = (
+            revision: ++_revision,
+            text: draft.text,
+            quoteId:
+                merged.remappedMessageIdsBySource[sourceId]?[draft.quoteId] ??
+                draft.quoteId,
+            photos: draft.photos,
+          );
+          break;
         }
-        if (_entries.remove(oldScope) != null) touched = true;
-        _sent.remove(oldScope);
       }
-      if (chosen != null && this[targetScope] == null) {
-        _entries[targetScope] = (
-          revision: ++_revision,
-          text: chosen.text,
-          quoteId: chosen.quoteId,
-          photos: chosen.photos,
-        );
-        touched = true;
+      if (migrated.isNotEmpty) {
+        await _writeManifest(dir, {..._entries, ...migrated});
       }
     }
-    if (!touched) return Future<void>.value();
-    _dirty = true;
-    return flush();
-  }
+    if (!await LunaChatStorage.save(merged.snapshot)) {
+      throw FileSystemException('Cannot commit merged chat history.');
+    }
+    _entries.addAll(migrated);
+    for (final ids in sourcesByTarget.values) {
+      for (final id in ids) {
+        final scope = chatScope(id);
+        final removed = _entries.remove(scope);
+        _sent.remove(scope);
+        if (removed != null) {
+          _retiredPhotos.addAll(removed.photos);
+          _dirty = true;
+        }
+      }
+    }
+  });
 
   Future<void> flush() {
     _debounce?.cancel();
     _debounce = null;
     final dir = _storageDir;
     if (!_dirty || dir == null) return _lastWrite;
-    _dirty = false;
-    final entries = Map.of(_entries);
-    final retired = Set.of(_retiredPhotos);
     return _lastWrite = LunaChatStorage._queueMediaOperation(() async {
+      if (!_dirty) return;
+      _dirty = false;
+      final retired = Set.of(_retiredPhotos);
+      final retainedPaths = {
+        for (final draft in _entries.values)
+          for (final photo in draft.photos) photo.path,
+      };
       try {
-        final file = _file(dir);
-        final next = File('${file.path}.tmp');
-        await file.parent.create(recursive: true);
-        await next.writeAsBytes(
-          JsonUtf8Encoder().convert({
-            for (final MapEntry(key: scope, value: draft) in entries.entries)
-              scope: {
-                'revision': draft.revision,
-                'text': draft.text,
-                if (draft.quoteId != null) 'quoteId': draft.quoteId,
-                if (draft.photos.isNotEmpty)
-                  'photos': [
-                    for (final photo in draft.photos)
-                      if (_ownedName(dir, photo) case final name?)
-                        {'file': name, 'name': photo.name},
-                  ],
-              },
-          }),
-          flush: true,
+        await _writeManifest(dir, _entries);
+        await _deleteOwnedPhotos(
+          dir,
+          retired.where((photo) => !retainedPaths.contains(photo.path)),
         );
-        await next.rename(file.path);
-        await _deleteOwnedPhotos(dir, retired);
         _retiredPhotos.removeAll(retired);
       } catch (_) {
         _dirty = true;
         LunaDiagnostics.record(LunaEvent.storageFailed);
       }
     });
+  }
+
+  static Future<void> _writeManifest(
+    String dir,
+    Map<String, LunaComposerDraft> entries,
+  ) async {
+    final file = _file(dir);
+    final next = File('${file.path}.tmp');
+    final bytes = JsonUtf8Encoder().convert({
+      for (final MapEntry(key: scope, value: draft) in entries.entries)
+        scope: {
+          'revision': draft.revision,
+          'text': draft.text,
+          if (draft.quoteId != null) 'quoteId': draft.quoteId,
+          if (draft.photos.isNotEmpty)
+            'photos': [
+              for (final photo in draft.photos)
+                if (_ownedName(dir, photo) case final name?)
+                  {'file': name, 'name': photo.name},
+            ],
+        },
+    });
+    await file.parent.create(recursive: true);
+    await next.writeAsBytes(bytes, flush: true);
+    await next.rename(file.path);
   }
 
   Future<LunaPickedPhoto> stagePhoto(LunaPickedPhoto photo) {

@@ -170,13 +170,17 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     );
     _switchController = AnimationController(
       vsync: this,
-      value: 1.0,
+      value: widget.messages.isEmpty ? 1.0 : 0.0,
       duration: const Duration(milliseconds: 240),
     );
     _switchOpacity = CurvedAnimation(
       parent: _switchController,
       curve: Curves.easeOutCubic,
     );
+    if (widget.messages.isNotEmpty) {
+      _pendingScrollReset = true;
+      _scheduleScrollAdjustment();
+    }
     _initSoftEdgeShader(LiquidGlassShaderCache.softEdgeCached);
     if (_softEdgeProgram == null) {
       LiquidGlassShaderCache.loadSoftEdge().then((ui.FragmentProgram? p) {
@@ -216,9 +220,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         entryMessageId != null &&
         widget.messages.isNotEmpty &&
         widget.messages.first.id == entryMessageId;
-    // Keep the pre-existing scroll position rule when opening a conversation
-    // from the blank canvas, without replaying its history animations.
-    final bool switchedConversation = conversationChanged && !enteringFromBlank;
+    final bool openedHistory = conversationChanged && !newConversation;
     final bool silentHydration =
         widget.suppressNextEntranceAnimation &&
         !oldWidget.suppressNextEntranceAnimation;
@@ -233,7 +235,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       _findFreshMessages(oldWidget.messages);
     }
 
-    if (switchedConversation || silentHydration) {
+    if (openedHistory || silentHydration) {
       _quoteJumpGeneration++;
       _jumpingToQuote = false;
       _highlightedQuoteSource = null;
@@ -243,9 +245,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       _pendingScrollToBottom = false;
       _pendingInstantKeyboardFollow = false;
       _followExpandingFeed = false;
-      if (switchedConversation) {
-        _switchController.forward(from: 0.0);
-      }
+      _switchController.value = 0.0;
     } else if (!_jumpingToQuote &&
         _freshMessageIds.isNotEmpty &&
         (widget.messages.last.isUser || _canFollowNewReply)) {
@@ -501,12 +501,16 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       final double maxExtent = position.maxScrollExtent;
 
       if (_pendingScrollReset) {
-        _pendingScrollReset = false;
         _pendingScrollToBottom = false;
         _pendingInstantKeyboardFollow = false;
-        final double target = maxExtent > 0.0 ? maxExtent : 0.0;
-        if ((position.pixels - target).abs() > 0.5) {
-          _scrollController.jumpTo(target);
+        if ((position.pixels - maxExtent).abs() > 0.5) {
+          // The lazy list refines its extent once the last rows are laid out.
+          // Keep entry hidden until the viewport reaches the settled end.
+          _scrollController.jumpTo(maxExtent);
+          _scheduleScrollAdjustment();
+        } else {
+          _pendingScrollReset = false;
+          _switchController.value = 1.0;
         }
         return;
       }
@@ -556,6 +560,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   bool _handleScrollNotification(Notification notification) {
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null) {
+      if (_pendingScrollReset) {
+        _pendingScrollReset = false;
+        _switchController.value = 1.0;
+      }
       if (_jumpingToQuote) {
         _quoteJumpGeneration++;
         _jumpingToQuote = false;
@@ -2370,10 +2378,8 @@ class _MinimalReactionSparklePainter extends CustomPainter {
       oldDelegate.accentColor != accentColor;
 }
 
-/// Inline interactive text selection active only on the single long-pressed AI
-/// bubble: renders zero-shift selection highlights underneath the exact `Text`,
-/// plus smooth draggable teardrop range handles and a widened OLED Liquid Glass
-/// `复制 | 全选` capsule in an Overlay with zero toast clutter.
+/// Highlights the selected text in place and shows draggable handles and a
+/// Liquid Glass action capsule above the chat.
 class _AiInlineSelectableText extends StatefulWidget {
   const _AiInlineSelectableText({
     super.key,
@@ -2401,11 +2407,10 @@ class _AiInlineSelectableText extends StatefulWidget {
 
 class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
   final GlobalKey _textKey = GlobalKey();
+  final OverlayPortalController _selectionPortal = OverlayPortalController();
   late int _start;
   late int _end;
-  OverlayEntry? _overlayEntry;
   bool _dismissed = false;
-  bool _hasBloomed = false;
 
   // Cached local selection highlight rectangles for instant repaint.
   List<Rect> _highlightRects = const <Rect>[];
@@ -2432,7 +2437,7 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _dismissed) return;
       _recomputeSelectionGeometry();
-      _ensureOverlay();
+      _selectionPortal.show();
     });
   }
 
@@ -2484,99 +2489,72 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
       anchorGlobal = box.localToGlobal(Offset(box.size.width * 0.5, 0.0));
     }
 
-    if (mounted) {
-      setState(() {
-        _highlightRects = rects;
-        _startHandleGlobal = startGlobal;
-        _endHandleGlobal = endGlobal;
-        _capsuleAnchorGlobal = anchorGlobal;
-      });
-    } else {
+    setState(() {
       _highlightRects = rects;
       _startHandleGlobal = startGlobal;
       _endHandleGlobal = endGlobal;
       _capsuleAnchorGlobal = anchorGlobal;
-    }
-    _overlayEntry?.markNeedsBuild();
+    });
   }
 
-  void _ensureOverlay() {
-    if (_dismissed || !mounted) return;
-    final OverlayState? overlay = Overlay.maybeOf(context);
-    if (overlay == null) return;
-    if (_overlayEntry != null) {
-      _overlayEntry!.markNeedsBuild();
-      return;
-    }
+  Widget _buildSelectionOverlay(Color accent) {
+    final Offset? anchor = _capsuleAnchorGlobal;
+    final Offset? startPos = _startHandleGlobal;
+    final Offset? endPos = _endHandleGlobal;
 
-    _overlayEntry = OverlayEntry(
-      builder: (BuildContext ctx) {
-        final Offset? anchor = _capsuleAnchorGlobal;
-        final Offset? startPos = _startHandleGlobal;
-        final Offset? endPos = _endHandleGlobal;
-        final Color accent = Color(
-          LunaRustBridge.appearanceConfig.value.accentColor,
-        );
-        final bool shouldBloom = !_hasBloomed;
-        _hasBloomed = true;
-
-        return Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: _dismiss,
+    return Stack(
+      children: <Widget>[
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _dismiss,
+          ),
+        ),
+        if (startPos != null)
+          _LiquidSelectionHandle(
+            key: LunaChatFeed.selectionStartHandleKey,
+            anchor: startPos,
+            isStart: true,
+            accentColor: accent,
+            onDragUpdate: (Offset globalPos) =>
+                _handleDrag(isStart: true, globalPos: globalPos),
+          ),
+        if (endPos != null)
+          _LiquidSelectionHandle(
+            key: LunaChatFeed.selectionEndHandleKey,
+            anchor: endPos,
+            isStart: false,
+            accentColor: accent,
+            onDragUpdate: (Offset globalPos) =>
+                _handleDrag(isStart: false, globalPos: globalPos),
+          ),
+        if (anchor != null)
+          LunaActionCapsule(
+            anchor: anchor,
+            actions: [
+              (
+                label: '复制',
+                key: LunaChatFeed.copyCapsuleKey,
+                onTap: _copySelected,
               ),
-            ),
-            if (startPos != null)
-              _LiquidSelectionHandle(
-                key: LunaChatFeed.selectionStartHandleKey,
-                anchor: startPos,
-                isStart: true,
-                accentColor: accent,
-                onDragUpdate: (Offset globalPos) =>
-                    _handleDrag(isStart: true, globalPos: globalPos),
+              (
+                label: '全选',
+                key: LunaChatFeed.selectAllCapsuleKey,
+                onTap: _selectAll,
               ),
-            if (endPos != null)
-              _LiquidSelectionHandle(
-                key: LunaChatFeed.selectionEndHandleKey,
-                anchor: endPos,
-                isStart: false,
-                accentColor: accent,
-                onDragUpdate: (Offset globalPos) =>
-                    _handleDrag(isStart: false, globalPos: globalPos),
-              ),
-            if (anchor != null)
-              LunaActionCapsule(
-                anchor: anchor,
-                animateBloom: shouldBloom,
-                actions: [
-                  (
-                    label: '复制',
-                    key: LunaChatFeed.copyCapsuleKey,
-                    onTap: _copySelected,
-                  ),
-                  (
-                    label: '全选',
-                    key: LunaChatFeed.selectAllCapsuleKey,
-                    onTap: _selectAll,
-                  ),
-                  if (widget.onReply case final reply?)
-                    (
-                      label: '引用',
-                      key: LunaChatFeed.replyCapsuleKey,
-                      onTap: () {
-                        _dismiss();
-                        reply();
-                      },
-                    ),
-                ],
-              ),
-          ],
-        );
-      },
+              if (widget.onReply case final reply?)
+                (
+                  label: '引用',
+                  key: LunaChatFeed.replyCapsuleKey,
+                  onTap: () {
+                    _dismiss();
+                    reply();
+                  },
+                ),
+            ],
+          ),
+      ],
     );
-    overlay.insert(_overlayEntry!);
   }
 
   void _handleDrag({required bool isStart, required Offset globalPos}) {
@@ -2646,15 +2624,10 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
     }
   }
 
-  void _removeOverlay() {
-    _overlayEntry?.remove();
-    _overlayEntry = null;
-  }
-
   void _dismiss() {
-    if (_dismissed) return;
+    if (!mounted || _dismissed) return;
     _dismissed = true;
-    _removeOverlay();
+    _selectionPortal.hide();
     widget.onDismiss?.call();
   }
 
@@ -2669,26 +2642,25 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
   }
 
   @override
-  void dispose() {
-    _removeOverlay();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final Color accent = Color(
       LunaRustBridge.appearanceConfig.value.accentColor,
     );
-    return CustomPaint(
-      painter: _SelectionHighlightPainter(
-        rects: _highlightRects,
-        color: accent.withValues(alpha: 0.34),
-      ),
-      child: Text(
-        widget.text,
-        key: _textKey,
-        textWidthBasis: TextWidthBasis.longestLine,
-        style: widget.style,
+    // The overlay needs the chat's backdrop style for both the glass and text.
+    return OverlayPortal(
+      controller: _selectionPortal,
+      overlayChildBuilder: (_) => _buildSelectionOverlay(accent),
+      child: CustomPaint(
+        painter: _SelectionHighlightPainter(
+          rects: _highlightRects,
+          color: accent.withValues(alpha: 0.34),
+        ),
+        child: Text(
+          widget.text,
+          key: _textKey,
+          textWidthBasis: TextWidthBasis.longestLine,
+          style: widget.style,
+        ),
       ),
     );
   }
