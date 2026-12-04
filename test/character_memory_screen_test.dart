@@ -132,6 +132,38 @@ class _MemoryApi extends RustLibApi {
 }
 
 void main() {
+  testWidgets('refresh on an empty vault shows a quiet no-new-memory toast', (
+    tester,
+  ) async {
+    final role = _role('mem_screen_empty_refresh', '纸灯');
+    await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+    final api = _MemoryApi(
+      CharacterMemoryVaultDto(
+        cardId: role.id,
+        cardName: role.name,
+        summary: '',
+        impressionLimit: 560,
+        entries: const [],
+        recentBackground: const [],
+        updatedAtMs: 0,
+        totalTurnsIngested: 0,
+      ),
+    );
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+    await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+    await tester.pumpAndSettle();
+    expect(find.text('暂无记忆'), findsOneWidget);
+
+    await tester.tap(find.byKey(CharacterMemoryScreen.refreshSummaryKey));
+    await tester.pumpAndSettle();
+
+    expect(find.text('暂无新记忆可整理'), findsOneWidget);
+    expect(find.text('暂无记忆'), findsOneWidget);
+    expect(api.refreshes, [(role.id, 1)]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'refresh bootstraps an empty vault and surfaces each stage error',
     (tester) async {

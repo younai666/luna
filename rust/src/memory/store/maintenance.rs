@@ -1,16 +1,20 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::history::{block_messages, history, usable_threads};
-use super::{
-    dirty_role, next_note_id, retire_note, touch_vault, valid_day, DbResult, Store,
-};
-use crate::memory::evidence::normalize;
-use crate::memory::model::{
-    Note, Observed, ObserverMode, ObserverPlan, ReflectNote, ReflectPlan, Reflected, Topic,
-};
-use crate::memory::{BLOCK_TURNS, OBSERVER_DEBOUNCE_MS, REFLECTOR_THRESHOLD, RETAIN_TURNS};
+use crate::api::character_memory::MemoryMaintenanceDto;
+use crate::memory::input::{grounded, has, meta};
+use crate::memory::lifecycle::{spacing, Event};
+use crate::memory::observer::{Mode, Note, Observed, Plan, Topic};
+use crate::memory::portrait::{Plan as PortraitPlan, Reflection, REFLECTION_THRESHOLD};
+use crate::memory::terms::{normalize, terms};
 
-const OBSERVE_TURNS: usize = 5;
+use super::history::{block, history, visible_threads, History};
+use super::records::id;
+use super::{changed, impression, touch, valid_day, Activity, DbResult, Memory, Store, ROW_FIELDS};
+
+const SYNC_SETTLE_MS: i64 = 1_400;
+const OBSERVE_TURNS: u32 = 5;
+const RETAIN_TURNS: u32 = 8;
+const ARCHIVE_TURNS: u32 = 16;
 
 impl Store {
     pub(in crate::memory) fn observer_delay(
@@ -19,418 +23,442 @@ impl Store {
         card: &str,
         at: i64,
     ) -> DbResult<u64> {
-        let changed: Option<i64> = self.connect()?.query_row(
-            "SELECT changed_at_ms FROM conversations
-             WHERE conversation_id=?1 AND card_id=?2 AND deleted=0",
-            params![conversation, card],
-            |row| row.get(0),
-        ).optional()?;
-        Ok(changed.map_or(0, |changed| {
-            let elapsed = at.saturating_sub(changed).max(0);
-            OBSERVER_DEBOUNCE_MS.saturating_sub(elapsed).max(0) as u64
+        let last: Option<i64> = self
+            .connect(None)?
+            .query_row(
+                "SELECT changed_at_ms FROM conversations
+            WHERE conversation_id=?1 AND card_id=?2 AND deleted=0",
+                params![conversation, card],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(last.map_or(0, |changed| {
+            (SYNC_SETTLE_MS - at.saturating_sub(changed).max(0)).max(0) as u64
         }))
     }
 
-    pub(in crate::memory) fn prepare_observer(
+    pub(in crate::memory) fn observation(
         &self,
         conversation: &str,
         card: &str,
         today: &str,
         at: i64,
-        threshold: u32,
-    ) -> DbResult<Option<ObserverPlan>> {
-        self.prepare_observation(conversation, card, today, at, ObserverMode::Archive { threshold })
-    }
-
-    pub(in crate::memory) fn prepare_incremental(
-        &self,
-        conversation: &str,
-        card: &str,
-        today: &str,
-        at: i64,
-        through: Option<u32>,
-    ) -> DbResult<Option<ObserverPlan>> {
-        self.prepare_observation(conversation, card, today, at, ObserverMode::Incremental { through })
-    }
-
-    fn prepare_observation(
-        &self,
-        conversation: &str,
-        card: &str,
-        today: &str,
-        at: i64,
-        mode: ObserverMode,
-    ) -> DbResult<Option<ObserverPlan>> {
+        mode: Mode,
+    ) -> DbResult<Option<Plan>> {
         valid_day(today)?;
-        let mut connection = self.connect()?;
-        let snapshot = connection.transaction()?;
-        let Some(old) = history(&snapshot, conversation)? else {
+        let mut conn = self.connect(None)?;
+        let tx = conn.transaction()?;
+        let Some(old) = history(&tx, conversation)?.filter(|row| row.card == card && !row.deleted)
+        else {
             return Ok(None);
         };
-        if old.deleted
-            || old.card_id != card
-            || (!matches!(mode, ObserverMode::Incremental { through: Some(_) })
-                && at.saturating_sub(old.changed) < OBSERVER_DEBOUNCE_MS)
+        if !matches!(mode, Mode::Incremental { through: Some(_) })
+            && at.saturating_sub(old.changed_at) < SYNC_SETTLE_MS
         {
             return Ok(None);
         }
-        let (epoch, cutoff): (i64, i64) = snapshot.query_row(
-            "SELECT epoch,cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+        let Some(end) = boundary(&tx, conversation, &old, mode)? else {
+            return Ok(None);
+        };
+        let (epoch, cutoff): (i64, i64) = tx.query_row(
+            "SELECT epoch,cleared_at_ms FROM role_memory
+            WHERE card_id=?1 AND deleted=0",
             [card],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let (start, end) = match mode {
-            ObserverMode::Archive { threshold } => (
-                old.retained,
-                next_boundary(&snapshot, conversation, old.retained, old.ready, threshold)?,
-            ),
-            ObserverMode::Incremental { through } => (
-                old.observed,
-                next_observation(&snapshot, conversation, old.observed, old.ready, through)?,
-            ),
-        };
-        let Some(end) = end else {
-            return Ok(None);
-        };
-        let start = if matches!(mode, ObserverMode::Incremental { .. }) {
-            // Include at most two preceding user turns for entity resolution.
-            // Never replay the archived prefix of a migrated conversation.
-            let preceding: Option<u32> = snapshot.query_row(
-                "SELECT min(position) FROM (
-                    SELECT position FROM chat_messages WHERE conversation_id=?1
-                    AND starts_turn=1 AND position>=?2 AND position<?3
-                    ORDER BY position DESC LIMIT 2
-                )",
-                params![conversation, old.retained, start],
-                |row| row.get(0),
-            )?;
-            preceding.unwrap_or(start).max(start.saturating_sub(16))
+        let archive = matches!(mode, Mode::Archive { .. });
+        let start = if archive {
+            old.retained
         } else {
-            start
+            // Latest completed turns are context for pronouns and mutual confirmations.
+            old.retained.max(old.observed.saturating_sub(12))
         };
-        let previous = usable_threads(
-            &snapshot,
-            conversation,
-            card,
-            &old.rolling,
-            today,
-            old.retained,
-        )?;
-        let messages = block_messages(&snapshot, conversation, start, end)?;
+        let previous = if archive {
+            visible_threads(&tx, conversation, &old.summary, old.retained, cutoff, today)?
+        } else {
+            Vec::new()
+        };
+        let messages = block(&tx, conversation, start, end, cutoff)?;
         let topics = {
-            let mut query = snapshot.prepare_cached(
-                "SELECT topic,content FROM observations
-                WHERE card_id=?1 AND state='active' AND manually_archived=0 AND (expires_on IS NULL OR expires_on>=?2)
-                ORDER BY pinned DESC, updated_at_ms DESC LIMIT 40",
-            )?;
-            let topics = query
-                .query_map(params![card, today], |row| {
-                    Ok(Topic {
-                        key: row.get(0)?,
-                        text: row.get(1)?,
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            topics
+            let mut query = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
+                WHERE card_id=?1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                ORDER BY pinned DESC,updated_at_ms DESC LIMIT 32"))?;
+            let rows = query.query_map(params![card, today], Memory::read)?;
+            rows.map(|row| {
+                row.map(|note| {
+                    let text = note.wire_text();
+                    Topic {
+                        id: note.id,
+                        topic: note.topic,
+                        text,
+                    }
+                })
+            })
+            .collect::<Result<_, _>>()?
         };
-        Ok(Some(ObserverPlan {
-            card_id: card.to_owned(),
-            conversation_id: conversation.to_owned(),
+        Ok(Some(Plan {
+            card: card.to_owned(),
+            conversation: conversation.to_owned(),
             epoch,
-            history_version: old.revision,
-            start,
-            end,
+            history_version: old.version,
+            retained: old.retained,
             observed: old.observed,
+            end,
             messages,
             previous,
             topics,
-            cutoff,
             mode,
             today: today.to_owned(),
         }))
     }
 
-    pub(in crate::memory) fn pending_observations(&self, card: &str) -> DbResult<Vec<(String, u32)>> {
-        let conn = self.connect()?;
-        let mut query = conn.prepare_cached(
-            "SELECT conversation_id,ready_count FROM conversations
-             WHERE card_id=?1 AND deleted=0 AND ready_count>observed_count
-             ORDER BY changed_at_ms,conversation_id",
-        )?;
-        let pending = query.query_map([card], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(pending)
+    pub(in crate::memory) fn pending_observations(
+        &self,
+        card: &str,
+    ) -> DbResult<Vec<(String, u32)>> {
+        let conn = self.connect(None)?;
+        let mut query = conn.prepare_cached("SELECT conversation_id,ready_count FROM conversations
+            WHERE card_id=?1 AND deleted=0 AND ready_count>observed_count ORDER BY changed_at_ms,conversation_id")?;
+        let rows = query.query_map([card], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub(in crate::memory) fn commit_observer(
+    pub(in crate::memory) fn commit_observation(
         &self,
-        plan: &ObserverPlan,
+        plan: &Plan,
         result: Observed,
         at: i64,
         request: Option<u32>,
-    ) -> DbResult<(bool, bool, bool)> {
+    ) -> DbResult<MemoryMaintenanceDto> {
         self.write(request, |tx| {
-            let role: Option<(i64, u32)> = tx.query_row("SELECT epoch,dirty FROM role_memory WHERE card_id=?1 AND deleted=0", [&plan.card_id],
-                |row| Ok((row.get(0)?,row.get(1)?))).optional()?;
-            let Some((epoch, dirty)) = role else { return Ok((false,false,false)) };
-            let Some(old) = history(tx, &plan.conversation_id)? else { return Ok((false,false,false)) };
-            // Appends do not alter the claimed block. Resets, role changes, clear,
-            // and a competing commit all invalidate it before any notes are written.
-            if old.deleted || old.card_id != plan.card_id || epoch != plan.epoch || old.revision != plan.history_version
-                || old.observed != plan.observed || plan.end > old.ready
-                || (matches!(plan.mode, ObserverMode::Archive { .. }) && old.retained != plan.start) {
-                return Ok((false,false,false));
+            let current_epoch: Option<i64> = tx.query_row("SELECT epoch FROM role_memory
+                WHERE card_id=?1 AND deleted=0", [&plan.card], |row| row.get(0)).optional()?;
+            let Some(mut old) = history(tx, &plan.conversation)? else { return Ok(MemoryMaintenanceDto::default()); };
+            if current_epoch != Some(plan.epoch) || old.deleted || old.card != plan.card || old.version != plan.history_version
+                || old.observed != plan.observed || old.retained != plan.retained || plan.end > old.ready {
+                return Ok(MemoryMaintenanceDto::default());
             }
-            let (expired, mut invalidate) = expire_notes(tx, &plan.card_id, &plan.today, at)?;
-            let mut changes = expired;
-            let mut notes = result.notes;
-            notes.sort_by_key(|note| note.sent_at_ms);
-            for note in notes {
-                if note.expires_on.as_ref().is_some_and(|date| date < &plan.today) {
-                    // Keep the confirmed historical commitment as an inactive observation.
-                    insert_observation(tx, plan, note, (false, false), "superseded", None, at)?;
-                    changes += 1;
-                    continue;
+            let mut reflection_due = false;
+            let mut durable_changed = false;
+            if !result.notes.is_empty() {
+                let clock = Activity::read(tx, &plan.card, &plan.today)?;
+                let mut notes = result.notes;
+                notes.sort_by_key(|note| note.at);
+                for note in notes {
+                    durable_changed |= persist(tx, plan, note, &clock, at)?;
                 }
-                let normalized = normalize(&note.text);
-                let current: Option<(String, String, bool, i64, bool)> = tx.query_row(
-                    "SELECT note_id,normalized,pinned,source_at_ms,manually_archived FROM observations
-                     WHERE row_id=coalesce(
-                         (SELECT row_id FROM observations WHERE card_id=?1 AND state='active' AND topic=?2),
-                         (SELECT row_id FROM observations WHERE card_id=?1 AND state='active' AND normalized=?3 LIMIT 1))",
-                    params![plan.card_id,note.key,normalized],
-                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
-                ).optional()?;
-                let mut visibility = (false, false);
-                let id = match current {
-                    Some((id, ref old_text, _, _, _)) if *old_text == normalized => {
-                        tx.execute("INSERT OR IGNORE INTO repeated_evidence(card_id,note_id,conversation_id,message_id)
-                                    VALUES(?1,?2,?3,?4)", params![plan.card_id,id,plan.conversation_id,note.message_id])?;
-                        continue;
-                    }
-                    Some((id, _, _, source_at, _)) if source_at > note.sent_at_ms => {
-                        insert_observation(tx, plan, note, (false, false), "superseded", Some(&id), at)?;
-                        changes += 1;
-                        continue;
-                    }
-                    Some((old_id, _, pinned, _, manually_archived)) => {
-                        let next_id = next_note_id(tx, &plan.card_id)?;
-                        retire_note(tx, &plan.card_id, &old_id, Some(&next_id), at)?;
-                        invalidate = true;
-                        visibility = (pinned, manually_archived);
-                        Some(next_id)
-                    }
-                    None => None,
-                };
-                insert_observation(tx, plan, note, visibility, "active", id.as_deref(), at)?;
-                changes += 1;
+                if durable_changed {
+                    let manual: bool = tx.query_row("SELECT manual_impression FROM role_memory WHERE card_id=?1",
+                        [&plan.card], |row| row.get(0))?;
+                    reflection_due = !manual && portrait_candidates(tx, &plan.card, &clock)?.0 >= REFLECTION_THRESHOLD;
+                }
             }
-            let observed = old.observed.max(plan.end);
-            let (more, changed_background) = match plan.mode {
-                ObserverMode::Archive { threshold } => {
-                    let threads = serde_json::to_string(&result.threads)?;
-                    tx.execute("UPDATE conversations SET retained_start=?2,rolling_summary=?3,observed_count=?4 WHERE conversation_id=?1",
-                        params![plan.conversation_id,plan.end,threads,observed])?;
-                    (next_boundary(tx, &plan.conversation_id, plan.end, old.ready, threshold)?.is_some(), threads != old.rolling)
-                }
-                ObserverMode::Incremental { through } => {
-                    tx.execute("UPDATE conversations SET observed_count=?2 WHERE conversation_id=?1",
-                        params![plan.conversation_id,observed])?;
-                    (next_observation(tx, &plan.conversation_id, observed, old.ready, through)?.is_some(), false)
-                }
-            };
-            if changes > 0 { dirty_role(tx, &plan.card_id, at, changes, invalidate)?; }
-            else if changed_background || observed != old.observed { touch_vault(tx, &plan.card_id, at)?; }
-            Ok((true,more,dirty.saturating_add(changes)>=REFLECTOR_THRESHOLD))
+            tx.execute("DELETE FROM recent_states WHERE card_id=?1 AND expires_at_ms<=?2", params![plan.card,at])?;
+            old.observed = old.observed.max(plan.end);
+            let archive = matches!(plan.mode, Mode::Archive { .. });
+            if archive {
+                old.retained = plan.end;
+                old.summary = serde_json::to_string(&result.threads)?;
+            }
+            tx.execute("UPDATE conversations SET retained_start=?2,observed_count=?3,rolling_summary=?4 WHERE conversation_id=?1",
+                params![plan.conversation,old.retained,old.observed,old.summary])?;
+            if durable_changed { changed(tx, &plan.card, at)?; } else { touch(tx, &plan.card, at)?; }
+            Ok(MemoryMaintenanceDto { committed:true, has_more:archive || boundary(tx, &plan.conversation, &old, plan.mode)?.is_some(),
+                reflection_due })
         })
     }
 
-    pub(in crate::memory) fn prepare_reflector(
+    pub(in crate::memory) fn portrait(
         &self,
         card: &str,
         today: &str,
-        at: i64,
         idle: bool,
         force: bool,
-    ) -> DbResult<Option<ReflectPlan>> {
+    ) -> DbResult<Option<PortraitPlan>> {
         valid_day(today)?;
         self.ensure_role(card)?;
-        self.write(None, |tx| {
-            let (expired, invalidate) = expire_notes(tx, card, today, at)?;
-            if expired != 0 {
-                dirty_role(tx, card, at, expired, invalidate)?;
-            }
-            let (revision, dirty, manual): (i64, u32, bool) = tx.query_row(
-                "SELECT revision,dirty,manual_impression FROM role_memory
-                WHERE card_id=?1 AND deleted=0",
-                [card],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-            if !force && (dirty == 0 || !idle && dirty < REFLECTOR_THRESHOLD) {
+        let mut conn = self.connect(None)?;
+        let tx = conn.transaction()?;
+        let (revision, manual, stored): (i64, bool, String) = tx.query_row(
+            "SELECT revision,manual_impression,impression
+            FROM role_memory WHERE card_id=?1 AND deleted=0",
+            [card],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        if manual {
+            return Ok(None);
+        }
+        let clock = Activity::read(&tx, card, today)?;
+        let previous = impression(&tx, card, today, &clock)?;
+        let (points, mut notes) = portrait_candidates(&tx, card, &clock)?;
+        if points < REFLECTION_THRESHOLD && !(force && (points > 0 || stored != previous)) {
+            if idle && !stored.is_empty() && previous.is_empty() {
+                notes.clear();
+            } else {
                 return Ok(None);
             }
-            let notes = {
-                let mut query = tx.prepare_cached(
-                    "SELECT note_id,topic,content,source_at_ms,expires_on,pinned FROM observations
-                    WHERE card_id=?1 AND state='active' AND manually_archived=0
-                    ORDER BY pinned DESC, importance DESC, updated_at_ms DESC LIMIT 48",
-                )?;
-                let notes = query
-                    .query_map([card], |row| {
-                        Ok(ReflectNote {
-                            id: row.get(0)?,
-                            key: row.get(1)?,
-                            text: row.get(2)?,
-                            at: row.get(3)?,
-                            expires_on: row.get(4)?,
-                            pinned: row.get(5)?,
-                        })
-                    })?
-                    .collect::<Result<_, _>>()?;
-                notes
-            };
-            Ok(Some(ReflectPlan {
-                card_id: card.to_owned(),
-                revision,
-                manual,
-                force,
-                notes,
-            }))
-        })
+        }
+        Ok(Some(PortraitPlan {
+            card: card.to_owned(),
+            revision,
+            previous,
+            notes,
+        }))
     }
 
-    pub(in crate::memory) fn commit_reflector(
+    pub(in crate::memory) fn commit_portrait(
         &self,
-        plan: &ReflectPlan,
-        result: Reflected,
+        plan: &PortraitPlan,
+        output: Reflection,
         at: i64,
         request: Option<u32>,
     ) -> DbResult<bool> {
         self.write(request, |tx| {
-            let current: Option<i64> = tx.query_row("SELECT revision FROM role_memory WHERE card_id=?1 AND deleted=0", [&plan.card_id],
-                |row| row.get(0)).optional()?;
-            if current != Some(plan.revision) { return Ok(false); }
-            for (old, keep) in result.retire {
-                tx.execute("UPDATE observations SET pinned=pinned OR EXISTS(SELECT 1 FROM observations WHERE card_id=?1 AND note_id=?3 AND pinned=1)
-                      WHERE card_id=?1 AND note_id=?2 AND state='active'", params![plan.card_id,keep,old])?;
-                retire_note(tx, &plan.card_id, &old, Some(&keep), at)?;
+            let updated = tx.execute(
+                "UPDATE role_memory SET impression=coalesce(?3,impression),revision=revision+1,
+                updated_at_ms=max(updated_at_ms+1,?4) WHERE card_id=?1 AND revision=?2
+                AND deleted=0 AND manual_impression=0",
+                params![plan.card, plan.revision, output.impression, at],
+            )?;
+            if updated == 0 {
+                return Ok(false);
             }
-            let unresolved = result.impression.is_none() && (!plan.manual || plan.force);
-            tx.execute("UPDATE role_memory SET impression=coalesce(?2, impression), manual_impression=manual_impression AND ?2 IS NULL,
-                revision=revision+1, dirty=?4, updated_at_ms=max(updated_at_ms+1,?3) WHERE card_id=?1",
-                params![plan.card_id,result.impression,at,unresolved])?;
+            if output.impression.is_some() {
+                tx.execute(
+                    "DELETE FROM portrait_sources WHERE card_id=?1",
+                    [&plan.card],
+                )?;
+                for id in output.sources {
+                    tx.execute(
+                        "INSERT INTO portrait_sources(card_id,note_id) VALUES(?1,?2)",
+                        params![plan.card, id],
+                    )?;
+                }
+            }
+            let mut prepared = tx.prepare_cached(
+                "UPDATE memories SET pending=0 WHERE card_id=?1 AND note_id=?2 AND pending=1",
+            )?;
+            for note in &plan.notes {
+                prepared.execute(params![plan.card, note.id])?;
+            }
             Ok(true)
         })
     }
 }
 
-fn next_observation(
-    tx: &Connection,
+fn portrait_candidates(
+    conn: &Connection,
+    card: &str,
+    activity: &Activity,
+) -> DbResult<(u32, Vec<Memory>)> {
+    let mut query = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
+        WHERE card_id=?1 AND archived=0 AND retired=0 AND expires_on IS NULL
+        AND (pinned=1 OR importance>=4 OR evidence_count>=2 OR (importance>=3 AND emotion>=4))
+        ORDER BY pinned DESC,pending DESC,importance+emotion+min(evidence_count-1,3) DESC,updated_at_ms DESC
+        LIMIT 80"))?;
+    let mut points = 0;
+    let mut eligible = Vec::new();
+    for row in query.query_map([card], Memory::read)? {
+        let note = row?;
+        if note.portrait_eligible(activity) && !meta(&note.wire_text()) {
+            if note.pending {
+                points += note.salience();
+            }
+            eligible.push(note);
+            if eligible.len() == 24 {
+                break;
+            }
+        }
+    }
+    Ok((points, eligible))
+}
+
+fn boundary(
+    conn: &Connection,
     conversation: &str,
-    start: u32,
-    ready: u32,
-    through: Option<u32>,
+    history: &History,
+    mode: Mode,
 ) -> DbResult<Option<u32>> {
-    let ready = through.map_or(ready, |through| ready.min(through));
+    let start = if matches!(mode, Mode::Archive { .. }) {
+        history.retained
+    } else {
+        history.observed
+    };
+    let ready = match mode {
+        Mode::Incremental { through: Some(end) } => end.min(history.ready),
+        _ => history.ready,
+    };
     if start >= ready {
         return Ok(None);
     }
-    let mut query = tx.prepare_cached(
-        "SELECT position FROM chat_messages WHERE conversation_id=?1 AND starts_turn=1
-         AND position>=?2 AND position<?3 ORDER BY position LIMIT 2 OFFSET ?4",
-    )?;
-    let mut rows = query.query(params![conversation, start, ready, OBSERVE_TURNS - 1])?;
-    if rows.next()?.is_some() {
-        return Ok(Some(rows.next()?.map_or(Ok(ready), |row| row.get(0))?));
-    }
-    Ok(through.map(|_| ready))
-}
-
-fn next_boundary(
-    tx: &Connection,
-    conversation: &str,
-    start: u32,
-    ready: u32,
-    threshold: u32,
-) -> DbResult<Option<u32>> {
-    if start >= ready {
+    let position = |offset: u32, reverse: bool| -> rusqlite::Result<Option<u32>> {
+        let order = if reverse { "DESC" } else { "ASC" };
+        conn.prepare_cached(&format!("SELECT position FROM chat_messages WHERE conversation_id=?1
+            AND starts_turn=1 AND position>=?2 AND position<?3 ORDER BY position {order} LIMIT 1 OFFSET ?4"))?
+            .query_row(params![conversation,start,ready,offset], |row| row.get(0)).optional()
+    };
+    if let Mode::Archive { threshold } = mode {
+        let end = position(ARCHIVE_TURNS, false)?;
+        if let Some(end) = end {
+            if position(RETAIN_TURNS - 1, true)?.is_some_and(|tail| end <= tail) {
+                return Ok(Some(end));
+            }
+        }
+        let mut query = conn.prepare_cached("SELECT position,starts_turn,CASE WHEN recalled=0 THEN
+            length(CAST(content AS BLOB))/4+length(content)/4+6+image_count*256 ELSE 0 END
+            FROM chat_messages WHERE conversation_id=?1 AND position>=?2 AND position<?3 ORDER BY position DESC")?;
+        let mut rows = query.query(params![conversation, start, ready])?;
+        let target = u64::from(threshold) * 2 / 3;
+        let (mut retained, mut boundary) = (0, ready);
+        while let Some(row) = rows.next()? {
+            retained += row.get::<_, u64>(2)?;
+            if retained >= u64::from(threshold) {
+                return Ok(Some(end.map_or(boundary, |end| end.min(boundary))));
+            }
+            if retained <= target && row.get::<_, bool>(1)? {
+                boundary = row.get(0)?;
+            }
+        }
         return Ok(None);
     }
-    let (batch_end, tail_start): (Option<u32>, Option<u32>) = tx.query_row(
-        "SELECT
-            (SELECT position FROM chat_messages WHERE conversation_id=?1 AND starts_turn=1
-             AND position>=?2 AND position<?3 ORDER BY position LIMIT 1 OFFSET ?4),
-            (SELECT position FROM chat_messages WHERE conversation_id=?1 AND starts_turn=1
-             AND position>=?2 AND position<?3 ORDER BY position DESC LIMIT 1 OFFSET ?5)",
-        params![conversation, start, ready, BLOCK_TURNS, RETAIN_TURNS - 1],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if let Some(end) = batch_end.filter(|end| tail_start.is_some_and(|tail| *end <= tail)) {
-        return Ok(Some(end));
+    if position(OBSERVE_TURNS - 1, false)?.is_some() {
+        return Ok(Some(position(OBSERVE_TURNS, false)?.unwrap_or(ready)));
     }
-
-    // A smaller block is eligible under token pressure regardless of turn count.
-    // Leave headroom for the following exchange, preserving whole turns where they fit.
-    let threshold = u64::from(threshold);
-    let target = threshold * 2 / 3;
-    let mut query = tx.prepare_cached(
-        "SELECT position,starts_turn,CASE WHEN recalled=0 THEN
-             length(CAST(content AS BLOB))/4 + length(content)/4 + 6 + image_count*256 ELSE 0 END
-         FROM chat_messages WHERE conversation_id=?1 AND position>=?2 AND position<?3
-         ORDER BY position DESC",
-    )?;
-    let mut rows = query.query(params![conversation, start, ready])?;
-    let mut retained = 0u64;
-    let mut boundary = ready;
-    while let Some(row) = rows.next()? {
-        retained += row.get::<_, u64>(2)?;
-        if retained >= threshold {
-            return Ok(Some(batch_end.map_or(boundary, |end| end.min(boundary))));
-        }
-        if retained <= target && row.get::<_, bool>(1)? {
-            boundary = row.get(0)?;
-        }
-    }
-    Ok(None)
+    Ok(matches!(mode, Mode::Incremental { through: Some(_) }).then_some(ready))
 }
 
-fn expire_notes(tx: &Connection, card: &str, today: &str, at: i64) -> DbResult<(u32, bool)> {
-    let expired = tx.execute(
-        "UPDATE observations SET state='superseded',updated_at_ms=?3 WHERE card_id=?1
-        AND state='active' AND expires_on<?2",
-        params![card, today, at],
-    )? as u32;
-    // Generated impressions are grounded exclusively in notes without expiry dates.
-    Ok((expired, false))
-}
-
-fn insert_observation(
-    tx: &Connection,
-    plan: &ObserverPlan,
+fn persist(
+    conn: &Connection,
+    plan: &Plan,
     note: Note,
-    (pinned, manually_archived): (bool, bool),
-    state: &str,
-    id_or_replacement: Option<&str>,
+    activity: &Activity,
     at: i64,
-) -> DbResult<()> {
-    let id = if state == "active" {
-        id_or_replacement.map(str::to_owned)
-    } else {
-        None
+) -> DbResult<bool> {
+    if note
+        .expires_on
+        .as_ref()
+        .is_some_and(|date| date < &plan.today)
+    {
+        return Ok(false);
+    }
+    let key = normalize(&note.text)
+        + &note
+            .role_quote
+            .as_deref()
+            .map(normalize)
+            .unwrap_or_default();
+    let mut find = conn.prepare_cached(&format!(
+        "SELECT {ROW_FIELDS} FROM memories m
+        WHERE card_id=?1 AND kind=?2 AND normalized=?3 AND retired=0
+        ORDER BY pinned DESC,updated_at_ms DESC LIMIT 1"
+    ))?;
+    let mut existing = find
+        .query_row(params![plan.card, note.kind as u8, key], Memory::read)
+        .optional()?;
+    if let (None, Some(id)) = (&existing, &note.corroborates) {
+        existing = conn
+            .prepare_cached(&format!(
+                "SELECT {ROW_FIELDS} FROM memories m
+            WHERE card_id=?1 AND note_id=?2 AND retired=0 AND kind=0 AND subject=?3 AND topic=?4"
+            ))?
+            .query_row(
+                params![plan.card, id, note.subject, note.topic],
+                Memory::read,
+            )
+            .optional()?
+            .filter(|old| same_claim(&old.content, &note.text));
+    }
+    if let Some(old) = existing {
+        let inserted = link(conn, plan, &old.id, &note.user_id)?;
+        if let Some(role) = &note.role_id {
+            link(conn, plan, &old.id, role)?;
+        }
+        if old.archived || old.pinned || !inserted || note.day <= old.evidence_on {
+            return Ok(false);
+        }
+        let strength_on = old.strength_on.as_str().max(&note.day);
+        let state = activity
+            .age_until(old.state, &old.strength_on, strength_on)
+            .apply(Event::Evidence {
+                separation_days: spacing(&old.evidence_on, &note.day),
+            });
+        conn.execute(
+            "UPDATE memories SET strength=?3,strength_on=?4,evidence_count=?5,evidence_on=?6,
+            importance=max(importance,?7),emotion=max(emotion,?8),pending=1,updated_at_ms=?9,
+            source_at_ms=max(source_at_ms,?10) WHERE card_id=?1 AND note_id=?2",
+            params![
+                plan.card,
+                old.id,
+                state.strength,
+                strength_on,
+                state.evidence,
+                note.day,
+                note.importance,
+                note.emotion,
+                at,
+                note.at
+            ],
+        )?;
+        return Ok(true);
+    }
+    if let Some(ref id) = note.replaces {
+        let count = conn.execute(
+            "UPDATE memories SET retired=1,pending=0,updated_at_ms=?4
+            WHERE card_id=?1 AND note_id=?2 AND kind=0 AND retired=0 AND origin<>1 AND pinned=0
+            AND subject=?3 AND source_at_ms<?5 AND topic=?6",
+            params![plan.card, id, note.subject, at, note.at, note.topic],
+        )?;
+        if count == 0 {
+            return Ok(false);
+        }
+    }
+    let id = id()?;
+    conn.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+        importance,emotion,expires_on,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,
+        pending,role_quote,role_first)
+        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16)",
+        params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.importance,note.emotion,
+            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first])?;
+    link(conn, plan, &id, &note.user_id)?;
+    if let Some(role) = &note.role_id {
+        link(conn, plan, &id, role)?;
+    }
+    let mut entities = conn
+        .prepare_cached("INSERT INTO memory_entities(card_id,entity,note_id) VALUES(?1,?2,?3)")?;
+    for entity in &note.entities {
+        entities.execute(params![plan.card, entity, id])?;
+    }
+    Ok(true)
+}
+
+fn link(conn: &Connection, plan: &Plan, id: &str, message: &str) -> DbResult<bool> {
+    Ok(conn.execute(
+        "INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id)
+        VALUES(?1,?2,?3,?4)",
+        params![plan.card, id, plan.conversation, message],
+    )? != 0)
+}
+
+fn same_claim(previous: &str, later: &str) -> bool {
+    let negation = |text: &str| {
+        has(
+            &text.to_lowercase(),
+            &[
+                "不",
+                "从没",
+                "没有",
+                "从未",
+                " not ",
+                "n't ",
+                "never ",
+                "no longer",
+            ],
+        )
     };
-    let id = match id {
-        Some(id) => id,
-        None => next_note_id(tx, &plan.card_id)?,
-    };
-    let superseded_by = if state == "superseded" {
-        id_or_replacement
-    } else {
-        None
-    };
-    tx.execute("INSERT INTO observations(card_id,note_id,topic,content,normalized,terms,importance,pinned,state,superseded_by,
-                created_at_ms,updated_at_ms,source_conversation,source_message,source_at_ms,expires_on,engaged_on,manually_archived)
-               VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?11,?15,?16,?17)",
-        params![plan.card_id,id,note.key,note.text,normalize(&note.text),note.terms,note.importance,pinned,state,
-            superseded_by,note.sent_at_ms,at,plan.conversation_id,note.message_id,note.expires_on,plan.today,manually_archived])?;
-    Ok(())
+    let old = terms(previous);
+    let new = terms(later);
+    negation(previous) == negation(later)
+        && old.intersection(&new).count() >= 2
+        && grounded(previous, &[later])
+        && grounded(later, &[previous])
 }

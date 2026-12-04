@@ -2966,10 +2966,15 @@ mod tests {
         assert_eq!(memory_context_threshold(&default_id).unwrap(), 12345);
         assert_eq!(text_request_config(Some(&default_id), None).unwrap().1.as_str(), "synthetic-legacy-text");
         assert_eq!(image_request_config(Some(&default_id), None).unwrap().1.as_str(), "synthetic-legacy-image");
+        let memory = crate::memory::Store::current().unwrap();
+        memory.save_note(&card_id, None, "角色专属记忆", 5, true, "2026-12-04", 1).unwrap();
+        memory.save_note(&default_id, None, "默认角色记忆", 5, true, "2026-12-04", 1).unwrap();
         let deleted = delete_character_card(card_id.clone()).unwrap();
         assert_eq!(deleted.active_card_id, default_id);
         assert!(text_request_config(Some(&card_id), None).is_none());
         assert!(image_request_config(Some(&card_id), None).is_none());
+        assert_eq!(memory.count_entries(&card_id).unwrap(), 0);
+        assert_eq!(memory.count_entries(&default_id).unwrap(), 1);
         assert!(delete_character_card(default_id).is_err());
         let json = fs::read_to_string(&state_path).unwrap();
         assert!(!json.contains("synthetic-"));

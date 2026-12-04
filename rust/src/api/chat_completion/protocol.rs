@@ -74,9 +74,13 @@ impl ChatModel<'_> {
         input: &str,
         max_tokens: u32,
     ) -> Result<String, String> {
-        let reply = self
-            .send(self.json_payload(system, input, max_tokens))
-            .await;
+        let mut payload = self.json_payload(system, input, max_tokens);
+        if self.protocol == ApiProtocol::Gemini {
+            payload["generationConfig"]["temperature"] = json!(0.1);
+        } else {
+            payload["temperature"] = json!(0.1);
+        }
+        let reply = self.send(payload).await;
         reply.map(|(_, reply)| reply).map_err(|(status, error)| {
             if status == 0 {
                 "记忆整理网络请求失败".to_owned()
@@ -164,6 +168,16 @@ impl ChatModel<'_> {
     }
 
     fn apply_capabilities(&self, payload: &mut Value, known: &[Rejection]) {
+        if Rejection::disables(known, Feature::Temperature, false) {
+            let arguments = if self.protocol == ApiProtocol::Gemini {
+                payload.get_mut("generationConfig").and_then(Value::as_object_mut)
+            } else {
+                payload.as_object_mut()
+            };
+            if let Some(arguments) = arguments {
+                arguments.remove("temperature");
+            }
+        }
         match self.protocol {
             ApiProtocol::OpenAiCompatible => {
                 if Rejection::disables(known, Feature::Stream, false) {

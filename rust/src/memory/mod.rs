@@ -1,23 +1,26 @@
-mod engine;
-mod evidence;
-mod model;
+mod calendar;
+mod commands;
+mod input;
+mod jobs;
+mod lifecycle;
+mod observer;
+mod portrait;
+mod recall;
 mod store;
+mod terms;
+mod timeline;
 
 #[cfg(test)]
-mod regression;
+mod tests;
 
-pub(crate) use engine::{observe, reflect, refresh};
-pub(crate) use evidence::{asks_to_remember, ForgetTarget, RememberNote};
-pub(crate) use store::{asks_about_chat, dialogue_context, DialogueContext, RecallQuery, Store};
+pub(crate) use commands::{asks_to_remember, ForgetTarget, RememberNote};
+pub(crate) use jobs::{observe, reflect, refresh};
+pub(crate) use recall::{dialogue_context, DialogueContext, RecallQuery};
+pub(crate) use store::Store;
+pub(crate) use timeline::asks_about_chat;
 
 pub(crate) const IMPRESSION_LIMIT: usize = 560;
 pub(crate) const RECENT_QUERY_MESSAGES: usize = 4;
-
-const RETAIN_TURNS: usize = 8;
-const BLOCK_TURNS: usize = 16;
-const OBSERVER_DEBOUNCE_MS: i64 = 1_400;
-const REFLECTOR_THRESHOLD: u32 = 6;
-const MAX_RECALL: usize = 5;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

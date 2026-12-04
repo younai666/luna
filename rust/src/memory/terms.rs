@@ -1,0 +1,207 @@
+use std::collections::BTreeSet;
+
+pub(super) fn normalize(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+pub(super) fn topic_key(text: &str) -> String {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{20000}'..='\u{323af}' | '\u{ac00}'..='\u{d7af}')
+}
+
+fn meaningful(term: &str) -> bool {
+    term.chars().nth(1).is_some()
+        && !matches!(
+            term,
+            "and"
+                | "for"
+                | "the"
+                | "with"
+                | "that"
+                | "how"
+                | "are"
+                | "have"
+                | "was"
+                | "we"
+                | "you"
+                | "me"
+                | "my"
+                | "is"
+                | "in"
+                | "of"
+                | "to"
+                | "it"
+                | "on"
+                | "our"
+                | "what"
+                | "did"
+                | "can"
+                | "about"
+                | "tell"
+                | "remember"
+                | "user"
+                | "likes"
+                | "like"
+                | "prefer"
+                | "prefers"
+                | "favorite"
+                | "角色"
+                | "用户"
+                | "我想"
+                | "什么"
+                | "你记"
+                | "记得"
+                | "还记"
+                | "我们"
+                | "喜欢"
+                | "我的"
+                | "这次"
+                | "那次"
+                | "自己"
+                | "经常"
+                | "通常"
+                | "习惯"
+                | "这样"
+                | "你说"
+                | "我说"
+                | "事情"
+                | "这个"
+                | "那个"
+        )
+}
+
+pub(super) fn terms(text: &str) -> BTreeSet<String> {
+    let mut result = BTreeSet::new();
+    // unicode61 alone indexes a contiguous Han sentence as one token.
+    let mut word = String::new();
+    let mut previous = None;
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if is_cjk(ch) {
+            if let Some(old) = previous {
+                let pair: String = [old, ch].into_iter().collect();
+                if meaningful(&pair) {
+                    result.insert(pair);
+                }
+            }
+            previous = Some(ch);
+        } else {
+            previous = None;
+        }
+        if ch.is_alphanumeric() && !is_cjk(ch) {
+            word.extend(ch.to_lowercase());
+        } else if !word.is_empty() {
+            if meaningful(&word) {
+                result.insert(std::mem::take(&mut word));
+            }
+            word.clear();
+        }
+    }
+    if text
+        .chars()
+        .next()
+        .is_some_and(|ch| is_cjk(ch) && text.chars().nth(1).is_none())
+        && !text.contains(['嗯', '啊', '哦', '好', '是'])
+    {
+        result.insert(text.to_owned());
+    }
+    result
+}
+
+pub(super) fn index(texts: &[&str]) -> String {
+    texts
+        .iter()
+        .flat_map(|text| terms(text))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn words_share(first: &str, second: &str) -> bool {
+    terms(first)
+        .intersection(&terms(second))
+        .any(|term| !term.bytes().all(|ch| ch.is_ascii_digit()))
+}
+
+pub(super) struct Keywords(Vec<(String, BTreeSet<String>)>);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Match {
+    pub relevance: f64,
+    pub precise: bool,
+}
+
+impl Keywords {
+    pub fn new(texts: impl IntoIterator<Item = String>) -> Self {
+        Self(
+            texts
+                .into_iter()
+                .map(|text| {
+                    let clean = text.trim().trim_end_matches(['？', '?', '。', '吗', '呢']);
+                    (normalize(clean), terms(clean))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn expression(&self) -> String {
+        let mut seen = BTreeSet::new();
+        let mut tokens = Vec::new();
+        for ((_, words), limit) in self.0.iter().zip([24, 12, 8, 6]) {
+            tokens.extend(
+                words
+                    .iter()
+                    .filter(|term| seen.insert(*term))
+                    .take(limit)
+                    .map(|term| format!("\"{term}\"")),
+            );
+        }
+        tokens.join(" OR ")
+    }
+
+    pub fn grade(&self, text: &str, explicit: bool) -> Match {
+        self.grade_indexed(
+            &normalize(text),
+            terms(text).iter().map(String::as_str),
+            explicit,
+        )
+    }
+
+    pub fn grade_indexed<'a>(
+        &self,
+        normalized: &str,
+        tokens: impl Iterator<Item = &'a str>,
+        explicit: bool,
+    ) -> Match {
+        let target: BTreeSet<_> = tokens.collect();
+        let mut best = Match::default();
+        for ((phrase, words), weight) in self.0.iter().zip([1.0, 0.62, 0.40, 0.28]) {
+            let mut shared = words.iter().filter(|word| target.contains(word.as_str()));
+            let Some(first) = shared.next() else { continue };
+            let count = 1 + shared.count();
+            if count == 1
+                && words.len() != 1
+                && !(!explicit && first.len() >= 4 || first.is_ascii() && first.len() >= 4)
+            {
+                continue;
+            }
+            let coverage = count as f64 / words.len() as f64;
+            let exact_phrase = phrase.chars().nth(2).is_some() && normalized.contains(phrase);
+            let relevance = weight * (count as f64).sqrt() * (0.65 + 0.8 * coverage);
+            best.relevance = best.relevance.max(relevance);
+            best.precise |= weight >= 0.62
+                && (exact_phrase || count >= 3 && (coverage >= 0.5 || count * 2 >= target.len()));
+        }
+        best
+    }
+}

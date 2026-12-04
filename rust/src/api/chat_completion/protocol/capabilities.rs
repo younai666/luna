@@ -20,6 +20,7 @@ pub(super) enum Feature {
     CacheControl,
     Thinking,
     ThinkingConfig,
+    Temperature,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +328,11 @@ fn classify_diagnostic(
             "with stream=true",
         ],
     );
+    let temperature_set = if protocol == ApiProtocol::Gemini {
+        payload["generationConfig"].get("temperature").is_some()
+    } else {
+        payload.get("temperature").is_some()
+    };
     let fields: &[(Feature, &[&str], bool)] = match protocol {
         ApiProtocol::OpenAiCompatible => &[
             (
@@ -377,7 +383,9 @@ fn classify_diagnostic(
             payload["generationConfig"].get("thinkingConfig").is_some(),
         )],
     };
-    for &(field, names, present) in fields {
+    for (field, names, present) in fields.iter().copied().chain(std::iter::once(
+        (Feature::Temperature, &["temperature"][..], temperature_set),
+    )) {
         if !present || !has_word(if param.is_empty() { &message } else { param }, names) {
             continue;
         }
@@ -458,6 +466,16 @@ mod tests {
             original,
             key(ApiProtocol::OpenAiCompatible, endpoint, "model-b")
         );
+    }
+
+    #[test]
+    fn temperature_only_downgrades_a_memory_request_that_sent_it() {
+        let diagnostic = r#"{"error":{"param":"temperature","code":"unsupported_value","message":"Only the default temperature is supported"}}"#;
+        assert_eq!(classify(ApiProtocol::OpenAiCompatible, &json!({"temperature":0.1}), diagnostic),
+            Some(Rejection::Field(Feature::Temperature)));
+        assert_eq!(classify(ApiProtocol::OpenAiCompatible, &json!({"stream":true}), diagnostic), None);
+        assert_eq!(classify(ApiProtocol::Gemini, &json!({"generationConfig":{"temperature":0.1}}), diagnostic),
+            Some(Rejection::Field(Feature::Temperature)));
     }
 
     #[test]

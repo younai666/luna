@@ -132,6 +132,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       return;
     }
     final int view = _view;
+    final previous = _vault;
     final done = Completer<void>();
     setState(() {
       _pendingChanges[cardId] = done.future;
@@ -144,6 +145,17 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         throw StateError('Memory vault belongs to a different role');
       }
       updated = next;
+      if (refresh && next.summary.trim().isEmpty && mounted && _view == view) {
+        final known = {
+          for (final entry in previous?.entries ?? const <MemoryEntryDto>[])
+            if (entry.active) entry.id,
+        };
+        if (!next.entries.any(
+          (entry) => entry.active && !known.contains(entry.id),
+        )) {
+          showLunaToast(context, '暂无新记忆可整理');
+        }
+      }
     } catch (error) {
       if (mounted && _view == view) {
         final detail = refresh
