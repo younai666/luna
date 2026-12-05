@@ -24,6 +24,8 @@ class _LunaReplyTurn {
   final bool useLiveApi;
   final ShortFollowupDto? followup;
   int? followupDelay;
+  bool readingStarted = false;
+  String? checkinDelivery;
   bool sustain = false;
   String? systemPromptOverride;
   // Short followups have no user bubble to own a durable pending reply.
@@ -292,6 +294,39 @@ class LunaChatEngine extends ChangeNotifier {
     return null;
   }
 
+  rust_proactive.LiveCharacterStateDto? _liveState;
+  int _liveStateRead = 0;
+
+  LunaAttention _attentionFor(String cardId, Duration? gap) {
+    final state = _liveState?.cardId == cardId ? _liveState : null;
+    return LunaAttention.fromState(
+      state?.activity ?? '',
+      state?.mood ?? '',
+      gap,
+    );
+  }
+
+  Future<void> _refreshLiveState(String cardId) async {
+    if (!LunaRustBridge.hasMemoryStorage || _openCardId != cardId) return;
+    final read = ++_liveStateRead;
+    final now = DateTime.now();
+    try {
+      final state = await rust_proactive.loadLiveCharacterState(
+        cardId: cardId,
+        nowMs: now.millisecondsSinceEpoch,
+        localOffsetMinutes: now.timeZoneOffset.inMinutes,
+      );
+      if (!_disposed && _openCardId == cardId && read == _liveStateRead) {
+        _liveState = state?.localDate == now.toIso8601String().substring(0, 10)
+            ? state
+            : null;
+      }
+    } catch (_) {
+      // A role can still chat while its local timeline is unavailable.
+      if (read == _liveStateRead) _liveState = null;
+    }
+  }
+
   Future<void> enterRoleChat(String cardId) async {
     if (_disposed) return;
     if (_openCardId != cardId) _invalidateFollowupView();
@@ -300,6 +335,7 @@ class LunaChatEngine extends ChangeNotifier {
       await _historyReady;
     }
     if (_disposed || _historyLoadFailed || _openCardId != cardId) return;
+    unawaited(_refreshLiveState(cardId));
     final String? previousConvId = _activeConversationId;
     final String? nextConvId = conversationForCard(cardId)?.id;
     bool historyChanged = false;
@@ -871,7 +907,7 @@ class LunaChatEngine extends ChangeNotifier {
     _saveReplyMessages(turn.conversationId, current);
   }
 
-  void _saveReplyMessages(
+  Future<bool> _saveReplyMessages(
     String conversationId,
     List<LunaChatMessage> messages,
   ) {
@@ -891,7 +927,7 @@ class LunaChatEngine extends ChangeNotifier {
       }
     }
     _emit();
-    _persistChatHistory();
+    return _persistChatHistory();
   }
 
   Future<void> _deliverReplySegments({
@@ -965,7 +1001,25 @@ class LunaChatEngine extends ChangeNotifier {
       if (_openCardId == null) _setUnread(conversationId, true);
       if (draft == null) {
         current[index] = delivered;
-        _saveReplyMessages(conversationId, current);
+        final saved = _saveReplyMessages(conversationId, current);
+        if (turn.checkinDelivery == delivered.text) {
+          final card = _conversation(conversationId)?.characterCardId;
+          if (card != null) {
+            _runDetached(
+              saved.then((committed) async {
+                if (committed) {
+                  await rust_proactive.confirmEventCheckin(
+                    cardId: card,
+                    text: delivered.text,
+                    sentAtMs: sentAtMs,
+                  );
+                }
+              }),
+              LunaEvent.memoryFailed,
+            );
+          }
+          turn.checkinDelivery = null;
+        }
         if (turn.stopAfterBubble) return;
         continue;
       }
@@ -1272,6 +1326,8 @@ class LunaChatEngine extends ChangeNotifier {
     }
     if (failure == null) {
       _scheduleMaintenance(conversationId);
+      final card = _conversation(conversationId)?.characterCardId;
+      if (card != null) unawaited(_refreshLiveState(card));
     }
     if (failure == null &&
         current.any(
@@ -1534,6 +1590,29 @@ class LunaChatEngine extends ChangeNotifier {
       );
     }
 
+    if (useLiveApi &&
+        !turn.readingStarted &&
+        _activeReplyTurn == null &&
+        _replyQueue.isEmpty &&
+        !_chatPaused &&
+        _openCardId == cardId) {
+      final previous = current
+          .where((m) => !m.replyDeferred)
+          .lastOrNull
+          ?.sentAtMs;
+      _typingRhythm.begin(
+        readCharacters: trimmedText.runes.length,
+        attention: _attentionFor(
+          cardId,
+          previous == null
+              ? null
+              : Duration(
+                  milliseconds: sentAt.millisecondsSinceEpoch - previous,
+                ),
+        ),
+      );
+      turn.readingStarted = true;
+    }
     _enqueueReply(turn, mergeSends: true, replacesActive: replaced.isNotEmpty);
     return true;
   }

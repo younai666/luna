@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use chrono::{FixedOffset, TimeDelta};
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
 use crate::chat_time::{MessageGap, MessageTime};
@@ -226,7 +226,7 @@ impl Store {
                 slots.saturating_sub(2)
             };
             for row in pins.query_map(params![card, today, pin_count], Memory::read)? {
-                add(&mut output.observations, &mut seen, &row?.wire_text());
+                add_memory(&mut output.observations, &mut seen, &row?, &activity, today);
             }
         }
         if query.explicit && !expression.is_empty() && output.dialogue_quotes.is_none() {
@@ -259,24 +259,29 @@ impl Store {
         if !expression.is_empty() && prior < limit {
             let ranked = direct(&tx, &scope, &expression, query, &activity)?;
             let score_floor = ranked.first().map_or(0.0, |rank| rank.score * 0.56);
-            let mut seed = None;
+            let seed = ranked.first().map(|hit| &hit.note);
             for hit in ranked.iter().take_while(|hit| hit.score >= score_floor) {
-                if !add(&mut output.observations, &mut seen, &hit.note.wire_text()) {
+                if !add_memory(
+                    &mut output.observations,
+                    &mut seen,
+                    &hit.note,
+                    &activity,
+                    today,
+                ) {
                     continue;
                 }
-                if hit.precise {
-                    seed = seed.or(Some(&hit.note));
-                    if !hit.note.pinned && hit.state.cooled(query.before_ms) {
-                        warm.push(hit.note.id.clone());
-                    }
+                if hit.precise && !hit.note.pinned && hit.state.cooled(query.before_ms) {
+                    warm.push(hit.note.id.clone());
                 }
                 if output.observations.len() == limit {
                     break;
                 }
             }
             if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
-                if let Some(text) = associated(&tx, &scope, seed, &activity, &seen)? {
-                    add(&mut output.observations, &mut seen, &text);
+                if let Some(note) = associated(&tx, &scope, seed, &activity, &seen)? {
+                    if self.allow_association(card, epoch, &seed.topic) {
+                        add_memory(&mut output.observations, &mut seen, &note, &activity, today);
+                    }
                 }
             }
         }
@@ -288,7 +293,7 @@ impl Store {
                 params![card, today, limit.saturating_sub(prior).min(2)],
                 Memory::read,
             )? {
-                add(&mut output.observations, &mut seen, &row?.wire_text());
+                add_memory(&mut output.observations, &mut seen, &row?, &activity, today);
             }
         }
         if !query.explicit && prior == output.observations.len() && !expression.is_empty() {
@@ -307,15 +312,21 @@ impl Store {
             && deadline.is_none_or(|end| Instant::now() < end)
             && !request_tasks::cancelled(request)
         {
-            reinforce(
-                &mut conn,
-                &scope,
-                &activity,
-                epoch,
-                query.before_ms,
-                &warm,
-                request,
-            )?;
+            conn.progress_handler(0, None::<fn() -> bool>);
+            let at = query.before_ms;
+            if deadline.is_some() {
+                // The caller's wall-clock budget also ends here. Hand the optional write to
+                // a separate lease so a slow commit cannot time out the completed read.
+                let (store, card, today) = (self.clone(), card.to_owned(), today.to_owned());
+                tokio::task::spawn_blocking(move || {
+                    let mut conn = store.connect(None)?;
+                    reinforce(
+                        &mut conn, &card, &today, &activity, epoch, at, &warm, request,
+                    )
+                });
+            } else {
+                let _ = reinforce(&mut conn, card, today, &activity, epoch, at, &warm, request);
+            }
         }
         Ok(output)
     }
@@ -386,7 +397,7 @@ fn associated(
     seed: &Memory,
     activity: &Activity,
     seen: &BTreeSet<String>,
-) -> DbResult<Option<String>> {
+) -> DbResult<Option<Memory>> {
     let mut related = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
         AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 AND (m.expires_on IS NULL OR m.expires_on>=?4)
         AND (m.topic=?3 OR m.note_id IN (
@@ -399,10 +410,10 @@ fn associated(
     )? {
         let note = row?;
         let text = note.wire_text();
-        if note.state(activity).phase() != Phase::Dormant
+        if note.state(activity).phase() == Phase::Active
             && !seen.contains(&normalize(&clean(&text, 180)))
         {
-            return Ok(Some(text));
+            return Ok(Some(note));
         }
     }
     Ok(None)
@@ -410,7 +421,8 @@ fn associated(
 
 fn reinforce(
     conn: &mut Connection,
-    scope: &Scope<'_>,
+    card: &str,
+    today: &str,
     activity: &Activity,
     epoch: i64,
     at: i64,
@@ -419,22 +431,11 @@ fn reinforce(
 ) -> DbResult<()> {
     // A recall's opportunistic reinforcement never waits for a busy writer.
     conn.busy_timeout(Duration::ZERO)?;
-    let tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(error)
-            if matches!(
-                error.sqlite_error_code(),
-                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-            ) =>
-        {
-            return Ok(())
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let actual: Option<i64> = tx
         .query_row(
             "SELECT epoch FROM role_memory WHERE card_id=?1 AND deleted=0",
-            [scope.card],
+            [card],
             |row| row.get(0),
         )
         .optional()?;
@@ -454,7 +455,7 @@ fn reinforce(
         )?;
         for id in ids {
             let Some(note) = read
-                .query_row(params![scope.card, id, scope.today], Memory::read)
+                .query_row(params![card, id, today], Memory::read)
                 .optional()?
             else {
                 continue;
@@ -468,10 +469,10 @@ fn reinforce(
             });
             if old != state {
                 update.execute(params![
-                    scope.card,
+                    card,
                     id,
                     state.strength,
-                    scope.today,
+                    today,
                     state.accessed_at,
                     asleep
                 ])?;
@@ -482,7 +483,7 @@ fn reinforce(
     }
     if changed {
         if revived {
-            super::store::changed(&tx, scope.card, at)?;
+            super::store::changed(&tx, card, at)?;
         }
         if let Some(result) = request_tasks::commit_if_active(request, || tx.commit()) {
             result?;
@@ -608,4 +609,28 @@ fn add(output: &mut Vec<String>, seen: &mut BTreeSet<String>, text: &str) -> boo
     } else {
         false
     }
+}
+
+fn add_memory(
+    output: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+    note: &Memory,
+    activity: &Activity,
+    today: &str,
+) -> bool {
+    if !add(output, seen, &note.wire_text()) {
+        return false;
+    }
+    if !note.pinned {
+        let age = super::lifecycle::spacing(&note.evidence_on, today);
+        let hint = match (age, note.state(activity).phase()) {
+            (365.., _) => "一年多以前提过，细节可能记不真切",
+            (90.., _) => "几个月前提过，细节可能记不真切",
+            (30.., _) => "前阵子提过",
+            (_, Phase::Faded | Phase::Dormant) => "依稀记得",
+            _ => return true,
+        };
+        output.last_mut().unwrap().push_str(&format!("（{hint}）"));
+    }
+    true
 }

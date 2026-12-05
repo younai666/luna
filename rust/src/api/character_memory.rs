@@ -12,6 +12,7 @@ pub enum MemoryActivation {
 pub struct MemoryEntryDto {
     pub id: String,
     pub content: String,
+    pub editable_content: String,
     pub importance: u8,
     pub pinned: bool,
     pub active: bool,
@@ -42,6 +43,7 @@ pub struct CharacterMemoryVaultDto {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MemoryCheckpointDto {
     pub indexed_count: u32,
+    pub recalled_count: u32,
     pub timed_count: u32,
     pub last_message_id: String,
     pub last_sent_at_ms: i64,
@@ -109,7 +111,9 @@ pub fn load_character_memory(
 
 pub fn count_character_memory_entries(card_id: String) -> Result<u32, String> {
     card_name(&card_id)?;
-    storage()?.count_entries(&card_id).map_err(|error| error.to_string())
+    storage()?
+        .count_entries(&card_id)
+        .map_err(|error| error.to_string())
 }
 
 pub fn add_or_update_memory_entry(
@@ -231,6 +235,23 @@ pub fn sync_conversation_memory_history(
     storage()?
         .sync_history(history, now_ms())
         .map_err(|error| error.to_string())
+}
+
+pub fn sync_memory_retractions(
+    conversation_id: String,
+    card_id: String,
+    message_ids: Vec<String>,
+    history_version: i64,
+) -> Result<Option<MemoryCheckpointDto>, String> {
+    storage()?
+        .sync_retractions(
+            &conversation_id,
+            &card_id,
+            &message_ids,
+            history_version,
+            now_ms(),
+        )
+        .map_err(|e| e.to_string())
 }
 
 pub fn reconcile_memory_history(conversation_ids: Vec<String>) -> Result<(), String> {

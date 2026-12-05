@@ -21,6 +21,7 @@ pub(in crate::memory) struct History {
     pub version: i64,
     pub deleted: bool,
     pub indexed: u32,
+    pub recalled: u32,
     pub timed: u32,
     pub last_id: String,
     pub last_at: i64,
@@ -36,6 +37,7 @@ impl History {
     fn checkpoint(self) -> MemoryCheckpointDto {
         MemoryCheckpointDto {
             indexed_count: self.indexed,
+            recalled_count: self.recalled,
             timed_count: self.timed,
             last_message_id: self.last_id,
             last_sent_at_ms: self.last_at,
@@ -49,13 +51,14 @@ impl History {
 pub(in crate::memory) fn history(conn: &Connection, id: &str) -> DbResult<Option<History>> {
     Ok(conn.prepare_cached("SELECT c.card_id,c.history_version,c.deleted,c.indexed_count,c.timed_count,
         c.last_message_id,coalesce(m.sent_at_ms,0),coalesce(m.is_user,0),c.ready_count,
-        c.retained_start,c.observed_count,c.rolling_summary,c.changed_at_ms
+        c.retained_start,c.observed_count,c.rolling_summary,c.changed_at_ms,
+        (SELECT count(*) FROM chat_messages r WHERE r.conversation_id=c.conversation_id AND r.recalled=1)
         FROM conversations c LEFT JOIN chat_messages m
         ON m.conversation_id=c.conversation_id AND m.position=c.indexed_count-1 WHERE c.conversation_id=?1")?
         .query_row([id], |row| Ok(History {
             card:row.get(0)?,version:row.get(1)?,deleted:row.get(2)?,indexed:row.get(3)?,timed:row.get(4)?,
             last_id:row.get(5)?,last_at:row.get(6)?,last_user:row.get(7)?,ready:row.get(8)?,retained:row.get(9)?,
-            observed:row.get(10)?,summary:row.get(11)?,changed_at:row.get(12)?,
+            observed:row.get(10)?,summary:row.get(11)?,changed_at:row.get(12)?,recalled:row.get(13)?,
         })).optional()?)
 }
 
@@ -186,10 +189,17 @@ impl Store {
                 VALUES(?1,?2,?3,?4,?5)")?;
             let appended = !indexed.is_empty();
             for (message, data) in indexed {
+                current.recalled += u32::from(message.recalled);
                 let starts_turn = message.is_user && !message.recalled && !prior_user;
-                insert.execute(params![conversation,current.indexed,message.id,message.is_user,starts_turn,message.content,
+                insert.execute(params![conversation,current.indexed,message.id,message.is_user,starts_turn,if message.recalled { "" } else { &message.content },
                     message.images,message.recalled,message.sent_at_ms,message.local_date,data.words,data.terms,data.expires_on,message.local_minute])?;
+                if !message.is_user && !message.recalled && !message.content.is_empty() {
+                    Store::record_checkin_delivery(tx, &card, &message.content, message.sent_at_ms, &message.local_date)?;
+                }
                 if message.is_user && !message.recalled && (cutoff == 0 || message.sent_at_ms > cutoff) {
+                    tx.execute("INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id)
+                        SELECT card_id,note_id,?3,?4 FROM memories WHERE card_id=?1 AND origin=2 AND source_at_ms=?2 AND source_at_ms>0",
+                        params![card,message.sent_at_ms,conversation,message.id])?;
                     if message.local_date.is_empty() {
                         days.extend(utc_day(message.sent_at_ms));
                     } else {
@@ -225,6 +235,45 @@ impl Store {
                 touch(tx, &card, at)?;
             }
             Ok(Some(current.checkpoint()))
+        })
+    }
+
+    pub(crate) fn sync_retractions(
+        &self,
+        conversation: &str,
+        card: &str,
+        ids: &[String],
+        version: i64,
+        at: i64,
+    ) -> DbResult<Option<MemoryCheckpointDto>> {
+        self.write(None, |tx| {
+            let Some(old) = history(tx, conversation)? else { return Ok(None) };
+            if old.deleted || old.card != card || old.version != version { return Ok(None); }
+            let mut updated = false;
+            for id in ids {
+                let position: Option<u32> = tx.query_row("UPDATE chat_messages SET recalled=1,starts_turn=0,
+                    content='',searchable='',terms='',expires_on=NULL WHERE conversation_id=?1 AND message_id=?2
+                    AND recalled=0 RETURNING position", params![conversation,id], |r| r.get(0)).optional()?;
+                if let Some(pos) = position {
+                    updated = true;
+                    tx.execute("DELETE FROM recent_states WHERE conversation_id=?1 AND message_id=?2",params![conversation,id])?;
+                    tx.execute("UPDATE memories SET retired=2,pending=0,updated_at_ms=?4 WHERE card_id=?1 AND retired=0
+                        AND origin<>1 AND pinned=0 AND (note_id IN (SELECT note_id FROM memory_evidence WHERE card_id=?1
+                        AND conversation_id=?2 AND message_id=?3) OR (origin=2 AND source_at_ms IN (SELECT sent_at_ms
+                        FROM chat_messages WHERE conversation_id=?2 AND message_id=?3 AND is_user=1 AND sent_at_ms>0)))",
+                        params![card,conversation,id,at])?;
+                    tx.execute("UPDATE chat_messages SET starts_turn=is_user AND NOT coalesce((SELECT is_user FROM chat_messages
+                        WHERE conversation_id=?1 AND position<?2 AND recalled=0 ORDER BY position DESC LIMIT 1),0)
+                        WHERE conversation_id=?1 AND position=(SELECT min(position) FROM chat_messages WHERE conversation_id=?1 AND position>?2 AND recalled=0)", params![conversation,pos])?;
+                }
+            }
+            if updated {
+                tx.execute("UPDATE conversations SET history_version=history_version+1,ready_count=coalesce(
+                    (SELECT max(position)+1 FROM chat_messages WHERE conversation_id=?1 AND is_user=0 AND recalled=0),0)
+                    WHERE conversation_id=?1",[conversation])?;
+                super::records::revisions(tx,card,at)?;
+            }
+            Ok(history(tx, conversation)?.map(History::checkpoint))
         })
     }
 
@@ -481,6 +530,7 @@ pub(in crate::memory) fn recent_states(
 ) -> DbResult<Vec<RecentMemoryBackgroundDto>> {
     let mut query = conn.prepare_cached("SELECT s.conversation_id,s.message_id,s.content FROM recent_states s
         JOIN conversations c USING(conversation_id) WHERE s.card_id=?1 AND c.deleted=0 AND s.expires_at_ms>?2
+        AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h WHERE h.conversation_id=s.conversation_id AND h.message_id=s.message_id)
         AND (?3 IS NULL OR s.conversation_id=?3) ORDER BY s.expires_at_ms DESC,s.message_id LIMIT 4")?;
     let rows = query.query_map(params![card, at, conversation], |row| {
         Ok(RecentMemoryBackgroundDto {
@@ -496,7 +546,8 @@ pub(super) fn forget_background(
     conn: &Connection,
     card: &str,
     target: &ForgetTarget<'_>,
-) -> DbResult<()> {
+) -> DbResult<bool> {
+    let mut removed = false;
     let mut query = conn.prepare_cached(
         "SELECT conversation_id,rolling_summary FROM conversations
         WHERE card_id=?1 AND deleted=0 AND rolling_summary<>'[]'",
@@ -507,16 +558,50 @@ pub(super) fn forget_background(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (id, summary) in rows {
-        let mut threads: Vec<Thread> = serde_json::from_str(&summary)?;
-        let count = threads.len();
-        threads.retain(|thread| !target.matches(&thread.text));
-        if threads.len() != count {
+        let threads: Vec<Thread> = serde_json::from_str(&summary)?;
+        let (forgotten, kept): (Vec<_>, Vec<_>) =
+            threads.into_iter().partition(|t| target.matches(&t.text));
+        if forgotten.is_empty() {
+            continue;
+        }
+        for thread in forgotten {
+            for source in &thread.message_ids {
+                conn.execute(
+                    "INSERT OR IGNORE INTO forgotten_chat_sources VALUES(?1,?2)",
+                    params![id, source],
+                )?;
+            }
+        }
+        removed = true;
+        conn.execute(
+            "UPDATE conversations SET rolling_summary=?2,history_version=history_version+1 WHERE conversation_id=?1",
+            params![id, serde_json::to_string(&kept)?],
+        )?;
+    }
+    let mut states = conn.prepare_cached(
+        "SELECT conversation_id,message_id,content FROM recent_states WHERE card_id=?1",
+    )?;
+    let rows = states
+        .query_map([card], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, source, text) in rows {
+        if target.matches(&text) {
             conn.execute(
-                "UPDATE conversations SET rolling_summary=?2,history_version=history_version+1
-                WHERE conversation_id=?1",
-                params![id, serde_json::to_string(&threads)?],
+                "INSERT OR IGNORE INTO forgotten_chat_sources VALUES(?1,?2)",
+                params![id, source],
             )?;
+            conn.execute(
+                "DELETE FROM recent_states WHERE conversation_id=?1 AND message_id=?2",
+                params![id, source],
+            )?;
+            removed = true;
         }
     }
-    Ok(())
+    Ok(removed)
 }

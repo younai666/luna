@@ -21,7 +21,7 @@ impl RememberNote {
                     || meta(text)
                     || question(text)
             })
-            || !matches!(signal(fact), Some(Signal::Fact | Signal::Shared))
+            || !matches!(signal(fact), Some(Signal::Fact))
         {
             return None;
         }
@@ -61,7 +61,7 @@ impl RememberNote {
             || meta(request)
             || question(request)
             || signal(&self.fact) == Some(Signal::Moment)
-            || !matches!(signal(stated), Some(Signal::Fact | Signal::Shared))
+            || !matches!(signal(stated), Some(Signal::Fact))
             || !dates(&fact.text).is_subset(&dates(&source.text))
             || !grounded(&fact.text, &[&source.text])
             || subject_boundary(stated) != subject_boundary(&self.fact)

@@ -19,4 +19,4 @@
 
 Providers receive the information needed to process their requests, including the network metadata they receive from any connection. Authentication keys are sent to their configured provider when required. Provider policies govern data retention and account activity on those services. Use an endpoint you trust and review its policy before submitting sensitive material.
 
-The app uses HTTPS for external model endpoints. Local HTTP model endpoints are supported on the device loopback interface. Review the endpoint and model separately for text and images before enabling live requests.
+User-configured text and image providers support HTTP and HTTPS, including LAN and VPN addresses. Requests to HTTP endpoints travel unencrypted. Providers that do not require an API key can be used without one. Review the endpoint and model separately for text and images before enabling live requests.

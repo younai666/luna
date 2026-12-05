@@ -53,6 +53,17 @@ Future<PlatformInt64?> recordUserMessageActivity({
   localOffsetMinutes: localOffsetMinutes,
 );
 
+/// Confirms the precise check-in bubble after Flutter has persisted a direct reply.
+Future<void> confirmEventCheckin({
+  required String cardId,
+  required String text,
+  required PlatformInt64 sentAtMs,
+}) => RustLib.instance.api.crateApiProactiveConfirmEventCheckin(
+  cardId: cardId,
+  text: text,
+  sentAtMs: sentAtMs,
+);
+
 Future<LiveCharacterStateDto?> loadLiveCharacterState({
   required String cardId,
   required PlatformInt64 nowMs,
@@ -78,6 +89,7 @@ Future<List<DetachedJobStatusDto>> listActiveDetachedJobs() =>
 /// Durable background completion event produced by Kotlin/Rust headless workers
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 class BackgroundInboxEventDto {
+  final bool? silentCompletion;
   final int? followupDelaySec;
   final bool? followupSustain;
   final PlatformInt64 seq;
@@ -105,6 +117,7 @@ class BackgroundInboxEventDto {
   final String errorMessage;
 
   const BackgroundInboxEventDto({
+    this.silentCompletion,
     this.followupDelaySec,
     this.followupSustain,
     required this.seq,
@@ -134,6 +147,7 @@ class BackgroundInboxEventDto {
 
   @override
   int get hashCode =>
+      silentCompletion.hashCode ^
       followupDelaySec.hashCode ^
       followupSustain.hashCode ^
       seq.hashCode ^
@@ -165,6 +179,7 @@ class BackgroundInboxEventDto {
       identical(this, other) ||
       other is BackgroundInboxEventDto &&
           runtimeType == other.runtimeType &&
+          silentCompletion == other.silentCompletion &&
           followupDelaySec == other.followupDelaySec &&
           followupSustain == other.followupSustain &&
           seq == other.seq &&

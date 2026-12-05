@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `all_character_cards_snapshot`, `anthropic_budget_tokens`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `binding`, `block_on_http`, `bound_slot`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clear_runtime_vaults`, `clone_text_key`, `commit_state`, `compile_character_system_prompt`, `data_dir_clone`, `decode_and_set_runtime_vault`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name_for_card`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `ensure_headless_storage`, `enter`, `extract_upstream_error_message`, `finish_memory_deletion`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `key_pool`, `key`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `models_for_mut`, `models_for`, `new`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_card_models`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `send_json_request`, `send_status_only`, `set_model_key_binding`, `set_runtime_model_keys_internal`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
+// These functions are ignored because they are not marked as `pub`: `active_card_ref`, `all_character_cards_snapshot`, `anthropic_budget_tokens`, `apply_reqwest_auth_headers`, `as_base_api_protocol`, `as_wire_str`, `binding`, `block_on_http`, `bound_slot`, `character_reply_context`, `classify_reqwest_error`, `clean_chat_segment_end`, `clear_runtime_vaults`, `clone_text_key`, `commit_state`, `compile_character_system_prompt`, `data_dir_clone`, `decode_and_set_runtime_vault`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_context_length`, `default_context_threshold`, `default_openai_url`, `default_persona_name`, `default_preset_id`, `default_threshold_for`, `default_user_bubble_color`, `display_name_for_card`, `display_name`, `display_name`, `elapsed_ms`, `ensure_character_cards_locked`, `ensure_headless_storage`, `enter`, `extract_upstream_error_message`, `finish_memory_deletion`, `gemini_thinking_budget`, `has_chat_block_layout`, `html_error_heading`, `image_key_for`, `image_probe_secret`, `image_provider_http_client`, `image_request_config`, `image_secret_for`, `invalid_endpoint`, `is_html_content_type`, `is_image_provider_ready_internal`, `key_pool`, `key`, `mask_secret_preview_internal`, `memory_context_threshold`, `merge_and_persist_fetched_models`, `merge_punctuation_only_segments`, `migrate_appearance_swatches`, `model_catalog_success`, `models_for_mut`, `models_for`, `new`, `normalize_catalog_entries`, `normalize_secret`, `openai_wire_value`, `parse_models_response`, `provider_http_builder`, `provider_http_client`, `read_bounded_bytes`, `read_bounded_json_response`, `read_error_status_response`, `redact_secret`, `request_model_catalog`, `request_secret`, `resolve_protocol_endpoints`, `same_origin`, `sanitize_card_models`, `sanitize_character_card`, `sanitize_model_id`, `sanitize_persisted_state`, `scene_writer_user_prompt`, `send_json_request`, `send_status_only`, `set_model_key_binding`, `set_runtime_model_keys_internal`, `split_chat_segments_internal`, `state_mutex`, `storage_dir_clone`, `strip_thinking_blocks`, `sync_legacy_persona_locked`, `text_probe_secret`, `text_request_config`, `truncate_chars`, `update_state`, `upstream_status_message`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `CardModels`, `HeadlessVaultGuard`, `ImageRequestConfig`, `PersistedImageProvider`, `PersistedState`, `RuntimeKeyPool`, `TextRequestConfig`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`, `default`
@@ -228,7 +228,7 @@ Future<AppearanceConfigDto> saveAppearanceConfig({
   config: config,
 );
 
-/// Validates and normalizes an API Base URL according to strict TLS & safety rules.
+/// Validates the syntax of a user-configured HTTP(S) provider base URL.
 EndpointValidationDto normalizeAndValidateEndpoint({
   required ApiProtocol protocol,
   required String rawBaseUrl,
@@ -790,6 +790,9 @@ class SceneDraftRequestDto {
   final String currentScene;
   final String userHint;
 
+  /// Last preview to distinguish from a fresh alternative, never a revision draft.
+  final String? previousScene;
+
   const SceneDraftRequestDto({
     this.cardId,
     required this.name,
@@ -798,6 +801,7 @@ class SceneDraftRequestDto {
     required this.chatStyle,
     required this.currentScene,
     required this.userHint,
+    this.previousScene,
   });
 
   @override
@@ -808,7 +812,8 @@ class SceneDraftRequestDto {
       characterSetting.hashCode ^
       chatStyle.hashCode ^
       currentScene.hashCode ^
-      userHint.hashCode;
+      userHint.hashCode ^
+      previousScene.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -821,7 +826,8 @@ class SceneDraftRequestDto {
           characterSetting == other.characterSetting &&
           chatStyle == other.chatStyle &&
           currentScene == other.currentScene &&
-          userHint == other.userHint;
+          userHint == other.userHint &&
+          previousScene == other.previousScene;
 }
 
 /// Result of "AI 帮写场景" generation/polishing.

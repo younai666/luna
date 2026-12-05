@@ -32,22 +32,25 @@ class LunaDirectiveSanitizer {
   static final RegExp _contextClose = RegExp(r'[ \t]*[\]】］]+\x60?');
 
   static final RegExp _memoryDirectiveStart = RegExp(
-    r'\x60?[\[【［]{2}[ \t]*(?:REM(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?|FOR(?:G(?:E(?:T)?)?)?)(?=[ \t\]:：】］\x60\r\n]|$)|\x60?[\[【［][ \t]*(?:REMEMBER|FORGET)[ \t]*[:：]|^[ \t\x60]*(?:REMEMBER|FORGET)[ \t]*[:：]',
+    r'\x60?[\[【［]{2}[ \t]*(?:MEM(?:_(?:S(?:E(?:A(?:R(?:C(?:H)?)?)?)?)?)?)?|REM(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?|FOR(?:G(?:E(?:T)?)?)?)(?=[ \t\]:：】］\x60\r\n]|$)|\x60?[\[【［][ \t]*(?:REMEMBER|FORGET|MEM_SEARCH)[ \t]*[:：]|^[ \t\x60]*(?:REMEMBER|FORGET|MEM_SEARCH)[ \t]*[:：]',
     caseSensitive: false,
     multiLine: true,
   );
 
+  static final _lookupHeader = RegExp(r'^[^a-z]*MEM', caseSensitive: false);
+
   static final RegExp _hasMemoryDirective = RegExp(
-    r'rem|for',
+    r'rem|for|mem',
     caseSensitive: false,
   );
 
-  static String _stripMemoryDirectives(String raw) {
+  static String _stripMemoryDirectives(String raw, {bool lookupOnly = false}) {
     if (!_hasMemoryDirective.hasMatch(raw)) return raw;
     StringBuffer? clean;
     var copied = 0;
     for (final match in _memoryDirectiveStart.allMatches(raw)) {
       if (match.start < copied) continue;
+      if (lookupOnly && !_lookupHeader.hasMatch(match[0]!)) continue;
       var end = match.end;
       var nested = false;
       while (end < raw.length) {
@@ -60,6 +63,7 @@ class LunaDirectiveSanitizer {
       final bracketed = _isBracketOpener(header.codeUnitAt(0));
       if (!bracketed &&
           !header.toUpperCase().startsWith('FORGET') &&
+          !header.toUpperCase().startsWith('MEM_SEARCH') &&
           !header.startsWith('REMEMBER') &&
           !raw.substring(match.end, end).contains('|') &&
           !raw.substring(match.end, end).contains('｜')) {
@@ -292,9 +296,9 @@ class LunaDirectiveSanitizer {
   );
 
   static final RegExp _paceOrReactionDirectiveRegex = RegExp(
-    r'[`\\]?(?:[\[【［]{2,}[^\S\r\n]*(?:PACE|REACT|FOLLOWUP)(?![A-Z0-9_])'
-    r'|[\[【［]+[^\S\r\n]*(?:PACE|REACT|FOLLOWUP)[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
-    r'|[\[【［]{2,}[^\S\r\n]*(?:P(?:AC?)?|REAC?|F(?:O(?:L(?:L(?:O(?:WU?)?)?)?)?)?)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
+    r'[`\\]?(?:[\[【［]{2,}[^\S\r\n]*(?:PACE|REACT|FOLLOWUP|STATE|SILENT|CHECKIN)(?![A-Z0-9_])'
+    r'|[\[【［]+[^\S\r\n]*(?:PACE|REACT|FOLLOWUP|STATE|SILENT|CHECKIN)[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
+    r'|[\[【［]{2,}[^\S\r\n]*(?:S(?:T(?:AT?)?|I(?:L(?:EN?)?)?)?|C(?:H(?:E(?:CK?I?)?)?)?|P(?:AC?)?|REAC?|F(?:O(?:L(?:L(?:O(?:WU?)?)?)?)?)?)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
     r'[^\r\n\[【［\]】］]*(?:[^\S\r\n]*[\]】］])*`?',
     caseSensitive: false,
     multiLine: true,
@@ -306,13 +310,13 @@ class LunaDirectiveSanitizer {
   );
 
   static final RegExp _barePaceOrReactionDirectiveRegex = RegExp(
-    r'^[ \t`]*(?:PACE|REACT|FOLLOWUP)[ \t]*(?:[:：][^\r\n\]】］]*|(?=[\]】］]))[\]】］]*`?',
+    r'^[ \t`]*(?:PACE|REACT|FOLLOWUP|STATE|SILENT|CHECKIN)[ \t]*(?:[:：][^\r\n\]】］]*|(?=[\]】］]))[\]】］]*`?',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _possibleContext = RegExp(
-    r'LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|PACE|REACT|FOLLOWUP|[\[【［]{2,}[ \t]*(?:Q|U|P|REA|F)|\bU[ \t]*[:：]',
+    r'LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|PACE|REACT|FOLLOWUP|STATE|SILENT|CHECKIN|[\[【［]{2,}[ \t]*(?:Q|U|P|REA|F|S|C)|\bU[ \t]*[:：]',
     caseSensitive: false,
   );
 
@@ -320,11 +324,11 @@ class LunaDirectiveSanitizer {
   // such as "pace" and "React", require a bracketed tag or a bare line prefix.
   static final RegExp _contextSyntax = RegExp(
     r'[\[【［]+[^\S\r\n]*(?:LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|U[^\S\r\n]*[:：]'
-    r'|(?:PACE|REACT|FOLLOWUP)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
-    r'|[\[【［]{2,}[^\S\r\n]*(?:Q|U|P|REA|F)'
+    r'|(?:PACE|REACT|FOLLOWUP|STATE|SILENT|CHECKIN)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
+    r'|[\[【［]{2,}[^\S\r\n]*(?:Q|U|P|REA|F|S|C)'
     r'|^[ \t`]*(?:(?:LOCAL_TIME|CHAT_TIME|REPLY_QUOTE|LUNA_CONTEXT|U)[ \t]*[:：]'
     r'|QREF[0-9_]*[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
-    r'|(?:PACE|REACT|FOLLOWUP)[ \t]*(?=[:：\]】］]))',
+    r'|(?:PACE|REACT|FOLLOWUP|STATE|SILENT|CHECKIN)[ \t]*(?=[:：\]】］]))',
     caseSensitive: false,
     multiLine: true,
   );
@@ -374,7 +378,10 @@ class LunaDirectiveSanitizer {
 
   static String restoreAssistantText(String raw) =>
       _storedDirectiveSyntax.hasMatch(raw)
-      ? stripRecallDirectives(stripRequestContext(raw))
+      ? _stripMemoryDirectives(
+          stripRecallDirectives(stripRequestContext(raw)),
+          lookupOnly: true,
+        )
       : raw;
 
   static String stripRecallDirectives(String raw) {

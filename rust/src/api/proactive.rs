@@ -40,6 +40,7 @@ pub struct LiveCharacterStateDto {
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundInboxEventDto {
+    pub silent_completion: Option<bool>,
     pub followup_delay_sec: Option<u32>,
     pub followup_sustain: Option<bool>,
     pub seq: i64,
@@ -157,6 +158,12 @@ pub fn record_user_message_activity(
         local_offset_minutes,
         secure_random_u64(),
     )
+}
+
+/// Confirms the precise check-in bubble after Flutter has persisted a direct reply.
+pub fn confirm_event_checkin(card_id: String, text: String, sent_at_ms: i64) -> Result<(), String> {
+    Store::current().and_then(|s| s.write_with(|tx| Store::confirm_reserved_checkin(tx, &card_id, &text, sent_at_ms).map(|_| ())))
+        .map_err(|e| e.to_string())
 }
 
 pub fn load_live_character_state(

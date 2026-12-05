@@ -214,13 +214,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (context, appearance, _) {
-        final bool onChatBackdrop = _selectedTab == 0;
-        final String bgImagePath = onChatBackdrop
-            ? appearance.chatBgImagePath
-            : appearance.settingsBgImagePath;
-        final Color dockBackdropColor = Color(
-          onChatBackdrop ? appearance.chatBgColor : appearance.settingsBgColor,
-        );
+        final Color homeBackdropColor = Color(appearance.settingsBgColor);
 
         final List<Widget> tabPages = <Widget>[
           ListenableBuilder(
@@ -250,7 +244,7 @@ class _LunaHomePageState extends State<LunaHomePage>
         ];
 
         return Scaffold(
-          backgroundColor: dockBackdropColor,
+          backgroundColor: homeBackdropColor,
           resizeToAvoidBottomInset: false,
           body: Stack(
             fit: StackFit.expand,
@@ -259,7 +253,7 @@ class _LunaHomePageState extends State<LunaHomePage>
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 240),
                   curve: Curves.easeOutCubic,
-                  color: dockBackdropColor,
+                  color: homeBackdropColor,
                 ),
               ),
               for (int i = 0; i < _tabCount; i++)
@@ -273,14 +267,16 @@ class _LunaHomePageState extends State<LunaHomePage>
                 left: 0.0,
                 right: 0.0,
                 bottom: 0.0,
-                child: LunaBackdropStyle(
-                  solidColor: bgImagePath.isNotEmpty ? null : dockBackdropColor,
-                  adaptiveGlass: true,
-                  child: LunaFloatingNavigationDock(
-                    destinations: destinations,
-                    selectedIndex: _selectedTab,
-                    accentColor: Color(appearance.accentColor),
-                    onSelected: _selectTab,
+                child: LunaWallpaperAvailability(
+                  path: appearance.settingsBgImagePath,
+                  builder: (_, existingPath) => LunaBackdropStyle(
+                    solidColor: existingPath == null ? homeBackdropColor : null,
+                    child: LunaFloatingNavigationDock(
+                      destinations: destinations,
+                      selectedIndex: _selectedTab,
+                      accentColor: Color(appearance.accentColor),
+                      onSelected: _selectTab,
+                    ),
                   ),
                 ),
               ),

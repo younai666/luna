@@ -631,9 +631,7 @@ fn manual_archive_is_reversible_and_keeps_retired_versions_out_of_recall() {
         .unwrap();
     let second = entry();
     assert_eq!(second.activation, MemoryActivation::Archived);
-    assert!(store
-        .set_note_archived(CARD, &first.id, false, today, 103)
-        .is_err());
+    assert_eq!(first.id, second.id);
     store
         .set_note_archived(CARD, &second.id, false, today, 104)
         .unwrap();
@@ -912,9 +910,15 @@ fn paired_evidence_preserves_kinship_speaker_order_and_salient_relationships() {
         .unwrap();
     assert_eq!(nickname.emotion, 5);
     let output = plan
-        .validate(&json!({"refs":[nickname.id]}).to_string())
+        .validate(
+            &json!({"refs":[nickname.id],"impression":"我想起纸灯，心里就暖起来了。"}).to_string(),
+        )
         .unwrap();
-    assert!(output.impression.as_ref().unwrap().contains("我当时回你"));
+    assert!(output
+        .impression
+        .as_ref()
+        .unwrap()
+        .contains("心里就暖起来了"));
     assert!(store
         .commit_portrait(&plan, output, now_ms(), None)
         .unwrap());
@@ -973,9 +977,15 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
     batch(
         &store,
         &plan,
-        json!([entry("fact", 7, "采石地点", 4, 3, None)]),
+        json!([{"kind":"fact","user":"u7.1","topic":"采石地点","importance":4,"emotion":3,"tags":["矿物"]}]),
         json!([]),
     );
+    assert!(store
+        .context(CARD, Some(CHAT), 0, TODAY, "矿物")
+        .unwrap()
+        .observations
+        .iter()
+        .any(|v| v.contains("星纹石")));
     let portrait = store.portrait(CARD, TODAY, true, false).unwrap().unwrap();
     assert!(portrait
         .notes
@@ -1184,7 +1194,7 @@ fn manual_impression_clear_cancellation_and_role_tombstone_win_over_in_flight_jo
             .committed
     );
     let pending = store.portrait(CARD, TODAY, true, true).unwrap().unwrap();
-    let blank = pending.validate(r#"{"refs":[]}"#).unwrap();
+    let blank = pending.validate(r#"{"refs":[],"impression":""}"#).unwrap();
     assert_eq!(blank.impression.as_deref(), Some(""));
     store
         .set_impression(CARD, "我手动保留的那句。", 10_300)
@@ -1281,7 +1291,7 @@ fn schema_v1_to_v4_upgrade_keeps_index_pins_and_manual_impression() {
         assert_eq!(
             conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
                 .unwrap(),
-            6
+            super::SCHEMA_VERSION
         );
         assert_eq!(
             conn.query_row(
@@ -1633,4 +1643,639 @@ async fn live_memory_api_evaluation() {
         answer.reply_text
     );
     eprintln!("Live provider: {model}. Cold/fault/moment: 3 live chat replies and 0 memory calls. Bond: {observed_calls} observer + 1 reflector, {} durable notes. Fresh chat recovered the confirmed cue.",vault.entries.len());
+}
+
+#[test]
+fn continuous_chat_dates_and_three_hour_exchange_boundaries() {
+    use chrono::TimeZone;
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let base = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 3, 8, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+    let hour = 3_600_000;
+    let mut messages = vec![];
+    for (i, (offset, date, text)) in [
+        (0, EARLIER, "第一段"),
+        (24, TODAY, "第二段开头"),
+        (26, TODAY, "第二段结尾"),
+        (30, TODAY, "本次提问"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut m = exchange(i as u32 + 1, text, date).remove(0);
+        m.sent_at_ms = base + offset * hour;
+        messages.push(m);
+    }
+    append(&store, CHAT, CARD, messages, base + 30 * hour);
+    let lines = |question: &str, at: i64| {
+        let query =
+            RecallQuery::new(true, [(question, None)]).with_current_text(question, None, at);
+        let ctx = store
+            .context_for_query(CARD, Some(CHAT), 0, TODAY, &query, None)
+            .unwrap();
+        serde_json::to_value(ctx.dialogue_quotes).unwrap()["lines"].clone()
+    };
+    assert_eq!(
+        lines("昨天聊天第一句是什么？", base + 30 * hour)[0]["text"],
+        "第一段"
+    );
+    assert_eq!(
+        lines("今天最后一句说了什么？", base + 30 * hour)[0]["text"],
+        "第二段结尾"
+    );
+    for at in [base + 29 * hour, base + 30 * hour + 1000] {
+        let prev = lines("上次聊了什么？", at);
+        assert_eq!(prev[0]["text"], "第二段开头");
+        assert_eq!(prev[1]["text"], "第二段结尾");
+    }
+    let mut earlier = exchange(8, "同一天另一个归档会话的第一句", EARLIER).remove(0);
+    earlier.sent_at_ms = base - 1000;
+    append(&store, "archive", CARD, vec![earlier], base);
+    let both = lines("昨天聊天的第一句和最后一句是什么？", base + 30 * hour);
+    assert_eq!(both[0]["text"], "同一天另一个归档会话的第一句");
+    assert_eq!(both[1]["text"], "第一段");
+}
+
+#[test]
+fn incremental_retraction_updates_fts_states_and_invalidates_observer() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "我喜欢收藏水晶沙漏。昨晚没睡好。", TODAY),
+        10_002,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    let before = store.checkpoint(CHAT, CARD).unwrap();
+    let count = |sql: &str| {
+        store
+            .read_with(|c| Ok(c.query_row(sql, [], |r| r.get::<_, u32>(0))?))
+            .unwrap()
+    };
+    assert_eq!(
+        count("SELECT count(*) FROM chat_fts WHERE chat_fts MATCH '沙漏'"),
+        1
+    );
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO recent_states VALUES(?1,?2,'m1-0','昨晚没睡好',999999)",
+                [CARD, CHAT],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let ids = ["m1-0".into()];
+    let after = store
+        .sync_retractions(CHAT, CARD, &ids, before.history_version, 10_100)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.recalled_count, 1);
+    assert_eq!(after.last_message_id, before.last_message_id);
+    assert_eq!(
+        count("SELECT count(*) FROM chat_fts WHERE chat_fts MATCH '沙漏'"),
+        0
+    );
+    assert_eq!(count("SELECT count(*) FROM recent_states"), 0);
+    assert_eq!(
+        store
+            .sync_retractions(CHAT, CARD, &ids, after.history_version, 10_101)
+            .unwrap()
+            .unwrap(),
+        after
+    );
+    assert!(
+        !store
+            .commit_observation(&plan, plan.input().local(), 10_102, None)
+            .unwrap()
+            .committed
+    );
+}
+
+#[test]
+fn editing_shared_evidence_keeps_subject_and_source_and_explicit_deletion_hides_it() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "姐姐喜欢纸灯笼。", TODAY),
+        10_002,
+    );
+    store.write_with(|tx|{
+        tx.execute("INSERT INTO memories(card_id,note_id,origin,kind,topic,subject,content,normalized,terms,importance,
+         created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,role_quote)
+         VALUES(?1,'shared',0,1,'灯笼','姐姐',?2,'灯','灯',4,1,1,10000,?3,?3,'我们一起去挑')",rusqlite::params![CARD,"月".repeat(179),TODAY])?;
+        tx.execute("INSERT INTO memory_evidence VALUES(?1,'shared',?2,'m1-0')",[CARD,CHAT])?;
+        Ok(())}).unwrap();
+    let entry = store.vault(CARD, "月", TODAY).unwrap().entries.remove(0);
+    assert!(entry.content.chars().count() > 180);
+    assert_eq!(entry.editable_content.chars().count(), 179);
+    store
+        .save_note(CARD, Some("shared"), "改成新灯笼。", 4, false, TODAY, 10100)
+        .unwrap();
+    let view = store.vault(CARD, "月", TODAY).unwrap();
+    assert_eq!(view.entries.len(), 1);
+    assert!(view.entries[0].content.contains("关于姐姐，改成新灯笼。"));
+    store
+        .read_with(|c| {
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM hidden_memory_sources", [], |r| r
+                    .get::<_, u32>(0))?,
+                0
+            );
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM memory_evidence", [], |r| r
+                    .get::<_, u32>(0))?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+    // An explicit memory may have been created before its source was indexed.
+    store
+        .write_with(|tx| {
+            tx.execute("UPDATE memories SET origin=2", [])?;
+            tx.execute("DELETE FROM memory_evidence", [])?;
+            Ok(())
+        })
+        .unwrap();
+    store.remove_note(CARD, "shared", 10101).unwrap();
+    assert!(store
+        .role_context_for_proactive(CARD, TODAY, 10102, 14)
+        .unwrap()
+        .recent_turns
+        .iter()
+        .all(|t| !t.is_user));
+}
+
+#[test]
+fn background_and_moment_only_forget_hide_the_original_message() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "信封里有一枚木徽章。", TODAY),
+        10002,
+    );
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(2, "我在等青瓷雨伞。", TODAY),
+        20002,
+    );
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE conversations SET rolling_summary=?1",
+                [
+                    json!([{"text":"木徽章放在信封","message_ids":["m1-0"],"expires_on":null}])
+                        .to_string(),
+                ],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO recent_states VALUES(?1,?2,'m2-0','正等青瓷雨伞',90000)",
+                [CARD, CHAT],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    for name in ["木徽章", "青瓷雨伞"] {
+        let f = super::ForgetTarget::selector(name).unwrap();
+        assert!(store.forget(CARD, &f, TODAY, 30000, None).unwrap());
+        assert!(!store.forget(CARD, &f, TODAY, 30001, None).unwrap());
+    }
+    let out = store
+        .role_context_for_proactive(CARD, TODAY, 30002, 14)
+        .unwrap();
+    assert!(out.recent_states.is_empty() && out.recent_turns.iter().all(|t| !t.is_user));
+}
+
+#[test]
+fn background_respects_activity_portrait_sources_clear_and_anchored_date() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(&store, CHAT, CARD, exchange(1, "旧口令", TODAY), 10002);
+    store
+        .save_note(CARD, None, "我喜欢杯子。", 5, false, TODAY, 10003)
+        .unwrap();
+    store
+        .write_with(|tx| {
+            tx.execute("UPDATE memories SET strength=0.01", [])?;
+            tx.execute("UPDATE role_memory SET impression='以前的印象'", [])?;
+            tx.execute(
+                "INSERT INTO portrait_sources(card_id,note_id) SELECT card_id,note_id FROM memories",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let mut ctx = store
+        .role_context_for_proactive(CARD, TODAY, 11000, 10)
+        .unwrap();
+    assert_eq!(ctx.impression, "以前的印象");
+    assert!(ctx.memories.is_empty());
+    ctx.memories.push(super::ProactiveMemorySummary {
+        kind: 1,
+        content: format!("{TODAY}一起看展"),
+        expires_on: None,
+    });
+    assert!(crate::proactive_engine::has_due_commitment(&ctx, TODAY));
+    assert!(!crate::proactive_engine::has_due_commitment(&ctx, EARLIER));
+    store.clear_role(CARD, 11001).unwrap();
+    assert!(store
+        .role_context_for_proactive(CARD, TODAY, 11002, 10)
+        .unwrap()
+        .recent_turns
+        .is_empty());
+}
+
+#[test]
+fn observer_omitted_arrays_emotion_and_numeric_sentence_order() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, &"我喜欢收集路边的石头。".repeat(12), TODAY),
+        10002,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    let input = plan.input();
+    let call = input.call().unwrap();
+    assert_eq!(call.data["transcript"][1]["id"], "u1.2");
+    assert_eq!(call.data["transcript"][9]["id"], "u1.10");
+    let output = input
+        .validate(
+            r#"{"entries":[{"kind":"fact","user":"u1.1","topic":"收集石头","importance":4}]}"#,
+        )
+        .unwrap();
+    assert_eq!(output.notes[0].emotion, 0);
+    assert!(plan.input().validate("{}").unwrap().notes.is_empty());
+}
+
+#[test]
+fn reinforcement_write_failure_does_not_discard_a_hit() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store
+        .save_note(CARD, None, "我喜欢制作绯红琉璃风铃。", 4, false, TODAY, 1)
+        .unwrap();
+    store.write_with(|tx|{tx.execute_batch("CREATE TRIGGER fail_access BEFORE UPDATE OF accessed_at ON memories BEGIN SELECT raise(ABORT,'read only'); END;")?;Ok(())}).unwrap();
+    let ctx = store
+        .context(CARD, None, 0, TODAY, "你还记得绯红琉璃风铃吗？")
+        .unwrap();
+    assert!(ctx.observations.iter().any(|s| s.contains("绯红琉璃风铃")));
+}
+
+#[test]
+fn schema_upgrade_installs_the_fts_update_trigger_on_an_existing_database() {
+    let fixture = Fixture::new();
+    let conn = rusqlite::Connection::open(fixture.0.join("memory.sqlite3")).unwrap();
+    conn.execute_batch(include_str!("store/history.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("store/records.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("store/schema_v6.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", 7).unwrap();
+    conn.execute_batch("INSERT INTO role_memory(card_id,migrated) VALUES('moon',1);
+      INSERT INTO conversations(conversation_id,card_id,indexed_count,last_message_id) VALUES('chat_50','moon',1,'hidden');
+      INSERT INTO chat_messages(conversation_id,position,message_id,is_user,starts_turn,content,image_count,recalled,
+      sent_at_ms,local_date,searchable,terms) VALUES('chat_50',0,'hidden',1,0,'old withdrawn',0,1,1,'2026-12-04','old','withdrawn');").unwrap();
+    drop(conn);
+    for _ in 0..2 {
+        let store = fixture.open();
+        let checkpoint = store.checkpoint(CHAT, CARD).unwrap();
+        assert_eq!(checkpoint.recalled_count, 1);
+        store
+            .read_with(|c| {
+                assert_eq!(
+                    c.query_row(
+                        "SELECT count(*) FROM chat_fts WHERE chat_fts MATCH 'withdrawn'",
+                        [],
+                        |r| r.get::<_, u32>(0)
+                    )?,
+                    0
+                );
+                assert_eq!(
+                    c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+                    super::SCHEMA_VERSION
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+#[test]
+fn reversed_activity_window_has_no_decay() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "最近在做手工。", TODAY),
+        10002,
+    );
+    store
+        .read_with(|conn| {
+            let clock = super::store::Activity::read(conn, CARD, TODAY)?;
+            let state = super::lifecycle::State::NEW;
+            assert_eq!(clock.age_until(state, TODAY, EARLIER), state);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn pending_quick_reply_context_obeys_the_same_memory_cutoff_and_source_mask() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(&store, CHAT, CARD, exchange(1, "旧消息", TODAY), 10002);
+    store.clear_role(CARD, 15000).unwrap();
+    store.write_with(|tx|{
+        tx.execute("INSERT INTO forgotten_chat_sources VALUES(?1,'forgotten')",[CHAT])?;
+        for (id,event_at,user_at) in [("old",14000,13000),("inflight",16000,14000),("forgotten",17000,16500),("allowed",18000,17500)] {
+            let payload=json!({"event_id":id,"kind":"quick_reply","card_id":CARD,"conversation_id":CHAT,
+                "user_message_id":id,"user_sent_at_ms":user_at,"user_text":id,"ai_segments":["收到"],
+                "post_image_segments":[],"segment_quotes":[],"typing_rhythm":"Steady","generated_image_is_sprite_sheet":false,
+                "created_at_ms":event_at,"local_offset_minutes":0,"ok":true,"error_message":""});
+            tx.execute("INSERT INTO background_inbox(event_id,kind,card_id,conversation_id,payload_json,created_at_ms)
+                VALUES(?1,'quick_reply',?2,?3,?4,?5)",rusqlite::params![id,CARD,CHAT,payload.to_string(),event_at])?;
+        } Ok(())
+    }).unwrap();
+    assert_eq!(
+        crate::background_inbox::pending_turns_for_card(&store, CARD).unwrap(),
+        [
+            (true, "allowed".to_owned(), 17500),
+            (false, "收到".to_owned(), 18000)
+        ]
+    );
+}
+
+#[test]
+fn natural_updates_select_old_evidence_beyond_the_recent_window() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "目前在东京做独立开发。", EARLIER),
+        11_000,
+    );
+    let plan = incremental(&store, CHAT, EARLIER);
+    let mut first = entry("fact", 1, "工作地点", 4, 1, None);
+    first["tags"] = json!(["搬家", "住所"]);
+    batch(&store, &plan, json!([first]), json!([]));
+    let old = &store.vault(CARD, "月", EARLIER).unwrap().entries[0].id;
+    for n in 0..36 {
+        store
+            .save_note(
+                CARD,
+                None,
+                &format!("雨天喜欢看第{n}册画集"),
+                3,
+                n == 0,
+                TODAY,
+                now_ms() + n,
+            )
+            .unwrap();
+    }
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(
+            2,
+            "也许会买张书桌。东西拆了一半。我搬家去大阪做独立开发了。",
+            TODAY,
+        ),
+        22_000,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    assert_eq!(plan.topics.len(), 32);
+    assert!(plan.topics.iter().any(|t| t.id == *old));
+    let input = plan.input();
+    let raw = input.call().unwrap().data.to_string();
+    assert!(!raw.contains("买张书桌") && raw.contains("大阪"));
+    // Model selected the neighbouring sentence, but quoted the new value correctly.
+    let replacement = json!({"kind":"fact","user":"u3.2","topic":"工作地点","new_value":"大阪","replaces":old,"importance":4});
+    batch(&store, &plan, json!([replacement]), json!([]));
+    let entries = store.vault(CARD, "月", TODAY).unwrap().entries;
+    assert!(entries.iter().any(|n| n.id == *old && !n.active));
+    assert!(entries
+        .iter()
+        .any(|n| n.active && n.editable_content.contains("大阪")));
+}
+
+#[test]
+fn grounded_events_associations_and_implicit_pairs() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        [
+            exchange(1, "美式一喝就心悸。", TODAY),
+            transcript(2, "车站东门碰头。", "我在东门等你。", TODAY),
+            exchange(3, "明天复查。", TODAY),
+            exchange(4, "深烘那款会让我手抖。", TODAY),
+        ]
+        .concat(),
+        45_000,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    batch(
+        &store,
+        &plan,
+        json!([
+            {"kind":"fact","user":"u1.1","topic":"饮品反应","importance":4,"tags":["咖啡因","咖啡"]},
+            {"kind":"shared","user":"u3.1","role":"a4.1","topic":"车站见面","importance":4},
+            {"kind":"fact","user":"u5.1","topic":"个人行程","importance":4,"event_date":"2026-12-05"},
+            {"kind":"fact","user":"u7.1","topic":"饮品反应","importance":4}
+        ]),
+        json!([]),
+    );
+    let recall = || {
+        store
+            .context(CARD, Some(CHAT), 0, TODAY, "要喝咖啡吗")
+            .unwrap()
+            .observations
+    };
+    let first = recall();
+    assert!(first
+        .iter()
+        .any(|v| v.contains("美式") && !v.contains("咖啡因")));
+    assert!(first.iter().any(|v| v.contains("手抖")));
+    // Moving briefly to a different subject does not re-enable the first one.
+    assert!(store.allow_association(CARD, 0, "见面"));
+    assert!(!recall().iter().any(|v| v.contains("手抖")));
+    let ctx = store
+        .role_context_for_proactive(CARD, "2026-12-05", 60_000, 1)
+        .unwrap();
+    assert!(crate::proactive_engine::has_due_commitment(
+        &ctx,
+        "2026-12-05"
+    ));
+    assert!(!crate::proactive_engine::has_due_commitment(
+        &ctx,
+        "2026-12-07"
+    ));
+    assert_eq!(
+        store
+            .reserve_event_checkin(CARD, "2026-12-06", 60_000)
+            .unwrap()
+            .unwrap()
+            .date,
+        "2026-12-05"
+    );
+    store
+        .read_with(|c| {
+            let (event, expiry): (String, String) = c.query_row(
+                "SELECT event_on,expires_on FROM memories WHERE topic='个人行程'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(
+                (event.as_str(), expiry.as_str()),
+                ("2026-12-05", "2026-12-07")
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(store
+        .vault(CARD, "月", TODAY)
+        .unwrap()
+        .entries
+        .iter()
+        .any(|n| n.content.contains("角色回应") && n.content.contains("东门")));
+}
+
+#[test]
+fn fading_keeps_grounded_portrait_until_reconsidered_and_archiving_hides_it() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store
+        .save_note(CARD, None, "每周在海边捡贝壳", 5, false, EARLIER, 1000)
+        .unwrap();
+    let p = store.portrait(CARD, TODAY, true, true).unwrap().unwrap();
+    let id = p.notes[0].id.clone();
+    let reflect = |p: &super::portrait::Plan, refs: Value, text: &str| {
+        p.validate(&json!({"refs":refs,"impression":text}).to_string())
+    };
+    for (refs, text) in [
+        (json!(["unknown"]), "我总想到海边"),
+        (json!([id]), "我记得你捡了999个贝壳"),
+        (json!([id]), "根据聊天记录你常去海边"),
+        (json!([id]), "我记得你七月十九日去了海边"),
+    ] {
+        assert!(reflect(&p, refs, text).is_err());
+    }
+    let text = "我想到你，总会想到潮水退下去以后留在沙子里的贝壳。";
+    store
+        .commit_portrait(&p, reflect(&p, json!([id]), text).unwrap(), 1100, None)
+        .unwrap();
+    store
+        .write_with(|c| {
+            c.execute("UPDATE memories SET strength=0.4", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.vault(CARD, "月", TODAY).unwrap().summary, text);
+    let q = store.portrait(CARD, TODAY, true, false).unwrap().unwrap();
+    store
+        .commit_portrait(&q, reflect(&q, json!([id]), text).unwrap(), 1200, None)
+        .unwrap();
+    assert!(store.portrait(CARD, TODAY, true, false).unwrap().is_none());
+    let old = store
+        .context(CARD, None, 0, "2027-05-10", "海边捡贝壳")
+        .unwrap();
+    assert!(old.observations[0].contains("几个月前"));
+    store
+        .set_note_archived(CARD, &id, true, TODAY, 1300)
+        .unwrap();
+    assert!(store.vault(CARD, "月", TODAY).unwrap().summary.is_empty());
+}
+
+#[test]
+fn private_search_reads_sleeping_notes_and_speaker_scoped_visible_history() {
+    use super::MemorySearch;
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store
+        .save_note(CARD, None, "翠微茶盏", 4, false, EARLIER, 1000)
+        .unwrap();
+    store
+        .write_with(|c| {
+            c.execute("UPDATE memories SET strength=0.05", [])?;
+            Ok(())
+        })
+        .unwrap();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        transcript(1, "木书架刚搬进屋。", "书架就叫小松塔。", TODAY),
+        12_000,
+    );
+    let find = |value: &str| {
+        store
+            .read_with(|c| {
+                MemorySearch::parse(value)
+                    .unwrap()
+                    .lookup(c, CARD, TODAY, 29_000)
+            })
+            .unwrap()
+            .join(" ")
+    };
+    assert!(find("翠微").contains("翠微茶盏"));
+    assert!(find("书架|2026-12-04|2026-12-04").contains("你说「书架就叫小松塔"));
+    assert!(find("|2026-12-04|2026-12-04").contains("对方说「木书架"));
+    assert!(find("书架|2026-12-01|2026-12-02").is_empty());
+    assert!(MemorySearch::parse("|2026-02-30|2026-12-04").is_none());
+    append(
+        &store,
+        "another",
+        "another-card",
+        transcript(1, "书架藏着彩虹扇。", "收到彩虹扇。", TODAY),
+        12_001,
+    );
+    assert!(!find("彩虹扇").contains("彩虹扇"));
+    append(
+        &store,
+        CHAT,
+        CARD,
+        transcript(2, "我有紫铜钥匙。", "紫铜钥匙就在盒子里。", TODAY),
+        22_000,
+    );
+    store
+        .write_with(|c| {
+            c.execute(
+                "INSERT INTO forgotten_chat_sources VALUES(?1,?2)",
+                params![CHAT, "m2-0"],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!find("紫铜钥匙").contains("紫铜钥匙"));
+    let c = store.checkpoint(CHAT, CARD).unwrap();
+    store
+        .sync_retractions(CHAT, CARD, &["m1-1".to_owned()], c.history_version, 30_000)
+        .unwrap();
+    assert!(!find("书架").contains("小松塔"));
+    store.clear_role(CARD, 31_000).unwrap();
+    assert!(find("书架").is_empty() && find("翠微").is_empty());
 }

@@ -225,7 +225,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
       context,
       _MemoryEditor(
         title: entry == null ? '新增记忆' : '编辑记忆',
-        content: entry?.content ?? '',
+        content: entry?.editableContent ?? '',
         pinned: entry?.pinned ?? false,
         canRemove: entry != null,
       ),
@@ -874,7 +874,10 @@ class _MemoryEditorState extends State<_MemoryEditor> {
                           final limit?
                               when value.text.trim().runes.length <= limit =>
                             _finish,
-                          null when value.text.trim().isNotEmpty => _finish,
+                          null
+                              when value.text.trim().isNotEmpty &&
+                                  value.text.trim().runes.length <= 180 =>
+                            _finish,
                           _ => null,
                         },
                         child: const Text('保存'),

@@ -28,6 +28,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -160,6 +161,93 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(vault, null));
+
+  testWidgets(
+    'home background follows all tabs and settings, independently of chat',
+    (tester) async {
+      final appearance = LunaRustBridge.appearanceConfig;
+      final previous = appearance.value;
+      addTearDown(() => appearance.value = previous);
+      const homeColor = LunaColors.warmIvoryArgb;
+      const chatColor = LunaColors.defaultBackgroundArgb;
+      final path = File('assets/icon/luna_icon.webp').absolute.path;
+      void setHomeWallpaper(String imagePath) {
+        appearance.value = AppearanceConfigDto(
+          presetId: previous.presetId,
+          accentColor: previous.accentColor,
+          chatBgColor: chatColor,
+          chatBgImagePath: '',
+          settingsBgColor: homeColor,
+          settingsBgImagePath: imagePath,
+          userBubbleColor: previous.userBubbleColor,
+          aiBubbleColor: previous.aiBubbleColor,
+        );
+      }
+
+      Finder wallpaperOn(Key key) => find.descendant(
+        of: find.byKey(key),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is LunaCoverFileImage && widget.path == path,
+        ),
+      );
+      Color? dockColor() => LunaBackdropStyle.solidColorOf(
+        tester.element(find.byKey(LunaFloatingNavigationDock.dockKey)),
+      );
+
+      setHomeWallpaper('');
+      await tester.pumpWidget(const LunaApp());
+      await tester.pumpAndSettle();
+      expect(
+        LunaBackdropStyle.solidColorOf(
+          tester.element(
+            find.byKey(
+              LunaChatListScreen.roleTileKey(
+                LunaRustBridge.activeCharacterCard.id,
+              ),
+            ),
+          ),
+        ),
+        const Color(homeColor),
+      );
+      expect(dockColor(), const Color(homeColor));
+
+      setHomeWallpaper(path);
+      for (final (tab, page) in [
+        (LunaHomePage.tabLunaKey, LunaChatListScreen.screenKey),
+        (LunaHomePage.tabMomentsKey, MomentsScreen.screenKey),
+        (LunaHomePage.tabMeKey, SettingsScreen.screenKey),
+      ]) {
+        await tester.tap(find.byKey(tab));
+        await tester.pumpAndSettle();
+        await pumpUntilIo(
+          tester,
+          () => wallpaperOn(page).evaluate().isNotEmpty && dockColor() == null,
+        );
+      }
+
+      await tester.tap(find.byKey(SettingsScreen.appearanceEntryKey));
+      await tester.pumpAndSettle();
+      await pumpUntilIo(
+        tester,
+        () => wallpaperOn(AppearanceScreen.screenKey).evaluate().isNotEmpty,
+      );
+      expect(find.text('主页背景'), findsOneWidget);
+
+      await tester.tap(find.byKey(AppearanceScreen.backButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(LunaHomePage.tabLunaKey));
+      await tester.pumpAndSettle();
+      await _openRoleChat(tester);
+
+      expect(wallpaperOn(LunaChatScreen.screenKey), findsNothing);
+      expect(
+        LunaBackdropStyle.solidColorOf(
+          tester.element(find.byKey(LunaChatScreen.topCenterCapsuleKey)),
+        ),
+        const Color(chatColor),
+      );
+    },
+  );
 
   testWidgets(
     'LunaApp renders 3-tab home with floating Liquid Glass dock and enters single-role chat page cleanly',
@@ -870,7 +958,7 @@ void main() {
   );
 
   testWidgets(
-    'Customize fullscreen screen renders pure-black Liquid Glass IA with varied rim angles, HTTPS validation, vault save, and manual model catalog',
+    'Customize fullscreen screen renders pure-black Liquid Glass IA with varied rim angles, LAN endpoint validation, vault save, and manual model catalog',
     (WidgetTester tester) async {
       String? storedKeySet;
       const MethodChannel vaultChannel = MethodChannel('com.luna.luna/vault');
@@ -930,13 +1018,17 @@ void main() {
       );
       expect(baseUrlField.controller?.text, 'https://api.anthropic.com/v1');
 
-      // Entering public plaintext http:// triggers strict TLS validation warning.
+      // A user-configured LAN endpoint can be saved before a key is added.
       await tester.enterText(
         find.byKey(CustomizeScreen.baseUrlFieldKey),
-        'http://api.example.com/v1',
+        'http://192.168.1.114:3425/v1',
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('必须使用 HTTPS'), findsOneWidget);
+      await tester.tap(find.byKey(CustomizeScreen.saveButtonKey));
+      await tester.pumpAndSettle();
+      final lan = LunaRustBridge.textModelFor(LunaRustBridge.activeCharacterCard.id).value;
+      expect(lan.baseUrl, 'http://192.168.1.114:3425/v1');
+      expect(lan.hasApiKey, isFalse);
 
       // Restore valid HTTPS URL, enter API key, and save to Android Keystore vault.
       await tester.enterText(
@@ -1162,7 +1254,7 @@ void main() {
       expect(find.text('全局配色'), findsNothing);
       expect(find.text('强调色'), findsOneWidget);
       expect(find.text('聊天背景'), findsOneWidget);
-      expect(find.text('设置背景'), findsOneWidget);
+      expect(find.text('主页背景'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('accent_${0xFF5BB8FF}')));
       await tester.pumpAndSettle();

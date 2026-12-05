@@ -2,6 +2,7 @@ part of 'luna_chat_storage.dart';
 
 const _historyVersion = 2;
 const _messagesPerBlock = 64;
+const _recalledKey = 'recalledByBlock';
 const _unfinishedAiKey = 'unfinishedAiByBlock';
 const _legacyIndex = _HistoryIndex('', {});
 final _historyDecoder = utf8.decoder.fuse(json.decoder);
@@ -12,6 +13,7 @@ typedef _BlockRef = ({
   int count,
   int integrity,
   List<int> unfinishedAi,
+  List<int> recalled,
 });
 
 bool _storedAi(Map<Object?, Object?> message) =>
@@ -80,6 +82,7 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
       final Map index => index,
       _ => throw const FormatException('Invalid unfinished AI message index.'),
     };
+    final recalledByBlock = map[_recalledKey] as Map?;
     final parsed = <String, List<_BlockRef>>{};
     for (final MapEntry(:key, :value) in blocks.entries) {
       if (key is! String || value is! List) {
@@ -96,10 +99,8 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
             name: name,
             count: count,
             integrity: check,
-            unfinishedAi: _decodeUnfinishedOffsets(
-              unfinishedByBlock?[name],
-              count,
-            ),
+            recalled: _decodeOffsets(recalledByBlock?[name], count),
+            unfinishedAi: _decodeOffsets(unfinishedByBlock?[name], count),
           ));
         } else {
           throw const FormatException('Invalid chat history block.');
@@ -112,16 +113,16 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
   throw const FormatException('Invalid chat history manifest.');
 }
 
-List<int> _decodeUnfinishedOffsets(Object? value, int count) {
+List<int> _decodeOffsets(Object? value, int count) {
   if (value == null) return const [];
   if (value is! List) {
-    throw const FormatException('Invalid unfinished AI message offsets.');
+    throw const FormatException('Invalid message offsets.');
   }
   final offsets = <int>[];
   var previous = -1;
   for (final offset in value) {
     if (offset is! int || offset <= previous || offset >= count) {
-      throw const FormatException('Invalid unfinished AI message offset.');
+      throw const FormatException('Invalid message offset.');
     }
     offsets.add(offset);
     previous = offset;
@@ -135,15 +136,6 @@ List<Object?> _decodeBlockEntries(Uint8List bytes) {
     return true;
   }());
   return _historyDecoder.convert(bytes) as List<Object?>;
-}
-
-List<int> _legacyUnfinishedAiOffsets(Uint8List bytes) {
-  final entries = _decodeBlockEntries(bytes).cast<Map<Object?, Object?>>();
-  return [
-    for (final (position, entry) in entries.indexed)
-      if (_storedAi(entry) && _storedReplyTurnId(entry['replyTurnId']) != null)
-        position,
-  ];
 }
 
 _CommittedHistory? _readHistoryFile(File file) {
@@ -162,7 +154,8 @@ _CommittedHistory? _readHistoryFile(File file) {
     }
 
     final directory = _blocksDir(file);
-    final hasUnfinishedIndex = map[_unfinishedAiKey] != null;
+    final recoverOffsets =
+        map[_unfinishedAiKey] == null || map[_recalledKey] == null;
     final messages = <String, List<LunaChatMessage>>{};
     for (final MapEntry(:key, :value) in index.blocks.entries) {
       final blocks = <Uint8List?>[];
@@ -171,12 +164,24 @@ _CommittedHistory? _readHistoryFile(File file) {
         blocks.add(bytes);
         // Earlier v2 manifests lack these offsets. Recover them here in the
         // reader isolate and let the next manifest commit persist them.
-        if (!hasUnfinishedIndex) {
+        if (recoverOffsets) {
+          final rows = _decodeBlockEntries(bytes).cast<Map<Object?, Object?>>();
           value[position] = (
             name: entry.name,
             count: entry.count,
             integrity: entry.integrity,
-            unfinishedAi: _legacyUnfinishedAiOffsets(bytes),
+            unfinishedAi: [
+              for (final (i, row) in rows.indexed)
+                if (_storedAi(row) &&
+                    _storedReplyTurnId(row['replyTurnId']) != null)
+                  i,
+            ],
+            recalled: [
+              for (final (i, row) in rows.indexed)
+                if (row['recall'] != null &&
+                    LunaChatStorage._decodeMessage(row, () => null)!.isRecalled)
+                  i,
+            ],
           );
         }
       }
@@ -244,6 +249,10 @@ class _StoredMessages extends ListBase<LunaChatMessage> {
           ? 0
           : (refs.length - 1) * _messagesPerBlock + refs.last.count,
       _decoded = List.filled(_raw.length, null),
+      _recalled = [
+        for (final (block, ref) in refs.indexed)
+          for (final i in ref.recalled) block * _messagesPerBlock + i,
+      ],
       _unfinishedAi = [
         for (final (block, ref) in refs.indexed)
           for (final offset in ref.unfinishedAi)
@@ -253,6 +262,7 @@ class _StoredMessages extends ListBase<LunaChatMessage> {
   final List<Uint8List?> _raw;
   final List<List<LunaChatMessage>?> _decoded;
   final List<int> _unfinishedAi;
+  final List<int> _recalled;
 
   @override
   final int length;
@@ -293,6 +303,20 @@ class _MemoryHistoryMessages extends ListBase<LunaChatMessage> {
   _MemoryHistoryMessages(this._source);
 
   final _StoredMessages _source;
+  Iterable<int> recalledBefore(int count) sync* {
+    var skipped = 0;
+    final unfinished = _source._unfinishedAi;
+    for (final row in _source._recalled) {
+      while (skipped < unfinished.length && unfinished[skipped] < row) {
+        skipped++;
+      }
+      if (row - skipped >= count) break;
+      if (skipped == unfinished.length || unfinished[skipped] != row) {
+        yield row - skipped;
+      }
+    }
+  }
+
   int _readBlock = -1;
   late List<Object?> _entries;
 
@@ -410,7 +434,13 @@ _BlockRef _planBlock(
   }
   final name = '${token}_${changed.length}.json';
   changed[name] = next.sublist(start, end);
-  return (name: name, count: end - start, integrity: 0, unfinishedAi: const []);
+  return (
+    name: name,
+    count: end - start,
+    integrity: 0,
+    unfinishedAi: const [],
+    recalled: const [],
+  );
 }
 
 bool _sameBlock(
@@ -468,6 +498,10 @@ _HistoryIndex _commitHistory(_HistoryWrite plan, bool discardBackup) {
         name: key,
         count: value.length,
         integrity: _integrity(bytes),
+        recalled: [
+          for (final (i, m) in value.indexed)
+            if (m.isRecalled) i,
+        ],
         unfinishedAi: [
           for (final (position, message) in value.indexed)
             // A pending user row is restored as failed without its turn ID.
@@ -486,6 +520,11 @@ _HistoryIndex _commitHistory(_HistoryWrite plan, bool discardBackup) {
         'version': _historyVersion,
         'token': index.token,
         ...plan.metadata,
+        _recalledKey: {
+          for (final entries in index.blocks.values)
+            for (final entry in entries)
+              if (entry.recalled.isNotEmpty) entry.name: entry.recalled,
+        },
         _unfinishedAiKey: {
           for (final entries in index.blocks.values)
             for (final entry in entries)

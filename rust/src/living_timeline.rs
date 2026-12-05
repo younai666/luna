@@ -764,6 +764,28 @@ pub(crate) struct ScheduleMutationCue {
     pub extends_late: bool,
 }
 
+impl ScheduleMutationCue {
+    pub(crate) fn from_directive(payload: &str) -> Option<Self> {
+        let mut fields = payload.split(['|', '｜']).map(str::trim);
+        let mut field = || {
+            fields
+                .next()
+                .filter(|s| {
+                    !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
+                })
+                .map(str::to_owned)
+        };
+        let cue = Self {
+            kind: "state",
+            location: field()?,
+            activity: field()?,
+            mood: field()?,
+            extends_late: false,
+        };
+        fields.next().is_none().then_some(cue)
+    }
+}
+
 /// Detects temporary schedule mutations disclosed in the latest chat turn.
 pub(crate) fn detect_schedule_mutation(
     user_text: &str,

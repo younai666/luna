@@ -309,7 +309,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
       key: LunaChatListScreen.screenKey,
       backgroundColor: Colors.transparent,
       body: LunaPageBackdrop(
-        isChat: true,
+        isChat: false,
         adaptiveGlass: true,
         child: ValueListenableBuilder<PersonaLibraryDto>(
           valueListenable: LunaRustBridge.personaLibrary,
@@ -338,7 +338,8 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                         topCrispOffset: 108.0,
                         bottomBarHeight: LunaFloatingNavigationDock.barHeight,
                         bottomBarMargin: dockMargin,
-                        hasWallpaper: appearance.chatBgImagePath.isNotEmpty,
+                        hasWallpaper:
+                            LunaBackdropStyle.solidColorOf(context) == null,
                         child: LiquidGlassTransformScope(
                           repaint: _scrollController,
                           child: CustomScrollView(

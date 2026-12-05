@@ -255,7 +255,7 @@ class LunaRootRouteParallaxHost extends StatelessWidget {
         final double shiftX = -s * screenW * 0.24;
         final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);
         final Color bg = Color(
-          LunaRustBridge.appearanceConfig.value.chatBgColor,
+          LunaRustBridge.appearanceConfig.value.settingsBgColor,
         );
         return ColoredBox(
           color: bg,

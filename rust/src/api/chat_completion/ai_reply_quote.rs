@@ -8,7 +8,7 @@ const MAX_TARGETS: usize = 8;
 const MAX_TURNS_BACK: usize = 4;
 pub(super) const MAX_QUOTES_PER_REPLY: usize = 2;
 
-pub(super) const GUIDANCE: &str = "[可选气泡引用] 本轮 LUNA_CONTEXT 的 quote_targets 从近到远列出可引用的用户气泡，纯图片标记 image。连发的几个话题容易混淆，或确实要接回最近某句、某张图时，可在对应气泡那一行的正文前放 [[QREF:编号]]，编号取自本轮列表。每个气泡最多引用一条，一轮最多引用两个不同来源。普通一问一答直接接话。没有合适的来源就省略，正文不提编号和标记。";
+pub(super) const GUIDANCE: &str = "本轮 LUNA_CONTEXT 的 quote_targets 从近到远列出可引用的用户气泡，纯图片标记 image。连发的几个话题容易混淆，或确实要接回最近某句、某张图时，可在对应气泡那一行的正文前放 [[QREF:编号]]，编号取自本轮列表。每个气泡最多引用一条，一轮最多引用两个不同来源。普通一问一答直接接话。";
 
 #[derive(Serialize)]
 pub(super) struct CatalogEntry {

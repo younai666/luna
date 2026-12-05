@@ -93,10 +93,6 @@ pub fn generate_luna_image(
         return err_img(0, 0, &endpoint.error_message, model);
     }
 
-    if secret.is_empty() && !endpoint.is_loopback {
-        return err_img(0, 0, "缺少生图模型 API 密钥", model);
-    }
-
     let clean_prompt = prompt.trim();
     if clean_prompt.is_empty() {
         return err_img(0, 0, "生图提示词不能为空", model);
@@ -305,7 +301,7 @@ fn call_openai_images(
                 &payload,
             ) {
                 Ok((status, root)) => {
-                    if let Ok((st, mime, b64)) = extract_openai_image_result(client, status, root) {
+                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root) {
                         if mime.eq_ignore_ascii_case("image/gif") {
                             return Ok((st, mime, b64));
                         }
@@ -366,7 +362,7 @@ fn call_openai_images(
             secret,
             &payload,
         ) {
-            Ok((status, root)) => return extract_openai_image_result(client, status, root),
+            Ok((status, root)) => return extract_openai_image_result(&gen_url, status, root),
             Err(err) => {
                 let code = err.0;
                 last_err = format_image_http_error(err);
@@ -472,14 +468,14 @@ fn call_openai_images_edit(
         secret,
         "生图响应体积超出 64MB 限制",
     )) {
-        Ok((status, Ok(root))) => extract_openai_image_result(client, status, root),
+        Ok((status, Ok(root))) => extract_openai_image_result(edits_url, status, root),
         Ok((status, Err(err))) => Err((status, err)),
         Err(err) => Err(format_image_http_error(err)),
     }
 }
 
 fn extract_openai_image_result(
-    client: &reqwest::Client,
+    endpoint: &str,
     status: u16,
     mut root: Value,
 ) -> Result<(u16, String, String), (u16, String)> {
@@ -497,7 +493,7 @@ fn extract_openai_image_result(
         }
     }
     if let Some(url) = first.get("url").and_then(Value::as_str) {
-        let (mime, b64) = download_image_as_base64(client, url).map_err(|e| (status, e))?;
+        let (mime, b64) = download_image_as_base64(endpoint, url).map_err(|e| (status, e))?;
         return Ok((status, mime, b64));
     }
     Err((status, "未能从生图响应解析图片数据".to_string()))
@@ -602,13 +598,13 @@ fn call_openai_chat_image(
     });
 
     match post_image_json_request(client, url, ApiProtocol::OpenAiCompatible, secret, &payload) {
-        Ok((status, root)) => extract_chat_image_result(client, status, &root),
+        Ok((status, root)) => extract_chat_image_result(url, status, &root),
         Err(err) => Err(format_image_http_error(err)),
     }
 }
 
 fn extract_chat_image_result(
-    client: &reqwest::Client,
+    endpoint: &str,
     status: u16,
     root: &Value,
 ) -> Result<(u16, String, String), (u16, String)> {
@@ -628,7 +624,7 @@ fn extract_chat_image_result(
                 .and_then(Value::as_str)
                 .or_else(|| item.get("url").and_then(Value::as_str));
             if let Some((mime, b64)) =
-                extract_image_from_url(client, url).map_err(|e| (status, e))?
+                extract_image_from_url(endpoint, url).map_err(|e| (status, e))?
             {
                 return Ok((status, mime, b64));
             }
@@ -643,12 +639,12 @@ fn extract_chat_image_result(
                 .and_then(|u| u.get("url"))
                 .and_then(Value::as_str);
             if let Some((mime, b64)) =
-                extract_image_from_url(client, url).map_err(|e| (status, e))?
+                extract_image_from_url(endpoint, url).map_err(|e| (status, e))?
             {
                 return Ok((status, mime, b64));
             }
             if let Some(text) = part.get("text").and_then(Value::as_str) {
-                if let Some(found) = extract_image_from_text_payload(client, text)
+                if let Some(found) = extract_image_from_text_payload(endpoint, text)
                     .map_err(|e| (status, e))?
                 {
                     return Ok((status, found.0, found.1));
@@ -660,7 +656,7 @@ fn extract_chat_image_result(
     // 3. String `message.content` containing data URI or markdown image URL.
     if let Some(text) = msg.get("content").and_then(Value::as_str) {
         if let Some(found) =
-            extract_image_from_text_payload(client, text).map_err(|e| (status, e))?
+            extract_image_from_text_payload(endpoint, text).map_err(|e| (status, e))?
         {
             return Ok((status, found.0, found.1));
         }
@@ -670,7 +666,7 @@ fn extract_chat_image_result(
 }
 
 fn extract_image_from_url(
-    client: &reqwest::Client,
+    endpoint: &str,
     url: Option<&str>,
 ) -> Result<Option<(String, String)>, String> {
     let Some(url) = url else {
@@ -679,14 +675,14 @@ fn extract_image_from_url(
     if let Some(image) = parse_data_image_uri(url) {
         return Ok(Some(image));
     }
-    if url.starts_with("https://") {
-        return download_image_as_base64(client, url).map(Some);
+    if is_http_link(url) {
+        return download_image_as_base64(endpoint, url).map(Some);
     }
     Ok(None)
 }
 
 fn extract_image_from_text_payload(
-    client: &reqwest::Client,
+    endpoint: &str,
     text: &str,
 ) -> Result<Option<(String, String)>, String> {
     if let Some(start) = text.find("data:image/") {
@@ -698,8 +694,8 @@ fn extract_image_from_text_payload(
             return Ok(Some(parsed));
         }
     }
-    if let Some(url) = extract_markdown_or_https_url(text) {
-        let downloaded = download_image_as_base64(client, &url)?;
+    if let Some(url) = extract_image_link(text) {
+        let downloaded = download_image_as_base64(endpoint, &url)?;
         return Ok(Some(downloaded));
     }
     Ok(None)
@@ -729,7 +725,11 @@ fn parse_data_image_uri(uri: &str) -> Option<(String, String)> {
     Some((mime_part.to_ascii_lowercase(), clean_b64))
 }
 
-fn extract_markdown_or_https_url(text: &str) -> Option<String> {
+fn is_http_link(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn extract_image_link(text: &str) -> Option<String> {
     // Prioritize explicit Markdown image syntax `![alt](https://...)` over plain links.
     let mut search = text;
     while let Some(bang) = search.find("![") {
@@ -738,7 +738,7 @@ fn extract_markdown_or_https_url(text: &str) -> Option<String> {
             let after_mid = &after_bang[mid + 2..];
             if let Some(end) = after_mid.find(')') {
                 let candidate = after_mid[..end].trim();
-                if candidate.starts_with("https://") {
+                if is_http_link(candidate) {
                     return Some(candidate.to_string());
                 }
             }
@@ -749,34 +749,37 @@ fn extract_markdown_or_https_url(text: &str) -> Option<String> {
         let after = &text[idx + 2..];
         if let Some(end) = after.find(')') {
             let candidate = after[..end].trim();
-            if candidate.starts_with("https://") {
+            if is_http_link(candidate) {
                 return Some(candidate.to_string());
             }
         }
     }
-    if let Some(idx) = text.find("https://") {
+    if let Some(idx) = [text.find("https://"), text.find("http://")].into_iter().flatten().min() {
         let after = &text[idx..];
         let end = after
             .find(|c: char| c.is_whitespace() || c == ')' || c == '"' || c == '\'' || c == '>')
             .unwrap_or(after.len());
         let candidate = after[..end].trim();
-        if candidate.len() > 12 {
-            return Some(candidate.to_string());
-        }
+        return Some(candidate.to_string());
     }
     None
 }
 
-fn download_image_as_base64(client: &reqwest::Client, raw_url: &str) -> Result<(String, String), String> {
+fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(String, String), String> {
     let url = url::Url::parse(raw_url.trim())
         .map_err(|_| "生图返回的图片链接无效".to_string())?;
-    if url.scheme() != "https"
-        || url.host().and_then(provider_endpoint::loopback_or_public) != Some(false)
-        || !url.username().is_empty()
-        || url.password().is_some()
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none()
+        || !url.username().is_empty() || url.password().is_some()
     {
-        return Err("生图返回的图片链接必须使用无嵌入凭据的公网 HTTPS".to_string());
+        return Err("图片链接需使用 HTTP 或 HTTPS，且不能内嵌凭据".into());
     }
+    let client = if url::Url::parse(endpoint).is_ok_and(|base| base.origin() == url.origin()) {
+        image_provider_http_client()?
+    } else if url.scheme() == "https" && url.host().and_then(provider_endpoint::loopback_or_public) == Some(false) {
+        crate::api::provider_config::external_image_http_client()?
+    } else {
+        return Err("局域网或 HTTP 图片链接需与生图端点同源".into());
+    };
     let (header_mime, bytes) = block_on_http(async move {
         let mut resp = client
             .get(url.as_str())
@@ -970,6 +973,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn image_links_accept_same_origin_http_and_reject_cross_origin_private_urls() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = format!("{origin}/v1/images/generations");
+        let link = format!("{origin}/generated/a.png?sig=test");
+        assert_eq!(extract_image_link(&format!("![图]({link})")).as_deref(), Some(link.as_str()));
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            let _ = socket.read(&mut buf).unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\n\r\n\x89PNG\r\n\x1a\n").unwrap();
+        });
+        assert_eq!(download_image_as_base64(&endpoint, &link).unwrap(), ("image/png".into(), "iVBORw0KGgo=".into()));
+        server.join().unwrap();
+        for url in ["http://192.168.1.114/private", "https://[fc00::1]/a.png", "https://a:b@example.com/"] {
+            assert!(download_image_as_base64(&endpoint, url).is_err());
+        }
+    }
+
+    #[test]
     fn streamed_base64_handles_short_reads_padding_mime_and_size_limit() {
         struct ShortReader<'a>(&'a [u8]);
         impl Read for ShortReader<'_> {
@@ -1002,10 +1026,10 @@ mod tests {
         assert_eq!(parsed.0, "image/webp");
         assert_eq!(parsed.1, b64);
 
-        let url = extract_markdown_or_https_url("Here you go: ![pic](https://cdn.example.com/a.png)");
+        let url = extract_image_link("Here you go: ![pic](https://cdn.example.com/a.png)");
         assert_eq!(url.as_deref(), Some("https://cdn.example.com/a.png"));
 
-        let prioritized = extract_markdown_or_https_url(
+        let prioritized = extract_image_link(
             "See [docs](https://example.com/info) and ![render](https://cdn.example.com/out.png)",
         );
         assert_eq!(

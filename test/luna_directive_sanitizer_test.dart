@@ -3,6 +3,21 @@ import 'package:luna/services/luna_directive_sanitizer.dart';
 
 void main() {
   test(
+    'hides private memory lookups in bubbles and restored assistant history',
+    () {
+      for (final tag in [
+        '[[MEM_SEARCH:书架]]',
+        '`【【MEM_SEARCH：旧照片｜2026-01-01｜2026-01-31】】`',
+        '[[MEM_SEA',
+        '[[MEM_SEARCH:旧住址',
+      ]) {
+        final text = '嗯$tag';
+        expect(LunaDirectiveSanitizer.sanitizeAssistantVisibleText(text), '嗯');
+        expect(LunaDirectiveSanitizer.restoreAssistantText(text), '嗯');
+      }
+    },
+  );
+  test(
     'keeps Markdown indentation and blank lines during directive cleanup',
     () {
       const code =

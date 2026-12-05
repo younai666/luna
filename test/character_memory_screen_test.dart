@@ -94,6 +94,7 @@ class _MemoryApi extends RustLibApi {
             MemoryEntryDto(
               id: entry.id,
               content: entry.content,
+              editableContent: entry.editableContent,
               importance: entry.importance,
               pinned: entry.pinned && !archived,
               active: entry.active,
@@ -214,6 +215,7 @@ void main() {
           MemoryEntryDto(
             id: 'tea-note',
             content: '用户爱喝焙茶。',
+            editableContent: '用户爱喝焙茶。',
             importance: 3,
             pinned: false,
             active: true,
@@ -298,6 +300,7 @@ void main() {
         const MemoryEntryDto(
           id: 'superseded_note',
           content: '已失效的笔记',
+          editableContent: '已失效的笔记',
           createdAtMs: 1,
           updatedAtMs: 1,
           importance: 3,
@@ -398,6 +401,7 @@ void main() {
             MemoryEntryDto(
               id: 'faded-note',
               content: '她在学竹编。',
+              editableContent: '她在学竹编。',
               importance: 3,
               pinned: false,
               active: true,
@@ -452,6 +456,54 @@ void main() {
       await tester.tap(recent);
       await tester.pumpAndSettle();
       expect(find.text('第二段语境。'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'shared memory edits the raw sentence inside the 180 character limit',
+    (tester) async {
+      final role = _role('long_shared_edit', '月亮');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final raw = '月' * 179;
+      final display = '用户说「$raw」，角色回应「我记得」';
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: [
+            MemoryEntryDto(
+              id: 'shared',
+              editableContent: raw,
+              content: display,
+              importance: 4,
+              pinned: false,
+              active: true,
+              activation: MemoryActivation.active,
+              createdAtMs: 1,
+              updatedAtMs: 1,
+            ),
+          ],
+          recentBackground: [],
+          updatedAtMs: 1,
+          totalTurnsIngested: 1,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(display));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      expect(tester.widget<TextField>(field).controller!.text, raw);
+      final save = find.widgetWithText(TextButton, '保存');
+      await tester.enterText(field, '$raw月月');
+      await tester.pump();
+      expect(tester.widget<TextButton>(save).onPressed, isNull);
+      await tester.enterText(field, '$raw星');
+      await tester.pump();
+      expect(tester.widget<TextButton>(save).onPressed, isNotNull);
     },
   );
 

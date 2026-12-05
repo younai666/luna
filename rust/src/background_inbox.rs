@@ -102,6 +102,8 @@ pub(crate) struct WireRecallDirective {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InboxPayload {
     #[serde(default)]
+    pub silent_completion: bool,
+    #[serde(default)]
     pub followup_delay_sec: Option<u32>,
     #[serde(default)]
     pub followup_sustain: Option<bool>,
@@ -136,7 +138,12 @@ fn old_inbox_rows_have_no_followup() {
         "conversation_id":"chat","ai_segments":["old"],"post_image_segments":[],"segment_quotes":[],
         "typing_rhythm":"Steady","generated_image_is_sprite_sheet":false,"created_at_ms":1,
         "local_offset_minutes":0,"ok":true,"error_message":""});
-    let dto = serde_json::from_value::<InboxPayload>(row).unwrap().into_dto(1);
+    let mut payload = serde_json::from_value::<InboxPayload>(row).unwrap();
+    let dto = payload.clone().into_dto(1);
+    assert_eq!(dto.silent_completion, Some(false));
+    payload.silent_completion = true;
+    let saved = serde_json::to_string(&payload).unwrap();
+    assert_eq!(serde_json::from_str::<InboxPayload>(&saved).unwrap().into_dto(2).silent_completion, Some(true));
     assert_eq!(dto.followup_delay_sec, None);
     assert_eq!(dto.followup_sustain, None);
     assert_eq!(dto.ai_segments, ["old"]);
@@ -151,6 +158,7 @@ impl InboxPayload {
         };
         BackgroundInboxEventDto {
             seq,
+            silent_completion: Some(self.silent_completion),
             followup_delay_sec: self.followup_delay_sec,
             followup_sustain: self.followup_sustain,
             event_id: self.event_id,
@@ -205,6 +213,12 @@ pub(crate) fn insert_inbox_event(store: &Store, payload: &InboxPayload) -> Resul
                     payload.created_at_ms,
                 ],
             )?;
+            if payload.ok && payload.kind != "short_followup" {
+                let day = crate::living_timeline::resolve_local_clock(payload.created_at_ms, payload.local_offset_minutes).local_date;
+                for text in payload.ai_segments.iter().chain(&payload.post_image_segments) {
+                    Store::record_checkin_delivery(tx, &payload.card_id, text, payload.created_at_ms, &day)?;
+                }
+            }
             Ok(())
         })
         .map_err(|e| e.to_string())
@@ -220,6 +234,7 @@ pub(crate) fn insert_proactive_inbox_event(
 ) -> Result<String, String> {
     let event_id = unique_id("evt_pro");
     let payload = InboxPayload {
+        silent_completion: false,
         followup_delay_sec: None,
         followup_sustain: None,
         event_id: event_id.clone(),
@@ -302,25 +317,28 @@ pub(crate) fn pending_turns_for_card(
     store
         .read_with(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT payload_json FROM background_inbox
-                 WHERE consumed=0 AND card_id=?1 ORDER BY seq ASC",
+                "SELECT p.payload_json,coalesce(r.cleared_at_ms,0) FROM background_inbox p
+                 LEFT JOIN role_memory r ON r.card_id=p.card_id WHERE p.consumed=0 AND p.card_id=?1
+                 AND coalesce(r.deleted,0)=0 AND (coalesce(r.cleared_at_ms,0)=0 OR p.created_at_ms>r.cleared_at_ms)
+                 AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h WHERE h.conversation_id=p.conversation_id
+                   AND h.message_id=json_extract(p.payload_json,'$.user_message_id'))
+                 ORDER BY p.seq ASC",
             )?;
-            let rows = stmt.query_map([card_id], |r| r.get::<_, String>(0))?;
+            let rows = stmt.query_map([card_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             let mut turns = Vec::new();
             for row in rows {
-                let json = row?;
-                if let Ok(p) = serde_json::from_str::<InboxPayload>(&json) {
-                    // Foreground followup drafts may still be interrupted before delivery.
-                    if p.kind == "short_followup" { continue; }
-                    if let Some(utext) = p.user_text.filter(|t| !t.trim().is_empty()) {
-                        turns.push((true, utext, p.user_sent_at_ms.unwrap_or(p.created_at_ms)));
-                    }
-                    let mut ai_lines = p.ai_segments;
-                    ai_lines.extend(p.post_image_segments);
-                    let joined = ai_lines.join("\n");
-                    if !joined.trim().is_empty() {
-                        turns.push((false, joined, p.created_at_ms));
-                    }
+                let (json,cutoff) = row?;
+                let p: InboxPayload = serde_json::from_str(&json)?;
+                // Foreground followup drafts may still be interrupted before delivery.
+                if p.kind == "short_followup" || cutoff != 0 && p.user_sent_at_ms.is_some_and(|at| at <= cutoff) { continue; }
+                if let Some(utext) = p.user_text.filter(|t| !t.trim().is_empty()) {
+                    turns.push((true, utext, p.user_sent_at_ms.unwrap_or(p.created_at_ms)));
+                }
+                let mut ai_lines = p.ai_segments;
+                ai_lines.extend(p.post_image_segments);
+                let joined = ai_lines.join("\n");
+                if !joined.trim().is_empty() {
+                    turns.push((false, joined, p.created_at_ms));
                 }
             }
             Ok(turns)
@@ -815,6 +833,7 @@ async fn execute_registered_job(
         if !img_res.ok {
             let event_id = unique_id("evt_img_err");
             let payload = InboxPayload {
+                silent_completion: false,
                 followup_delay_sec: None,
                 followup_sustain: None,
                 event_id: event_id.clone(),
@@ -888,6 +907,7 @@ async fn execute_registered_job(
         )?;
         let event_id = unique_id("evt_img");
         let payload = InboxPayload {
+            silent_completion: false,
             followup_delay_sec: None,
             followup_sustain: None,
             event_id: event_id.clone(),
@@ -1034,6 +1054,7 @@ async fn execute_registered_job(
     });
 
     let payload = InboxPayload {
+        silent_completion: reply.silent_completion,
         followup_delay_sec: reply.followup_delay_sec,
         followup_sustain: reply.followup_sustain,
         event_id: event_id.clone(),
@@ -1145,7 +1166,7 @@ pub(crate) async fn execute_quick_reply(
     let clock = crate::living_timeline::resolve_local_clock(user_sent_at_ms, local_offset_minutes);
     let role_ctx = store
         .role_context_for_proactive(&card.id, &clock.local_date, user_sent_at_ms, 14)
-        .unwrap_or_default();
+        .map_err(|e| e.to_string())?;
     let conversation_id = role_ctx
         .conversation_id
         .clone()
@@ -1272,6 +1293,7 @@ pub(crate) async fn execute_quick_reply(
     let done_ms = now_ms();
     let event_id = unique_id("evt_qr");
     let payload = InboxPayload {
+        silent_completion: reply.silent_completion,
         followup_delay_sec: reply.followup_delay_sec,
         followup_sustain: reply.followup_sustain,
         event_id: event_id.clone(),

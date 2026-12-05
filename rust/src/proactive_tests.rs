@@ -233,6 +233,10 @@ fn reactive_replanning_respects_priority_order() {
     .unwrap();
     assert!(live_after.activity.contains("加班"));
     assert_eq!(live_after.source, PlanSource::ChatMutation);
+    let semantic = crate::living_timeline::ScheduleMutationCue::from_directive("排练厅|试琴|轻松").unwrap();
+    apply_reactive_replan(&store, &card, t_overtime + 120_000, 480, &semantic, PlanSource::ChatMutation).unwrap();
+    let live = load_live_state(&store, &card.id).unwrap().unwrap();
+    assert_eq!((live.location.as_str(), live.activity.as_str(), live.mood.as_str()), ("排练厅","试琴","轻松"));
 }
 
 #[test]
@@ -383,13 +387,15 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
         save_proactive_state(&store, &st).unwrap();
     }
 
+    seed_checkin(&store, &card_b.id, "event-b", "2026-12-03");
     // Run role_a (outputs SKIP) and role_b (outputs 2 segmented bubbles) CONCURRENTLY!
     let (res_a, res_b) = tokio::join!(
         execute_proactive_tick_with_runner(&store, &card_a, now, 8 * 60, 10, |_, _| async {
             Ok("<think>此刻没什么特别想打扰的</think>\nSKIP".to_string())
         }),
-        execute_proactive_tick_with_runner(&store, &card_b, now, 8 * 60, 20, |_, _| async {
-            Ok("刚在公园看到一只三花猫\n阳光暖融融的，好想拍给你看".to_string())
+        execute_proactive_tick_with_runner(&store, &card_b, now, 8 * 60, 20, |_, user| async move {
+            assert!(user.contains("post_event_checkins") && user.contains("参加乐团面试"));
+            Ok("刚在公园看到一只三花猫。\n过来了！\n给你看看～\n前两天发挥得怎么样？[[CHECKIN]]".to_string())
         }),
     );
 
@@ -400,8 +406,8 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(st_a.consecutive_unread, 0);
 
     assert_eq!(res_b.action, ProactiveTickAction::Sent);
-    assert_eq!(res_b.bubbles.len(), 2);
-    assert_eq!(res_b.bubbles[0], "刚在公园看到一只三花猫");
+    assert_eq!(res_b.bubbles, ["刚在公园看到一只三花猫", "过来了！", "给你看看～", "前两天发挥得怎么样？"]);
+    assert!(store.reserve_event_checkin(&card_b.id,"2026-12-05",now+3_600_000).unwrap().is_none());
     let st_b = load_proactive_state(&store, &card_b.id).unwrap();
     assert_eq!(st_b.sent_today_count, 1);
     assert_eq!(st_b.consecutive_unread, 1);
@@ -411,11 +417,113 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].card_id, "role_b");
     assert_eq!(pending[0].kind, "proactive");
-    assert_eq!(pending[0].ai_segments.len(), 2);
+    assert_eq!(pending[0].ai_segments, res_b.bubbles);
+}
+
+fn seed_checkin(store: &Store, card: &str, note: &str, date: &str) {
+    store.ensure_role(card).unwrap();
+    store.write_with(|tx| {
+        tx.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,importance,
+          expires_on,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+          VALUES(?1,?2,0,2,'面试','参加乐团面试',?2,'面试',4,?3,1,1,1,?3,?3)",
+          rusqlite::params![card,note,date])?;
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
-fn sqlite_v5_to_v6_smooth_upgrade_and_inbox_merge_consistency() {
+fn checkin_reservations_expire_release_or_commit_once_after_delivery() {
+    let fixture = TempFixture::new("checkin");
+    let root = &fixture.0;
+    // Construct the actual v6 schema without any of the three new columns.
+    let db = Connection::open(root.join("memory.sqlite3")).unwrap();
+    db.execute_batch(include_str!("memory/store/history.sql"))
+        .unwrap();
+    let schema = include_str!("memory/store/records.sql")
+        .lines()
+        .filter(|l| {
+            !["followed_up_at_ms", "checkin_lease_ms", "checkin_delivery"]
+                .iter()
+                .any(|name| l.contains(name))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    db.execute_batch(&schema).unwrap();
+    db.execute_batch(include_str!("memory/store/schema_v6.sql"))
+        .unwrap();
+    db.pragma_update(None, "user_version", 6).unwrap();
+    drop(db);
+    let store = Store::at(root).unwrap();
+    let other = Store::at(root).unwrap(); // Reopening a migrated database is idempotent.
+    let day = "2026-12-05";
+    let now = ts_ms(2026, 12, 5, 12, 0);
+    for (id, date) in [
+        ("past", "2026-12-01"),
+        ("three", "2026-12-02"),
+        ("one", "2026-12-04"),
+        ("today", day),
+    ] {
+        seed_checkin(&store, "role", id, date);
+    }
+    let mut first = store
+        .reserve_event_checkin("role", day, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.date, "2026-12-04");
+    let second = other
+        .reserve_event_checkin("role", day, now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.date, "2026-12-02");
+    assert!(other
+        .reserve_event_checkin("role", day, now)
+        .unwrap()
+        .is_none());
+    first.prepare_delivery(&["下次聊".into()], false).unwrap();
+    drop(first);
+    let mut retry = other
+        .reserve_event_checkin("role", day, now + 10)
+        .unwrap()
+        .unwrap();
+    let line = "那天发挥得怎么样？".to_string();
+    retry
+        .prepare_delivery(std::slice::from_ref(&line), true)
+        .unwrap();
+    drop(retry);
+    assert!(store
+        .reserve_event_checkin("role", day, now + 11)
+        .unwrap()
+        .is_none());
+    store
+        .write_with(|tx| Store::record_checkin_delivery(tx, "role", &line, now + 12, day))
+        .unwrap();
+    drop(second);
+    let status: Vec<(String, Option<i64>)> = store
+        .read_with(|conn| {
+            let mut q =
+                conn.prepare("SELECT note_id,followed_up_at_ms FROM memories ORDER BY note_id")?;
+            let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    assert_eq!(
+        status,
+        [
+            ("one".into(), Some(now + 12)),
+            ("past".into(), Some(now)),
+            ("three".into(), None),
+            ("today".into(), None)
+        ]
+    );
+    let later = store
+        .reserve_event_checkin("role", day, now + 3_600_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(later.date, "2026-12-02");
+}
+
+#[test]
+fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
     let fixture = TempFixture::new("v5_upgrade");
     let db_path = fixture.0.join("memory.sqlite3");
     {
@@ -435,7 +543,7 @@ fn sqlite_v5_to_v6_smooth_upgrade_and_inbox_merge_consistency() {
     let version: i64 = store
         .read_with(|c| Ok(c.pragma_query_value(None, "user_version", |r| r.get(0))?))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, crate::memory::SCHEMA_VERSION);
     let imp: String = store
         .read_with(|c| {
             Ok(c.query_row(

@@ -97,7 +97,7 @@ You stay in full control: pin the details that matter, edit the core impression,
 
 ### 4. Make every pixel yours — and bring your own keys
 
-Luna ships with a custom **GLSL Liquid Glass** interface and soft-edge composer transitions that adapt gracefully between deep OLED darks and airy light themes. Pick any accent color, customize chat and settings backgrounds independently (solid colors via the floating HSV palette or your own gallery wallpapers), and style your bubbles however you like.
+Luna ships with a custom **GLSL Liquid Glass** interface and soft-edge composer transitions that adapt gracefully between deep OLED darks and airy light themes. Pick any accent color, customize separate backgrounds for chats and for the Luna list, Moments, Me, and settings pages (solid colors via the floating HSV palette or your own gallery wallpapers), and style your bubbles however you like.
 
 Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endpoints with separate keys for text and image models. Luna also includes built-in free public web lookup (weather, news, and indexed posts) when a conversation calls for real-world context, plus in-app release updates and sanitized diagnostic logs.
 

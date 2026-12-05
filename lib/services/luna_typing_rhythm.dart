@@ -3,6 +3,30 @@ import 'dart:math' as math;
 
 import 'package:luna/src/rust/api/chat_completion.dart';
 
+enum LunaAttention {
+  engaged(300, 800, 245),
+  regular(650, 1350, 330),
+  slow(1500, 4000, 395);
+
+  const LunaAttention(this.minReadMs, this.maxReadMs, this.charDelayMs);
+  final int minReadMs, maxReadMs, charDelayMs;
+
+  static final _busy = RegExp(
+    r'忙碌|忙着|忙得|赶工|加班|开会|会议|直播|连线听众|抢修|排练|调音|专注|赶路|驾驶|值班|疲惫|困倦|犯困|困得|刚醒|刚睡醒|迷糊|打盹|入睡|睡眠|熟睡|深睡|熬夜|busy|sleepy|waking|meeting|exhausted',
+    caseSensitive: false,
+  );
+
+  static LunaAttention fromState(String activity, String mood, Duration? gap) {
+    if (_busy.hasMatch('$activity $mood') ||
+        (gap != null && gap >= const Duration(minutes: 30))) {
+      return slow;
+    }
+    return gap != null && !gap.isNegative && gap <= const Duration(minutes: 3)
+        ? engaged
+        : regular;
+  }
+}
+
 enum _Phase { idle, reply, media, delivery }
 
 class LunaTypingRhythm {
@@ -32,10 +56,18 @@ class LunaTypingRhythm {
   int _hesitations = 0;
   bool _longWaitPauseUsed = false;
 
-  void begin({required int readCharacters, bool immediately = false}) {
+  int? _readUntil;
+  int _charDelayMs = defaultCharDelayMs;
+
+  void begin({
+    required int readCharacters,
+    bool immediately = false,
+    LunaAttention? attention,
+  }) {
     final continuing = _phase == _Phase.idle && _visible;
     stop(keepVisible: continuing);
     _phase = _Phase.reply;
+    _charDelayMs = attention?.charDelayMs ?? defaultCharDelayMs;
     if (immediately) {
       _showWaiting();
       return;
@@ -46,8 +78,24 @@ class LunaTypingRhythm {
       _changedAtMs = _nowMs();
       return;
     }
+    if (attention != null) {
+      final delay = math.min<int>(
+        attention.maxReadMs,
+        _vary(attention.minReadMs, attention.maxReadMs) +
+            math.min(readCharacters * 4, 300),
+      );
+      _readUntil = _nowMs() + delay;
+      _schedule(delay, _showWaiting);
+      return;
+    }
     final reading = math.min(readCharacters * 5, 360);
     _schedule(reading + _vary(175, 350), _showWaiting);
+  }
+
+  // Reading may already have begun during the ordinary send-merge window.
+  // Only visible typing during this request is credited against its first bubble.
+  void providerStarted() {
+    if (_visible) _changedAtMs = _nowMs();
   }
 
   void apply(ReplyTypingRhythm choice) {
@@ -77,7 +125,7 @@ class LunaTypingRhythm {
     bool reuseWaiting = false,
   }) {
     assert(_bubble == null);
-    typingMs ??= characters * defaultCharDelayMs;
+    typingMs ??= characters * _charDelayMs;
     _cancelTimer();
     final credited = reuseWaiting && _phase == _Phase.reply && _visible
         ? _timeSinceChange
@@ -100,7 +148,10 @@ class LunaTypingRhythm {
     if (remaining <= 0) return Future<void>.value();
 
     final bubble = _bubble = Completer<void>();
-    if (!_visible && pauses == 0 && remaining < 420) {
+    final readingLeft = (_readUntil ?? 0) - _nowMs();
+    if (!_visible && readingLeft > 0) {
+      _schedule(readingLeft, () => _compose(remaining, pauses));
+    } else if (!_visible && pauses == 0 && remaining < 420) {
       // Avoid flashing the pill for a very short, fast delivery.
       _deliveryAtMs = _nowMs() + remaining;
       _schedule(remaining, _completeBubble);
@@ -141,6 +192,7 @@ class LunaTypingRhythm {
     _cancelTimer();
     _completeBubble();
     _phase = _Phase.idle;
+    _readUntil = null;
     _rhythm = null;
     _hesitations = 0;
     _longWaitPauseUsed = false;
@@ -149,6 +201,7 @@ class LunaTypingRhythm {
   }
 
   void _showWaiting() {
+    _readUntil = null;
     _cancelTimer();
     _setVisible(true);
     // The model's rhythm is unknown during the text request. A long media

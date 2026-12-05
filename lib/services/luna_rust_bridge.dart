@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -470,8 +472,7 @@ class LunaRustBridge {
       protocol: cfg.protocol,
       rawBaseUrl: cfg.baseUrl,
     );
-    if (!check.isValid) return false;
-    return cfg.hasApiKey || check.isLoopback;
+    return check.isValid;
   }
 
   static bool isImageProviderReadyFor(String cardId) {
@@ -482,8 +483,7 @@ class LunaRustBridge {
       protocol: cfg.protocol,
       rawBaseUrl: cfg.baseUrl,
     );
-    if (!check.isValid) return false;
-    return cfg.hasApiKey || check.isLoopback;
+    return check.isValid;
   }
 
   @visibleForTesting
@@ -1073,6 +1073,7 @@ class LunaRustBridge {
     required String chatStyle,
     required String currentScene,
     required String userHint,
+    String? previousScene,
     int? requestId,
   }) async {
     await ensureInitialized();
@@ -1084,6 +1085,7 @@ class LunaRustBridge {
       chatStyle: chatStyle,
       currentScene: currentScene,
       userHint: userHint,
+      previousScene: previousScene,
     );
     if (sceneWriterOverrideForTest case final override?) {
       return override(request);
@@ -1320,7 +1322,7 @@ class LunaRustBridge {
     final ApiProtocol baseProto = protocol == ImageApiProtocol.geminiImage
         ? ApiProtocol.gemini
         : ApiProtocol.openAiCompatible;
-    return _fallbackValidateEndpoint(baseProto, rawBaseUrl);
+    return _fallbackValidateEndpoint(baseProto, rawBaseUrl, image: protocol);
   }
 
   static Future<ImageProviderConfigDto> saveImageConfiguration({
@@ -1583,6 +1585,9 @@ class LunaRustBridge {
     MemoryHistorySyncDto history,
   ) => syncConversationMemoryHistory(history: history);
 
+  static Future<MemoryCheckpointDto?> syncIndexedRetractions(String conversationId, String cardId, List<String> ids, int version) =>
+      syncMemoryRetractions(conversationId: conversationId, cardId: cardId, messageIds: ids, historyVersion: version);
+
   static Future<void> reconcileStoredMemory(List<String> conversationIds) =>
       reconcileMemoryHistory(conversationIds: conversationIds);
 
@@ -1730,6 +1735,7 @@ class LunaRustBridge {
         MemoryEntryDto(
           id: entryId ?? 'memory_$now-${previous.updatedAtMs}',
           content: text,
+          editableContent: text,
           importance: importance,
           pinned: pinned,
           active: true,
@@ -1805,6 +1811,7 @@ class LunaRustBridge {
     entries[index] = MemoryEntryDto(
       id: entry.id,
       content: entry.content,
+      editableContent: entry.editableContent,
       importance: entry.importance,
       pinned: pinned(entry),
       active: true,
@@ -1918,49 +1925,65 @@ class LunaRustBridge {
 
   static EndpointValidationDto _fallbackValidateEndpoint(
     ApiProtocol protocol,
-    String rawBaseUrl,
-  ) {
-    final String trimmed = rawBaseUrl.trim();
-    if (trimmed.isEmpty) {
-      return const EndpointValidationDto(
-        isValid: false,
-        normalizedBaseUrl: '',
-        modelsEndpoint: '',
-        chatEndpoint: '',
-        isLoopback: false,
-        errorMessage: '请输入 API 地址（例如 https://api.openai.com/v1）',
+    String rawBaseUrl, {
+    ImageApiProtocol? image,
+  }) {
+    EndpointValidationDto invalid(String message) => EndpointValidationDto(
+      isValid: false,
+      normalizedBaseUrl: '',
+      modelsEndpoint: '',
+      chatEndpoint: '',
+      isLoopback: false,
+      errorMessage: message,
+    );
+    if (rawBaseUrl.isEmpty) return invalid('请输入 API 地址');
+    if (utf8.encode(rawBaseUrl).length > 512) return invalid('API 地址过长');
+    if (RegExp(r'[\s\x00-\x1f\x7f\\]').hasMatch(rawBaseUrl)) {
+      return invalid('API 地址不能包含空白、控制字符或反斜杠');
+    }
+    final uri = Uri.tryParse(rawBaseUrl);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.port > 65535 ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return invalid('API 地址需以 http:// 或 https:// 开头，并包含有效主机名');
+    }
+    if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+      return invalid('API 基础地址不能包含凭据、查询参数或锚点');
+    }
+    final ip = InternetAddress.tryParse(uri.host);
+    final isLoopback =
+        uri.host.replaceFirst(RegExp(r'\.$'), '') == 'localhost' ||
+        (ip?.isLoopback ?? false);
+    var path = uri.path.replaceAll(_trailingSlashes, '');
+    if (image != null) {
+      path = path.replaceFirst(
+        RegExp(r'/images/(generations|edits)$', caseSensitive: false),
+        '',
       );
     }
-    final Uri? uri = Uri.tryParse(trimmed);
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-      return const EndpointValidationDto(
-        isValid: false,
-        normalizedBaseUrl: '',
-        modelsEndpoint: '',
-        chatEndpoint: '',
-        isLoopback: false,
-        errorMessage: 'API 地址格式不正确，请包含 https:// 前缀',
-      );
-    }
-    final bool isLoopback =
-        uri.host == 'localhost' || uri.host == '127.0.0.1' || uri.host == '::1';
-    if (uri.scheme != 'https' && !(uri.scheme == 'http' && isLoopback)) {
-      return const EndpointValidationDto(
-        isValid: false,
-        normalizedBaseUrl: '',
-        modelsEndpoint: '',
-        chatEndpoint: '',
-        isLoopback: false,
-        errorMessage: '出于密钥传输安全，公网 API 必须使用 HTTPS（仅本地回环允许 HTTP）',
-      );
-    }
-    final String clean = trimmed.replaceAll(_trailingSlashes, '');
-    const String modelsSuffix = '/models';
-    final String modelsUrl = '$clean$modelsSuffix';
-    final String chatUrl = switch (protocol) {
-      ApiProtocol.openAiCompatible => '$clean/chat/completions',
-      ApiProtocol.anthropic => '$clean/messages',
-      ApiProtocol.gemini => '$clean/models/{model}:generateContent',
+    path = path.replaceFirst(
+      RegExp(r'/(chat/completions|responses|messages|models)$'),
+      '',
+    );
+    final clean = uri
+        .replace(path: path)
+        .toString()
+        .replaceAll(_trailingSlashes, '');
+    final prefix = path.isNotEmpty
+        ? clean
+        : '$clean/${protocol == ApiProtocol.gemini ? "v1beta" : "v1"}';
+    final modelsUrl = '$prefix/models';
+    final chatUrl = switch (image) {
+      ImageApiProtocol.openAiImages => '$clean/images/generations',
+      ImageApiProtocol.openAiChatImage => '$clean/chat/completions',
+      ImageApiProtocol.geminiImage => '$clean/models/{model}:generateContent',
+      null => switch (protocol) {
+        ApiProtocol.openAiCompatible => '$prefix/chat/completions',
+        ApiProtocol.anthropic => '$prefix/messages',
+        ApiProtocol.gemini => '$prefix/models/{model}:generateContent',
+      },
     };
     return EndpointValidationDto(
       isValid: true,

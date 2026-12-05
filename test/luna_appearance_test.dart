@@ -258,7 +258,7 @@ void main() {
       for (final (field, count) in [
         ('accent', 7),
         ('chatBackground', 2),
-        ('settingsBackground', 2),
+        ('homeBackground', 2),
         ('userBubble', 3),
         ('aiBubble', 3),
       ]) {
@@ -281,14 +281,14 @@ void main() {
       await _tap(tester, _choice('chatBackground', dark));
       expect(api.persisted.chatBgColor, dark);
       expect(_pageBackground(tester), Color(ivory));
-      await _tap(tester, _choice('settingsBackground', dark));
+      await _tap(tester, _choice('homeBackground', dark));
       expect(_pageBackground(tester), Color(dark));
       expect(_systemIcons(tester), Brightness.light);
       expect(
         tester.widget<Text>(find.text('外观')).style!.color,
         LunaColors.pureWhite,
       );
-      expect(_selected(tester, _choice('settingsBackground', dark)), isTrue);
+      expect(_selected(tester, _choice('homeBackground', dark)), isTrue);
       expect(api.writes.length, 2);
       expect(api.persisted.chatBgColor, dark);
 
@@ -301,7 +301,7 @@ void main() {
 
       for (final field in [
         'chatBackground',
-        'settingsBackground',
+        'homeBackground',
         'userBubble',
         'aiBubble',
       ]) {
@@ -315,9 +315,9 @@ void main() {
         if (field == 'chatBackground') {
           final draft = tester.widget<ColoredBox>(find.byKey(_preview)).color;
           expect(draft, isNot(Color(_retired.chatBgColor)));
-        } else if (field == 'settingsBackground') {
+        } else if (field == 'homeBackground') {
           expect(
-            find.byKey(const Key('luna_appearance_settings_preview')),
+            find.byKey(const Key('luna_appearance_home_preview')),
             findsOneWidget,
           );
           expect(
@@ -392,10 +392,7 @@ void main() {
       await _tap(tester, _choice('accent', 0xFF4FD1C5));
       expect(api.persisted.chatBgImagePath, path);
       expect(api.persisted.settingsBgImagePath, path);
-      await _tap(
-        tester,
-        _choice('settingsBackground', LunaColors.warmIvoryArgb),
-      );
+      await _tap(tester, _choice('homeBackground', LunaColors.warmIvoryArgb));
       expect(api.persisted.chatBgImagePath, path);
       expect(api.persisted.settingsBgImagePath, isEmpty);
       expect(find.byType(LunaCoverFileImage), findsOneWidget);
@@ -418,7 +415,7 @@ void main() {
         messenger.setMockMethodCallHandler(media, null);
         messenger.setMockMethodCallHandler(vault, null);
       });
-      await _tap(tester, find.byKey(AppearanceScreen.settingsBgImageButtonKey));
+      await _tap(tester, find.byKey(AppearanceScreen.homeBgImageButtonKey));
       expect(api.persisted.settingsBgImagePath, path);
       expect(api.persisted.chatBgImagePath, path);
       await _waitForWallpapers(tester, 2);

@@ -115,6 +115,18 @@ Future<MemoryCheckpointDto?> syncConversationMemoryHistory({
   history: history,
 );
 
+Future<MemoryCheckpointDto?> syncMemoryRetractions({
+  required String conversationId,
+  required String cardId,
+  required List<String> messageIds,
+  required PlatformInt64 historyVersion,
+}) => RustLib.instance.api.crateApiCharacterMemorySyncMemoryRetractions(
+  conversationId: conversationId,
+  cardId: cardId,
+  messageIds: messageIds,
+  historyVersion: historyVersion,
+);
+
 Future<void> reconcileMemoryHistory({required List<String> conversationIds}) =>
     RustLib.instance.api.crateApiCharacterMemoryReconcileMemoryHistory(
       conversationIds: conversationIds,
@@ -218,6 +230,7 @@ enum MemoryActivation { active, faded, archived }
 
 class MemoryCheckpointDto {
   final int indexedCount;
+  final int recalledCount;
   final int timedCount;
   final String lastMessageId;
   final PlatformInt64 lastSentAtMs;
@@ -227,6 +240,7 @@ class MemoryCheckpointDto {
 
   const MemoryCheckpointDto({
     required this.indexedCount,
+    required this.recalledCount,
     required this.timedCount,
     required this.lastMessageId,
     required this.lastSentAtMs,
@@ -241,6 +255,7 @@ class MemoryCheckpointDto {
   @override
   int get hashCode =>
       indexedCount.hashCode ^
+      recalledCount.hashCode ^
       timedCount.hashCode ^
       lastMessageId.hashCode ^
       lastSentAtMs.hashCode ^
@@ -254,6 +269,7 @@ class MemoryCheckpointDto {
       other is MemoryCheckpointDto &&
           runtimeType == other.runtimeType &&
           indexedCount == other.indexedCount &&
+          recalledCount == other.recalledCount &&
           timedCount == other.timedCount &&
           lastMessageId == other.lastMessageId &&
           lastSentAtMs == other.lastSentAtMs &&
@@ -265,6 +281,7 @@ class MemoryCheckpointDto {
 class MemoryEntryDto {
   final String id;
   final String content;
+  final String editableContent;
   final int importance;
   final bool pinned;
   final bool active;
@@ -275,6 +292,7 @@ class MemoryEntryDto {
   const MemoryEntryDto({
     required this.id,
     required this.content,
+    required this.editableContent,
     required this.importance,
     required this.pinned,
     required this.active,
@@ -287,6 +305,7 @@ class MemoryEntryDto {
   int get hashCode =>
       id.hashCode ^
       content.hashCode ^
+      editableContent.hashCode ^
       importance.hashCode ^
       pinned.hashCode ^
       active.hashCode ^
@@ -301,6 +320,7 @@ class MemoryEntryDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           content == other.content &&
+          editableContent == other.editableContent &&
           importance == other.importance &&
           pinned == other.pinned &&
           active == other.active &&

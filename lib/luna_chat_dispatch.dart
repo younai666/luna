@@ -10,10 +10,24 @@ extension _LunaChatDispatch on LunaChatEngine {
     required List<LunaChatMessage> allMessages,
   }) async {
     final conversationId = turn.conversationId;
-    _typingRhythm.begin(
-      readCharacters: allMessages.last.text.runes.length,
-      immediately: turn.followup != null,
-    );
+    if (turn.readingStarted) {
+      _typingRhythm.providerStarted();
+    } else {
+      final previous = DateTime.tryParse(timeContext?.previousMessageAt ?? '');
+      final current = DateTime.tryParse(timeContext?.currentMessageAt ?? '');
+      _typingRhythm.begin(
+        attention: turn.followup == null
+            ? _attentionFor(
+                card.id,
+                previous == null || current == null
+                    ? null
+                    : current.difference(previous),
+              )
+            : null,
+        readCharacters: allMessages.last.text.runes.length,
+        immediately: turn.followup != null,
+      );
+    }
     final int retainedStart = await _memoryPromptStart(
       conversationId,
       card.id,
@@ -236,8 +250,8 @@ extension _LunaChatDispatch on LunaChatEngine {
         LunaDiagnostics.chatFailureFor(live.statusCode, live.errorMessage),
       );
     }
-    turn.followupDelay = live.followupDelaySec;
     turn.sustain = live.followupSustain == true;
+    turn.checkinDelivery = live.checkinDelivery;
     _typingRhythm.apply(live.typingRhythm);
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
@@ -329,6 +343,9 @@ extension _LunaChatDispatch on LunaChatEngine {
               .length,
         );
       }
+    }
+    if (hasImageTask || segments.isNotEmpty) {
+      turn.followupDelay = live.followupDelaySec;
     }
     if (live.silentCompletion && segments.isEmpty && !hasImageTask) return;
 

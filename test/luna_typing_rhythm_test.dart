@@ -6,6 +6,65 @@ import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 
 void main() {
+  testWidgets(
+    'local attention changes reading and typing independently of the provider',
+    (tester) async {
+      expect(
+        LunaAttention.fromState('闲聊', '放松', const Duration(seconds: 30)),
+        LunaAttention.engaged,
+      );
+      expect(LunaAttention.fromState('', '', null), LunaAttention.regular);
+      expect(
+        LunaAttention.fromState('开会', '', Duration.zero),
+        LunaAttention.slow,
+      );
+      expect(
+        LunaAttention.fromState('', '刚醒', Duration.zero),
+        LunaAttention.slow,
+      );
+      expect(
+        LunaAttention.fromState('闲聊', '', const Duration(hours: 2)),
+        LunaAttention.slow,
+      );
+      int now() => tester.binding.clock.now().millisecondsSinceEpoch;
+      for (final attention in LunaAttention.values) {
+        final started = now();
+        var shown = 0;
+        final rhythm = LunaTypingRhythm(
+          (v) {
+            if (v) shown = now();
+          },
+          random: math.Random(7),
+          nowMs: now,
+        );
+        rhythm.begin(readCharacters: 4, attention: attention);
+        // Even an immediate network response must respect the remaining reading pause.
+        final ready = rhythm.waitForBubble(characters: 2, reuseWaiting: true);
+        await tester.pump(Duration(milliseconds: attention.minReadMs - 1));
+        expect(shown, 0);
+        await tester.pump(
+          Duration(milliseconds: attention.maxReadMs - attention.minReadMs + 1),
+        );
+        expect(
+          shown - started,
+          inInclusiveRange(attention.minReadMs, attention.maxReadMs),
+        );
+        var completed = false;
+        unawaited(ready.then((_) => completed = true));
+        final end = shown + attention.charDelayMs * 2;
+        if (end > now()) {
+          await tester.pump(Duration(milliseconds: end - now() - 1));
+          expect(completed, isFalse);
+          await tester.pump(const Duration(milliseconds: 1));
+        } else {
+          await tester.pump();
+        }
+        expect(completed, isTrue);
+        rhythm.stop();
+      }
+    },
+  );
+
   testWidgets('default typing spends 330 ms per character on short bubbles', (
     tester,
   ) async {

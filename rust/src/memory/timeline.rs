@@ -293,7 +293,7 @@ pub(super) struct DialogueLine {
     text: String,
 }
 
-type QuoteRow = (u32, bool, String, i64, String, Option<u32>);
+type QuoteRow = (i64, bool, String, i64, String, Option<u32>);
 
 const PRIOR_LINE_FILTER: &str = "m.recalled=0 AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h
     WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id) AND (:cutoff=0 OR m.sent_at_ms>:cutoff)
@@ -301,6 +301,46 @@ const PRIOR_LINE_FILTER: &str = "m.recalled=0 AND NOT EXISTS(SELECT 1 FROM hidde
     AND (:from IS NULL OR coalesce(m.local_minute, CASE WHEN :offset IS NOT NULL
         AND strftime('%Y-%m-%d',m.sent_at_ms/1000+:offset,'unixepoch')=m.local_date
         THEN ((m.sent_at_ms/1000+:offset) % 86400)/60 END) BETWEEN :from AND :through-1)";
+
+#[derive(Clone, Copy)]
+enum ConversationScope {
+    Current,
+    Others,
+    All,
+}
+
+// Walk backwards from the question through visible messages. The first gap ends
+// the current exchange; the next ends the previous one, even in a single chat.
+fn previous_session(conn: &Connection, target: &Timeline<'_>) -> DbResult<Option<(i64, i64)>> {
+    let mut stmt = conn.prepare_cached("SELECT m.sent_at_ms FROM chat_messages m JOIN conversations c USING(conversation_id)
+        WHERE c.card_id=?1 AND c.conversation_id=?2 AND c.deleted=0 AND m.recalled=0 AND m.content<>''
+        AND m.sent_at_ms>?3 AND m.sent_at_ms<?4 AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h
+        WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id) ORDER BY sent_at_ms DESC")?;
+    let mut next = target.before_ms;
+    let mut bounds = None;
+    for at in stmt.query_map(
+        rusqlite::params![
+            target.card,
+            target.conversation,
+            target.cutoff,
+            target.before_ms
+        ],
+        |r| r.get::<_, i64>(0),
+    )? {
+        let at = at?;
+        if next.saturating_sub(at) >= 3 * 60 * 60 * 1000 {
+            if bounds.is_some() {
+                break;
+            }
+            bounds = Some((at, at));
+        }
+        if let Some((start, _)) = &mut bounds {
+            *start = at;
+        }
+        next = at;
+    }
+    Ok(bounds)
+}
 
 pub(super) fn timeline_quotes(
     conn: &Connection,
@@ -310,12 +350,16 @@ pub(super) fn timeline_quotes(
     let day = intent.local_day(target.today).map(|day| day.to_string());
     let seconds = target.offset.map(|offset| offset.local_minus_utc());
     let (from, through) = intent.period.unzip();
-    let current_only = intent.date == HistoryDate::CurrentConversation;
+    let scope = match intent.date {
+        HistoryDate::CurrentConversation => ConversationScope::Current,
+        HistoryDate::PreviousConversation => ConversationScope::Others,
+        HistoryDate::Relative(_) => ConversationScope::All,
+    };
     for (label, day, from, through) in [
         ("requested", day.as_deref(), from, through),
         (
             "same_day",
-            if current_only {
+            if matches!(scope, ConversationScope::Current) {
                 Some(target.today)
             } else {
                 day.as_deref()
@@ -332,32 +376,48 @@ pub(super) fn timeline_quotes(
         {
             continue;
         }
-        let current_only = current_only && label != "recent_conversation";
-        let day = if current_only && from.is_some() {
+        let day = if matches!(scope, ConversationScope::Current) && from.is_some() {
             Some(target.today)
         } else {
             day
         };
-        // Pick one conversation by its most recent visible, in-scope bubble.
-        let mut previous = conn.prepare_cached(&format!(
-            "SELECT c.conversation_id FROM conversations c
-             JOIN chat_messages m ON m.row_id=(SELECT row_id FROM chat_messages m
-                WHERE m.conversation_id=c.conversation_id AND {PRIOR_LINE_FILTER}
-                ORDER BY m.sent_at_ms DESC LIMIT 1)
-             WHERE c.card_id=:card AND c.deleted=0 AND (c.conversation_id=:current)=:current_only
-             ORDER BY m.sent_at_ms DESC,c.changed_at_ms DESC,c.conversation_id LIMIT 1"
-        ))?;
-        let conversation: Option<String> = previous.query_row(
-            named_params! { ":card": target.card, ":current": target.conversation,
-                ":current_only": current_only, ":cutoff": target.cutoff, ":before": target.before_ms,
-                ":day": day, ":from": from, ":through": through, ":offset": seconds },
-            |row| row.get(0),
-        ).optional()?;
-        let Some(conversation) = conversation else {
-            continue;
+        let mut bounds = None;
+        let conversation = match scope {
+            ConversationScope::Current => Some(target.conversation.to_owned()),
+            ConversationScope::All if label != "recent_conversation" => None,
+            // A request for the previous chat (or a fallback to the most recent
+            // chat) refers to one exchange, even in a legacy multi-chat vault.
+            _ => {
+                let others = matches!(scope, ConversationScope::Others);
+                let newest: Option<String> = conn.prepare_cached(&format!(
+                    "SELECT c.conversation_id FROM conversations c JOIN chat_messages m ON m.row_id=(
+                     SELECT row_id FROM chat_messages m WHERE m.conversation_id=c.conversation_id AND {PRIOR_LINE_FILTER}
+                     ORDER BY sent_at_ms DESC LIMIT 1) WHERE c.card_id=:card AND c.deleted=0
+                     AND (NOT :others OR c.conversation_id<>:current)
+                     ORDER BY m.sent_at_ms DESC,c.changed_at_ms DESC,c.conversation_id LIMIT 1"))?
+                    .query_row(named_params! {":card":target.card,":others":others,":current":target.conversation,
+                        ":cutoff":target.cutoff,":before":target.before_ms,":day":day,":from":from,
+                        ":through":through,":offset":seconds}, |row|row.get(0)).optional()?;
+                match newest {
+                    Some(id) => Some(id),
+                    None if others && from.is_none() => {
+                        bounds = previous_session(conn, target)?;
+                        if bounds.is_none() {
+                            continue;
+                        }
+                        Some(target.conversation.to_owned())
+                    }
+                    None => continue,
+                }
+            }
+        };
+        let position = if bounds.is_some() && intent.position == HistoryPosition::Recent {
+            HistoryPosition::Both
+        } else {
+            intent.position
         };
         let mut rows = Vec::new();
-        let (earliest, latest) = match intent.position {
+        let (earliest, latest) = match position {
             HistoryPosition::First => (1, 0),
             HistoryPosition::Last => (0, 1),
             HistoryPosition::Both => (1, 1),
@@ -368,14 +428,15 @@ pub(super) fn timeline_quotes(
                 continue;
             }
             let mut statement = conn.prepare_cached(&format!(
-                "SELECT position,is_user,substr(content,1,501),sent_at_ms,local_date,local_minute
-                 FROM chat_messages m WHERE m.conversation_id=:conversation AND {PRIOR_LINE_FILTER}
-                 ORDER BY position {order} LIMIT :limit"
+                "SELECT m.row_id,is_user,substr(content,1,501),sent_at_ms,local_date,local_minute
+                 FROM chat_messages m JOIN conversations c USING(conversation_id)
+                 WHERE c.card_id=:card AND c.deleted=0 AND (:conversation IS NULL OR m.conversation_id=:conversation) AND {PRIOR_LINE_FILTER}
+                 AND (:lo IS NULL OR m.sent_at_ms BETWEEN :lo AND :hi) ORDER BY m.sent_at_ms {order},m.row_id {order} LIMIT :limit"
             ))?;
             let messages = statement.query_map(
-                named_params! { ":conversation": conversation, ":cutoff": target.cutoff,
+                named_params! { ":card":target.card, ":conversation": conversation, ":cutoff": target.cutoff,
                 ":before": target.before_ms, ":day": day, ":from": from,
-                ":through": through, ":offset": seconds, ":limit": limit },
+                ":through": through, ":offset": seconds, ":limit": limit, ":lo": bounds.map(|b| b.0), ":hi": bounds.map(|b| b.1) },
                 |row| -> rusqlite::Result<QuoteRow> {
                     Ok((
                         row.get(0)?,
@@ -401,14 +462,15 @@ pub(super) fn timeline_quotes(
                 if text.is_empty() {
                     continue;
                 }
-                if let Some((_, previous)) = rows.iter_mut().find(|(i, _)| *i == index) {
+                if let Some((_, previous)) = rows.iter_mut().find(|(key, _)| *key == (at_ms, index))
+                {
                     let previous: &mut DialogueLine = previous;
                     previous.position = "first_and_last";
                     continue;
                 }
                 let at = quote_time(&local_day, minute, at_ms, target.offset);
                 rows.push((
-                    index,
+                    (at_ms, index),
                     DialogueLine {
                         position: if limit > 1 { "recent" } else { position },
                         at,
@@ -420,7 +482,7 @@ pub(super) fn timeline_quotes(
         }
         if !rows.is_empty() {
             rows.sort_by_key(|(position, _)| *position);
-            if intent.position == HistoryPosition::Recent {
+            if position == HistoryPosition::Recent {
                 if let Some((_, last)) = rows.last_mut() {
                     last.position = "last";
                 }

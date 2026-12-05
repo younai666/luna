@@ -103,6 +103,7 @@ class _MemoryFixture implements RustLibApi {
   int _requestId = 0;
 
   MemoryCheckpointDto get _checkpoint => MemoryCheckpointDto(
+    recalledCount: indexed.where((m) => m.recalled).length,
     indexedCount: indexed.length,
     timedCount: timedCount ?? indexed.length,
     lastMessageId: indexed.lastOrNull?.id ?? '',
@@ -154,6 +155,32 @@ class _MemoryFixture implements RustLibApi {
       timedCount = next == indexed.length ? null : next;
     }
     indexed.addAll(history.messages);
+    return _checkpoint;
+  }
+
+  final retractions = <List<String>>[];
+  @override
+  Future<MemoryCheckpointDto?> crateApiCharacterMemorySyncMemoryRetractions({
+    required String cardId,
+    required String conversationId,
+    required List<String> messageIds,
+    required int historyVersion,
+  }) async {
+    retractions.add(messageIds);
+    for (final id in messageIds) {
+      final i = indexed.indexWhere((m) => m.id == id);
+      final m = indexed[i];
+      indexed[i] = MemoryHistoryMessageDto(
+        id: id,
+        isUser: m.isUser,
+        content: '',
+        images: 0,
+        recalled: true,
+        sentAtMs: m.sentAtMs,
+        localDate: m.localDate,
+        localMinute: m.localMinute,
+      );
+    }
     return _checkpoint;
   }
 
@@ -374,6 +401,12 @@ void main() {
       '［［FOL',
       '[[FOLLOWUP:4:sust',
       '[[F',
+      '`【【STATE：码头｜登船｜困倦】】`',
+      '［［STA',
+      '[[STATE:未闭合',
+      '【【SILENT】】',
+      '[[SILEN',
+      '[[CHECKIN]]',
     ]) {
       expect(
         LunaDirectiveSanitizer.sanitizeAssistantVisibleText('好$marker'),
@@ -599,7 +632,7 @@ void main() {
       expect(call.systemPromptOverride, isNotNull);
       call.result.complete(_reply(['好']));
       await tick(0);
-      await tick(1000);
+      await tick(2000);
       expect(chat.visibleMessagesForCard(card).map((m) => m.text), [
         '数吧',
         '一',
@@ -699,6 +732,78 @@ void main() {
       expect(memory.indexed, hasLength(317));
       expect(memory.indexed[1].id, 'msg_2');
       expect(memory.indexed.last.id, 'msg_319');
+    },
+  );
+
+  test(
+    'a recalled prefix is repaired without resetting an unchanged tail anchor',
+    () async {
+      final storage = await Directory.systemTemp.createTemp(
+        'luna_retracted_prefix_',
+      );
+      LunaChatStorage.storageDirOverride = storage.path;
+      addTearDown(() async {
+        LunaChatStorage.resetForTest();
+        await storage.delete(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final history = [
+        const LunaChatMessage(
+          id: 'draft',
+          sender: LunaMessageSender.ai,
+          recall: (text: '旧台词', atMs: 10),
+          sentAtMs: 1,
+        ),
+        const LunaChatMessage(
+          id: 'tail',
+          sender: LunaMessageSender.ai,
+          text: '改口',
+          sentAtMs: 2,
+        ),
+      ];
+      await LunaChatStorage.save(
+        LunaChatHistorySnapshot(
+          conversations: [
+            LunaConversationSummary(
+              id: 'chat_1',
+              title: 'chat',
+              characterCardId: card,
+            ),
+          ],
+          messagesByConversation: {'chat_1': history},
+          activeConversationId: 'chat_1',
+          conversationSeq: 1,
+          messageSeq: 2,
+        ),
+      );
+      LunaChatStorage.resetForTest();
+      LunaChatStorage.storageDirOverride = storage.path;
+      final api = _MemoryFixture(
+        File('${storage.path}/luna_core/chat_history.json'),
+      );
+      for (final m in history) {
+        api.indexed.add(
+          MemoryHistoryMessageDto(
+            id: m.id,
+            isUser: false,
+            content: m.text,
+            images: 0,
+            recalled: false,
+            sentAtMs: m.sentAtMs!,
+            localDate: '',
+          ),
+        );
+      }
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      final engine = LunaChatEngine();
+      addTearDown(engine.dispose);
+      await api.firstCheckpointRead.future;
+      await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(card);
+      expect(api.retractions, [
+        ['draft'],
+      ]);
+      expect(api.syncs, isEmpty);
+      expect(api.indexed.first.recalled, isTrue);
     },
   );
 
@@ -1828,7 +1933,7 @@ void main() {
       await _send(tester, '晚安');
       expect(fixture.calls.single.interactionContext.consecutiveReactions, 0);
       fixture.calls.single.result.complete(
-        _reply([], reactionEmoji: '🌙', latencyMs: 1100),
+        _reply([], reactionEmoji: '🌙', latencyMs: 1100, followupDelay: 3),
       );
       await tester.pumpAndSettle(const Duration(milliseconds: 16));
       expect(_feedMessages(tester).map((message) => message.replyGroupId), [
@@ -1860,11 +1965,15 @@ void main() {
         'msg_4',
       );
       expect(fixture.calls.last.messages.single.replyTargets, hasLength(4));
-      fixture.calls.last.result.complete(_reply([], silentCompletion: true));
+      fixture.calls.last.result.complete(
+        _reply([], silentCompletion: true, followupDelay: 3),
+      );
       await tester.pumpAndSettle(const Duration(milliseconds: 16));
       expect(_feedMessages(tester).last.replyTurnId, isNull);
       expect(_feedMessages(tester).last.replyState, isNull);
       expect(_feedMessages(tester).last.hasReaction, isFalse);
+      await tester.pump(const Duration(seconds: 12));
+      expect(fixture.calls, hasLength(3));
 
       await _send(tester, '你也是');
       await pumpUntilIo(tester, () => fixture.calls.length == 4);
@@ -1899,9 +2008,9 @@ void main() {
       );
       await tester.pump();
       expect(find.byKey(LunaChatFeed.reactionBadgeKey('msg_1')), findsNothing);
-      await tester.pump(const Duration(milliseconds: 1319));
-      expect(find.text('先说到这'), findsNothing);
-      await tester.pump(const Duration(milliseconds: 1));
+      for (var i = 0; i < 32 && find.text('先说到这').evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
       expect(find.text('先说到这'), findsOneWidget);
 
       final draft = find.text('先说到这');

@@ -2076,19 +2076,11 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       );
     }
 
-    final onReply = widget.onReply;
-    final bubble = onReply == null || isSelecting
-        ? content
-        : _SwipeToReply(
-            fromRight: message.isUser,
-            onReply: onReply,
-            child: content,
-          );
     final onRetry = widget.onRetry;
-    return Align(
+    final row = Align(
       alignment: message.isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: onRetry == null
-          ? bubble
+          ? content
           : Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -2120,9 +2112,16 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                     ),
                   ),
                 ),
-                Flexible(child: bubble),
+                Flexible(child: content),
               ],
             ),
+    );
+    final onReply = widget.onReply;
+    if (onReply == null || isSelecting) return row;
+    return _SwipeToReply(
+      leadingBubble: !message.isUser,
+      onReply: onReply,
+      child: row,
     );
   }
 }

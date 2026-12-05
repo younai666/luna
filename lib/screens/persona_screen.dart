@@ -836,7 +836,9 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
   final TextEditingController _previewController = TextEditingController();
 
   bool _generating = false;
-  bool _hasResult = false;
+  String? _lastPreview;
+  String _lastHint = '';
+  bool get _hasResult => _lastPreview != null;
   String? _errorText;
   String? _usedModel;
   int? _activeRequestId;
@@ -859,6 +861,12 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
       _generating = true;
       _errorText = null;
     });
+    final preview = _previewController.text.trim();
+    final hint = _hintController.text.trim();
+    final newHint = hint != _lastHint ? hint : '';
+    final wantsAlternative =
+        _hasResult && preview == _lastPreview && newHint.isEmpty;
+    final draft = _hasResult ? preview : widget.currentScene;
     try {
       final result = await LunaRustBridge.generateSceneDraft(
         cardId: widget.cardId,
@@ -866,15 +874,17 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
         description: widget.description,
         characterSetting: widget.characterSetting,
         chatStyle: widget.chatStyle,
-        currentScene: widget.currentScene,
-        userHint: _hintController.text.trim(),
+        currentScene: wantsAlternative ? '' : draft,
+        previousScene: wantsAlternative ? _lastPreview : null,
+        userHint: newHint,
         requestId: reqId,
       );
       if (!mounted) return;
       if (result.ok && result.sceneText.trim().isNotEmpty) {
         setState(() {
           _previewController.text = result.sceneText.trim();
-          _hasResult = true;
+          _lastPreview = _previewController.text;
+          _lastHint = hint;
           _usedModel = result.usedModel.trim().isEmpty
               ? null
               : result.usedModel.trim();
@@ -959,7 +969,9 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                 ),
                 const SizedBox(height: 6.0),
                 Text(
-                  hasExisting
+                  _hasResult
+                      ? '直接重新生成可换个构思。编辑预览或补充新要求，可接着这一版调整。'
+                      : hasExisting
                       ? '将结合「${widget.name}」的人设与当前场景，润色为有弹性作息与生活气息的场景设定。'
                       : '将根据「${widget.name}」的人设，自动构思居住环境、常去地点与弹性作息。',
                   style: TextStyle(
@@ -972,6 +984,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                 TextField(
                   key: PersonaScreen.aiSceneHintFieldKey,
                   controller: _hintController,
+                  readOnly: _generating,
                   contextMenuBuilder: buildLunaTextMenu,
                   minLines: 1,
                   maxLines: 3,
@@ -984,7 +997,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                       horizontal: 13.0,
                       vertical: 11.0,
                     ),
-                    hintText: '补充偏好或要求（可选，如：住在江边、周末常去旧书店）…',
+                    hintText: '补充偏好或要求（可选）',
                     hintStyle: TextStyle(
                       color: foreground.withAlpha(0x98),
                       fontSize: 13.2,
@@ -1058,6 +1071,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                                 TextField(
                                   key: PersonaScreen.aiScenePreviewFieldKey,
                                   controller: _previewController,
+                                  readOnly: _generating,
                                   contextMenuBuilder: buildLunaTextMenu,
                                   minLines: 4,
                                   maxLines: 9,

@@ -19,7 +19,7 @@ import 'package:luna/widgets/luna_model_key_island.dart';
 ///
 /// Mirrors `文本模型`'s layout rhythm while tailored for image generation:
 /// - Image wire protocols (`OpenAI` / `Gemini` / `Chat生图`)
-/// - HTTPS-enforced API endpoint & encrypted Keystore key (or shared text key)
+/// - HTTP(S) API endpoint & optional encrypted Keystore key (or shared text key)
 /// - `选择生图模型` + `模型目录` fluid `sminCubic` droplet capsules
 /// - `生图质量` (`auto` / `low` / `medium` / `high`)
 /// - Context section omitted; animated GIF & img2img are silently supported

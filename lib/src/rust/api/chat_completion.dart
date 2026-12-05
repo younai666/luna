@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `map_reply_segments`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
+// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
@@ -124,6 +124,8 @@ class ChatMessageTimeInput {
 
 /// Live chat completion result returned to Flutter UI.
 class ChatReplyResultDto {
+  /// Exact visible bubble reserved for delivery-time event acknowledgement.
+  final String? checkinDelivery;
   final int? followupDelaySec;
   final bool? followupSustain;
   final bool ok;
@@ -157,6 +159,7 @@ class ChatReplyResultDto {
   final ReasoningEffort reasoningEffort;
 
   const ChatReplyResultDto({
+    this.checkinDelivery,
     this.followupDelaySec,
     this.followupSustain,
     required this.ok,
@@ -180,6 +183,7 @@ class ChatReplyResultDto {
 
   @override
   int get hashCode =>
+      checkinDelivery.hashCode ^
       followupDelaySec.hashCode ^
       followupSustain.hashCode ^
       ok.hashCode ^
@@ -205,6 +209,7 @@ class ChatReplyResultDto {
       identical(this, other) ||
       other is ChatReplyResultDto &&
           runtimeType == other.runtimeType &&
+          checkinDelivery == other.checkinDelivery &&
           followupDelaySec == other.followupDelaySec &&
           followupSustain == other.followupSustain &&
           ok == other.ok &&

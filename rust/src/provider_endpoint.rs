@@ -335,6 +335,31 @@ pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr
     resolve_host(host, port, true).map_err(Into::into)
 }
 
+/// Model endpoints are chosen by the device owner. Honor system DNS, including
+/// split-horizon LAN and VPN answers. Keep backup resolution for public names.
+pub(crate) struct ConfiguredEndpointDns;
+
+impl reqwest::dns::Resolve for ConfiguredEndpointDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let addrs = tokio::task::spawn_blocking(move || {
+                let system: Vec<_> = (host.as_str(), 0).to_socket_addrs()
+                    .map(|addrs| addrs.collect()).unwrap_or_default();
+                if loopback_or_public(Host::Domain(&host)) == Some(false)
+                    && (system.is_empty() || (!vpn_handles_fake_ip()
+                        && system.iter().all(|addr| is_proxy_fake_ip(addr.ip()))))
+                {
+                    let backup = https_dns_lookup(&host, 0);
+                    if !backup.is_empty() { return Ok(backup); }
+                }
+                if system.is_empty() { Err(ProviderDnsError::Unresolved) } else { Ok(system) }
+            }).await??;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 pub(crate) struct ProviderDns;
 
 impl reqwest::dns::Resolve for ProviderDns {

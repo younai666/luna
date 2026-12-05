@@ -9,7 +9,7 @@ use crate::memory::terms::{normalize, terms};
 
 use super::history::{block, history, visible_threads, History};
 use super::records::id;
-use super::{changed, impression, touch, valid_day, Activity, DbResult, Memory, Store, ROW_FIELDS};
+use super::{changed, touch, valid_day, Activity, DbResult, Memory, Store, ROW_FIELDS};
 
 const SYNC_SETTLE_MS: i64 = 1_400;
 const OBSERVE_TURNS: u32 = 5;
@@ -80,10 +80,40 @@ impl Store {
         };
         let messages = block(&tx, conversation, start, end, cutoff)?;
         let topics = {
-            let mut query = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
-                WHERE card_id=?1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
-                ORDER BY pinned DESC,updated_at_ms DESC LIMIT 32"))?;
-            let rows = query.query_map(params![card, today], Memory::read)?;
+            // Give every newly observed user message some representation, including
+            // short corrections late in a long batch.
+            let tokens: std::collections::BTreeSet<_> = messages
+                .iter()
+                .filter(|m| m.is_user && m.position >= old.observed)
+                .flat_map(|m| terms(&m.content).into_iter().take(24))
+                .collect();
+            let expression = tokens
+                .into_iter()
+                .take(256)
+                .map(|word| format!("\"{word}\""))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let mut query = tx.prepare_cached(&format!("WITH relevant AS MATERIALIZED (
+                SELECT m.row_id,rank AS relevance FROM memory_fts JOIN memories m ON memory_fts.rowid=m.row_id
+                WHERE memory_fts MATCH ?3 AND m.card_id=?1 AND m.retired=0 AND m.archived=0
+                AND (expires_on IS NULL OR expires_on>=?2) ORDER BY rank LIMIT 32),
+                recent AS (SELECT row_id FROM memories WHERE card_id=?1 AND retired=0 AND archived=0
+                    AND (expires_on IS NULL OR expires_on>=?2) ORDER BY pinned DESC,updated_at_ms DESC LIMIT 32)
+                SELECT {ROW_FIELDS} FROM memories m LEFT JOIN relevant r ON m.row_id=r.row_id
+                WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM relevant)
+                ORDER BY pinned DESC,r.row_id IS NOT NULL DESC,r.relevance,updated_at_ms DESC LIMIT 32"))?;
+            let rows = query.query_map(
+                params![
+                    card,
+                    today,
+                    if expression.is_empty() {
+                        "\"\""
+                    } else {
+                        &expression
+                    }
+                ],
+                Memory::read,
+            )?;
             rows.map(|row| {
                 row.map(|note| {
                     let text = note.wire_text();
@@ -150,7 +180,7 @@ impl Store {
                 if durable_changed {
                     let manual: bool = tx.query_row("SELECT manual_impression FROM role_memory WHERE card_id=?1",
                         [&plan.card], |row| row.get(0))?;
-                    reflection_due = !manual && portrait_candidates(tx, &plan.card, &clock)?.0 >= REFLECTION_THRESHOLD;
+                    reflection_due = !manual && portrait_candidates(tx, &plan.card, &clock, false)?.0 >= REFLECTION_THRESHOLD;
                 }
             }
             tx.execute("DELETE FROM recent_states WHERE card_id=?1 AND expires_at_ms<=?2", params![plan.card,at])?;
@@ -189,9 +219,12 @@ impl Store {
             return Ok(None);
         }
         let clock = Activity::read(&tx, card, today)?;
-        let previous = impression(&tx, card, today, &clock)?;
-        let (points, mut notes) = portrait_candidates(&tx, card, &clock)?;
-        if points < REFLECTION_THRESHOLD && !(force && (points > 0 || stored != previous)) {
+        let (previous, stale) = super::records::portrait_status(&tx, card, today, &clock)?;
+        let (points, mut notes) = portrait_candidates(&tx, card, &clock, stale)?;
+        if points < REFLECTION_THRESHOLD
+            && !(force && (points > 0 || stored != previous))
+            && !(stale && !notes.is_empty() && (idle || force))
+        {
             if idle && !stored.is_empty() && previous.is_empty() {
                 notes.clear();
             } else {
@@ -203,6 +236,7 @@ impl Store {
             revision,
             previous,
             notes,
+            activity: clock,
         }))
     }
 
@@ -229,16 +263,17 @@ impl Store {
                     [&plan.card],
                 )?;
                 for id in output.sources {
-                    tx.execute(
-                        "INSERT INTO portrait_sources(card_id,note_id) VALUES(?1,?2)",
-                        params![plan.card, id],
-                    )?;
+                    tx.execute("INSERT INTO portrait_sources(card_id,note_id) VALUES(?1,?2)",params![plan.card,id])?;
                 }
             }
             let mut prepared = tx.prepare_cached(
                 "UPDATE memories SET pending=0 WHERE card_id=?1 AND note_id=?2 AND pending=1",
             )?;
             for note in &plan.notes {
+                if note.state(&plan.activity).phase() != crate::memory::lifecycle::Phase::Active {
+                    tx.execute("UPDATE portrait_sources SET faded_at_reflection=1 WHERE card_id=?1 AND note_id=?2 AND faded_at_reflection=0",
+                        params![plan.card,note.id])?;
+                }
                 prepared.execute(params![plan.card, note.id])?;
             }
             Ok(true)
@@ -250,17 +285,23 @@ fn portrait_candidates(
     conn: &Connection,
     card: &str,
     activity: &Activity,
+    reconsider: bool,
 ) -> DbResult<(u32, Vec<Memory>)> {
-    let mut query = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
+    let mut query = conn.prepare_cached(&format!("SELECT {ROW_FIELDS},EXISTS(SELECT 1 FROM portrait_sources p WHERE p.card_id=m.card_id AND p.note_id=m.note_id) AS was_source FROM memories m
         WHERE card_id=?1 AND archived=0 AND retired=0 AND expires_on IS NULL
         AND (pinned=1 OR importance>=4 OR evidence_count>=2 OR (importance>=3 AND emotion>=4))
         ORDER BY pinned DESC,pending DESC,importance+emotion+min(evidence_count-1,3) DESC,updated_at_ms DESC
         LIMIT 80"))?;
     let mut points = 0;
     let mut eligible = Vec::new();
-    for row in query.query_map([card], Memory::read)? {
-        let note = row?;
-        if note.portrait_eligible(activity) && !meta(&note.wire_text()) {
+    for row in query.query_map([card], |r| {
+        Ok((Memory::read(r)?, r.get::<_, bool>("was_source")?))
+    })? {
+        let (note, was_source) = row?;
+        let retained = reconsider
+            && was_source
+            && note.state(activity).phase() == crate::memory::lifecycle::Phase::Faded;
+        if (note.portrait_eligible(activity) || retained) && !meta(&note.wire_text()) {
             if note.pending {
                 points += note.salience();
             }
@@ -382,10 +423,18 @@ fn persist(
             .apply(Event::Evidence {
                 separation_days: spacing(&old.evidence_on, &note.day),
             });
+        let terms = old
+            .terms
+            .split_ascii_whitespace()
+            .chain(note.terms.split_ascii_whitespace())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(" ");
         conn.execute(
             "UPDATE memories SET strength=?3,strength_on=?4,evidence_count=?5,evidence_on=?6,
             importance=max(importance,?7),emotion=max(emotion,?8),pending=1,updated_at_ms=?9,
-            source_at_ms=max(source_at_ms,?10) WHERE card_id=?1 AND note_id=?2",
+            terms=?11,source_at_ms=max(source_at_ms,?10) WHERE card_id=?1 AND note_id=?2",
             params![
                 plan.card,
                 old.id,
@@ -396,7 +445,8 @@ fn persist(
                 note.importance,
                 note.emotion,
                 at,
-                note.at
+                note.at,
+                terms
             ],
         )?;
         return Ok(true);
@@ -415,10 +465,10 @@ fn persist(
     let id = id()?;
     conn.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
         importance,emotion,expires_on,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,
-        pending,role_quote,role_first)
-        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16)",
+        pending,role_quote,role_first,event_on)
+        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16,?17)",
         params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.importance,note.emotion,
-            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first])?;
+            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on])?;
     link(conn, plan, &id, &note.user_id)?;
     if let Some(role) = &note.role_id {
         link(conn, plan, &id, role)?;

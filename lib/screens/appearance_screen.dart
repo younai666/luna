@@ -41,7 +41,7 @@ const _bubbleSwatches = <_Swatch>[
 enum _ColorField {
   accent('强调色', _accentSwatches),
   chatBackground('聊天背景', _backgroundSwatches),
-  settingsBackground('设置背景', _backgroundSwatches),
+  homeBackground('主页背景', _backgroundSwatches),
   userBubble('我的气泡', _bubbleSwatches),
   aiBubble('AI 气泡', _bubbleSwatches);
 
@@ -53,7 +53,7 @@ enum _ColorField {
   int colorOf(AppearanceConfigDto config) => switch (this) {
     accent => config.accentColor,
     chatBackground => config.chatBgColor,
-    settingsBackground => config.settingsBgColor,
+    homeBackground => config.settingsBgColor,
     userBubble => config.userBubbleColor,
     aiBubble => config.aiBubbleColor,
   };
@@ -64,8 +64,8 @@ enum _ColorField {
         accent: this == accent ? color : null,
         chat: this == chatBackground ? color : null,
         chatImage: this == chatBackground ? '' : null,
-        settings: this == settingsBackground ? color : null,
-        settingsImage: this == settingsBackground ? '' : null,
+        home: this == homeBackground ? color : null,
+        homeImage: this == homeBackground ? '' : null,
         user: this == userBubble ? color : null,
         ai: this == aiBubble ? color : null,
       );
@@ -76,8 +76,8 @@ AppearanceConfigDto _copyAppearance(
   int? accent,
   int? chat,
   String? chatImage,
-  int? settings,
-  String? settingsImage,
+  int? home,
+  String? homeImage,
   int? user,
   int? ai,
 }) => AppearanceConfigDto(
@@ -85,8 +85,8 @@ AppearanceConfigDto _copyAppearance(
   accentColor: accent ?? config.accentColor,
   chatBgColor: chat ?? config.chatBgColor,
   chatBgImagePath: chatImage ?? config.chatBgImagePath,
-  settingsBgColor: settings ?? config.settingsBgColor,
-  settingsBgImagePath: settingsImage ?? config.settingsBgImagePath,
+  settingsBgColor: home ?? config.settingsBgColor,
+  settingsBgImagePath: homeImage ?? config.settingsBgImagePath,
   userBubbleColor: user ?? config.userBubbleColor,
   aiBubbleColor: ai ?? config.aiBubbleColor,
 );
@@ -98,9 +98,7 @@ class AppearanceScreen extends StatefulWidget {
   static const Key backButtonKey = Key('luna_appearance_back');
   static const Key resetButtonKey = Key('luna_appearance_reset');
   static const Key chatBgImageButtonKey = Key('luna_appearance_chat_bg_img');
-  static const Key settingsBgImageButtonKey = Key(
-    'luna_appearance_settings_bg_img',
-  );
+  static const Key homeBgImageButtonKey = Key('luna_appearance_home_bg_img');
 
   @override
   State<AppearanceScreen> createState() => _AppearanceScreenState();
@@ -140,7 +138,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
       anchor,
       initialColor: initialColor,
       backdrop: backdrop,
-      editsBackdrop: field == _ColorField.settingsBackground,
+      editsBackdrop: field == _ColorField.homeBackground,
       onPreview: (color) {
         if (mounted) setState(() => _draft = (field: field, color: color));
       },
@@ -172,7 +170,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
         _copyAppearance(
           current,
           chatImage: isChat ? path : null,
-          settingsImage: isChat ? null : path,
+          homeImage: isChat ? null : path,
         ),
       );
       final unused = saved ? previous : path;
@@ -180,7 +178,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
         await LunaSecureVault.clearBackgroundImage(slot, onlyPath: unused);
       }
       if (saved && mounted) {
-        showLunaToast(context, isChat ? '已更新聊天背景' : '已更新设置背景');
+        showLunaToast(context, isChat ? '已更新聊天背景' : '已更新主页背景');
       }
     } on PlatformException {
       if (mounted) showLunaToast(context, '无法修改背景', isError: true);
@@ -195,7 +193,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
       _copyAppearance(
         current,
         chatImage: isChat ? '' : null,
-        settingsImage: isChat ? null : '',
+        homeImage: isChat ? null : '',
       ),
     );
     if (!saved) return;
@@ -254,8 +252,8 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: _AppearancePreview(
                           config: config,
-                          settings:
-                              draft?.field == _ColorField.settingsBackground,
+                          showHomeBackground:
+                              draft?.field == _ColorField.homeBackground,
                         ),
                       ),
                       Expanded(
@@ -288,7 +286,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                                     ),
                                     const LunaGlassCardDivider(),
                                     _buildColorRow(
-                                      _ColorField.settingsBackground,
+                                      _ColorField.homeBackground,
                                       config,
                                     ),
                                   ],
@@ -352,7 +350,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
   Widget _buildColorRow(_ColorField field, AppearanceConfigDto config) {
     final path = switch (field) {
       _ColorField.chatBackground => config.chatBgImagePath,
-      _ColorField.settingsBackground => config.settingsBgImagePath,
+      _ColorField.homeBackground => config.settingsBgImagePath,
       _ => null,
     };
     final isChat = field == _ColorField.chatBackground;
@@ -365,7 +363,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
           ? null
           : isChat
           ? AppearanceScreen.chatBgImageButtonKey
-          : AppearanceScreen.settingsBgImageButtonKey,
+          : AppearanceScreen.homeBgImageButtonKey,
       onPickImage: path == null
           ? null
           : () => _pickBackgroundImage(isChat: isChat),
@@ -387,10 +385,13 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
 }
 
 class _AppearancePreview extends StatelessWidget {
-  const _AppearancePreview({required this.config, required this.settings});
+  const _AppearancePreview({
+    required this.config,
+    required this.showHomeBackground,
+  });
 
   final AppearanceConfigDto config;
-  final bool settings;
+  final bool showHomeBackground;
 
   @override
   Widget build(BuildContext context) {
@@ -398,9 +399,9 @@ class _AppearancePreview extends StatelessWidget {
       borderRadius: 26,
       rimAngleRad: 0.26,
       padding: const EdgeInsets.all(9),
-      child: settings
+      child: showHomeBackground
           ? SizedBox(
-              key: const Key('luna_appearance_settings_preview'),
+              key: const Key('luna_appearance_home_preview'),
               height: 111,
               child: Center(
                 child: Row(
@@ -412,7 +413,7 @@ class _AppearancePreview extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '设置背景',
+                      '主页背景',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
@@ -551,7 +552,7 @@ class _AppearanceColorRow extends StatelessWidget {
     final isBackground = imageButtonKey != null;
     final glyph = switch (field) {
       _ColorField.accent => LunaGlyph.sparkleStar(size: 18, color: foreground),
-      _ColorField.chatBackground || _ColorField.settingsBackground =>
+      _ColorField.chatBackground || _ColorField.homeBackground =>
         LunaGlyph.photo(size: 18, color: foreground),
       _ => LunaGlyph.bubble(size: 18, color: foreground),
     };

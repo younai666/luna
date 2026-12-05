@@ -484,6 +484,20 @@ class LunaChatStorage {
         .toList(growable: false);
   }
 
+  static Iterable<int> recalledMemoryPositions(
+    List<LunaChatMessage> messages,
+    int count,
+  ) {
+    if (messages is _MemoryHistoryMessages) {
+      return messages.recalledBefore(count);
+    }
+    return messages
+        .take(count)
+        .indexed
+        .where((entry) => entry.$2.isRecalled)
+        .map((entry) => entry.$1);
+  }
+
   static Future<LunaChatHistorySnapshot?> _loadWhenIdle() async {
     final Future<bool>? writer = _writer;
     if (writer != null) await writer;

@@ -36,6 +36,7 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 import 'package:luna/widgets/luna_update_island.dart';
+import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
 part 'luna_background_sync.dart';
 part 'luna_chat_dispatch.dart';

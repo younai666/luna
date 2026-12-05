@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::api::provider_config::{
-    clean_chat_segment_end, display_name_for_card, split_chat_segments_internal,
+    display_name_for_card,
     strip_thinking_blocks, CharacterCardDto,
 };
 use crate::background_inbox::{insert_proactive_inbox_event, pending_turns_for_card};
@@ -313,7 +313,7 @@ pub(crate) fn set_role_proactive_enabled_internal(
         let plan = crate::living_timeline::load_daily_plan(store, card_id, &clock.local_date)?;
         let role_ctx = store
             .role_context_for_proactive(card_id, &clock.local_date, now_ms, 2)
-            .unwrap_or_default();
+            .map_err(|e| e.to_string())?;
         let has_due = has_due_commitment(&role_ctx, &clock.local_date);
         if state.next_wake_at_ms.is_none() {
             state.next_wake_at_ms = compute_next_wake_at_ms(
@@ -351,7 +351,7 @@ pub(crate) fn record_user_activity_internal(
         let plan = crate::living_timeline::load_daily_plan(store, card_id, &clock.local_date)?;
         let role_ctx = store
             .role_context_for_proactive(card_id, &clock.local_date, now_ms, 2)
-            .unwrap_or_default();
+            .map_err(|e| e.to_string())?;
         let has_due = has_due_commitment(&role_ctx, &clock.local_date);
         state.next_wake_at_ms = compute_next_wake_at_ms(
             &state,
@@ -369,7 +369,7 @@ pub(crate) fn record_user_activity_internal(
 pub(crate) fn has_due_commitment(role_ctx: &RoleProactiveContext, today: &str) -> bool {
     role_ctx.memories.iter().any(|m| {
         m.expires_on.as_deref() == Some(today)
-            || (m.kind == 1 && (m.content.contains("今天") || m.content.contains("今晚")))
+            || (m.kind == 1 && m.content.contains(today))
     })
 }
 
@@ -441,8 +441,13 @@ where
 
     let display_name = display_name_for_card(card);
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    let mut state = match load_proactive_state(store, &card.id) {
-        Ok(s) => s,
+    let state_and_memory = load_proactive_state(store, &card.id).and_then(|state| {
+        let context = store.role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
+            .map_err(|e| e.to_string())?;
+        Ok((state, context))
+    });
+    let (mut state, role_ctx) = match state_and_memory {
+        Ok(pair) => pair,
         Err(e) => {
             return ProactiveTickOutcome {
                 action: ProactiveTickAction::Error,
@@ -459,9 +464,6 @@ where
         }
     };
 
-    let role_ctx = store
-        .role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
-        .unwrap_or_default();
     let has_due = has_due_commitment(&role_ctx, &clock.local_date);
 
     // Stage 1: 0-Token gate
@@ -527,7 +529,7 @@ where
         .clone()
         .unwrap_or_else(|| format!("chat_proactive_{}", card.id));
     let pending_turns = pending_turns_for_card(store, &card.id).unwrap_or_default();
-    let (system, user) = build_stage2_prompt(
+    let (system, mut user) = build_stage2_prompt(
         card,
         &role_ctx,
         &pending_turns,
@@ -537,6 +539,10 @@ where
         offset_minutes,
     );
 
+    let mut checkin = store.reserve_event_checkin(&card.id, &clock.local_date, now_ms).unwrap_or(None);
+    if let Some(event) = &checkin {
+        user.push_str(&format!("\npost_event_checkins: {}\n{}", serde_json::json!([{"date":event.date,"event":event.content}]), crate::memory::CHECKIN_GUIDANCE));
+    }
     let raw_reply = match stage2_runner(system, user).await {
         Ok(r) => r,
         Err(e) => {
@@ -566,7 +572,8 @@ where
     };
 
     let cleaned = strip_thinking_blocks(&raw_reply);
-    let trimmed = cleaned.trim();
+    let (body, checked) = crate::api::chat_completion::proactive_reply_body(&cleaned);
+    let trimmed = body.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("SKIP")
         || trimmed.eq_ignore_ascii_case("[[SKIP]]")
@@ -595,12 +602,7 @@ where
         };
     }
 
-    let mut bubbles = split_chat_segments_internal(trimmed);
-    bubbles.iter_mut().for_each(clean_chat_segment_end);
-    bubbles.retain(|b| !b.trim().is_empty());
-    if bubbles.len() > 3 {
-        bubbles.truncate(3);
-    }
+    let bubbles = crate::api::chat_completion::segmentation::local_bubbles(trimmed);
     if bubbles.is_empty() {
         state.pending_followup = false;
         state.next_wake_at_ms = compute_next_wake_at_ms(
@@ -624,6 +626,16 @@ where
             next_wake_epoch_ms: state.next_wake_at_ms,
             error_message: String::new(),
         };
+    }
+
+    if let Some(event) = &mut checkin {
+        if let Err(error) = event.prepare_delivery(&bubbles, checked) {
+            return ProactiveTickOutcome {
+                action: ProactiveTickAction::Error, error_message: error.to_string(), card_id: card.id.clone(),
+                conversation_id: conv_id, display_name, avatar_path: card.avatar_path.clone(),
+                bubbles: Vec::new(), event_id: String::new(), skip_reason: String::new(), next_wake_epoch_ms: state.next_wake_at_ms,
+            };
+        }
     }
 
     // Update counters and persist into shared background_inbox atomically.

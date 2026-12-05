@@ -78,7 +78,7 @@ void main() {
     final preview = find.byKey(LiquidGlassInputBar.replyPreviewKey);
     await tester.timedDrag(
       source,
-      const Offset(92, 0),
+      const Offset(-92, 0),
       const Duration(milliseconds: 170),
     );
     await tester.pumpAndSettle();
@@ -105,6 +105,51 @@ void main() {
     expect(sent?.text, '半句草稿');
     expect(preview, findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('left swipe quotes either sender from empty row space', (
+    tester,
+  ) async {
+    final quoted = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LunaChatFeed(
+            conversationId: 'chat',
+            messages: const [
+              LunaChatMessage(
+                id: 'ai',
+                sender: LunaMessageSender.ai,
+                text: '嗯',
+              ),
+              LunaChatMessage(
+                id: 'user',
+                sender: LunaMessageSender.user,
+                text: '好',
+              ),
+            ],
+            onReply: quoted.add,
+          ),
+        ),
+      ),
+    );
+    final ai = find.byKey(LunaChatFeed.aiBubbleKey('ai'));
+    final user = find.byKey(LunaChatFeed.userBubbleKey('user'));
+    final original = tester.getRect(ai);
+    final blank = original.centerRight + const Offset(120, 0);
+    await tester.dragFrom(blank, const Offset(80, 0));
+    await tester.pumpAndSettle();
+    expect(quoted, isEmpty);
+    final gesture = await tester.startGesture(blank);
+    await gesture.moveBy(const Offset(-100, 0));
+    await tester.pump();
+    expect(tester.getTopLeft(ai).dx, inExclusiveRange(0, original.left));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(ai), original);
+    await tester.drag(user, const Offset(-90, 0));
+    await tester.pumpAndSettle();
+    expect(quoted, ['ai', 'user']);
   });
 
   testWidgets('an AI quote jumps past time separators to its distant source', (

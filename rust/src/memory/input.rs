@@ -244,9 +244,6 @@ fn tentative(text: &str) -> bool {
             "也许",
             "或许",
             "暂定",
-            "目前",
-            "暂时",
-            "暂且",
             "我可能",
             "我有点想",
             "我猜",
@@ -254,7 +251,6 @@ fn tentative(text: &str) -> bool {
             "if ",
             "maybe ",
             "perhaps ",
-            "for now ",
             "i might ",
             "i may ",
             "i guess ",
@@ -420,7 +416,6 @@ pub(super) fn filler(text: &str) -> bool {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Signal {
     Fact,
-    Shared,
     Moment,
 }
 
@@ -449,47 +444,6 @@ pub(super) fn signal(text: &str) -> Option<Signal> {
             ))
     {
         Some(Signal::Moment)
-    } else if has(
-        &lower,
-        &[
-            "暗号",
-            "约定",
-            "说定",
-            "说好了",
-            "约好了",
-            "一言为定",
-            "记得那次",
-            "我们俩",
-            "我们一起",
-            "咱们",
-            "我们的",
-            "我们说好",
-            "我们把",
-            "共同经历",
-            "我和你",
-            "叫我",
-            "叫你",
-            "你陪我",
-            "我陪你",
-            "你答应",
-            "我答应",
-            "we agreed",
-            "we promise",
-            "we promised",
-            "we call",
-            "we shared",
-            "our ",
-            "we ",
-            "i'll join",
-            "we did",
-            "i'll be there",
-            "that's a deal",
-            "that’s a deal",
-            "call me",
-            "you helped me",
-        ],
-    ) {
-        Some(Signal::Shared)
     } else {
         Some(Signal::Fact)
     }
@@ -519,7 +473,7 @@ pub(super) fn statements<'a>(
     text: &'a str,
     local_date: &str,
 ) -> impl Iterator<Item = Statement<'a>> {
-    let blocked = meta(text) || tentative(text);
+    let blocked = meta(text);
     let local = day(local_date);
     sentences(text)
         .filter_map(move |raw| {
@@ -690,73 +644,6 @@ pub(super) fn commitment(text: &str) -> bool {
             "promised",
         ],
     )
-}
-
-pub(super) fn affirms(text: &str) -> bool {
-    let lower = text.trim().to_lowercase().replace('’', "'");
-    !meta(text)
-        && !question(text)
-        && !tentative(text)
-        && !starts(
-            &lower,
-            &[
-                "不",
-                "才不",
-                "算了",
-                "没答应",
-                "no ",
-                "i won't",
-                "i don't agree",
-            ],
-        )
-        && !has(
-            &lower,
-            &[
-                "不答应",
-                "不约了",
-                "没说定",
-                "不愿意",
-                "不同意",
-                "不要叫我",
-                "别答应",
-                "no deal",
-                "don't agree",
-                "don't promise",
-                "never agreed",
-                "don't call me",
-            ],
-        )
-        && (has(
-            &lower,
-            &[
-                "说定",
-                "一言为定",
-                "说好了",
-                "约好了",
-                "我答应",
-                "我同意",
-                "我也愿意",
-                "我会赴约",
-                "是我们",
-                "这是我们的",
-                "就是这个",
-                "就叫",
-                "定下来",
-                "就这么",
-                "好呀",
-                "好啊",
-                "deal",
-                "agreed",
-                "i agree",
-                "i promise",
-                "i'd love to",
-                "i'll be there",
-                "that's right",
-            ],
-        ) || starts(
-            &lower,
-            &["好，", "好,", "yes,", "yes ", "sure,", "absolutely"],
-        ))
 }
 
 pub(super) fn grounded(text: &str, sources: &[&str]) -> bool {

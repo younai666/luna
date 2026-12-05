@@ -1,6 +1,8 @@
 mod history;
 mod maintenance;
 mod migration;
+#[cfg(test)]
+pub(crate) use migration::SCHEMA_VERSION;
 mod proactive;
 mod records;
 
@@ -33,6 +35,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) struct Store {
     path: Arc<PathBuf>,
     idle: Arc<Mutex<Vec<Connection>>>,
+    associations: Arc<Mutex<std::collections::HashMap<(String, i64, String), Instant>>>,
 }
 
 pub(super) struct Lease<'a> {
@@ -66,6 +69,19 @@ impl Drop for Lease<'_> {
 }
 
 impl Store {
+    pub(super) fn allow_association(&self, card: &str, epoch: i64, topic: &str) -> bool {
+        let mut recent = self.associations.lock().expect("association cooldown");
+        let now = Instant::now();
+        recent.retain(|_, at| now.duration_since(*at) < Duration::from_secs(90));
+        match recent.entry((card.to_owned(), epoch, topic.to_owned())) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(now);
+                true
+            }
+        }
+    }
+
     pub(crate) fn current() -> DbResult<Self> {
         Self::current_with_deadline(None)
     }
@@ -100,6 +116,7 @@ impl Store {
         Ok(Self {
             path: Arc::new(path),
             idle: Arc::new(Mutex::new(vec![connection])),
+            associations: Default::default(),
         })
     }
 
@@ -203,6 +220,7 @@ pub(super) fn changed(conn: &Connection, card: &str, at: i64) -> DbResult<()> {
     Ok(())
 }
 
+#[derive(Debug)]
 pub(super) struct Activity(Vec<String>);
 
 impl Activity {
@@ -226,7 +244,7 @@ impl Activity {
         let first = self.0.partition_point(|value| value.as_str() > through);
         let last = self.0.partition_point(|value| value.as_str() > since);
         state.apply(Event::Decay {
-            active_days: (last - first) as u32,
+            active_days: last.saturating_sub(first) as u32,
         })
     }
 }

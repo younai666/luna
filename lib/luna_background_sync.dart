@@ -11,7 +11,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
 
   void _refreshTopPillForCurrentRole() {
     if (_disposed) return;
-    if (_activeReplyTurn != null) return;
+    if (_activeReplyTurn != null || _mergingReplyTurn?.readingStarted == true) {
+      return;
+    }
     if (_hasRunningDetachedForActiveRole && _openCardId == _activeCardId) {
       topPillStatus.value = LunaTopPillStatus.typing;
     } else if (_activeReplyTurn == null) {
@@ -459,7 +461,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
         id: convId,
         title: summaryTitle,
         characterCardId: event.cardId,
-        hasUnread: _openCardId != event.cardId || _chatPaused,
+        hasUnread:
+            event.silentCompletion != true &&
+            (_openCardId != event.cardId || _chatPaused),
       ),
     );
     _messagesByConversation[convId] = const <LunaChatMessage>[];
@@ -705,7 +709,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
     }
 
     if (stageForForegroundAnimation) {
-      activeTurn.followupDelay = event.followupDelaySec;
+      if (hasImage || preSegments.isNotEmpty) {
+        activeTurn.followupDelay = event.followupDelaySec;
+      }
       activeTurn.sustain = event.followupSustain == true;
       _typingRhythm.apply(event.typingRhythm);
       final staged = <LunaChatMessage>[];
@@ -868,7 +874,8 @@ extension _LunaBackgroundSync on LunaChatEngine {
     );
 
     // Mark unread if the user isn't actively viewing this role's chat.
-    if (_openCardId != event.cardId || _chatPaused) {
+    if (event.silentCompletion != true &&
+        (_openCardId != event.cardId || _chatPaused)) {
       _setUnread(convId, true);
     }
 
@@ -876,6 +883,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
       activeTurn.completedDirectlyFromInbox = true;
       _signalDetachedResult(activeTurn.detachedJobId!);
     }
+    if (event.cardId == _openCardId) unawaited(_refreshLiveState(event.cardId));
 
     return (changed: true, shouldAck: true, conversationId: convId);
   }

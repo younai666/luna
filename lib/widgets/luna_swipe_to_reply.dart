@@ -2,12 +2,12 @@ part of 'luna_chat_feed.dart';
 
 class _SwipeToReply extends StatefulWidget {
   const _SwipeToReply({
-    required this.fromRight,
+    required this.leadingBubble,
     required this.onReply,
     required this.child,
   });
 
-  final bool fromRight;
+  final bool leadingBubble;
   final VoidCallback onReply;
   final Widget child;
 
@@ -34,8 +34,6 @@ class _SwipeToReplyState extends State<_SwipeToReply>
     super.dispose();
   }
 
-  double get _direction => widget.fromRight ? -1 : 1;
-
   void _start(DragStartDetails _) {
     _settling?.dispose();
     _settling = null;
@@ -44,7 +42,7 @@ class _SwipeToReplyState extends State<_SwipeToReply>
   }
 
   void _update(DragUpdateDetails details) {
-    _drag = (_drag + details.delta.dx * _direction).clamp(0, 140);
+    _drag = (_drag - details.delta.dx).clamp(0, 140);
     final excess = math.max(0.0, _drag - _threshold);
     setState(() {
       _distance = math.min(_drag, _threshold) + 18 * excess / (excess + 30);
@@ -75,12 +73,13 @@ class _SwipeToReplyState extends State<_SwipeToReply>
           if (mounted && identical(_settling, controller)) {
             _settling = null;
             controller.dispose();
+            setState(() => _distance = 0);
           }
         });
   }
 
   void _end(DragEndDetails details) {
-    _settle((details.primaryVelocity ?? 0) * _direction);
+    _settle(-(details.primaryVelocity ?? 0));
     if (_drag >= _threshold) widget.onReply();
   }
 
@@ -88,7 +87,9 @@ class _SwipeToReplyState extends State<_SwipeToReply>
   Widget build(BuildContext context) {
     final distance = math.max(0.0, _distance);
     final progress = (distance / _threshold).clamp(0.0, 1.0);
+    final ink = LunaBackdropStyle.pageForegroundOf(context);
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       dragStartBehavior: DragStartBehavior.down,
       onHorizontalDragStart: _start,
       onHorizontalDragUpdate: _update,
@@ -99,25 +100,21 @@ class _SwipeToReplyState extends State<_SwipeToReply>
         children: [
           if (progress > 0.08)
             Positioned(
-              left: widget.fromRight ? null : 6,
-              right: widget.fromRight ? 6 : null,
+              right: 6,
               top: 0,
               bottom: 0,
               child: IgnorePointer(
                 child: Center(
                   child: Opacity(
                     opacity: progress,
-                    child: const DecoratedBox(
+                    child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: Color(0x23F5F5F7),
+                        color: ink.withAlpha(36),
                         shape: BoxShape.circle,
                       ),
                       child: SizedBox.square(
                         dimension: 30,
-                        child: LunaGlyph.reply(
-                          size: 19,
-                          color: Color(0xE6F5F5F7),
-                        ),
+                        child: LunaGlyph.reply(size: 19, color: ink),
                       ),
                     ),
                   ),
@@ -125,7 +122,11 @@ class _SwipeToReplyState extends State<_SwipeToReply>
               ),
             ),
           Transform.translate(
-            offset: Offset(_direction * distance, 0),
+            // The leading bubble has only the feed's 16 dp gutter to move into.
+            offset: Offset(
+              widget.leadingBubble ? -distance * 0.2 : -distance,
+              0,
+            ),
             child: widget.child,
           ),
         ],

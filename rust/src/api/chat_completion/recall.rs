@@ -4,10 +4,9 @@ use super::directives::{matching_brackets, trim_horizontal_start, CLOSE, OPEN};
 use super::ChatInteractionContextDto;
 
 pub(super) const HISTORY_NOTE: &str = "【角色已撤回｜仅供续聊】";
-pub(super) const HISTORY_GUIDANCE: &str = "历史中标有「角色已撤回｜仅供续聊」的内容只是一次已撤回的改口，只用来理解来龙去脉，不能当作仍成立的事实或承诺，也不要复述标记。";
-pub(super) const PROMPT: &str = "仅当最后一条用户消息尾部 LUNA_CONTEXT 的 recall_window 为 true 时，偶尔可以像真人聊天那样收回本轮刚发出的短句。仅当这句确实需要改口时使用：心意说得太直，想换个含蓄说法；无意透露了已经存在的惊喜或秘密；手滑写错称呼或时间，且上下文足以确认正确说法。\n\
-    原句和补救都自然时，依次发三行：原短句（不超过 60 字）、单独一行 [[RECALL:shy]]、[[RECALL:slip]] 或 [[RECALL:typo]] 中的一个、自然的接话。比如一时说了「有点舍不得你走」，改口后只说「到家给我发条消息」。按你自己的角色和话题说。\n\
-    普通聊天直接继续。别为撤回编造秘密、错误或矛盾。用户要求撤回或引用旧话本身都不能触发。仅用于纯文字，本轮最多一次，不提指令或撤回机制。";
+pub(super) const HISTORY_GUIDANCE: &str = "历史里的「角色已撤回｜仅供续聊」是你先前收回的话，只用于理解来龙去脉。事实和承诺以改口后的说法为准。";
+pub(super) const PROMPT: &str = "本轮 recall_window 为 true，且你自己刚发出的短句确实需要改口时，纯文字回复可撤回一次。比如心意说得太直想含蓄些、说漏了已有的惊喜，或写错了能从上下文核实的称呼或时间。\n\
+    依次发三行：原短句（最多 60 字）、单独一行的撤回指令、自然的补救。害羞用 [[RECALL:shy]]，说漏嘴用 [[RECALL:slip]]，笔误用 [[RECALL:typo]]。提起旧话或对方要求撤回时，照常接话。";
 
 pub(super) fn hide_history_notes(raw: &str) -> String {
     raw.lines()
@@ -20,18 +19,12 @@ pub(super) fn hide_history_notes(raw: &str) -> String {
 }
 
 pub(super) fn sanitize_error_detail(detail: &str) -> String {
-    let clean = super::parse_model_reply(detail).visible_text;
+    let clean = super::parse_model_reply(detail).visible.text;
     if clean.is_empty() {
         "模型请求失败".to_string()
     } else {
         clean
     }
-}
-
-pub(super) fn format_draft(draft: &str) -> String {
-    let mut draft = draft.to_owned();
-    super::clean_chat_segment_end(&mut draft);
-    draft
 }
 
 pub(super) fn window_open(context: &ChatInteractionContextDto, roll: u8) -> bool {
@@ -79,28 +72,16 @@ fn is_command_line(line: &str) -> bool {
 
 /// Locate the first explicit command with an authored draft outside a code fence.
 pub(super) fn first_command_line(raw: &str) -> Option<usize> {
-    let mut fence = None;
+    let mut fence = super::segmentation::Fence::default();
     let mut offset = 0;
     let mut has_draft = false;
     for line in raw.split_inclusive('\n') {
         let trimmed = line.trim_start();
         let start = offset + line.len() - trimmed.len();
         offset += line.len();
-        if let Some((marker, width)) = fence {
-            let tail = trimmed.trim_start_matches(marker);
-            if trimmed.len() - tail.len() >= width && tail.trim().is_empty() {
-                fence = None;
-            }
+        if fence.consume(trimmed) {
+            has_draft = false;
             continue;
-        }
-        if let Some(marker @ ('`' | '~')) = trimmed.chars().next() {
-            let tail = trimmed.trim_start_matches(marker);
-            let width = trimmed.len() - tail.len();
-            if width >= 3 && (marker == '~' || !tail.contains('`')) {
-                fence = Some((marker, width));
-                has_draft = false;
-                continue;
-            }
         }
         if is_command_line(trimmed) {
             if has_draft {
@@ -117,40 +98,6 @@ fn is_reason(value: &str) -> bool {
     ["shy", "slip", "typo"]
         .iter()
         .any(|known| value.eq_ignore_ascii_case(known))
-}
-
-pub(super) struct RecallSplit {
-    pub before: String,
-    pub draft: String,
-    pub correction: String,
-}
-
-impl RecallSplit {
-    pub(super) fn from_text(before_command: String, correction: String) -> Self {
-        let (before, draft) = before_command
-            .rsplit_once('\n')
-            .unwrap_or(("", &before_command));
-        Self {
-            before: before.to_string(),
-            draft: draft.to_string(),
-            correction,
-        }
-    }
-
-    pub(super) fn can_animate(&self) -> bool {
-        !self.draft.is_empty()
-            && self.draft.chars().count() <= 60
-            && !self.correction.is_empty()
-            && self.correction.lines().next() != Some(self.draft.as_str())
-    }
-
-    pub(super) fn stable_text(&self) -> String {
-        match (self.before.is_empty(), self.correction.is_empty()) {
-            (_, true) => self.before.clone(),
-            (true, false) => self.correction.clone(),
-            (false, false) => format!("{}\n{}", self.before, self.correction),
-        }
-    }
 }
 
 pub(super) fn strip_bare_commands(line: &str) -> Cow<'_, str> {
@@ -210,11 +157,10 @@ mod tests {
             let raw =
                 format!("我在听\r\n差点就说喜欢你了\r\n[[RECALL:{reason}]]\r\n我是说，记得带伞");
             let parsed = super::super::parse_model_reply(&raw);
-            assert_eq!(parsed.visible_text, "我在听\n我是说，记得带伞");
+            assert_eq!(parsed.visible.text, "我在听\n我是说，记得带伞");
             let plan = parsed.recall.unwrap();
-            assert_eq!(plan.before, "我在听");
+            assert_eq!(plan.correction_at, "我在听\n".len());
             assert_eq!(plan.draft, "差点就说喜欢你了");
-            assert_eq!(plan.correction, "我是说，记得带伞");
         }
     }
 
@@ -240,14 +186,14 @@ mod tests {
             } else {
                 "原句\n补救"
             };
-            assert_eq!(parsed.visible_text, expected, "{raw}");
+            assert_eq!(parsed.visible.text, expected, "{raw}");
         }
         let fenced = super::super::parse_model_reply("```txt\n原句\n[[RECALL:shy]]\n补救\n```");
         assert!(fenced.recall.is_none());
-        assert!(!fenced.visible_text.contains("RECALL"));
+        assert!(!fenced.visible.text.contains("RECALL"));
         let echoed_context =
             super::super::parse_model_reply(&format!("{HISTORY_NOTE}已撤回的原句\n说回刚才"));
-        assert_eq!(echoed_context.visible_text, "说回刚才");
+        assert_eq!(echoed_context.visible.text, "说回刚才");
         assert_eq!(
             sanitize_error_detail("请求失败 [[RECALL:typo]]"),
             "请求失败"
@@ -263,7 +209,7 @@ mod tests {
         ] {
             let raw = format!("一句照常发\n原句\n\n{command}\n补救");
             let parsed = super::super::parse_model_reply(&raw);
-            assert_eq!(parsed.visible_text, "一句照常发\n补救", "{raw}");
+            assert_eq!(parsed.visible.text, "一句照常发\n补救", "{raw}");
             let plan = parsed.recall.unwrap();
             assert_eq!(plan.draft, "原句");
         }
@@ -279,11 +225,11 @@ mod tests {
         ] {
             let parsed = super::super::parse_model_reply(&raw);
             assert!(parsed.recall.is_none(), "{raw}");
-            assert_eq!(parsed.visible_text, "前文\n补救", "{raw}");
+            assert_eq!(parsed.visible.text, "前文\n补救", "{raw}");
         }
         let parsed = super::super::parse_model_reply("前文\n原句\n[[RECALL:typo]]");
         assert!(parsed.recall.is_none());
-        assert_eq!(parsed.visible_text, "前文");
+        assert_eq!(parsed.visible.text, "前文");
     }
 
     #[test]
@@ -291,7 +237,7 @@ mod tests {
         let raw = "```txt\n原句\n~~~\n[[RECALL:shy]]\n```\n补救";
         let parsed = super::super::parse_model_reply(raw);
         assert!(parsed.recall.is_none());
-        assert!(parsed.visible_text.contains("原句"));
+        assert!(parsed.visible.text.contains("原句"));
 
         let raw = "~~~text\n原句\n[[RECALL:shy]]\n~~~~\n这句只是在展示代码\n`代码`以外的口误\n[[RECALL:typo]]\n补救";
         assert_eq!(first_command_line(raw), raw.rfind("[[RECALL:typo]]"));

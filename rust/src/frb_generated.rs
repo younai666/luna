@@ -39,8 +39,8 @@ flutter_rust_bridge::frb_generated_boilerplate!(
                     default_rust_auto_opaque = RustAutoOpaqueMoi,
                 );
                 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-                pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1985973856;
-            
+                pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -252484791;
+
 
 // Section: executor
 
@@ -157,6 +157,17 @@ let api_manual = <bool>::sse_decode(&mut deserializer);deserializer.end(); move 
 let api_today = <String>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, String>((move ||  {
                          let output_ok = crate::api::character_memory::clear_character_memory(api_card_id, api_today)?;   std::result::Result::Ok(output_ok)
+                    })())
+                } })
+            }fn wire__crate__api__proactive__confirm_event_checkin_impl(port_: flutter_rust_bridge::for_generated::MessagePort,ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,rust_vec_len_: i32,data_len_: i32)  {
+                FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec,_,_>(flutter_rust_bridge::for_generated::TaskInfo{ debug_name: "confirm_event_checkin", port: Some(port_), mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal }, move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_card_id = <String>::sse_decode(&mut deserializer);
+let api_text = <String>::sse_decode(&mut deserializer);
+let api_sent_at_ms = <i64>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+                    transform_result_sse::<_, String>((move ||  {
+                         let output_ok = crate::api::proactive::confirm_event_checkin(api_card_id, api_text, api_sent_at_ms)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
             }fn wire__crate__api__character_memory__count_character_memory_entries_impl(port_: flutter_rust_bridge::for_generated::MessagePort,ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,rust_vec_len_: i32,data_len_: i32)  {
@@ -734,6 +745,18 @@ let api_legacy_slot = <Option<String>>::sse_decode(&mut deserializer);deserializ
                          let output_ok = crate::api::character_memory::sync_conversation_memory_history(api_history)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
+            }fn wire__crate__api__character_memory__sync_memory_retractions_impl(port_: flutter_rust_bridge::for_generated::MessagePort,ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,rust_vec_len_: i32,data_len_: i32)  {
+                FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec,_,_>(flutter_rust_bridge::for_generated::TaskInfo{ debug_name: "sync_memory_retractions", port: Some(port_), mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal }, move || {
+            let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
+            let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
+let api_card_id = <String>::sse_decode(&mut deserializer);
+let api_message_ids = <Vec<String>>::sse_decode(&mut deserializer);
+let api_history_version = <i64>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+                    transform_result_sse::<_, String>((move ||  {
+                         let output_ok = crate::api::character_memory::sync_memory_retractions(api_conversation_id, api_card_id, api_message_ids, api_history_version)?;   std::result::Result::Ok(output_ok)
+                    })())
+                } })
             }fn wire__crate__api__provider_config__test_image_provider_connection_impl(port_: flutter_rust_bridge::for_generated::MessagePort,ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,rust_vec_len_: i32,data_len_: i32)  {
                 FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec,_,_>(flutter_rust_bridge::for_generated::TaskInfo{ debug_name: "test_image_provider_connection", port: Some(port_), mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal }, move || {
             let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
@@ -792,7 +815,7 @@ let api_today = <String>::sse_decode(&mut deserializer);deserializer.end(); move
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <Vec<u8>>::sse_decode(deserializer);
         return String::from_utf8(inner).unwrap();}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ApiProtocol {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -803,7 +826,7 @@ let api_today = <String>::sse_decode(&mut deserializer);deserializer.end(); move
             _ => unreachable!("Invalid variant for ApiProtocol: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::AppSettingsDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_hapticsEnabled = <bool>::sse_decode(deserializer);
@@ -811,7 +834,7 @@ let mut var_softGlassRim = <bool>::sse_decode(deserializer);
 let mut var_autoSaveDraft = <bool>::sse_decode(deserializer);
 return crate::api::provider_config::AppSettingsDto{haptics_enabled: var_hapticsEnabled, soft_glass_rim: var_softGlassRim, auto_save_draft: var_autoSaveDraft};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::AppearanceConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_presetId = <String>::sse_decode(deserializer);
@@ -824,10 +847,11 @@ let mut var_userBubbleColor = <u32>::sse_decode(deserializer);
 let mut var_aiBubbleColor = <u32>::sse_decode(deserializer);
 return crate::api::provider_config::AppearanceConfigDto{preset_id: var_presetId, accent_color: var_accentColor, chat_bg_color: var_chatBgColor, chat_bg_image_path: var_chatBgImagePath, settings_bg_color: var_settingsBgColor, settings_bg_image_path: var_settingsBgImagePath, user_bubble_color: var_userBubbleColor, ai_bubble_color: var_aiBubbleColor};}
                 }
-                
+
                 impl SseDecode for crate::api::proactive::BackgroundInboxEventDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_silentCompletion = <Option<bool>>::sse_decode(deserializer);
+let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
 let mut var_followupSustain = <Option<bool>>::sse_decode(deserializer);
 let mut var_seq = <i64>::sse_decode(deserializer);
 let mut var_eventId = <String>::sse_decode(deserializer);
@@ -852,14 +876,14 @@ let mut var_createdAtMs = <i64>::sse_decode(deserializer);
 let mut var_localOffsetMinutes = <i32>::sse_decode(deserializer);
 let mut var_ok = <bool>::sse_decode(deserializer);
 let mut var_errorMessage = <String>::sse_decode(deserializer);
-return crate::api::proactive::BackgroundInboxEventDto{followup_delay_sec: var_followupDelaySec, followup_sustain: var_followupSustain, seq: var_seq, event_id: var_eventId, kind: var_kind, card_id: var_cardId, conversation_id: var_conversationId, reply_turn_id: var_replyTurnId, user_message_id: var_userMessageId, user_text: var_userText, user_sent_at_ms: var_userSentAtMs, ai_segments: var_aiSegments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, recall_directive: var_recallDirective, typing_rhythm: var_typingRhythm, generated_image_path: var_generatedImagePath, generated_image_mime: var_generatedImageMime, generated_image_is_sprite_sheet: var_generatedImageIsSpriteSheet, created_at_ms: var_createdAtMs, local_offset_minutes: var_localOffsetMinutes, ok: var_ok, error_message: var_errorMessage};}
+return crate::api::proactive::BackgroundInboxEventDto{silent_completion: var_silentCompletion, followup_delay_sec: var_followupDelaySec, followup_sustain: var_followupSustain, seq: var_seq, event_id: var_eventId, kind: var_kind, card_id: var_cardId, conversation_id: var_conversationId, reply_turn_id: var_replyTurnId, user_message_id: var_userMessageId, user_text: var_userText, user_sent_at_ms: var_userSentAtMs, ai_segments: var_aiSegments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, recall_directive: var_recallDirective, typing_rhythm: var_typingRhythm, generated_image_path: var_generatedImagePath, generated_image_mime: var_generatedImageMime, generated_image_is_sprite_sheet: var_generatedImageIsSpriteSheet, created_at_ms: var_createdAtMs, local_offset_minutes: var_localOffsetMinutes, ok: var_ok, error_message: var_errorMessage};}
                 }
-                
+
                 impl SseDecode for bool {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_u8().unwrap() != 0}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::CharacterCardDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_id = <String>::sse_decode(deserializer);
@@ -876,7 +900,7 @@ let mut var_isDefault = <bool>::sse_decode(deserializer);
 let mut var_scene = <String>::sse_decode(deserializer);
 return crate::api::provider_config::CharacterCardDto{id: var_id, name: var_name, remark_name: var_remarkName, description: var_description, character_setting: var_characterSetting, opening_statement: var_openingStatement, chat_style: var_chatStyle, advanced_prompt: var_advancedPrompt, marks: var_marks, avatar_path: var_avatarPath, is_default: var_isDefault, scene: var_scene};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::CharacterMemoryVaultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_cardId = <String>::sse_decode(deserializer);
@@ -889,14 +913,14 @@ let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
 let mut var_totalTurnsIngested = <u32>::sse_decode(deserializer);
 return crate::api::character_memory::CharacterMemoryVaultDto{card_id: var_cardId, card_name: var_cardName, summary: var_summary, impression_limit: var_impressionLimit, entries: var_entries, recent_background: var_recentBackground, updated_at_ms: var_updatedAtMs, total_turns_ingested: var_totalTurnsIngested};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ChatImageInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_mimeType = <String>::sse_decode(deserializer);
 let mut var_base64Data = <String>::sse_decode(deserializer);
 return crate::api::chat_completion::ChatImageInput{mime_type: var_mimeType, base64_data: var_base64Data};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ChatInteractionContextDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_shortFollowup = <Option<crate::api::chat_completion::ShortFollowupDto>>::sse_decode(deserializer);
@@ -906,17 +930,18 @@ let mut var_lastRecallAtMs = <Option<i64>>::sse_decode(deserializer);
 let mut var_userTurnsSinceRecall = <Option<u32>>::sse_decode(deserializer);
 return crate::api::chat_completion::ChatInteractionContextDto{short_followup: var_shortFollowup, single_user_message_id: var_singleUserMessageId, consecutive_reactions: var_consecutiveReactions, last_recall_at_ms: var_lastRecallAtMs, user_turns_since_recall: var_userTurnsSinceRecall};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ChatMessageTimeInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_afterBytes = <u32>::sse_decode(deserializer);
 let mut var_sentAt = <Option<String>>::sse_decode(deserializer);
 return crate::api::chat_completion::ChatMessageTimeInput{after_bytes: var_afterBytes, sent_at: var_sentAt};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ChatReplyResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_checkinDelivery = <Option<String>>::sse_decode(deserializer);
+let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
 let mut var_followupSustain = <Option<bool>>::sse_decode(deserializer);
 let mut var_ok = <bool>::sse_decode(deserializer);
 let mut var_statusCode = <u16>::sse_decode(deserializer);
@@ -935,9 +960,9 @@ let mut var_memoryUnavailable = <bool>::sse_decode(deserializer);
 let mut var_errorMessage = <String>::sse_decode(deserializer);
 let mut var_usedModel = <String>::sse_decode(deserializer);
 let mut var_reasoningEffort = <crate::api::provider_config::ReasoningEffort>::sse_decode(deserializer);
-return crate::api::chat_completion::ChatReplyResultDto{followup_delay_sec: var_followupDelaySec, followup_sustain: var_followupSustain, ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, reply_text: var_replyText, segments: var_segments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, silent_completion: var_silentCompletion, image_gen_request: var_imageGenRequest, recall_directive: var_recallDirective, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, typing_rhythm: var_typingRhythm, memory_unavailable: var_memoryUnavailable, error_message: var_errorMessage, used_model: var_usedModel, reasoning_effort: var_reasoningEffort};}
+return crate::api::chat_completion::ChatReplyResultDto{checkin_delivery: var_checkinDelivery, followup_delay_sec: var_followupDelaySec, followup_sustain: var_followupSustain, ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, reply_text: var_replyText, segments: var_segments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, silent_completion: var_silentCompletion, image_gen_request: var_imageGenRequest, recall_directive: var_recallDirective, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, typing_rhythm: var_typingRhythm, memory_unavailable: var_memoryUnavailable, error_message: var_errorMessage, used_model: var_usedModel, reasoning_effort: var_reasoningEffort};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ChatTimeContextDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_isFirstTurn = <bool>::sse_decode(deserializer);
@@ -946,7 +971,7 @@ let mut var_previousMessageAt = <Option<String>>::sse_decode(deserializer);
 let mut var_currentUserText = <String>::sse_decode(deserializer);
 return crate::api::chat_completion::ChatTimeContextDto{is_first_turn: var_isFirstTurn, current_message_at: var_currentMessageAt, previous_message_at: var_previousMessageAt, current_user_text: var_currentUserText};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ChatTurnInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_role = <String>::sse_decode(deserializer);
@@ -957,7 +982,7 @@ let mut var_replyTargets = <Option<Vec<crate::api::chat_completion::ReplyTargetI
 let mut var_messageTimes = <Option<Vec<crate::api::chat_completion::ChatMessageTimeInput>>>::sse_decode(deserializer);
 return crate::api::chat_completion::ChatTurnInput{role: var_role, content: var_content, images: var_images, reply_quotes: var_replyQuotes, reply_targets: var_replyTargets, message_times: var_messageTimes};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ConnectionTestResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_ok = <bool>::sse_decode(deserializer);
@@ -968,7 +993,7 @@ let mut var_message = <String>::sse_decode(deserializer);
 let mut var_detail = <String>::sse_decode(deserializer);
 return crate::api::provider_config::ConnectionTestResultDto{ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, probed_endpoint: var_probedEndpoint, message: var_message, detail: var_detail};}
                 }
-                
+
                 impl SseDecode for crate::api::proactive::DetachedJobStatusDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_jobId = <String>::sse_decode(deserializer);
@@ -982,7 +1007,7 @@ let mut var_createdAtMs = <i64>::sse_decode(deserializer);
 let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
 return crate::api::proactive::DetachedJobStatusDto{job_id: var_jobId, kind: var_kind, card_id: var_cardId, conversation_id: var_conversationId, reply_turn_id: var_replyTurnId, status: var_status, error_message: var_errorMessage, created_at_ms: var_createdAtMs, updated_at_ms: var_updatedAtMs};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::EndpointValidationDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_isValid = <bool>::sse_decode(deserializer);
@@ -993,7 +1018,7 @@ let mut var_isLoopback = <bool>::sse_decode(deserializer);
 let mut var_errorMessage = <String>::sse_decode(deserializer);
 return crate::api::provider_config::EndpointValidationDto{is_valid: var_isValid, normalized_base_url: var_normalizedBaseUrl, models_endpoint: var_modelsEndpoint, chat_endpoint: var_chatEndpoint, is_loopback: var_isLoopback, error_message: var_errorMessage};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::FetchModelsResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_ok = <bool>::sse_decode(deserializer);
@@ -1005,7 +1030,7 @@ let mut var_primaryModel = <String>::sse_decode(deserializer);
 let mut var_message = <String>::sse_decode(deserializer);
 return crate::api::provider_config::FetchModelsResultDto{ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, fetched_count: var_fetchedCount, models: var_models, primary_model: var_primaryModel, message: var_message};}
                 }
-                
+
                 impl SseDecode for crate::api::image_generation::GeneratedImageResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_ok = <bool>::sse_decode(deserializer);
@@ -1018,17 +1043,17 @@ let mut var_errorMessage = <String>::sse_decode(deserializer);
 let mut var_usedModel = <String>::sse_decode(deserializer);
 return crate::api::image_generation::GeneratedImageResultDto{ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, mime_type: var_mimeType, base64_data: var_base64Data, is_sprite_sheet_for_gif: var_isSpriteSheetForGif, error_message: var_errorMessage, used_model: var_usedModel};}
                 }
-                
+
                 impl SseDecode for i32 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_i32::<NativeEndian>().unwrap()}
                 }
-                
+
                 impl SseDecode for i64 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_i64::<NativeEndian>().unwrap()}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ImageApiProtocol {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1039,7 +1064,7 @@ return crate::api::image_generation::GeneratedImageResultDto{ok: var_ok, status_
             _ => unreachable!("Invalid variant for ImageApiProtocol: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ImageGenDirectiveDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_prompt = <String>::sse_decode(deserializer);
@@ -1047,7 +1072,7 @@ let mut var_isGif = <bool>::sse_decode(deserializer);
 let mut var_useImg2Img = <bool>::sse_decode(deserializer);
 return crate::api::chat_completion::ImageGenDirectiveDto{prompt: var_prompt, is_gif: var_isGif, use_img2img: var_useImg2Img};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ImageProviderConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_protocol = <crate::api::provider_config::ImageApiProtocol>::sse_decode(deserializer);
@@ -1060,7 +1085,7 @@ let mut var_apiKeyPreview = <String>::sse_decode(deserializer);
 let mut var_inheritsTextApiKey = <bool>::sse_decode(deserializer);
 return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protocol, base_url: var_baseUrl, primary_model: var_primaryModel, models: var_models, quality: var_quality, has_api_key: var_hasApiKey, api_key_preview: var_apiKeyPreview, inherits_text_api_key: var_inheritsTextApiKey};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ImageQuality {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1072,7 +1097,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
             _ => unreachable!("Invalid variant for ImageQuality: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for Vec<String> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1080,7 +1105,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<String>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::proactive::BackgroundInboxEventDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1088,7 +1113,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::proactive::BackgroundInboxEventDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::provider_config::CharacterCardDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1096,7 +1121,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::provider_config::CharacterCardDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::chat_completion::ChatImageInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1104,7 +1129,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::chat_completion::ChatImageInput>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::chat_completion::ChatMessageTimeInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1112,7 +1137,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::chat_completion::ChatMessageTimeInput>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::chat_completion::ChatTurnInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1120,7 +1145,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::chat_completion::ChatTurnInput>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::proactive::DetachedJobStatusDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1128,7 +1153,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::proactive::DetachedJobStatusDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::character_memory::MemoryEntryDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1136,7 +1161,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::character_memory::MemoryEntryDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::character_memory::MemoryHistoryMessageDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1144,7 +1169,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::character_memory::MemoryHistoryMessageDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::provider_config::ModelCatalogEntry> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1152,7 +1177,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::provider_config::ModelCatalogEntry>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<Option<u32>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1160,7 +1185,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<Option<u32>>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<u8> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1168,7 +1193,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<u8>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::proactive::ProactiveRoleConfigDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1176,7 +1201,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::proactive::ProactiveRoleConfigDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::character_memory::RecentMemoryBackgroundDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1184,7 +1209,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::character_memory::RecentMemoryBackgroundDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::chat_completion::ReplyQuoteInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1192,7 +1217,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::chat_completion::ReplyQuoteInput>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::chat_completion::ReplySegmentQuoteDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1200,7 +1225,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::chat_completion::ReplySegmentQuoteDto>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for Vec<crate::api::chat_completion::ReplyTargetInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut len_ = <i32>::sse_decode(deserializer);
@@ -1208,7 +1233,7 @@ return crate::api::provider_config::ImageProviderConfigDto{protocol: var_protoco
         for idx_ in 0..len_ { ans_.push(<crate::api::chat_completion::ReplyTargetInput>::sse_decode(deserializer)); }
         return ans_;}
                 }
-                
+
                 impl SseDecode for crate::api::proactive::LiveCharacterStateDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_cardId = <String>::sse_decode(deserializer);
@@ -1219,7 +1244,7 @@ let mut var_mood = <String>::sse_decode(deserializer);
 let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
 return crate::api::proactive::LiveCharacterStateDto{card_id: var_cardId, local_date: var_localDate, location: var_location, activity: var_activity, mood: var_mood, updated_at_ms: var_updatedAtMs};}
                 }
-                
+
                 impl SseDecode for crate::api::app_update::LunaDownloadStatus {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1232,7 +1257,7 @@ return crate::api::proactive::LiveCharacterStateDto{card_id: var_cardId, local_d
             _ => unreachable!("Invalid variant for LunaDownloadStatus: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::app_update::LunaRelease {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_version = <String>::sse_decode(deserializer);
@@ -1242,14 +1267,14 @@ let mut var_size = <u32>::sse_decode(deserializer);
 let mut var_digest = <String>::sse_decode(deserializer);
 return crate::api::app_update::LunaRelease{version: var_version, notes: var_notes, apk_name: var_apkName, size: var_size, digest: var_digest};}
                 }
-                
+
                 impl SseDecode for crate::api::app_update::LunaUpdateCheck {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_release = <Option<crate::api::app_update::LunaRelease>>::sse_decode(deserializer);
 let mut var_error = <Option<String>>::sse_decode(deserializer);
 return crate::api::app_update::LunaUpdateCheck{release: var_release, error: var_error};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::MemoryActivation {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1260,32 +1285,34 @@ return crate::api::app_update::LunaUpdateCheck{release: var_release, error: var_
             _ => unreachable!("Invalid variant for MemoryActivation: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::MemoryCheckpointDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_indexedCount = <u32>::sse_decode(deserializer);
+let mut var_recalledCount = <u32>::sse_decode(deserializer);
 let mut var_timedCount = <u32>::sse_decode(deserializer);
 let mut var_lastMessageId = <String>::sse_decode(deserializer);
 let mut var_lastSentAtMs = <i64>::sse_decode(deserializer);
 let mut var_lastIsUser = <bool>::sse_decode(deserializer);
 let mut var_historyVersion = <i64>::sse_decode(deserializer);
 let mut var_retainedStart = <u32>::sse_decode(deserializer);
-return crate::api::character_memory::MemoryCheckpointDto{indexed_count: var_indexedCount, timed_count: var_timedCount, last_message_id: var_lastMessageId, last_sent_at_ms: var_lastSentAtMs, last_is_user: var_lastIsUser, history_version: var_historyVersion, retained_start: var_retainedStart};}
+return crate::api::character_memory::MemoryCheckpointDto{indexed_count: var_indexedCount, recalled_count: var_recalledCount, timed_count: var_timedCount, last_message_id: var_lastMessageId, last_sent_at_ms: var_lastSentAtMs, last_is_user: var_lastIsUser, history_version: var_historyVersion, retained_start: var_retainedStart};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::MemoryEntryDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_id = <String>::sse_decode(deserializer);
 let mut var_content = <String>::sse_decode(deserializer);
+let mut var_editableContent = <String>::sse_decode(deserializer);
 let mut var_importance = <u8>::sse_decode(deserializer);
 let mut var_pinned = <bool>::sse_decode(deserializer);
 let mut var_active = <bool>::sse_decode(deserializer);
 let mut var_activation = <crate::api::character_memory::MemoryActivation>::sse_decode(deserializer);
 let mut var_createdAtMs = <i64>::sse_decode(deserializer);
 let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
-return crate::api::character_memory::MemoryEntryDto{id: var_id, content: var_content, importance: var_importance, pinned: var_pinned, active: var_active, activation: var_activation, created_at_ms: var_createdAtMs, updated_at_ms: var_updatedAtMs};}
+return crate::api::character_memory::MemoryEntryDto{id: var_id, content: var_content, editable_content: var_editableContent, importance: var_importance, pinned: var_pinned, active: var_active, activation: var_activation, created_at_ms: var_createdAtMs, updated_at_ms: var_updatedAtMs};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::MemoryHistoryMessageDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_id = <String>::sse_decode(deserializer);
@@ -1298,7 +1325,7 @@ let mut var_localDate = <String>::sse_decode(deserializer);
 let mut var_localMinute = <Option<u32>>::sse_decode(deserializer);
 return crate::api::character_memory::MemoryHistoryMessageDto{id: var_id, is_user: var_isUser, content: var_content, images: var_images, recalled: var_recalled, sent_at_ms: var_sentAtMs, local_date: var_localDate, local_minute: var_localMinute};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::MemoryHistorySyncDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_conversationId = <String>::sse_decode(deserializer);
@@ -1312,7 +1339,7 @@ let mut var_expectedTimedCount = <u32>::sse_decode(deserializer);
 let mut var_localMinutes = <Vec<Option<u32>>>::sse_decode(deserializer);
 return crate::api::character_memory::MemoryHistorySyncDto{conversation_id: var_conversationId, card_id: var_cardId, expected_count: var_expectedCount, expected_last_id: var_expectedLastId, expected_history_version: var_expectedHistoryVersion, reset: var_reset, messages: var_messages, expected_timed_count: var_expectedTimedCount, local_minutes: var_localMinutes};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::MemoryMaintenanceDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_committed = <bool>::sse_decode(deserializer);
@@ -1320,7 +1347,7 @@ let mut var_hasMore = <bool>::sse_decode(deserializer);
 let mut var_reflectionDue = <bool>::sse_decode(deserializer);
 return crate::api::character_memory::MemoryMaintenanceDto{committed: var_committed, has_more: var_hasMore, reflection_due: var_reflectionDue};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ModelCatalogEntry {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_id = <String>::sse_decode(deserializer);
@@ -1329,7 +1356,7 @@ let mut var_ownedBy = <String>::sse_decode(deserializer);
 let mut var_isManual = <bool>::sse_decode(deserializer);
 return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: var_displayName, owned_by: var_ownedBy, is_manual: var_isManual};}
                 }
-                
+
                 impl SseDecode for Option<String> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1338,7 +1365,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<bool> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1356,7 +1383,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::chat_completion::ChatTimeContextDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1365,7 +1392,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::proactive::DetachedJobStatusDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1374,7 +1401,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<i64> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1383,7 +1410,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::chat_completion::ImageGenDirectiveDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1392,7 +1419,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::proactive::LiveCharacterStateDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1401,7 +1428,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::app_update::LunaRelease> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1410,7 +1437,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::character_memory::MemoryCheckpointDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1419,7 +1446,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::chat_completion::RecallDirectiveDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1428,7 +1455,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<crate::api::chat_completion::ShortFollowupDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1446,7 +1473,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<Vec<crate::api::chat_completion::ChatMessageTimeInput>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1455,7 +1482,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<Vec<crate::api::chat_completion::ReplyQuoteInput>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1464,7 +1491,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<Vec<crate::api::chat_completion::ReplySegmentQuoteDto>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1473,7 +1500,7 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for Option<Vec<crate::api::chat_completion::ReplyTargetInput>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1482,21 +1509,21 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
                 return None;
             }}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::PersonaConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_name = <String>::sse_decode(deserializer);
 let mut var_systemPrompt = <String>::sse_decode(deserializer);
 return crate::api::provider_config::PersonaConfigDto{name: var_name, system_prompt: var_systemPrompt};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::PersonaLibraryDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_activeCardId = <String>::sse_decode(deserializer);
 let mut var_cards = <Vec<crate::api::provider_config::CharacterCardDto>>::sse_decode(deserializer);
 return crate::api::provider_config::PersonaLibraryDto{active_card_id: var_activeCardId, cards: var_cards};}
                 }
-                
+
                 impl SseDecode for crate::api::proactive::ProactiveRoleConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_cardId = <String>::sse_decode(deserializer);
@@ -1510,7 +1537,7 @@ let mut var_nextWakeAtMs = <Option<i64>>::sse_decode(deserializer);
 let mut var_lastProactiveAtMs = <Option<i64>>::sse_decode(deserializer);
 return crate::api::proactive::ProactiveRoleConfigDto{card_id: var_cardId, enabled: var_enabled, daily_cap: var_dailyCap, unread_backoff_limit: var_unreadBackoffLimit, consecutive_unread: var_consecutiveUnread, sent_today_count: var_sentTodayCount, paused_for_unread: var_pausedForUnread, next_wake_at_ms: var_nextWakeAtMs, last_proactive_at_ms: var_lastProactiveAtMs};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ProviderConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_protocol = <crate::api::provider_config::ApiProtocol>::sse_decode(deserializer);
@@ -1524,7 +1551,7 @@ let mut var_contextThreshold = <u32>::sse_decode(deserializer);
 let mut var_reasoningEffort = <crate::api::provider_config::ReasoningEffort>::sse_decode(deserializer);
 return crate::api::provider_config::ProviderConfigDto{protocol: var_protocol, base_url: var_baseUrl, primary_model: var_primaryModel, models: var_models, has_api_key: var_hasApiKey, api_key_preview: var_apiKeyPreview, context_length: var_contextLength, context_threshold: var_contextThreshold, reasoning_effort: var_reasoningEffort};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::ReasoningEffort {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1538,14 +1565,14 @@ return crate::api::provider_config::ProviderConfigDto{protocol: var_protocol, ba
             _ => unreachable!("Invalid variant for ReasoningEffort: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::RecallDirectiveDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_draft = <String>::sse_decode(deserializer);
 let mut var_precedingSegments = <u32>::sse_decode(deserializer);
 return crate::api::chat_completion::RecallDirectiveDto{draft: var_draft, preceding_segments: var_precedingSegments};}
                 }
-                
+
                 impl SseDecode for crate::api::character_memory::RecentMemoryBackgroundDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_conversationId = <String>::sse_decode(deserializer);
@@ -1553,7 +1580,7 @@ let mut var_id = <String>::sse_decode(deserializer);
 let mut var_text = <String>::sse_decode(deserializer);
 return crate::api::character_memory::RecentMemoryBackgroundDto{conversation_id: var_conversationId, id: var_id, text: var_text};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ReplyQuoteInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_afterBytes = <u32>::sse_decode(deserializer);
@@ -1562,7 +1589,7 @@ let mut var_text = <String>::sse_decode(deserializer);
 let mut var_imageCount = <u32>::sse_decode(deserializer);
 return crate::api::chat_completion::ReplyQuoteInput{after_bytes: var_afterBytes, source: var_source, text: var_text, image_count: var_imageCount};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ReplyQuoteSource {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1574,14 +1601,14 @@ return crate::api::chat_completion::ReplyQuoteInput{after_bytes: var_afterBytes,
             _ => unreachable!("Invalid variant for ReplyQuoteSource: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ReplySegmentQuoteDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_segmentIndex = <Option<u32>>::sse_decode(deserializer);
 let mut var_messageId = <String>::sse_decode(deserializer);
 return crate::api::chat_completion::ReplySegmentQuoteDto{segment_index: var_segmentIndex, message_id: var_messageId};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ReplyTargetInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_messageId = <String>::sse_decode(deserializer);
@@ -1589,7 +1616,7 @@ let mut var_afterBytes = <u32>::sse_decode(deserializer);
 let mut var_photoIndex = <Option<u32>>::sse_decode(deserializer);
 return crate::api::chat_completion::ReplyTargetInput{message_id: var_messageId, after_bytes: var_afterBytes, photo_index: var_photoIndex};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ReplyTypingRhythm {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut inner = <i32>::sse_decode(deserializer);
@@ -1600,7 +1627,7 @@ return crate::api::chat_completion::ReplyTargetInput{message_id: var_messageId, 
             _ => unreachable!("Invalid variant for ReplyTypingRhythm: {}", inner),
         };}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::SceneDraftRequestDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_cardId = <Option<String>>::sse_decode(deserializer);
@@ -1610,9 +1637,10 @@ let mut var_characterSetting = <String>::sse_decode(deserializer);
 let mut var_chatStyle = <String>::sse_decode(deserializer);
 let mut var_currentScene = <String>::sse_decode(deserializer);
 let mut var_userHint = <String>::sse_decode(deserializer);
-return crate::api::provider_config::SceneDraftRequestDto{card_id: var_cardId, name: var_name, description: var_description, character_setting: var_characterSetting, chat_style: var_chatStyle, current_scene: var_currentScene, user_hint: var_userHint};}
+let mut var_previousScene = <Option<String>>::sse_decode(deserializer);
+return crate::api::provider_config::SceneDraftRequestDto{card_id: var_cardId, name: var_name, description: var_description, character_setting: var_characterSetting, chat_style: var_chatStyle, current_scene: var_currentScene, user_hint: var_userHint, previous_scene: var_previousScene};}
                 }
-                
+
                 impl SseDecode for crate::api::provider_config::SceneDraftResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_ok = <bool>::sse_decode(deserializer);
@@ -1621,7 +1649,7 @@ let mut var_errorMessage = <String>::sse_decode(deserializer);
 let mut var_usedModel = <String>::sse_decode(deserializer);
 return crate::api::provider_config::SceneDraftResultDto{ok: var_ok, scene_text: var_sceneText, error_message: var_errorMessage, used_model: var_usedModel};}
                 }
-                
+
                 impl SseDecode for crate::api::chat_completion::ShortFollowupDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_elapsedSec = <u32>::sse_decode(deserializer);
@@ -1635,22 +1663,22 @@ return crate::api::chat_completion::ShortFollowupDto{elapsed_sec: var_elapsedSec
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_u16::<NativeEndian>().unwrap()}
                 }
-                
+
                 impl SseDecode for u32 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_u32::<NativeEndian>().unwrap()}
                 }
-                
+
                 impl SseDecode for u8 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_u8().unwrap()}
                 }
-                
+
                 impl SseDecode for () {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {}
                 }
-                
+
                 fn pde_ffi_dispatcher_primary_impl(
                     func_id: i32,port: flutter_rust_bridge::for_generated::MessagePort,
                     ptr: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1669,57 +1697,59 @@ return crate::api::chat_completion::ShortFollowupDto{elapsed_sec: var_elapsedSec
 9 => wire__crate__api__provider_config__character_card_dto_default_impl(port, ptr, rust_vec_len, data_len),
 10 => wire__crate__api__app_update__check_luna_update_impl(port, ptr, rust_vec_len, data_len),
 11 => wire__crate__api__character_memory__clear_character_memory_impl(port, ptr, rust_vec_len, data_len),
-12 => wire__crate__api__character_memory__count_character_memory_entries_impl(port, ptr, rust_vec_len, data_len),
-14 => wire__crate__api__provider_config__delete_character_card_impl(port, ptr, rust_vec_len, data_len),
-15 => wire__crate__api__character_memory__delete_conversation_memory_history_impl(port, ptr, rust_vec_len, data_len),
-16 => wire__crate__api__character_memory__delete_memory_entry_impl(port, ptr, rust_vec_len, data_len),
-17 => wire__crate__api__character_memory__delete_recent_memory_background_impl(port, ptr, rust_vec_len, data_len),
-18 => wire__crate__api__app_update__download_luna_update_impl(port, ptr, rust_vec_len, data_len),
-20 => wire__crate__api__provider_config__fetch_image_models_impl(port, ptr, rust_vec_len, data_len),
-21 => wire__crate__api__provider_config__fetch_remote_models_impl(port, ptr, rust_vec_len, data_len),
-22 => wire__crate__api__provider_config__finish_pending_character_deletions_impl(port, ptr, rust_vec_len, data_len),
-23 => wire__crate__api__provider_config__generate_character_scene_draft_impl(port, ptr, rust_vec_len, data_len),
-24 => wire__crate__api__image_generation__generate_luna_image_impl(port, ptr, rust_vec_len, data_len),
-25 => wire__crate__api__proactive__get_detached_job_status_impl(port, ptr, rust_vec_len, data_len),
-26 => wire__crate__api__provider_config__image_api_protocol_default_impl(port, ptr, rust_vec_len, data_len),
-27 => wire__crate__api__provider_config__image_quality_default_impl(port, ptr, rust_vec_len, data_len),
-28 => wire__crate__api__luna_core__init_app_impl(port, ptr, rust_vec_len, data_len),
-29 => wire__crate__api__provider_config__init_storage_impl(port, ptr, rust_vec_len, data_len),
-30 => wire__crate__api__proactive__list_active_detached_jobs_impl(port, ptr, rust_vec_len, data_len),
-31 => wire__crate__api__proactive__list_pending_inbox_events_impl(port, ptr, rust_vec_len, data_len),
-32 => wire__crate__api__proactive__list_proactive_role_configs_impl(port, ptr, rust_vec_len, data_len),
-35 => wire__crate__api__character_memory__load_character_memory_impl(port, ptr, rust_vec_len, data_len),
-37 => wire__crate__api__proactive__load_live_character_state_impl(port, ptr, rust_vec_len, data_len),
-41 => wire__crate__api__proactive__load_proactive_role_config_impl(port, ptr, rust_vec_len, data_len),
-43 => wire__crate__api__character_memory__memory_checkpoint_dto_default_impl(port, ptr, rust_vec_len, data_len),
-44 => wire__crate__api__character_memory__memory_maintenance_dto_default_impl(port, ptr, rust_vec_len, data_len),
-47 => wire__crate__api__character_memory__observe_conversation_memory_impl(port, ptr, rust_vec_len, data_len),
-49 => wire__crate__api__provider_config__persona_config_dto_default_impl(port, ptr, rust_vec_len, data_len),
-50 => wire__crate__api__character_memory__read_memory_checkpoint_impl(port, ptr, rust_vec_len, data_len),
-51 => wire__crate__api__provider_config__reasoning_effort_default_impl(port, ptr, rust_vec_len, data_len),
-52 => wire__crate__api__character_memory__reconcile_memory_history_impl(port, ptr, rust_vec_len, data_len),
-53 => wire__crate__api__proactive__record_user_message_activity_impl(port, ptr, rust_vec_len, data_len),
-54 => wire__crate__api__character_memory__reflect_character_memory_impl(port, ptr, rust_vec_len, data_len),
-55 => wire__crate__api__character_memory__refresh_character_memory_summary_impl(port, ptr, rust_vec_len, data_len),
-56 => wire__crate__api__provider_config__remove_catalog_model_impl(port, ptr, rust_vec_len, data_len),
-57 => wire__crate__api__provider_config__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-58 => wire__crate__api__provider_config__save_appearance_config_impl(port, ptr, rust_vec_len, data_len),
-59 => wire__crate__api__provider_config__save_character_card_impl(port, ptr, rust_vec_len, data_len),
-60 => wire__crate__api__provider_config__save_image_provider_config_impl(port, ptr, rust_vec_len, data_len),
-61 => wire__crate__api__provider_config__save_provider_config_impl(port, ptr, rust_vec_len, data_len),
-62 => wire__crate__api__provider_config__select_active_character_card_impl(port, ptr, rust_vec_len, data_len),
-63 => wire__crate__api__chat_completion__send_chat_completion_impl(port, ptr, rust_vec_len, data_len),
-64 => wire__crate__api__character_memory__set_memory_entry_archived_impl(port, ptr, rust_vec_len, data_len),
-65 => wire__crate__api__proactive__set_role_proactive_enabled_impl(port, ptr, rust_vec_len, data_len),
-68 => wire__crate__api__character_memory__sync_conversation_memory_history_impl(port, ptr, rust_vec_len, data_len),
-69 => wire__crate__api__provider_config__test_image_provider_connection_impl(port, ptr, rust_vec_len, data_len),
-70 => wire__crate__api__provider_config__test_provider_connection_impl(port, ptr, rust_vec_len, data_len),
-71 => wire__crate__api__character_memory__toggle_memory_entry_pin_impl(port, ptr, rust_vec_len, data_len),
-72 => wire__crate__api__character_memory__update_character_memory_summary_impl(port, ptr, rust_vec_len, data_len),
+12 => wire__crate__api__proactive__confirm_event_checkin_impl(port, ptr, rust_vec_len, data_len),
+13 => wire__crate__api__character_memory__count_character_memory_entries_impl(port, ptr, rust_vec_len, data_len),
+15 => wire__crate__api__provider_config__delete_character_card_impl(port, ptr, rust_vec_len, data_len),
+16 => wire__crate__api__character_memory__delete_conversation_memory_history_impl(port, ptr, rust_vec_len, data_len),
+17 => wire__crate__api__character_memory__delete_memory_entry_impl(port, ptr, rust_vec_len, data_len),
+18 => wire__crate__api__character_memory__delete_recent_memory_background_impl(port, ptr, rust_vec_len, data_len),
+19 => wire__crate__api__app_update__download_luna_update_impl(port, ptr, rust_vec_len, data_len),
+21 => wire__crate__api__provider_config__fetch_image_models_impl(port, ptr, rust_vec_len, data_len),
+22 => wire__crate__api__provider_config__fetch_remote_models_impl(port, ptr, rust_vec_len, data_len),
+23 => wire__crate__api__provider_config__finish_pending_character_deletions_impl(port, ptr, rust_vec_len, data_len),
+24 => wire__crate__api__provider_config__generate_character_scene_draft_impl(port, ptr, rust_vec_len, data_len),
+25 => wire__crate__api__image_generation__generate_luna_image_impl(port, ptr, rust_vec_len, data_len),
+26 => wire__crate__api__proactive__get_detached_job_status_impl(port, ptr, rust_vec_len, data_len),
+27 => wire__crate__api__provider_config__image_api_protocol_default_impl(port, ptr, rust_vec_len, data_len),
+28 => wire__crate__api__provider_config__image_quality_default_impl(port, ptr, rust_vec_len, data_len),
+29 => wire__crate__api__luna_core__init_app_impl(port, ptr, rust_vec_len, data_len),
+30 => wire__crate__api__provider_config__init_storage_impl(port, ptr, rust_vec_len, data_len),
+31 => wire__crate__api__proactive__list_active_detached_jobs_impl(port, ptr, rust_vec_len, data_len),
+32 => wire__crate__api__proactive__list_pending_inbox_events_impl(port, ptr, rust_vec_len, data_len),
+33 => wire__crate__api__proactive__list_proactive_role_configs_impl(port, ptr, rust_vec_len, data_len),
+36 => wire__crate__api__character_memory__load_character_memory_impl(port, ptr, rust_vec_len, data_len),
+38 => wire__crate__api__proactive__load_live_character_state_impl(port, ptr, rust_vec_len, data_len),
+42 => wire__crate__api__proactive__load_proactive_role_config_impl(port, ptr, rust_vec_len, data_len),
+44 => wire__crate__api__character_memory__memory_checkpoint_dto_default_impl(port, ptr, rust_vec_len, data_len),
+45 => wire__crate__api__character_memory__memory_maintenance_dto_default_impl(port, ptr, rust_vec_len, data_len),
+48 => wire__crate__api__character_memory__observe_conversation_memory_impl(port, ptr, rust_vec_len, data_len),
+50 => wire__crate__api__provider_config__persona_config_dto_default_impl(port, ptr, rust_vec_len, data_len),
+51 => wire__crate__api__character_memory__read_memory_checkpoint_impl(port, ptr, rust_vec_len, data_len),
+52 => wire__crate__api__provider_config__reasoning_effort_default_impl(port, ptr, rust_vec_len, data_len),
+53 => wire__crate__api__character_memory__reconcile_memory_history_impl(port, ptr, rust_vec_len, data_len),
+54 => wire__crate__api__proactive__record_user_message_activity_impl(port, ptr, rust_vec_len, data_len),
+55 => wire__crate__api__character_memory__reflect_character_memory_impl(port, ptr, rust_vec_len, data_len),
+56 => wire__crate__api__character_memory__refresh_character_memory_summary_impl(port, ptr, rust_vec_len, data_len),
+57 => wire__crate__api__provider_config__remove_catalog_model_impl(port, ptr, rust_vec_len, data_len),
+58 => wire__crate__api__provider_config__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+59 => wire__crate__api__provider_config__save_appearance_config_impl(port, ptr, rust_vec_len, data_len),
+60 => wire__crate__api__provider_config__save_character_card_impl(port, ptr, rust_vec_len, data_len),
+61 => wire__crate__api__provider_config__save_image_provider_config_impl(port, ptr, rust_vec_len, data_len),
+62 => wire__crate__api__provider_config__save_provider_config_impl(port, ptr, rust_vec_len, data_len),
+63 => wire__crate__api__provider_config__select_active_character_card_impl(port, ptr, rust_vec_len, data_len),
+64 => wire__crate__api__chat_completion__send_chat_completion_impl(port, ptr, rust_vec_len, data_len),
+65 => wire__crate__api__character_memory__set_memory_entry_archived_impl(port, ptr, rust_vec_len, data_len),
+66 => wire__crate__api__proactive__set_role_proactive_enabled_impl(port, ptr, rust_vec_len, data_len),
+69 => wire__crate__api__character_memory__sync_conversation_memory_history_impl(port, ptr, rust_vec_len, data_len),
+70 => wire__crate__api__character_memory__sync_memory_retractions_impl(port, ptr, rust_vec_len, data_len),
+71 => wire__crate__api__provider_config__test_image_provider_connection_impl(port, ptr, rust_vec_len, data_len),
+72 => wire__crate__api__provider_config__test_provider_connection_impl(port, ptr, rust_vec_len, data_len),
+73 => wire__crate__api__character_memory__toggle_memory_entry_pin_impl(port, ptr, rust_vec_len, data_len),
+74 => wire__crate__api__character_memory__update_character_memory_summary_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
                 }
-                
+
                 fn pde_ffi_dispatcher_sync_impl(
                     func_id: i32,
                     ptr: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1729,24 +1759,24 @@ return crate::api::chat_completion::ShortFollowupDto{elapsed_sec: var_elapsedSec
                     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
                     match func_id {
                         8 => wire__crate__api__luna_core__cancel_luna_request_impl(ptr, rust_vec_len, data_len),
-13 => wire__crate__api__provider_config__default_base_url_for_protocol_impl(ptr, rust_vec_len, data_len),
-19 => wire__crate__api__luna_core__engine_status_impl(ptr, rust_vec_len, data_len),
-33 => wire__crate__api__provider_config__load_app_settings_impl(ptr, rust_vec_len, data_len),
-34 => wire__crate__api__provider_config__load_appearance_config_impl(ptr, rust_vec_len, data_len),
-36 => wire__crate__api__provider_config__load_image_provider_config_impl(ptr, rust_vec_len, data_len),
-38 => wire__crate__api__provider_config__load_model_key_slot_impl(ptr, rust_vec_len, data_len),
-39 => wire__crate__api__provider_config__load_persona_config_impl(ptr, rust_vec_len, data_len),
-40 => wire__crate__api__provider_config__load_persona_library_impl(ptr, rust_vec_len, data_len),
-42 => wire__crate__api__provider_config__load_provider_config_impl(ptr, rust_vec_len, data_len),
-45 => wire__crate__api__provider_config__normalize_and_validate_endpoint_impl(ptr, rust_vec_len, data_len),
-46 => wire__crate__api__provider_config__normalize_and_validate_image_endpoint_impl(ptr, rust_vec_len, data_len),
-48 => wire__crate__api__app_update__pause_luna_download_impl(ptr, rust_vec_len, data_len),
-66 => wire__crate__api__provider_config__set_runtime_model_keys_impl(ptr, rust_vec_len, data_len),
-67 => wire__crate__api__luna_core__start_luna_request_impl(ptr, rust_vec_len, data_len),
+14 => wire__crate__api__provider_config__default_base_url_for_protocol_impl(ptr, rust_vec_len, data_len),
+20 => wire__crate__api__luna_core__engine_status_impl(ptr, rust_vec_len, data_len),
+34 => wire__crate__api__provider_config__load_app_settings_impl(ptr, rust_vec_len, data_len),
+35 => wire__crate__api__provider_config__load_appearance_config_impl(ptr, rust_vec_len, data_len),
+37 => wire__crate__api__provider_config__load_image_provider_config_impl(ptr, rust_vec_len, data_len),
+39 => wire__crate__api__provider_config__load_model_key_slot_impl(ptr, rust_vec_len, data_len),
+40 => wire__crate__api__provider_config__load_persona_config_impl(ptr, rust_vec_len, data_len),
+41 => wire__crate__api__provider_config__load_persona_library_impl(ptr, rust_vec_len, data_len),
+43 => wire__crate__api__provider_config__load_provider_config_impl(ptr, rust_vec_len, data_len),
+46 => wire__crate__api__provider_config__normalize_and_validate_endpoint_impl(ptr, rust_vec_len, data_len),
+47 => wire__crate__api__provider_config__normalize_and_validate_image_endpoint_impl(ptr, rust_vec_len, data_len),
+49 => wire__crate__api__app_update__pause_luna_download_impl(ptr, rust_vec_len, data_len),
+67 => wire__crate__api__provider_config__set_runtime_model_keys_impl(ptr, rust_vec_len, data_len),
+68 => wire__crate__api__luna_core__start_luna_request_impl(ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
                 }
-                
+
 
 // Section: rust2dart
 
@@ -1808,7 +1838,8 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::provider_config::AppearanceCo
             impl flutter_rust_bridge::IntoDart for crate::api::proactive::BackgroundInboxEventDto {
                 fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
                     [
-                    self.followup_delay_sec.into_into_dart().into_dart(),
+                    self.silent_completion.into_into_dart().into_dart(),
+self.followup_delay_sec.into_into_dart().into_dart(),
 self.followup_sustain.into_into_dart().into_dart(),
 self.seq.into_into_dart().into_dart(),
 self.event_id.into_into_dart().into_dart(),
@@ -1940,7 +1971,8 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ChatMessageT
             impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ChatReplyResultDto {
                 fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
                     [
-                    self.followup_delay_sec.into_into_dart().into_dart(),
+                    self.checkin_delivery.into_into_dart().into_dart(),
+self.followup_delay_sec.into_into_dart().into_dart(),
 self.followup_sustain.into_into_dart().into_dart(),
 self.ok.into_into_dart().into_dart(),
 self.status_code.into_into_dart().into_dart(),
@@ -2270,6 +2302,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::MemoryActiv
                 fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
                     [
                     self.indexed_count.into_into_dart().into_dart(),
+self.recalled_count.into_into_dart().into_dart(),
 self.timed_count.into_into_dart().into_dart(),
 self.last_message_id.into_into_dart().into_dart(),
 self.last_sent_at_ms.into_into_dart().into_dart(),
@@ -2291,6 +2324,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::MemoryCheck
                     [
                     self.id.into_into_dart().into_dart(),
 self.content.into_into_dart().into_dart(),
+self.editable_content.into_into_dart().into_dart(),
 self.importance.into_into_dart().into_dart(),
 self.pinned.into_into_dart().into_dart(),
 self.active.into_into_dart().into_dart(),
@@ -2600,7 +2634,8 @@ self.description.into_into_dart().into_dart(),
 self.character_setting.into_into_dart().into_dart(),
 self.chat_style.into_into_dart().into_dart(),
 self.current_scene.into_into_dart().into_dart(),
-self.user_hint.into_into_dart().into_dart()
+self.user_hint.into_into_dart().into_dart(),
+self.previous_scene.into_into_dart().into_dart()
                 ].into_dart()
                 }
             }
@@ -2649,7 +2684,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ShortFollowu
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Vec<u8>>::sse_encode(self.into_bytes(), serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ApiProtocol {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::provider_config::ApiProtocol::OpenAiCompatible => { 0 }
@@ -2657,14 +2692,14 @@ crate::api::provider_config::ApiProtocol::Anthropic => { 1 }
 crate::api::provider_config::ApiProtocol::Gemini => { 2 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::AppSettingsDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.haptics_enabled, serializer);
 <bool>::sse_encode(self.soft_glass_rim, serializer);
 <bool>::sse_encode(self.auto_save_draft, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::AppearanceConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.preset_id, serializer);
@@ -2676,10 +2711,11 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <u32>::sse_encode(self.user_bubble_color, serializer);
 <u32>::sse_encode(self.ai_bubble_color, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::proactive::BackgroundInboxEventDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<bool>>::sse_encode(self.silent_completion, serializer);
+<Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
 <Option<bool>>::sse_encode(self.followup_sustain, serializer);
 <i64>::sse_encode(self.seq, serializer);
 <String>::sse_encode(self.event_id, serializer);
@@ -2705,12 +2741,12 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <bool>::sse_encode(self.ok, serializer);
 <String>::sse_encode(self.error_message, serializer);}
                 }
-                
+
                 impl SseEncode for bool {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_u8(self as _).unwrap();}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::CharacterCardDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.id, serializer);
@@ -2726,7 +2762,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <bool>::sse_encode(self.is_default, serializer);
 <String>::sse_encode(self.scene, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::CharacterMemoryVaultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.card_id, serializer);
@@ -2738,13 +2774,13 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <i64>::sse_encode(self.updated_at_ms, serializer);
 <u32>::sse_encode(self.total_turns_ingested, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ChatImageInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.mime_type, serializer);
 <String>::sse_encode(self.base64_data, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ChatInteractionContextDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<crate::api::chat_completion::ShortFollowupDto>>::sse_encode(self.short_followup, serializer);
@@ -2753,16 +2789,17 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <Option<i64>>::sse_encode(self.last_recall_at_ms, serializer);
 <Option<u32>>::sse_encode(self.user_turns_since_recall, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ChatMessageTimeInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<u32>::sse_encode(self.after_bytes, serializer);
 <Option<String>>::sse_encode(self.sent_at, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ChatReplyResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<String>>::sse_encode(self.checkin_delivery, serializer);
+<Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
 <Option<bool>>::sse_encode(self.followup_sustain, serializer);
 <bool>::sse_encode(self.ok, serializer);
 <u16>::sse_encode(self.status_code, serializer);
@@ -2782,7 +2819,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <String>::sse_encode(self.used_model, serializer);
 <crate::api::provider_config::ReasoningEffort>::sse_encode(self.reasoning_effort, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ChatTimeContextDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_first_turn, serializer);
@@ -2790,7 +2827,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <Option<String>>::sse_encode(self.previous_message_at, serializer);
 <String>::sse_encode(self.current_user_text, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ChatTurnInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.role, serializer);
@@ -2800,7 +2837,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <Option<Vec<crate::api::chat_completion::ReplyTargetInput>>>::sse_encode(self.reply_targets, serializer);
 <Option<Vec<crate::api::chat_completion::ChatMessageTimeInput>>>::sse_encode(self.message_times, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ConnectionTestResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.ok, serializer);
@@ -2810,7 +2847,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <String>::sse_encode(self.message, serializer);
 <String>::sse_encode(self.detail, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::proactive::DetachedJobStatusDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.job_id, serializer);
@@ -2823,7 +2860,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <i64>::sse_encode(self.created_at_ms, serializer);
 <i64>::sse_encode(self.updated_at_ms, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::EndpointValidationDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_valid, serializer);
@@ -2833,7 +2870,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <bool>::sse_encode(self.is_loopback, serializer);
 <String>::sse_encode(self.error_message, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::FetchModelsResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.ok, serializer);
@@ -2844,7 +2881,7 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <String>::sse_encode(self.primary_model, serializer);
 <String>::sse_encode(self.message, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::image_generation::GeneratedImageResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.ok, serializer);
@@ -2856,17 +2893,17 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
 <String>::sse_encode(self.error_message, serializer);
 <String>::sse_encode(self.used_model, serializer);}
                 }
-                
+
                 impl SseEncode for i32 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_i32::<NativeEndian>(self).unwrap();}
                 }
-                
+
                 impl SseEncode for i64 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_i64::<NativeEndian>(self).unwrap();}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ImageApiProtocol {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::provider_config::ImageApiProtocol::OpenAiImages => { 0 }
@@ -2874,14 +2911,14 @@ crate::api::provider_config::ImageApiProtocol::GeminiImage => { 1 }
 crate::api::provider_config::ImageApiProtocol::OpenAiChatImage => { 2 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ImageGenDirectiveDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.prompt, serializer);
 <bool>::sse_encode(self.is_gif, serializer);
 <bool>::sse_encode(self.use_img2img, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ImageProviderConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<crate::api::provider_config::ImageApiProtocol>::sse_encode(self.protocol, serializer);
@@ -2893,7 +2930,7 @@ crate::api::provider_config::ImageApiProtocol::OpenAiChatImage => { 2 }
 <String>::sse_encode(self.api_key_preview, serializer);
 <bool>::sse_encode(self.inherits_text_api_key, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ImageQuality {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::provider_config::ImageQuality::Auto => { 0 }
@@ -2902,109 +2939,109 @@ crate::api::provider_config::ImageQuality::Medium => { 2 }
 crate::api::provider_config::ImageQuality::High => { 3 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for Vec<String> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <String>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::proactive::BackgroundInboxEventDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::proactive::BackgroundInboxEventDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::provider_config::CharacterCardDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::provider_config::CharacterCardDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::chat_completion::ChatImageInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::chat_completion::ChatImageInput>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::chat_completion::ChatMessageTimeInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::chat_completion::ChatMessageTimeInput>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::chat_completion::ChatTurnInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::chat_completion::ChatTurnInput>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::proactive::DetachedJobStatusDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::proactive::DetachedJobStatusDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::character_memory::MemoryEntryDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::character_memory::MemoryEntryDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::character_memory::MemoryHistoryMessageDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::character_memory::MemoryHistoryMessageDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::provider_config::ModelCatalogEntry> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::provider_config::ModelCatalogEntry>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<Option<u32>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <Option<u32>>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<u8> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <u8>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::proactive::ProactiveRoleConfigDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::proactive::ProactiveRoleConfigDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::character_memory::RecentMemoryBackgroundDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::character_memory::RecentMemoryBackgroundDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::chat_completion::ReplyQuoteInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::chat_completion::ReplyQuoteInput>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::chat_completion::ReplySegmentQuoteDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::chat_completion::ReplySegmentQuoteDto>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for Vec<crate::api::chat_completion::ReplyTargetInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(self.len() as _, serializer);
         for item in self { <crate::api::chat_completion::ReplyTargetInput>::sse_encode(item, serializer); }}
                 }
-                
+
                 impl SseEncode for crate::api::proactive::LiveCharacterStateDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.card_id, serializer);
@@ -3014,7 +3051,7 @@ crate::api::provider_config::ImageQuality::High => { 3 }
 <String>::sse_encode(self.mood, serializer);
 <i64>::sse_encode(self.updated_at_ms, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::app_update::LunaDownloadStatus {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::app_update::LunaDownloadStatus::Ready => { 0 }
@@ -3024,7 +3061,7 @@ crate::api::app_update::LunaDownloadStatus::Integrity => { 3 }
 crate::api::app_update::LunaDownloadStatus::Storage => { 4 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::app_update::LunaRelease {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.version, serializer);
@@ -3033,13 +3070,13 @@ crate::api::app_update::LunaDownloadStatus::Storage => { 4 }
 <u32>::sse_encode(self.size, serializer);
 <String>::sse_encode(self.digest, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::app_update::LunaUpdateCheck {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<crate::api::app_update::LunaRelease>>::sse_encode(self.release, serializer);
 <Option<String>>::sse_encode(self.error, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::MemoryActivation {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::character_memory::MemoryActivation::Active => { 0 }
@@ -3047,10 +3084,11 @@ crate::api::character_memory::MemoryActivation::Faded => { 1 }
 crate::api::character_memory::MemoryActivation::Archived => { 2 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::MemoryCheckpointDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<u32>::sse_encode(self.indexed_count, serializer);
+<u32>::sse_encode(self.recalled_count, serializer);
 <u32>::sse_encode(self.timed_count, serializer);
 <String>::sse_encode(self.last_message_id, serializer);
 <i64>::sse_encode(self.last_sent_at_ms, serializer);
@@ -3058,11 +3096,12 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <i64>::sse_encode(self.history_version, serializer);
 <u32>::sse_encode(self.retained_start, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::MemoryEntryDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.id, serializer);
 <String>::sse_encode(self.content, serializer);
+<String>::sse_encode(self.editable_content, serializer);
 <u8>::sse_encode(self.importance, serializer);
 <bool>::sse_encode(self.pinned, serializer);
 <bool>::sse_encode(self.active, serializer);
@@ -3070,7 +3109,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <i64>::sse_encode(self.created_at_ms, serializer);
 <i64>::sse_encode(self.updated_at_ms, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::MemoryHistoryMessageDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.id, serializer);
@@ -3082,7 +3121,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <String>::sse_encode(self.local_date, serializer);
 <Option<u32>>::sse_encode(self.local_minute, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::MemoryHistorySyncDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.conversation_id, serializer);
@@ -3095,14 +3134,14 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <u32>::sse_encode(self.expected_timed_count, serializer);
 <Vec<Option<u32>>>::sse_encode(self.local_minutes, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::MemoryMaintenanceDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.committed, serializer);
 <bool>::sse_encode(self.has_more, serializer);
 <bool>::sse_encode(self.reflection_due, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ModelCatalogEntry {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.id, serializer);
@@ -3110,7 +3149,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <String>::sse_encode(self.owned_by, serializer);
 <bool>::sse_encode(self.is_manual, serializer);}
                 }
-                
+
                 impl SseEncode for Option<String> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3118,7 +3157,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <String>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<bool> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3134,7 +3173,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::chat_completion::ChatImageInput>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::chat_completion::ChatTimeContextDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3142,7 +3181,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::chat_completion::ChatTimeContextDto>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::proactive::DetachedJobStatusDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3150,7 +3189,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::proactive::DetachedJobStatusDto>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<i64> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3158,7 +3197,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <i64>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::chat_completion::ImageGenDirectiveDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3166,7 +3205,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::chat_completion::ImageGenDirectiveDto>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::proactive::LiveCharacterStateDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3174,7 +3213,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::proactive::LiveCharacterStateDto>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::app_update::LunaRelease> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3182,7 +3221,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::app_update::LunaRelease>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::character_memory::MemoryCheckpointDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3190,7 +3229,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::character_memory::MemoryCheckpointDto>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::chat_completion::RecallDirectiveDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3198,7 +3237,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <crate::api::chat_completion::RecallDirectiveDto>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<crate::api::chat_completion::ShortFollowupDto> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3214,7 +3253,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <u32>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<Vec<crate::api::chat_completion::ChatMessageTimeInput>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3222,7 +3261,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <Vec<crate::api::chat_completion::ChatMessageTimeInput>>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<Vec<crate::api::chat_completion::ReplyQuoteInput>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3230,7 +3269,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <Vec<crate::api::chat_completion::ReplyQuoteInput>>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<Vec<crate::api::chat_completion::ReplySegmentQuoteDto>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3238,7 +3277,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <Vec<crate::api::chat_completion::ReplySegmentQuoteDto>>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for Option<Vec<crate::api::chat_completion::ReplyTargetInput>> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3246,19 +3285,19 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                     <Vec<crate::api::chat_completion::ReplyTargetInput>>::sse_encode(value, serializer);
                 }}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::PersonaConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.name, serializer);
 <String>::sse_encode(self.system_prompt, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::PersonaLibraryDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.active_card_id, serializer);
 <Vec<crate::api::provider_config::CharacterCardDto>>::sse_encode(self.cards, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::proactive::ProactiveRoleConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.card_id, serializer);
@@ -3271,7 +3310,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <Option<i64>>::sse_encode(self.next_wake_at_ms, serializer);
 <Option<i64>>::sse_encode(self.last_proactive_at_ms, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ProviderConfigDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<crate::api::provider_config::ApiProtocol>::sse_encode(self.protocol, serializer);
@@ -3284,7 +3323,7 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
 <u32>::sse_encode(self.context_threshold, serializer);
 <crate::api::provider_config::ReasoningEffort>::sse_encode(self.reasoning_effort, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::ReasoningEffort {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::provider_config::ReasoningEffort::Off => { 0 }
@@ -3295,20 +3334,20 @@ crate::api::provider_config::ReasoningEffort::XHigh => { 4 }
 crate::api::provider_config::ReasoningEffort::Max => { 5 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::RecallDirectiveDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.draft, serializer);
 <u32>::sse_encode(self.preceding_segments, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::character_memory::RecentMemoryBackgroundDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.conversation_id, serializer);
 <String>::sse_encode(self.id, serializer);
 <String>::sse_encode(self.text, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ReplyQuoteInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<u32>::sse_encode(self.after_bytes, serializer);
@@ -3316,7 +3355,7 @@ crate::api::provider_config::ReasoningEffort::Max => { 5 }
 <String>::sse_encode(self.text, serializer);
 <u32>::sse_encode(self.image_count, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ReplyQuoteSource {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::chat_completion::ReplyQuoteSource::User => { 0 }
@@ -3325,20 +3364,20 @@ crate::api::chat_completion::ReplyQuoteSource::Recalled => { 2 }
 crate::api::chat_completion::ReplyQuoteSource::Unavailable => { 3 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ReplySegmentQuoteDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<u32>>::sse_encode(self.segment_index, serializer);
 <String>::sse_encode(self.message_id, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ReplyTargetInput {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<String>::sse_encode(self.message_id, serializer);
 <u32>::sse_encode(self.after_bytes, serializer);
 <Option<u32>>::sse_encode(self.photo_index, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ReplyTypingRhythm {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i32>::sse_encode(match self {crate::api::chat_completion::ReplyTypingRhythm::Steady => { 0 }
@@ -3346,7 +3385,7 @@ crate::api::chat_completion::ReplyTypingRhythm::SinglePause => { 1 }
 crate::api::chat_completion::ReplyTypingRhythm::DoublePause => { 2 }
  _ => { unimplemented!(""); }}, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::SceneDraftRequestDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<String>>::sse_encode(self.card_id, serializer);
@@ -3355,9 +3394,10 @@ crate::api::chat_completion::ReplyTypingRhythm::DoublePause => { 2 }
 <String>::sse_encode(self.character_setting, serializer);
 <String>::sse_encode(self.chat_style, serializer);
 <String>::sse_encode(self.current_scene, serializer);
-<String>::sse_encode(self.user_hint, serializer);}
+<String>::sse_encode(self.user_hint, serializer);
+<Option<String>>::sse_encode(self.previous_scene, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::provider_config::SceneDraftResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.ok, serializer);
@@ -3365,7 +3405,7 @@ crate::api::chat_completion::ReplyTypingRhythm::DoublePause => { 2 }
 <String>::sse_encode(self.error_message, serializer);
 <String>::sse_encode(self.used_model, serializer);}
                 }
-                
+
                 impl SseEncode for crate::api::chat_completion::ShortFollowupDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<u32>::sse_encode(self.elapsed_sec, serializer);
@@ -3378,26 +3418,26 @@ crate::api::chat_completion::ReplyTypingRhythm::DoublePause => { 2 }
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_u16::<NativeEndian>(self).unwrap();}
                 }
-                
+
                 impl SseEncode for u32 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_u32::<NativeEndian>(self).unwrap();}
                 }
-                
+
                 impl SseEncode for u8 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_u8(self).unwrap();}
                 }
-                
+
                 impl SseEncode for () {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
                 }
-                
 
 
-        
-        
+
+
+
         #[cfg(not(target_family = "wasm"))]
         mod io {
             // This file is automatically generated, so please do not edit it.
@@ -3419,8 +3459,8 @@ flutter_rust_bridge::frb_generated_boilerplate_io!();
         }
         #[cfg(not(target_family = "wasm"))]
         pub use io::*;
-        
-        
+
+
         /// cbindgen:ignore
         #[cfg(target_family = "wasm")]
         mod web {
@@ -3446,4 +3486,3 @@ flutter_rust_bridge::frb_generated_boilerplate_web!();
         }
         #[cfg(target_family = "wasm")]
         pub use web::*;
-        

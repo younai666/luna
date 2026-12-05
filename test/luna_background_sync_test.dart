@@ -38,6 +38,7 @@ class _SyncMemoryMock extends RustLibApi {
     required String conversationId,
     required String cardId,
   }) async => const MemoryCheckpointDto(
+    recalledCount: 0,
     indexedCount: 0,
     timedCount: 0,
     lastMessageId: '',
@@ -54,6 +55,7 @@ class _SyncMemoryMock extends RustLibApi {
   }) async {
     syncedConvIds.add(history.conversationId);
     return MemoryCheckpointDto(
+      recalledCount: 0,
       indexedCount: history.messages.length,
       timedCount: history.messages.length,
       lastMessageId: history.messages.lastOrNull?.id ?? '',
@@ -78,7 +80,9 @@ Future<void> _drainDiskIo(WidgetTester tester) async {
   bool? flushed;
   unawaited(LunaChatStorage.flushPending().then((v) => flushed = v));
   for (int i = 0; i < 60; i++) {
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
     await tester.pump();
     if (flushed != null && i >= 3) break;
   }
@@ -86,13 +90,12 @@ Future<void> _drainDiskIo(WidgetTester tester) async {
 
 Future<void> _mountAppWithStorage(WidgetTester tester) async {
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildLunaTheme(),
-      home: const LunaHomePage(),
-    ),
+    MaterialApp(theme: buildLunaTheme(), home: const LunaHomePage()),
   );
   for (int i = 0; i < 60; i++) {
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
     await tester.pump();
   }
   await _drainDiskIo(tester);
@@ -312,10 +315,7 @@ void main() {
         saved!.messagesByConversation['chat_1']!.where((m) => !m.isUser).length,
         4, // 2 pre + 1 image + 1 post
       );
-      expect(
-        saved.messagesByConversation['chat_1']!.first.replyState,
-        isNull,
-      );
+      expect(saved.messagesByConversation['chat_1']!.first.replyState, isNull);
 
       // Open role_pro chat -> unread clears and quick_reply + proactive bubbles show.
       await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
@@ -373,183 +373,212 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Detached lifecycle flushes merge window into shortService job, survives paused/detached, and re-attaches mid-generation on restart',
-    (tester) async {
-      final tempDir = Directory.systemTemp.createTempSync('luna_detached_');
-      LunaChatStorage.storageDirOverride = tempDir.path;
-      addTearDown(() {
-        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-      });
+  for (final ending in ['text', 'reaction', 'silent']) {
+    testWidgets(
+      'Detached lifecycle restores its pending owner and delivers $ending',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('luna_detached_');
+        LunaChatStorage.storageDirOverride = tempDir.path;
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
 
-      LunaBackgroundBridge.isAndroidOverride = true;
-      final defaultCard = LunaRustBridge.activeCharacterCard;
-      final prevModel = LunaRustBridge.textModelFor(defaultCard.id).value;
-      LunaRustBridge.textModelFor(defaultCard.id).value = const ProviderConfigDto(
-        protocol: ApiProtocol.openAiCompatible,
-        baseUrl: 'http://localhost:8080/v1',
-        primaryModel: 'test-model',
-        models: [],
-        hasApiKey: true,
-        apiKeyPreview: 'sk-***',
-        contextLength: 128000,
-        contextThreshold: 100000,
-        reasoningEffort: ReasoningEffort.off,
-      );
-      addTearDown(
-        () => LunaRustBridge.textModelFor(defaultCard.id).value = prevModel,
-      );
+        LunaBackgroundBridge.isAndroidOverride = true;
+        final defaultCard = LunaRustBridge.activeCharacterCard;
+        final prevModel = LunaRustBridge.textModelFor(defaultCard.id).value;
+        LunaRustBridge.textModelFor(defaultCard.id)
+            .value = const ProviderConfigDto(
+          protocol: ApiProtocol.openAiCompatible,
+          baseUrl: 'http://localhost:8080/v1',
+          primaryModel: 'test-model',
+          models: [],
+          hasApiKey: true,
+          apiKeyPreview: 'sk-***',
+          contextLength: 128000,
+          contextThreshold: 100000,
+          reasoningEffort: ReasoningEffort.off,
+        );
+        addTearDown(
+          () => LunaRustBridge.textModelFor(defaultCard.id).value = prevModel,
+        );
 
-      final submittedPayloads = <Map<String, dynamic>>[];
-      var activeJobs = <DetachedJobStatusDto>[];
-      final pendingEvents = <BackgroundInboxEventDto>[];
+        final submittedPayloads = <Map<String, dynamic>>[];
+        var activeJobs = <DetachedJobStatusDto>[];
+        final pendingEvents = <BackgroundInboxEventDto>[];
 
-      LunaRustBridge.listInboxEventsOverrideForTest = () async =>
-          List<BackgroundInboxEventDto>.from(pendingEvents);
-      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async {
-        pendingEvents.removeWhere((e) => ids.contains(e.eventId));
-      };
-      LunaRustBridge.listActiveDetachedJobsOverrideForTest = () async =>
-          List<DetachedJobStatusDto>.from(activeJobs);
+        LunaRustBridge.listInboxEventsOverrideForTest = () async =>
+            List<BackgroundInboxEventDto>.from(pendingEvents);
+        LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async {
+          pendingEvents.removeWhere((e) => ids.contains(e.eventId));
+        };
+        LunaRustBridge.listActiveDetachedJobsOverrideForTest = () async =>
+            List<DetachedJobStatusDto>.from(activeJobs);
 
-      messenger.setMockMethodCallHandler(bgChannel, (call) async {
-        if (call.method == 'submitDetachedJob') {
-          final decoded =
-              jsonDecode(call.arguments as String) as Map<String, dynamic>;
-          submittedPayloads.add(decoded);
-          final jobId = decoded['job_id'] as String;
-          activeJobs = [
-            DetachedJobStatusDto(
-              jobId: jobId,
-              kind: 'chat_reply',
-              cardId: defaultCard.id,
-              conversationId: decoded['conversation_id'] as String,
-              replyTurnId: decoded['reply_turn_id'] as String?,
-              status: 'running',
-              errorMessage: '',
-              createdAtMs: 1000,
-              updatedAtMs: 1000,
-            ),
-          ];
-          return <String, Object?>{'jobId': jobId, 'status': 'running'};
+        messenger.setMockMethodCallHandler(bgChannel, (call) async {
+          if (call.method == 'submitDetachedJob') {
+            final decoded =
+                jsonDecode(call.arguments as String) as Map<String, dynamic>;
+            submittedPayloads.add(decoded);
+            final jobId = decoded['job_id'] as String;
+            activeJobs = [
+              DetachedJobStatusDto(
+                jobId: jobId,
+                kind: 'chat_reply',
+                cardId: defaultCard.id,
+                conversationId: decoded['conversation_id'] as String,
+                replyTurnId: decoded['reply_turn_id'] as String?,
+                status: 'running',
+                errorMessage: '',
+                createdAtMs: 1000,
+                updatedAtMs: 1000,
+              ),
+            ];
+            return <String, Object?>{'jobId': jobId, 'status': 'running'};
+          }
+          if (call.method == 'listActiveDetachedJobs') {
+            return [
+              for (final j in activeJobs)
+                <String, Object?>{
+                  'jobId': j.jobId,
+                  'kind': j.kind,
+                  'cardId': j.cardId,
+                  'conversationId': j.conversationId,
+                  'replyTurnId': j.replyTurnId,
+                  'status': j.status,
+                },
+            ];
+          }
+          return null;
+        });
+
+        await _mountAppWithStorage(tester);
+
+        await tester.tap(
+          find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
+        );
+        await tester.pumpAndSettle();
+        await waitForComposer(tester);
+
+        // Send a message and IMMEDIATELY go to Home (`paused`) and `detached`
+        // inside the 2.2s merge window.
+        await tester.enterText(find.byType(TextField), '立刻切后台也能发出去');
+        await tester.pump();
+        await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+        await tester.pump();
+
+        await _lifecycle(tester, AppLifecycleState.paused);
+        await _drainDiskIo(tester);
+        await _lifecycle(tester, AppLifecycleState.detached);
+        await _drainDiskIo(tester);
+
+        // Merge window flushed immediately -> submitted detached job to Android.
+        expect(submittedPayloads, hasLength(1));
+        expect(submittedPayloads.single['card_id'], defaultCard.id);
+        expect(submittedPayloads.single['reply_turn_id'], 'msg_1');
+        expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+
+        // Simulate cold restart while `job_msg_1` is STILL running in shortService.
+        await _lifecycle(tester, AppLifecycleState.resumed);
+        if (ending == 'text') {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          await _mountAppWithStorage(tester);
+          expect(find.byKey(LunaChatListScreen.screenKey), findsOneWidget);
+
+          await tester.tap(
+            find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+
+          // Re-attached cleanly: pending user message has NO red retry icon, and top pill shows typing!
+          expect(
+            find.byKey(LunaChatFeed.retryButtonKey('msg_1')),
+            findsNothing,
+          );
+          final pill = tester.widget<LunaTopStatusLiquidPill>(
+            find.byKey(LunaChatScreen.topCenterCapsuleKey),
+          );
+          expect(pill.effectiveStatus, LunaTopPillStatus.typing);
         }
-        if (call.method == 'listActiveDetachedJobs') {
-          return [
-            for (final j in activeJobs)
-              <String, Object?>{
-                'jobId': j.jobId,
-                'kind': j.kind,
-                'cardId': j.cardId,
-                'conversationId': j.conversationId,
-                'replyTurnId': j.replyTurnId,
-                'status': j.status,
-              },
-          ];
-        }
-        return null;
-      });
 
-      await _mountAppWithStorage(tester);
+        // Now shortService completes in background and notifies Flutter.
+        activeJobs = const [];
+        pendingEvents.add(
+          BackgroundInboxEventDto(
+            seq: 1,
+            eventId: 'evt_detached_done',
+            kind: 'detached_reply',
+            cardId: defaultCard.id,
+            conversationId: 'chat_1',
+            replyTurnId: 'msg_1',
+            aiSegments: ending == 'text' ? const ['后台顺利生成完啦'] : const [],
+            silentCompletion: ending == 'silent',
+            reactionEmoji: ending == 'reaction' ? '🌙' : null,
+            followupDelaySec: ending == 'text' ? null : 3,
+            postImageSegments: const [],
+            segmentQuotes: const [],
+            typingRhythm: ReplyTypingRhythm.steady,
+            generatedImageIsSpriteSheet: false,
+            createdAtMs: 5000,
+            localOffsetMinutes: 480,
+            ok: true,
+            errorMessage: '',
+          ),
+        );
 
-      await tester.tap(
-        find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
-      );
-      await tester.pumpAndSettle();
-      await waitForComposer(tester);
+        final nativeMsg = const StandardMethodCodec().encodeMethodCall(
+          MethodCall('onDetachedJobUpdated', <String, Object?>{
+            'jobId': submittedPayloads.single['job_id'],
+            'cardId': defaultCard.id,
+            'status': 'completed',
+          }),
+        );
+        await messenger.handlePlatformMessage(
+          'com.luna.luna/background',
+          nativeMsg,
+          (_) {},
+        );
+        await pumpUntilIo(tester, () => pendingEvents.isEmpty);
+        await tester.pumpAndSettle();
 
-      // Send a message and IMMEDIATELY go to Home (`paused`) and `detached`
-      // inside the 2.2s merge window.
-      await tester.enterText(find.byType(TextField), '立刻切后台也能发出去');
-      await tester.pump();
-      await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-      await tester.pump();
-
-      await _lifecycle(tester, AppLifecycleState.paused);
-      await _drainDiskIo(tester);
-      await _lifecycle(tester, AppLifecycleState.detached);
-      await _drainDiskIo(tester);
-
-      // Merge window flushed immediately -> submitted detached job to Android.
-      expect(submittedPayloads, hasLength(1));
-      expect(submittedPayloads.single['card_id'], defaultCard.id);
-      expect(submittedPayloads.single['reply_turn_id'], 'msg_1');
-      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
-
-      // Simulate cold restart while `job_msg_1` is STILL running in shortService.
-      await _lifecycle(tester, AppLifecycleState.resumed);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-      await _mountAppWithStorage(tester);
-      expect(find.byKey(LunaChatListScreen.screenKey), findsOneWidget);
-
-      await tester.tap(
-        find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-
-      // Re-attached cleanly: pending user message has NO red retry icon, and top pill shows typing!
-      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
-      final pill = tester.widget<LunaTopStatusLiquidPill>(
-        find.byKey(LunaChatScreen.topCenterCapsuleKey),
-      );
-      expect(pill.effectiveStatus, LunaTopPillStatus.typing);
-
-      // Now shortService completes in background and notifies Flutter.
-      activeJobs = const [];
-      pendingEvents.add(
-        BackgroundInboxEventDto(
-          seq: 1,
-          eventId: 'evt_detached_done',
-          kind: 'detached_reply',
-          cardId: defaultCard.id,
-          conversationId: 'chat_1',
-          replyTurnId: 'msg_1',
-          aiSegments: const ['后台顺利生成完啦'],
-          postImageSegments: const [],
-          segmentQuotes: const [],
-          typingRhythm: ReplyTypingRhythm.steady,
-          generatedImageIsSpriteSheet: false,
-          createdAtMs: 5000,
-          localOffsetMinutes: 480,
-          ok: true,
-          errorMessage: '',
-        ),
-      );
-
-      final nativeMsg = const StandardMethodCodec().encodeMethodCall(
-        MethodCall('onDetachedJobUpdated', <String, Object?>{
-          'jobId': submittedPayloads.single['job_id'],
-          'cardId': defaultCard.id,
-          'status': 'completed',
-        }),
-      );
-      await messenger.handlePlatformMessage(
-        'com.luna.luna/background',
-        nativeMsg,
-        (_) {},
-      );
-      await pumpUntilIo(tester, () => pendingEvents.isEmpty);
-      await tester.pumpAndSettle();
-
-      expect(find.text('后台顺利生成完啦'), findsOneWidget);
-      final settledPill = tester.widget<LunaTopStatusLiquidPill>(
-        find.byKey(LunaChatScreen.topCenterCapsuleKey),
-      );
-      expect(settledPill.effectiveStatus, LunaTopPillStatus.idle);
-    },
-  );
+        expect(
+          find.text('后台顺利生成完啦'),
+          ending == 'text' ? findsOneWidget : findsNothing,
+        );
+        expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+        expect(
+          find.text('🌙'),
+          ending == 'reaction' ? findsOneWidget : findsNothing,
+        );
+        await tester.pump(const Duration(seconds: 12));
+        expect(submittedPayloads, hasLength(1));
+        final settledPill = tester.widget<LunaTopStatusLiquidPill>(
+          find.byKey(LunaChatScreen.topCenterCapsuleKey),
+        );
+        expect(settledPill.effectiveStatus, LunaTopPillStatus.idle);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _drainDiskIo(tester);
+        final saved = await tester.runAsync(LunaChatStorage.load);
+        final owner = saved!.messagesByConversation['chat_1']!.first;
+        expect(owner.replyState, isNull);
+        expect(owner.reactionEmoji, ending == 'reaction' ? '🌙' : isNull);
+      },
+    );
+  }
 
   testWidgets(
     'Persona AI 帮写场景 generates preview, allows editing, applies to 场景 field, and persists',
     (tester) async {
       final defaultCard = LunaRustBridge.activeCharacterCard;
       SceneDraftRequestDto? capturedRequest;
+      const firstPreview = '住在城南老洋房二楼，平日午后在阳台上晒太阳，周末常去街角咖啡馆。';
+      const secondPreview = '一到晴天就带着地图去山上看候鸟。';
       LunaRustBridge.sceneWriterOverrideForTest = (req) async {
         capturedRequest = req;
-        return const SceneDraftResultDto(
+        return SceneDraftResultDto(
           ok: true,
-          sceneText: '住在城南老洋房二楼，平日午后在阳台上晒太阳，周末常去街角咖啡馆。',
+          sceneText: req.previousScene == null ? firstPreview : secondPreview,
           errorMessage: '',
           usedModel: 'deepseek-test',
         );
@@ -570,6 +599,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final generate = find.byKey(PersonaScreen.aiSceneGenerateButtonKey);
+      await tester.tap(find.byKey(PersonaScreen.aiSceneButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(generate);
+      await tester.pumpAndSettle();
+      expect(capturedRequest?.currentScene, isEmpty);
+      expect(capturedRequest?.previousScene, isNull);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(PersonaScreen.sceneFieldKey),
+        '住在城南老洋房二楼',
+      );
       await tester.tap(find.byKey(PersonaScreen.aiSceneButtonKey));
       await tester.pumpAndSettle();
 
@@ -581,10 +624,35 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(capturedRequest?.userHint, '喜欢阳台的植物');
-      expect(
-        find.text('住在城南老洋房二楼，平日午后在阳台上晒太阳，周末常去街角咖啡馆。'),
-        findsOneWidget,
+      expect(capturedRequest?.currentScene, '住在城南老洋房二楼');
+      expect(capturedRequest?.previousScene, isNull);
+      expect(find.text(firstPreview), findsOneWidget);
+
+      await tester.tap(generate);
+      await tester.pumpAndSettle();
+      expect(capturedRequest?.currentScene, isEmpty);
+      expect(capturedRequest?.previousScene, firstPreview);
+      expect(capturedRequest?.userHint, isEmpty);
+
+      await tester.enterText(
+        find.byKey(PersonaScreen.aiSceneHintFieldKey),
+        '留下旧地图',
       );
+      await tester.tap(generate);
+      await tester.pumpAndSettle();
+      expect(capturedRequest?.currentScene, secondPreview);
+      expect(capturedRequest?.userHint, '留下旧地图');
+      expect(capturedRequest?.previousScene, isNull);
+
+      await tester.enterText(
+        find.byKey(PersonaScreen.aiScenePreviewFieldKey),
+        '住进山里的观测站',
+      );
+      await tester.tap(generate);
+      await tester.pumpAndSettle();
+      expect(capturedRequest?.currentScene, '住进山里的观测站');
+      expect(capturedRequest?.previousScene, isNull);
+      expect(capturedRequest?.userHint, isEmpty);
 
       // Edit preview freely before applying.
       await tester.enterText(

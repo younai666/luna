@@ -12,7 +12,7 @@ use crate::memory::{now_ms, IMPRESSION_LIMIT};
 pub(in crate::memory) const ROW_FIELDS: &str =
     "m.note_id,m.kind,m.origin,m.topic,m.subject,m.content,
     m.normalized,m.terms,m.importance,m.emotion,m.pinned,m.archived,m.retired,m.expires_on,
-    m.created_at_ms,m.updated_at_ms,m.source_at_ms,m.strength,m.strength_on,m.evidence_count,
+    m.created_at_ms,m.updated_at_ms,m.strength,m.strength_on,m.evidence_count,
     m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first";
 
 #[derive(Debug)]
@@ -33,7 +33,6 @@ pub(in crate::memory) struct Memory {
     pub expires_on: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    pub source_at: i64,
     pub state: State,
     pub strength_on: String,
     pub evidence_on: String,
@@ -61,17 +60,16 @@ impl Memory {
             expires_on: row.get(13)?,
             created_at: row.get(14)?,
             updated_at: row.get(15)?,
-            source_at: row.get(16)?,
             state: State {
-                strength: row.get(17)?,
-                evidence: row.get(19)?,
-                accessed_at: row.get(21)?,
+                strength: row.get(16)?,
+                evidence: row.get(18)?,
+                accessed_at: row.get(20)?,
             },
-            strength_on: row.get(18)?,
-            evidence_on: row.get(20)?,
-            pending: row.get(22)?,
-            role_quote: row.get(23)?,
-            role_first: row.get(24)?,
+            strength_on: row.get(17)?,
+            evidence_on: row.get(19)?,
+            pending: row.get(21)?,
+            role_quote: row.get(22)?,
+            role_first: row.get(23)?,
         })
     }
 
@@ -135,24 +133,6 @@ impl Memory {
         }
     }
 
-    pub fn portrait_text(&self) -> String {
-        if let Some(role) = &self.role_quote {
-            let user = self.user_words();
-            if self.role_first {
-                format!("我记得我说「{role}」，你回了我「{user}」。")
-            } else {
-                format!("我记得你说「{user}」，我当时回你「{role}」。")
-            }
-        } else {
-            let utterance = self.user_words();
-            if self.origin == 0 {
-                format!("我记得你说过「{utterance}」。")
-            } else {
-                format!("我记着这件事：「{utterance}」。")
-            }
-        }
-    }
-
     fn dto(&self, today: &str, clock: &Activity) -> MemoryEntryDto {
         let active = self.current(today);
         let activation = if self.archived || !active {
@@ -167,6 +147,7 @@ impl Memory {
         MemoryEntryDto {
             id: self.id.clone(),
             content: self.wire_text(),
+            editable_content: self.content.clone(),
             importance: self.importance,
             pinned: self.pinned,
             active,
@@ -183,25 +164,39 @@ pub(in crate::memory) fn impression(
     today: &str,
     clock: &Activity,
 ) -> DbResult<String> {
+    Ok(portrait_status(conn, card, today, clock)?.0)
+}
+
+// Decay changes when to reconsider an impression. Only invalid evidence hides it.
+pub(super) fn portrait_status(
+    conn: &Connection,
+    card: &str,
+    today: &str,
+    clock: &Activity,
+) -> DbResult<(String, bool)> {
     let (text, manual): (String, bool) = conn.query_row(
         "SELECT impression,manual_impression FROM role_memory WHERE card_id=?1",
         [card],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if manual || text.is_empty() {
-        return Ok(text);
+        return Ok((text, false));
     }
+    let mut faded = false;
     let mut query = conn.prepare_cached(&format!(
-        "SELECT {ROW_FIELDS}
+        "SELECT {ROW_FIELDS},p.faded_at_reflection
          FROM portrait_sources p JOIN memories m USING(card_id,note_id) WHERE p.card_id=?1"
     ))?;
-    for record in query.query_map([card], Memory::read)? {
-        let record = record?;
-        if !record.current(today) || !record.portrait_eligible(clock) {
-            return Ok(String::new());
+    for row in query.query_map([card], |r| {
+        Ok((Memory::read(r)?, r.get::<_, bool>("faded_at_reflection")?))
+    })? {
+        let (record, already_faded) = row?;
+        if !record.current(today) || record.archived {
+            return Ok((String::new(), true));
         }
+        faded |= !already_faded && record.state(clock).phase() != Phase::Active;
     }
-    Ok(text)
+    Ok((text, faded))
 }
 
 pub(super) fn id() -> DbResult<String> {
@@ -315,28 +310,33 @@ impl Store {
         self.ensure_role(card)?;
         self.write(None, |tx| {
             let normalized = normalize(text);
-            let (topic, created, archived) = match key {
-                Some(key) => {
-                    let (topic, created, archived): (String, i64, bool) = tx.query_row(
-                        "SELECT topic,created_at_ms,archived FROM memories WHERE card_id=?1 AND note_id=?2
-                         AND retired=0 AND (expires_on IS NULL OR expires_on>=?3)", params![card,key,today],
-                        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
-                    ).optional()?.ok_or("这条记忆已变更")?;
-                    retire(tx, card, key, at)?;
-                    (topic, created, archived && !pinned)
+            let subject = subject_boundary(text);
+            if let Some(key) = key {
+                let previous: Option<(String, Option<String>)> = tx.query_row(
+                    "SELECT subject,role_quote FROM memories WHERE card_id=?1 AND note_id=?2
+                     AND retired=0 AND (expires_on IS NULL OR expires_on>=?3)", params![card,key,today],
+                    |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+                let (previous_subject, role) = previous.ok_or("这条记忆已变更")?;
+                let subject = subject.unwrap_or(&previous_subject);
+                let terms = index(&[text,subject,role.as_deref().unwrap_or("")]);
+                tx.execute("UPDATE memories SET content=?3,subject=?4,normalized=?5,terms=?6,importance=?7,
+                    topic=CASE WHEN origin=1 AND topic LIKE 'manual:%' THEN 'manual:'||?5 ELSE topic END,
+                    pinned=?8,archived=archived AND NOT ?8,updated_at_ms=?9,pending=1
+                    WHERE card_id=?1 AND note_id=?2",params![card,key,text,subject,normalized,terms,importance,pinned,at])?;
+                tx.execute("DELETE FROM memory_entities WHERE card_id=?1 AND note_id=?2 AND instr(?3,entity)=0",
+                    params![card,key,format!("{subject} {text} {}",role.as_deref().unwrap_or(""))])?;
+                tx.execute("UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0
+                    AND EXISTS(SELECT 1 FROM portrait_sources WHERE card_id=?1 AND note_id=?2)",params![card,key])?;
+            } else {
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND normalized=?2 AND retired=0
+                    AND (expires_on IS NULL OR expires_on>=?3))", params![card,normalized,today], |row| row.get::<_, bool>(0))? {
+                    return Ok(());
                 }
-                None => {
-                    if tx.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND normalized=?2 AND retired=0
-                        AND (expires_on IS NULL OR expires_on>=?3))", params![card,normalized,today], |row| row.get::<_, bool>(0))? {
-                        return Ok(());
-                    }
-                    (format!("manual:{normalized}"), at, false)
-                }
-            };
-            tx.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,
-                importance,pinned,archived,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,pending)
-                VALUES(?1,?2,0,1,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12,?12,1)",
-                params![card,id()?,topic,text,normalized,index(&[text]),importance,pinned,archived,created,at,today])?;
+                tx.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+                    importance,pinned,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,pending)
+                    VALUES(?1,?2,0,1,?3,?4,?5,?6,?7,?8,?9,?10,?10,?10,?11,?11,1)",
+                    params![card,id()?,format!("manual:{normalized}"),subject.unwrap_or_default(),text,normalized,index(&[text]),importance,pinned,at,today])?;
+            }
             revisions(tx, card, at)
         })
     }
@@ -376,7 +376,10 @@ impl Store {
                     }
                     if origin == 2 && old_key == normalized {
                         wrote |= tx.execute("UPDATE memories SET archived=0,source_at_ms=?3,updated_at_ms=?4,
-                            strength=1,strength_on=?5,expires_on=?6 WHERE card_id=?1 AND note_id=?2
+                            strength=1,strength_on=?5,expires_on=?6,
+                            followed_up_at_ms=CASE WHEN expires_on IS ?6 THEN followed_up_at_ms END,
+                            checkin_lease_ms=CASE WHEN expires_on IS ?6 THEN checkin_lease_ms END,
+                            checkin_delivery=CASE WHEN expires_on IS ?6 THEN checkin_delivery END WHERE card_id=?1 AND note_id=?2
                             AND (source_at_ms<?3 OR archived=1)",
                             params![card,old_id,source_at,at,today,note.expires_on])? != 0;
                         link_at(tx, card, &old_id, source_at)?;
@@ -411,23 +414,41 @@ impl Store {
     ) -> DbResult<bool> {
         valid_day(today)?;
         self.write(request, |tx| {
-            let mut query = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m JOIN role_memory r USING(card_id)
-                WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_at_ms<=?2 AND r.deleted=0
-                  AND (r.cleared_at_ms=0 OR r.cleared_at_ms<?2)"))?;
+            let eligible: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM role_memory WHERE card_id=?1 AND deleted=0
+                AND (cleared_at_ms=0 OR cleared_at_ms<?2))",
+                params![card, source_at],
+                |r| r.get(0),
+            )?;
+            if !eligible {
+                return Ok(false);
+            }
+            let mut query = tx.prepare_cached(&format!(
+                "SELECT {ROW_FIELDS} FROM memories m
+                WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_at_ms<=?2
+                AND (m.expires_on IS NULL OR m.expires_on>=?3)"
+            ))?;
             let mut matched = None;
-            for record in query.query_map(params![card,source_at], Memory::read)? {
+            for record in query.query_map(params![card, source_at, today], Memory::read)? {
                 let record = record?;
                 if target.matches(&record.topic) || target.matches(&record.wire_text()) {
-                    if matched.replace(record).is_some() { return Ok(false); }
+                    if matched.replace(record).is_some() {
+                        matched = None;
+                        break;
+                    }
                 }
             }
-            let Some(note) = matched else { return Ok(false); };
-            if note.origin == 2 {
-                link_at(tx, card, &note.id, note.source_at)?;
+            let at = now_ms();
+            let background = super::history::forget_background(tx, card, target)?;
+            if let Some(note) = matched {
+                set_visibility(tx, card, &note.id, false, true, today, at)?;
+                Ok(true)
+            } else if background {
+                revisions(tx, card, at)?;
+                Ok(true)
+            } else {
+                Ok(false)
             }
-            set_visibility(tx, card, &note.id, false, true, today, now_ms())?;
-            super::history::forget_background(tx, card, target)?;
-            Ok(true)
         })
     }
 
@@ -484,6 +505,7 @@ impl Store {
 
     pub(crate) fn remove_note(&self, card: &str, id: &str, at: i64) -> DbResult<()> {
         self.write(None, |tx| {
+            link_explicit_source(tx, card, id)?;
             if !retire(tx, card, id, at)? {
                 return Err("这条记忆已变更".into());
             }
@@ -538,18 +560,30 @@ fn set_visibility(
     {
         return Err("这条记忆已变更".into());
     }
-    let record: (u8, i64) = conn.query_row(
-        "SELECT origin,source_at_ms FROM memories WHERE card_id=?1 AND note_id=?2",
-        params![card, id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if record.0 == 2 {
-        link_at(conn, card, id, record.1)?;
-    }
+    link_explicit_source(conn, card, id)?;
     revisions(conn, card, at)
 }
 
+fn link_explicit_source(conn: &Connection, card: &str, id: &str) -> DbResult<()> {
+    let at = conn
+        .query_row(
+            "SELECT source_at_ms FROM memories WHERE card_id=?1 AND note_id=?2 AND origin=2",
+            params![card, id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(at) = at {
+        link_at(conn, card, id, at)?;
+    }
+    Ok(())
+}
+
 fn delete_contents(conn: &Connection, card: &str) -> DbResult<()> {
+    conn.execute(
+        "DELETE FROM forgotten_chat_sources WHERE conversation_id IN
+        (SELECT conversation_id FROM conversations WHERE card_id=?1)",
+        [card],
+    )?;
     for table in ["memories", "recent_states", "memory_activity_days"] {
         conn.execute(&format!("DELETE FROM {table} WHERE card_id=?1"), [card])?;
     }

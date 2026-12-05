@@ -12,7 +12,9 @@ use crate::memory::input::{meta, signal, subject_boundary, Signal, MAX_NOTE, MOM
 use crate::memory::terms::{index, normalize};
 use crate::memory::{now_ms, IMPRESSION_LIMIT};
 
-pub(in crate::memory) const SCHEMA_VERSION: i64 = 6;
+const CHECKIN_SCHEMA_VERSION: i64 = 7;
+const HISTORY_VISIBILITY_VERSION: i64 = CHECKIN_SCHEMA_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = HISTORY_VISIBILITY_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -67,6 +69,25 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
             tx.execute_batch(include_str!("schema_v6.sql"))?;
         }
     }
+    // Fresh and pre-v5 databases already used the current records.sql above.
+    if (5..7).contains(&version) && !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories') WHERE name='followed_up_at_ms')",
+        [], |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE memories ADD COLUMN followed_up_at_ms INTEGER;
+            ALTER TABLE memories ADD COLUMN checkin_lease_ms INTEGER;
+            ALTER TABLE memories ADD COLUMN checkin_delivery TEXT;")?;
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS memories_checkin ON memories(card_id,expires_on)
+        WHERE expires_on IS NOT NULL AND followed_up_at_ms IS NULL AND retired=0 AND archived=0;
+        CREATE INDEX IF NOT EXISTS memories_checkin_delivery ON memories(card_id,checkin_delivery) WHERE checkin_delivery IS NOT NULL;")?;
+    if version < HISTORY_VISIBILITY_VERSION {
+        tx.execute_batch(include_str!("history_visibility.sql"))?;
+    }
+    tx.execute_batch("ALTER TABLE memories ADD COLUMN event_on TEXT;
+        ALTER TABLE portrait_sources ADD COLUMN faded_at_reflection INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX memories_event_day ON memories(card_id,coalesce(event_on,expires_on))
+        WHERE expires_on IS NOT NULL AND retired=0 AND archived=0;")?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -288,7 +309,7 @@ impl Store {
                 let text = entry.content.trim();
                 let normalized = normalize(text);
                 if entry.id.is_empty() || text.is_empty() || text.chars().count() > MAX_NOTE
-                    || !entry.pinned && (!matches!(signal(text), Some(Signal::Fact | Signal::Shared))
+                    || !entry.pinned && (!matches!(signal(text), Some(Signal::Fact))
                         || anchor(text, None).is_none())
                     || !seen.insert(normalized.clone()) {
                     continue;

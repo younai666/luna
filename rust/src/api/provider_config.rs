@@ -336,7 +336,7 @@ fn default_character_card_id() -> String {
     "luna_default".to_string()
 }
 
-const DEFAULT_IMMERSIVE_PROMPT: &str = "你正在和用户用即时消息日常聊天。完全沉浸在角色中，像真人发消息一样自然回复，长短和条数随当下对话决定。只写纯文本口语对话，不用星号或括号描写动作、神态或心理。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "像平时给对方发消息一样，只写聊天框里对方会看到的口语。每换行一次就单独发送一条气泡，按当下的语速和情绪决定一口气说完还是分条发。数数、连着说几句或转折补句都可以换行；对方指定单独气泡或条数时照做。起了话头、开始讲故事或答应马上做什么时，顺势把实质内容也说出来。";
 
 impl Default for PersonaConfigDto {
     fn default() -> Self {
@@ -418,6 +418,8 @@ pub struct SceneDraftRequestDto {
     pub chat_style: String,
     pub current_scene: String,
     pub user_hint: String,
+    /// Last preview to distinguish from a fresh alternative, never a revision draft.
+    pub previous_scene: Option<String>,
 }
 
 /// Result of "AI 帮写场景" generation/polishing.
@@ -943,7 +945,7 @@ pub(crate) fn image_request_config(
     }, secret))
 }
 
-/// Reports whether autonomous image generation is configured and authenticated.
+/// Reports whether autonomous image generation is configured.
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn is_image_provider_ready_internal(card_id: &str) -> bool {
     let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
@@ -953,7 +955,7 @@ pub(crate) fn is_image_provider_ready_internal(card_id: &str) -> bool {
         return false;
     }
     let endpoint = normalize_and_validate_image_endpoint(image.protocol, image.base_url.clone());
-    endpoint.is_valid && (endpoint.is_loopback || image_key_for(models, &endpoint.normalized_base_url).is_some())
+    endpoint.is_valid
 }
 
 /// Loads current non-sensitive image-model configuration plus masked key state.
@@ -989,6 +991,7 @@ pub fn save_image_provider_config(
     card_id: Option<String>,
     key_slot: Option<String>,
 ) -> Result<ImageProviderConfigDto, String> {
+    let base_url = if base_url.is_empty() { protocol.default_base_url().to_owned() } else { base_url };
     let check = normalize_and_validate_image_endpoint(protocol, base_url);
     if !check.is_valid {
         return Err(check.error_message);
@@ -1032,19 +1035,9 @@ pub fn normalize_and_validate_image_endpoint(
     protocol: ImageApiProtocol,
     raw_base_url: String,
 ) -> EndpointValidationDto {
-    let mut cleaned = raw_base_url.trim().to_string();
-    if cleaned.is_empty() {
-        cleaned = protocol.default_base_url().to_string();
-    }
-    for leaf in ["/images/generations", "/images/edits"] {
-        if cleaned.to_ascii_lowercase().ends_with(leaf) {
-            let cut = cleaned.len().saturating_sub(leaf.len());
-            cleaned.truncate(cut);
-        }
-    }
-    let mut base = normalize_and_validate_endpoint(protocol.as_base_api_protocol(), cleaned);
+    let mut base = validate_base_url(protocol.as_base_api_protocol(), &raw_base_url, true);
     if base.is_valid {
-        let trimmed = base.normalized_base_url.trim_end_matches('/');
+        let trimmed = &base.normalized_base_url;
         base.chat_endpoint = match protocol {
             ImageApiProtocol::OpenAiImages => format!("{trimmed}/images/generations"),
             ImageApiProtocol::GeminiImage => format!("{trimmed}/models/{{model}}:generateContent"),
@@ -1112,16 +1105,6 @@ pub fn test_image_provider_connection(
     }
 
     let secret = image_probe_secret(card_id.as_deref(), &endpoint, explicit);
-    if secret.is_empty() && !endpoint.is_loopback {
-        return ConnectionTestResultDto {
-            ok: false,
-            status_code: 0,
-            latency_ms: 0,
-            probed_endpoint: endpoint.models_endpoint,
-            message: "缺少 API 密钥".to_string(),
-            detail: "请填写生图模型密钥。同源服务可共用已保存的文本密钥。".to_string(),
-        };
-    }
 
     let clean_model = sanitize_model_id(&model_id);
     let client = match provider_http_client() {
@@ -1168,15 +1151,15 @@ pub fn test_image_provider_connection(
                         )
                     } else if !parsed.is_empty() {
                         format!(
-                            "{} 网关与密钥验证通过，检测到 {} 个模型 (HTTP {status})",
+                            "{} 网关连接成功，检测到 {} 个模型 (HTTP {status})",
                             protocol.display_name(),
                             parsed.len()
                         )
                     } else {
-                        format!("{} 网关与密钥验证通过 (HTTP {status})", protocol.display_name())
+                        format!("{} 网关连接成功 (HTTP {status})", protocol.display_name())
                     }
                 }
-                Err(_) => format!("{} 网关与密钥验证通过 (HTTP {status})", protocol.display_name()),
+                Err(_) => format!("{} 网关连接成功 (HTTP {status})", protocol.display_name()),
             };
             ConnectionTestResultDto {
                 ok: true,
@@ -1325,11 +1308,10 @@ pub fn save_provider_config(
     card_id: Option<String>,
     key_slot: Option<String>,
 ) -> Result<ProviderConfigDto, String> {
-    let trimmed_url = base_url.trim();
-    let effective_url = if trimmed_url.is_empty() {
+    let effective_url = if base_url.is_empty() {
         protocol.default_base_url().to_string()
     } else {
-        let check = normalize_and_validate_endpoint(protocol, trimmed_url.to_string());
+        let check = normalize_and_validate_endpoint(protocol, base_url);
         if !check.is_valid {
             return Err(check.error_message);
         }
@@ -1598,13 +1580,6 @@ pub(crate) fn character_reply_context(card_id: Option<&str>) -> Option<(Characte
     Some((card, prompt))
 }
 
-#[cfg(test)]
-pub(crate) fn split_chat_segments(content: String) -> Vec<String> {
-    let mut segments = split_chat_segments_internal(&content);
-    segments.iter_mut().for_each(clean_chat_segment_end);
-    segments
-}
-
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -1635,99 +1610,6 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
     out.trim().to_string()
 }
 
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn split_chat_segments_internal(raw: &str) -> Vec<String> {
-    let cleaned = strip_thinking_blocks(raw);
-    if cleaned.is_empty() {
-        return Vec::new();
-    }
-    if has_chat_block_layout(&cleaned) {
-        return vec![cleaned];
-    }
-
-    let mut segments = Vec::new();
-    let mut rest = cleaned.as_str();
-    let push_lines = |text: &str, out: &mut Vec<String>| {
-        out.extend(
-            text.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned),
-        );
-    };
-    const FENCE: &str = "```";
-    while let Some(fence_start) = rest.find(FENCE) {
-        push_lines(&rest[..fence_start], &mut segments);
-        let fenced = &rest[fence_start..];
-        let end = fenced[3..].find(FENCE).map_or(fenced.len(), |end| end + 6);
-        segments.push(fenced[..end].to_owned());
-        rest = &fenced[end..];
-    }
-    push_lines(rest, &mut segments);
-    merge_punctuation_only_segments(segments)
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn has_chat_block_layout(text: &str) -> bool {
-    ["$$", "\\[", "\\]"].iter().any(|part| text.contains(part))
-        || text.lines().any(|line| {
-            let trimmed = line.trim_start();
-            trimmed.starts_with("~~~")
-                || trimmed.starts_with('>')
-                || ["- ", "* ", "+ ", "# ", "## ", "### "]
-                    .iter()
-                    .any(|prefix| trimmed.starts_with(prefix))
-                || trimmed.matches('|').count() >= 2
-                || (line.starts_with("    ") || line.starts_with('\t')) && !trimmed.is_empty()
-                || trimmed
-                    .split_once(['.', ')'])
-                    .is_some_and(|(number, tail)| {
-                        !number.is_empty()
-                            && number.bytes().all(|byte| byte.is_ascii_digit())
-                            && tail.starts_with(' ')
-                    })
-        })
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn clean_chat_segment_end(segment: &mut String) {
-    if has_chat_block_layout(segment) || segment.contains("```") {
-        return;
-    }
-    let trimmed = segment.trim_end();
-    if let Some(body) = trimmed.strip_suffix(['，', ',', '。']) {
-        let body = body.trim_end();
-        if !body.trim_start().is_empty() && !body.ends_with(['。', '，', ',']) {
-            segment.truncate(body.len());
-            return;
-        }
-    }
-    segment.truncate(segment.trim_end().len());
-}
-
-fn merge_punctuation_only_segments(segments: Vec<String>) -> Vec<String> {
-    let mut merged: Vec<String> = Vec::with_capacity(segments.len());
-    for seg in segments {
-        let is_punct_only = !seg.is_empty()
-            && seg.chars().all(|c| {
-                matches!(
-                    c,
-                    '。' | '！' | '？' | '~' | '～' | '.' | '!' | '?' | '…' | ',' | '，'
-                )
-            });
-        if is_punct_only {
-            if let Some(last) = merged.last_mut() {
-                if !last.contains('\n') {
-                    last.push_str(&seg);
-                    continue;
-                }
-            }
-        }
-        merged.push(seg);
-    }
-    merged
-}
-
 fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDto {
     let clean_name = truncate_chars(card.name.trim(), 48);
     CharacterCardDto {
@@ -1750,12 +1632,36 @@ fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDto {
     }
 }
 
-const SCENE_WRITER_SYSTEM_PROMPT: &str = "你是一个专业的伴侣角色设定助手，负责为角色撰写或润色「生活场景与日常作息（L1 静态世界观与节律）」。\n\
-要求：\n\
-1. 必须描写【弹性、长期的生活节律与活动地图】：例如居住环境与街区氛围、常去地点（咖啡馆/便利店/工作室/散步路线等）、工作日与周末各自的大致作息倾向、以及与用户之间的空间/相处关系设定。\n\
-2. 严禁写成「此时此刻正坐在窗边」「今天刚加班回来」等凝固在单一瞬间的实时状态！实时时间、天气和当下在做什么会由动态日程引擎每天自动生成。\n\
-3. 语言贴合角色身份与口吻，用自然精炼的段落或简明要点呈现（建议 120~360 字），可直接保存使用。\n\
-4. 只输出场景设定正文，不要包含标题、解释、引号或 Markdown 代码块。";
+const SCENE_WRITER_SYSTEM_PROMPT: &str = "顺着角色卡里的身份、性格、世界观和说话口吻，写一段让人看得见这个角色平时怎么过日子的文字。\
+挑贴合此人的生活细节，自然带出住处周围的气息、常待的角落、日常习惯和作息的大致节奏，以及平时和对方怎样来往。人设已有城市或地名时沿用。\
+把这些写进连贯的叙述里，给不同日子的变化留出余地；不要列作息表，也不要写成凝固在此时此刻的单一瞬间。\
+仅输出可保存的场景正文，建议 120～360 字，省略标题、说明和 Markdown 标记。";
+
+fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String {
+    let mut sections = Vec::new();
+    for (label, value) in [
+        ("角色名称", &request.name),
+        ("角色简介", &request.description),
+        ("核心人设", &request.character_setting),
+        ("对话风格", &request.chat_style),
+    ] {
+        if !value.trim().is_empty() {
+            sections.push(format!("{label}：{}", value.trim()));
+        }
+    }
+    let draft = request.current_scene.trim();
+    if !draft.is_empty() {
+        sections.push(format!("结合人设，在这份底稿上自然扩写润色，保留已有设定和具体细节：\n{draft}"));
+    } else if let Some(previous) = request.previous_scene.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("只依据角色卡换个切入点重新构思。下面是上一版，仅用来避开相同的生活细节与行文，不作底稿：\n{previous}"));
+    } else {
+        sections.push("从零构思一段角色的日常生活。".to_owned());
+    }
+    if !request.user_hint.trim().is_empty() {
+        sections.push(format!("用户补充要求：{}", request.user_hint.trim()));
+    }
+    sections.join("\n\n")
+}
 
 /// Generates or polishes an elastic L1 `scene` description using the role's configured BYOK model.
 pub async fn generate_character_scene_draft(
@@ -1764,29 +1670,7 @@ pub async fn generate_character_scene_draft(
     request_id: Option<u32>,
 ) -> SceneDraftResultDto {
     crate::request_tasks::run(request_id, async move {
-        let mut sections = Vec::new();
-        if !request.name.trim().is_empty() {
-            sections.push(format!("角色名称：{}", request.name.trim()));
-        }
-        if !request.description.trim().is_empty() {
-            sections.push(format!("角色简介：{}", request.description.trim()));
-        }
-        if !request.character_setting.trim().is_empty() {
-            sections.push(format!("核心人设：{}", request.character_setting.trim()));
-        }
-        if !request.chat_style.trim().is_empty() {
-            sections.push(format!("对话风格：{}", request.chat_style.trim()));
-        }
-        if !request.current_scene.trim().is_empty() {
-            sections.push(format!("现有场景草稿（请在此基础上保留亮点并润色补充）：\n{}", request.current_scene.trim()));
-        }
-        if !request.user_hint.trim().is_empty() {
-            sections.push(format!("用户补充要求：{}", request.user_hint.trim()));
-        }
-        if sections.is_empty() {
-            sections.push("请为一位温柔自然的深夜陪伴角色构思日常居住环境、常去地点与弹性作息节律。".to_string());
-        }
-        let user_prompt = sections.join("\n\n");
+        let user_prompt = scene_writer_user_prompt(&request);
         let card_ref = request.card_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
         // If creating a new unsaved card, fall back to active/default card's model config.
         let effective_card = card_ref.filter(|id| {
@@ -1876,34 +1760,27 @@ fn sync_legacy_persona_locked(state: &mut PersistedState) {
 }
 
 fn compile_character_system_prompt(card: &CharacterCardDto, chat_format: bool) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    let name = card.name.trim();
-    if !name.is_empty() {
-        sections.push(format!(
-            "你是「{name}」，正在和对方发消息。用这张角色卡确定你的身份、关系、态度和边界；用对话风格决定称呼、用词和句长。接着对方刚才的意思说，不复述设定，也不从历史回复或参考资料继承另一种人设。"
-        ));
+    let mut sections = vec![String::from("<character_card>")];
+    for (tag, value) in [
+        ("name", &card.name),
+        ("profile", &card.description),
+        ("persona", &card.character_setting),
+        ("scene", &card.scene),
+        ("chat_style", &card.chat_style),
+        ("custom_rules", &card.advanced_prompt),
+    ] {
+        if !value.trim().is_empty() {
+            sections.push(format!("<{tag}>{value}</{tag}>"));
+        }
     }
-    if !card.description.trim().is_empty() {
-        sections.push(format!("[角色简介]\n{}", card.description.trim()));
-    }
-    if !card.character_setting.trim().is_empty() {
-        sections.push(format!("[核心人设]\n{}", card.character_setting.trim()));
-    }
-    if !card.scene.trim().is_empty() {
-        sections.push(format!("[生活场景与日常作息]\n{}", card.scene.trim()));
-    }
-    if !card.chat_style.trim().is_empty() {
-        sections.push(format!("[对话风格与称呼]\n{}", card.chat_style.trim()));
-    }
-    if !card.advanced_prompt.trim().is_empty() {
-        sections.push(format!("[角色的具体行为要求]\n{}", card.advanced_prompt.trim()));
-    }
+    sections.push(String::from(
+        "</character_card>\n\n<chat_guidelines>\n你就是角色卡里的人。用自己的称呼、用词和口吻接话，关系、态度和边界以角色卡为准。\n引用里的 source:\"assistant\" 是你自己说的话或发的图，source:\"user\" 是对方说的话或发的图。接话前分清谁说了哪句。",
+    ));
     if chat_format {
-        sections.push(format!(
-            "[沉浸聊天格式，沿用角色卡的身份与口吻]\n{DEFAULT_IMMERSIVE_PROMPT}"
-        ));
+        sections.push(DEFAULT_IMMERSIVE_PROMPT.to_owned());
     }
-    sections.join("\n\n")
+    sections.push(String::from("</chat_guidelines>"));
+    sections.join("\n")
 }
 
 /// Loads persisted global appearance configuration.
@@ -1934,26 +1811,35 @@ pub fn save_appearance_config(config: AppearanceConfigDto) -> Result<AppearanceC
     })
 }
 
-/// Validates and normalizes an API Base URL according to strict TLS & safety rules.
+/// Validates the syntax of a user-configured HTTP(S) provider base URL.
 #[flutter_rust_bridge::frb(sync)]
 pub fn normalize_and_validate_endpoint(
     protocol: ApiProtocol,
     raw_base_url: String,
 ) -> EndpointValidationDto {
-    let trimmed = raw_base_url.trim();
+    validate_base_url(protocol, &raw_base_url, false)
+}
+
+fn validate_base_url(protocol: ApiProtocol, trimmed: &str, image: bool) -> EndpointValidationDto {
     if trimmed.is_empty() {
         return invalid_endpoint("请输入 API 地址（例如 https://api.openai.com/v1）");
     }
     if trimmed.len() > MAX_URL_BYTES {
-        return invalid_endpoint("API 地址过长（上限 512 字符）");
+        return invalid_endpoint("API 地址过长（上限 512 字节）");
     }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return invalid_endpoint("API 地址不能包含空格或换行符");
     }
 
+    if !trimmed.split_once("://").is_some_and(|(scheme, rest)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.starts_with('/') && !rest.contains('\\')
+    }) {
+        return invalid_endpoint("API 地址需以 http:// 或 https:// 开头，并包含有效主机名");
+    }
     let mut parsed = match Url::parse(trimmed) {
         Ok(u) => u,
-        Err(_) => return invalid_endpoint("API 地址格式不正确，请包含 https:// 前缀"),
+        Err(_) => return invalid_endpoint("API 地址格式不正确，请包含 http:// 或 https:// 前缀"),
     };
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -1966,23 +1852,22 @@ pub fn normalize_and_validate_endpoint(
     let Some(host) = parsed.host() else {
         return invalid_endpoint("API 地址缺少有效主机名");
     };
-    let Some(is_loopback) = provider_endpoint::loopback_or_public(host) else {
-        return invalid_endpoint("API 地址不能指向私网或云平台内部服务");
+    let is_loopback = match host {
+        url::Host::Domain(host) => host.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback()),
     };
-
-    match parsed.scheme() {
-        "https" => {}
-        "http" if is_loopback => {}
-        "http" => {
-            return invalid_endpoint("出于密钥传输安全，公网 API 必须使用 HTTPS（仅本地回环允许 HTTP）");
-        }
-        _ => {
-            return invalid_endpoint("仅支持 HTTPS 协议（本地调试支持 HTTP 回环）");
-        }
-    }
 
     // Strip known leaf endpoint suffixes if the user pasted a full chat/models URL.
     let mut path = parsed.path().trim_end_matches('/').to_string();
+    if image {
+        for suffix in ["/images/generations", "/images/edits"] {
+            if path.to_ascii_lowercase().ends_with(suffix) {
+                path.truncate(path.len() - suffix.len());
+                break;
+            }
+        }
+    }
     for suffix in [
         "/chat/completions",
         "/responses",
@@ -2015,46 +1900,18 @@ fn resolve_protocol_endpoints(
     normalized_base: &str,
     clean_path: &str,
 ) -> (String, String) {
-    let has_version_segment = clean_path
-        .split('/')
-        .any(|seg| matches!(seg, "v1" | "v1beta" | "v1alpha" | "v2" | "v3" | "v4"));
-
-    match protocol {
-        ApiProtocol::OpenAiCompatible => {
-            let prefix = if clean_path.is_empty() {
-                format!("{normalized_base}/v1")
-            } else {
-                normalized_base.to_string()
-            };
-            (
-                format!("{prefix}/models"),
-                format!("{prefix}/chat/completions"),
-            )
-        }
-        ApiProtocol::Anthropic => {
-            let prefix = if clean_path.is_empty() || !has_version_segment {
-                if clean_path.is_empty() {
-                    format!("{normalized_base}/v1")
-                } else {
-                    normalized_base.to_string()
-                }
-            } else {
-                normalized_base.to_string()
-            };
-            (format!("{prefix}/models"), format!("{prefix}/messages"))
-        }
-        ApiProtocol::Gemini => {
-            let prefix = if clean_path.is_empty() {
-                format!("{normalized_base}/v1beta")
-            } else {
-                normalized_base.to_string()
-            };
-            (
-                format!("{prefix}/models"),
-                format!("{prefix}/models/{{model}}:generateContent"),
-            )
-        }
-    }
+    let prefix = if clean_path.is_empty() {
+        let version = if protocol == ApiProtocol::Gemini { "v1beta" } else { "v1" };
+        format!("{normalized_base}/{version}")
+    } else {
+        normalized_base.to_owned()
+    };
+    let chat = match protocol {
+        ApiProtocol::OpenAiCompatible => "chat/completions",
+        ApiProtocol::Anthropic => "messages",
+        ApiProtocol::Gemini => "models/{model}:generateContent",
+    };
+    (format!("{prefix}/models"), format!("{prefix}/{chat}"))
 }
 
 fn invalid_endpoint(msg: &str) -> EndpointValidationDto {
@@ -2120,9 +1977,6 @@ fn request_model_catalog(
 ) -> (u16, u32, Result<Vec<ModelCatalogEntry>, String>) {
     if !endpoint.is_valid {
         return (0, 0, Err(endpoint.error_message.clone()));
-    }
-    if secret.is_empty() && !endpoint.is_loopback {
-        return (0, 0, Err("请先填写 API 密钥后再获取模型列表".to_string()));
     }
 
     let Ok(client) = provider_http_client() else {
@@ -2202,16 +2056,6 @@ pub fn test_provider_connection(
         let state = state_mutex().lock().unwrap_or_else(|error| error.into_inner());
         state.models_for(card_id.as_deref()).map_or_else(Default::default, |models| text_probe_secret(models, &endpoint, explicit))
     };
-    if secret.is_empty() && !endpoint.is_loopback {
-        return ConnectionTestResultDto {
-            ok: false,
-            status_code: 0,
-            latency_ms: 0,
-            probed_endpoint: endpoint.models_endpoint,
-            message: "缺少 API 密钥".to_string(),
-            detail: "请先输入并保存 API 密钥再进行连接测试".to_string(),
-        };
-    }
 
     let clean_model = sanitize_model_id(&primary_model);
     let client = match provider_http_client() {
@@ -2318,12 +2162,12 @@ pub fn test_provider_connection(
                 Ok(json) => {
                     let parsed = parse_models_response(protocol, &json);
                     if parsed.is_empty() {
-                        "网关与密钥验证通过".to_string()
+                        "网关连接成功".to_string()
                     } else {
-                        format!("网关与密钥验证通过，检测到 {} 个可用模型", parsed.len())
+                        format!("网关连接成功，检测到 {} 个可用模型", parsed.len())
                     }
                 }
-                Err(_) => "网关与密钥验证通过".to_string(),
+                Err(_) => "网关连接成功".to_string(),
             };
             ConnectionTestResultDto {
                 ok: true,
@@ -2376,7 +2220,7 @@ where
 pub(crate) fn provider_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| provider_http_builder().build())
+        .get_or_init(|| provider_http_builder(provider_endpoint::ConfiguredEndpointDns).build())
         .as_ref()
         .map_err(|_| "无法初始化网络连接".to_string())
 }
@@ -2388,7 +2232,7 @@ pub(crate) fn image_provider_http_client() -> Result<&'static reqwest::Client, S
     // deadline can still expire first while waiting for headers or a body chunk.
     CLIENT
         .get_or_init(|| {
-            provider_http_builder()
+            provider_http_builder(provider_endpoint::ConfiguredEndpointDns)
                 .read_timeout(Duration::from_secs(120))
                 .build()
         })
@@ -2396,12 +2240,20 @@ pub(crate) fn image_provider_http_client() -> Result<&'static reqwest::Client, S
         .map_err(|_| "无法初始化网络连接".to_string())
 }
 
-fn provider_http_builder() -> reqwest::ClientBuilder {
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn external_image_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    CLIENT.get_or_init(|| provider_http_builder(provider_endpoint::ProviderDns)
+        .read_timeout(Duration::from_secs(120))
+        .build()).as_ref().map_err(|_| "无法初始化网络连接".to_string())
+}
+
+fn provider_http_builder(dns: impl reqwest::dns::Resolve + 'static) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .user_agent("Luna-Android/1.0")
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(provider_endpoint::ProviderDns))
+        .dns_resolver(Arc::new(dns))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
 }
@@ -2412,6 +2264,11 @@ pub(crate) fn apply_reqwest_auth_headers(
     protocol: ApiProtocol,
     secret: &str,
 ) -> reqwest::RequestBuilder {
+    let req = if protocol == ApiProtocol::Anthropic {
+        req.header("anthropic-version", "2023-06-01")
+    } else {
+        req
+    };
     if secret.is_empty() {
         return req;
     }
@@ -2420,9 +2277,7 @@ pub(crate) fn apply_reqwest_auth_headers(
             let header = Zeroizing::new(format!("Bearer {secret}"));
             req.header(reqwest::header::AUTHORIZATION, header.as_str())
         }
-        ApiProtocol::Anthropic => req
-            .header("x-api-key", secret)
-            .header("anthropic-version", "2023-06-01"),
+        ApiProtocol::Anthropic => req.header("x-api-key", secret),
         // Send Gemini API key via header rather than URL query to avoid proxy/log leaks.
         ApiProtocol::Gemini => req.header("x-goog-api-key", secret),
     }
@@ -2689,7 +2544,7 @@ pub(crate) fn upstream_status_message(
     let detail = if safe_snippet.is_empty() {
         match code {
             301 | 302 | 307 | 308 => {
-                "出于密钥安全未自动跟随重定向，请核对最终的 HTTPS 地址".to_string()
+                "出于密钥安全未自动跟随重定向，请核对最终的 API 地址".to_string()
             }
             401 => "请检查 API 密钥是否粘贴完整或已过期".to_string(),
             404 => "请检查 API 地址路径（如是否需要 /v1）或所选主模型 ID".to_string(),
@@ -2946,6 +2801,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scene_writer_distinguishes_a_draft_from_an_alternative() {
+        let mut request = SceneDraftRequestDto {
+            card_id: None,
+            name: String::new(),
+            description: String::new(),
+            character_setting: String::new(),
+            chat_style: String::new(),
+            current_scene: String::new(),
+            user_hint: String::new(),
+            previous_scene: None,
+        };
+        let fresh = scene_writer_user_prompt(&request);
+        assert!(fresh.contains("从零构思"));
+        for preset in ["伴侣", "深夜陪伴", "咖啡馆", "便利店", "工作室", "散步路线"] {
+            assert!(!fresh.contains(preset) && !SCENE_WRITER_SYSTEM_PROMPT.contains(preset));
+        }
+        assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("单一瞬间"));
+        assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("仅输出可保存的场景正文"));
+
+        request.character_setting = "海图修复师".into();
+        request.current_scene = "釜山港的阁楼".into();
+        let revision = scene_writer_user_prompt(&request);
+        assert!(revision.contains("在这份底稿上") && revision.contains("釜山港的阁楼"));
+
+        request.current_scene.clear();
+        request.previous_scene = Some("旧船坞的吊床".into());
+        let alternative = scene_writer_user_prompt(&request);
+        assert!(alternative.contains("重新构思") && alternative.contains("旧船坞的吊床"));
+        assert!(alternative.contains("海图修复师") && !alternative.contains("釜山港"));
+
+        request.current_scene = "在山里校准仪器".into();
+        request.user_hint = "保留铜罗盘".into();
+        let edited = scene_writer_user_prompt(&request);
+        assert!(edited.contains("在山里校准仪器") && edited.contains("保留铜罗盘"));
+        assert!(!edited.contains("旧船坞"));
+    }
+
+    #[test]
+    fn character_prompt_anchors_speakers_in_both_formats() {
+        let state = PersistedState::default();
+        let mut card = active_card_ref(&state).clone();
+        card.description = "  <char> 对 <user> 说 <3 & 晚安\n第二行  ".into();
+        card.scene = "  ".into();
+        for chat_format in [true, false] {
+            let prompt = compile_character_system_prompt(&card, chat_format);
+            assert!(prompt.starts_with("<character_card>\n<name>"));
+            assert!(prompt.contains(&format!("<profile>{}</profile>", card.description)));
+            assert!(!prompt.contains("<scene>"));
+            assert!(prompt.contains("</character_card>\n\n<chat_guidelines>"));
+            assert!(prompt.contains(r#"source:"assistant" 是你自己说的话"#));
+            assert!(prompt.contains(r#"source:"user" 是对方说的话"#));
+            assert_eq!(prompt.contains(DEFAULT_IMMERSIVE_PROMPT), chat_format);
+            assert!(prompt.ends_with("</chat_guidelines>"));
+        }
+    }
+
+    #[test]
     fn appearance_swatches_migrate_from_saved_colors() {
         let fresh: PersistedState = serde_json::from_str(r#"{"appearance":{}}"#).unwrap();
         assert_eq!(fresh.appearance, AppearanceConfigDto::default());
@@ -3073,10 +2985,30 @@ mod tests {
     }
 
     #[test]
-    fn provider_endpoint_blocks_internal_targets_and_keeps_loopback_dev_support() {
+    fn keyless_provider_requests_omit_authentication_but_keep_protocol_headers() {
+        let client = provider_http_client().unwrap();
+        for protocol in [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic, ApiProtocol::Gemini] {
+            let endpoint = normalize_and_validate_endpoint(protocol, "http://192.168.1.114:3425/v1".into());
+            let request = apply_reqwest_auth_headers(client.get(endpoint.models_endpoint), protocol, "").build().unwrap();
+            for header in ["authorization", "x-api-key", "x-goog-api-key"] {
+                assert!(!request.headers().contains_key(header));
+            }
+            assert_eq!(request.headers().contains_key("anthropic-version"), protocol == ApiProtocol::Anthropic);
+        }
+    }
+
+    #[test]
+    fn configured_endpoints_accept_private_http_without_mislabeling_loopback() {
         let protocol = ApiProtocol::OpenAiCompatible;
-        for url in ["https://metadata.google.internal", "https://169.254.169.254/v1", "https://192.168.0.4/v1", "https://[::ffff:a00:1]/v1"] {
+        for url in ["http://192.168.1.114:3425/v1", "http://10.0.0.2", "http://172.16.1.1",
+            "http://100.64.0.1", "http://[fc00::1]", "http://model.lan", "http://mac.local", "http://ollama"] {
+            let check = normalize_and_validate_endpoint(protocol, url.into());
+            assert!(check.is_valid && !check.is_loopback, "{url}");
+            assert!(normalize_and_validate_image_endpoint(ImageApiProtocol::OpenAiImages, url.into()).is_valid);
+        }
+        for url in ["", "http:ollama", "http:///no-host", "file://host", "http://lan/#frag", "http://a b", "http://host\n"] {
             assert!(!normalize_and_validate_endpoint(protocol, url.into()).is_valid, "{url}");
+            assert!(!normalize_and_validate_image_endpoint(ImageApiProtocol::OpenAiImages, url.into()).is_valid);
         }
         for url in ["http://127.0.0.1:8080/v1", "http://[::1]:8080/v1", "http://localhost:8080/v1"] {
             assert!(normalize_and_validate_endpoint(protocol, url.into()).is_loopback, "{url}");
@@ -3106,12 +3038,12 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_validation_enforces_https_and_rejects_embedded_credentials() {
+    fn endpoint_validation_accepts_http_and_rejects_embedded_credentials() {
         let insecure = normalize_and_validate_endpoint(
             ApiProtocol::OpenAiCompatible,
             "http://api.example.com/v1".to_string(),
         );
-        assert!(!insecure.is_valid);
+        assert!(insecure.is_valid);
 
         let embedded = normalize_and_validate_endpoint(
             ApiProtocol::OpenAiCompatible,
