@@ -599,7 +599,7 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
               children: [
                 for (int i = 0; i < actions.length; i++) ...[
                   if (i > 0) const LunaGlassCardDivider(),
-                  _FluidMenuRow(
+                  LunaFluidMenuRow(
                     key: actions[i].itemKey,
                     icon: actions[i].icon(
                       !actions[i].enabled
@@ -688,8 +688,8 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
   }
 }
 
-class _FluidMenuRow extends StatelessWidget {
-  const _FluidMenuRow({
+class LunaFluidMenuRow extends StatelessWidget {
+  const LunaFluidMenuRow({
     super.key,
     required this.icon,
     required this.label,

@@ -468,7 +468,7 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
                                     i++
                                   ) ...[
                                     if (i > 0) const LunaGlassCardDivider(),
-                                    _DropletMenuRow(
+                                    LunaFluidMenuRow(
                                       key: _activeActions[i].itemKey,
                                       icon: _activeActions[i].icon(
                                         !_activeActions[i].enabled
@@ -567,72 +567,6 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
           onTap: _toggle,
           child: widget.iconBuilder(context, ink),
         ),
-      ),
-    );
-  }
-}
-
-class _DropletMenuRow extends StatelessWidget {
-  const _DropletMenuRow({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  final Widget icon;
-  final String label;
-  final Color color;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final Widget content = SizedBox(
-      width: double.infinity,
-      height: 48.0,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0),
-        child: Row(
-          children: <Widget>[
-            SizedBox(width: 20.0, child: Center(child: icon)),
-            const SizedBox(width: 11.0),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  decoration: TextDecoration.none,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    if (onTap == null) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {},
-        child: content,
-      );
-    }
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        splashColor: color.withValues(alpha: 0.12),
-        highlightColor: color.withValues(alpha: 0.07),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap!();
-        },
-        child: content,
       ),
     );
   }

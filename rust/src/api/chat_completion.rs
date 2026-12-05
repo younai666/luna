@@ -60,7 +60,7 @@ fn within_image_budget(messages: &[ChatTurnInput]) -> bool {
 }
 
 /// Single base64-encoded image attachment forwarded into multimodal LLM chat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ChatImageInput {
     /// Standard MIME type (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
     pub mime_type: String,
@@ -69,10 +69,12 @@ pub struct ChatImageInput {
 }
 
 /// Single dialogue turn forwarded into live LLM completion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ChatTurnInput {
     pub role: String,
+    #[serde(default)]
     pub content: String,
+    #[serde(default)]
     pub images: Vec<ChatImageInput>,
     pub reply_quotes: Option<Vec<ReplyQuoteInput>>,
     pub reply_targets: Option<Vec<ReplyTargetInput>>,
@@ -80,7 +82,7 @@ pub struct ChatTurnInput {
     pub message_times: Option<Vec<ChatMessageTimeInput>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ChatMessageTimeInput {
     /// UTF-8 byte offset after this bubble's text in the coalesced turn.
     pub after_bytes: u32,
@@ -136,7 +138,7 @@ fn recent_memory_messages(turns: &[ChatTurnInput]) -> Vec<(&str, Option<MessageT
     messages
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ReplyTargetInput {
     pub message_id: String,
     /// UTF-8 byte offset after the source bubble in the coalesced user turn.
@@ -145,7 +147,8 @@ pub struct ReplyTargetInput {
     pub photo_index: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(from = "String")]
 pub enum ReplyQuoteSource {
     User,
     Assistant,
@@ -153,12 +156,13 @@ pub enum ReplyQuoteSource {
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ReplyQuoteInput {
     /// UTF-8 byte offset just after the user bubble in the coalesced turn.
     pub after_bytes: u32,
     pub source: ReplyQuoteSource,
     pub text: String,
+    #[serde(default)]
     pub image_count: u32,
 }
 
@@ -189,7 +193,8 @@ pub struct ShortFollowupDto {
 
 /// The current send batch and the message immediately before it, taken from
 /// the conversation before request history is coalesced or truncated.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Default)]
+#[serde(default)]
 pub struct ChatTimeContextDto {
     pub is_first_turn: bool,
     /// RFC 3339 local time of the first bubble in the current send batch.
@@ -199,7 +204,8 @@ pub struct ChatTimeContextDto {
     pub current_user_text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, Default)]
+#[serde(default)]
 pub struct ChatInteractionContextDto {
     pub short_followup: Option<ShortFollowupDto>,
     /// The sole bubble of the current send, when it contains just one bubble.
@@ -210,7 +216,7 @@ pub struct ChatInteractionContextDto {
     pub user_turns_since_recall: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct RecallDirectiveDto {
     pub draft: String,
     pub preceding_segments: u32,
@@ -218,7 +224,7 @@ pub struct RecallDirectiveDto {
 
 /// Quote bound to a delivered text segment (pre-image then post-image).
 /// A missing segment index refers to the image itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct ReplySegmentQuoteDto {
     pub segment_index: Option<u32>,
     pub message_id: String,

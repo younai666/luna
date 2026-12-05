@@ -139,12 +139,6 @@ internal class LunaForegroundTaskService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        // Intentionally do NOT stopSelf(): user replies & image generation must continue
-        // uninterrupted when the user swipes the app from Recents.
-        super.onTaskRemoved(rootIntent)
-    }
-
     override fun onTimeout(startId: Int) {
         handleShortServiceTimeout(startId)
     }

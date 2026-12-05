@@ -23,6 +23,7 @@ import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_photo_viewer.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
+import 'package:luna/widgets/luna_soft_scroll_edges.dart';
 
 part 'luna_swipe_to_reply.dart';
 
@@ -991,9 +992,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _softEdgeKey = key;
       }
       final (horizontal, vertical) = _softEdgeFilters!;
-      return _SoftEdgePass(
+      return LunaSoftEdgePass(
         filter: vertical,
-        child: _SoftEdgePass(
+        child: LunaSoftEdgePass(
           filter: horizontal,
           child: ColoredBox(color: canvas, child: child),
         ),
@@ -1287,65 +1288,6 @@ typedef _SoftEdgeGeometry = ({
   double barBottom,
   Color canvas,
 });
-
-class _SoftEdgePass extends SingleChildRenderObjectWidget {
-  const _SoftEdgePass({required this.filter, required super.child});
-
-  final ui.ImageFilter filter;
-
-  @override
-  _RenderSoftEdgePass createRenderObject(BuildContext context) =>
-      _RenderSoftEdgePass(filter);
-
-  @override
-  void updateRenderObject(
-    BuildContext context,
-    _RenderSoftEdgePass renderObject,
-  ) {
-    renderObject.filter = filter;
-  }
-}
-
-class _RenderSoftEdgePass extends RenderProxyBox {
-  _RenderSoftEdgePass(this._filter);
-
-  ui.ImageFilter _filter;
-
-  set filter(ui.ImageFilter value) {
-    if (identical(value, _filter)) return;
-    _filter = value;
-    markNeedsCompositedLayerUpdate();
-  }
-
-  @override
-  bool get alwaysNeedsCompositing => child != null;
-
-  @override
-  bool get isRepaintBoundary => alwaysNeedsCompositing;
-
-  @override
-  OffsetLayer updateCompositedLayer({
-    required covariant _SoftEdgeLayer? oldLayer,
-  }) {
-    return (oldLayer ?? _SoftEdgeLayer())..filter = _filter;
-  }
-}
-
-class _SoftEdgeLayer extends ImageFilterLayer {
-  ui.ImageFilter? _filter;
-
-  @override
-  ui.ImageFilter? get imageFilter => _filter;
-
-  set filter(ui.ImageFilter value) {
-    if (identical(value, _filter)) return;
-    _filter = value;
-    // Shader filter equality only compares shader identity. An updated filter
-    // snapshots new uniforms and must produce a fresh engine layer.
-    engineLayer = null;
-    markNeedsAddToScene();
-  }
-}
 
 class _FeedLayoutMeta {
   const _FeedLayoutMeta({

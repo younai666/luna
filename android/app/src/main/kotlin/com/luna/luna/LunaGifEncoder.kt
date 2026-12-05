@@ -1,6 +1,7 @@
 package com.luna.luna
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -95,7 +96,7 @@ internal object LunaGifEncoder {
         val indices = ByteArray(frameW * frameH)
         val lzwTable = IntArray(8192)
 
-        val frame = Bitmap.createBitmap(frameW, frameH, Bitmap.Config.ARGB_8888)
+        val frame = createBitmap(frameW, frameH)
         val canvas = Canvas(frame)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         val dest = Rect(0, 0, frameW, frameH)

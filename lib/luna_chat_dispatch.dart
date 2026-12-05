@@ -277,73 +277,16 @@ extension _LunaChatDispatch on LunaChatEngine {
     final bool hasImageTask =
         imageDirective != null &&
         LunaRustBridge.isImageProviderReadyFor(card.id);
-    final cleanedPostImage = live.postImageSegments
-        .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
-        .toList(growable: false);
-    final rawSegments = live.segments.isNotEmpty
-        ? live.segments
-        : (cleanedPostImage.every((text) => text.isEmpty) &&
-                  live.replyText.trim().isNotEmpty
-              ? [live.replyText]
-              : const <String>[]);
-    final cleanedSegments = rawSegments
-        .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
-        .toList(growable: false);
-    final singleUserMessageId = interactionContext.singleUserMessageId;
-    final quoteIds = <int?, String>{};
-    final textSegmentCount = cleanedSegments.length + cleanedPostImage.length;
-    if (live.segmentQuotes case final quotes?) {
-      for (final quote in quotes) {
-        final index = quote.segmentIndex;
-        if (quote.messageId != singleUserMessageId &&
-            (index == null || (index >= 0 && index < textSegmentCount))) {
-          quoteIds.putIfAbsent(index, () => quote.messageId);
-        }
-      }
-    } else if (live.replyToMessageId case final legacyId?
-        when legacyId != singleUserMessageId) {
-      final firstText = cleanedSegments.indexWhere((text) => text.isNotEmpty);
-      if (firstText >= 0) {
-        quoteIds[firstText] = legacyId;
-      } else if (hasImageTask) {
-        quoteIds[null] = legacyId;
-      } else {
-        final firstPost = cleanedPostImage.indexWhere(
-          (text) => text.isNotEmpty,
-        );
-        if (firstPost >= 0) {
-          quoteIds[cleanedSegments.length + firstPost] = legacyId;
-        }
-      }
-    }
-    final postImageSegments = [
-      for (final (index, text) in cleanedPostImage.indexed)
-        if (text.isNotEmpty)
-          (text: text, quoteId: quoteIds[cleanedSegments.length + index]),
-    ];
-    final segments = [
-      for (final (index, text) in cleanedSegments.indexed)
-        if (text.isNotEmpty) (text: text, quoteId: quoteIds[index]),
-      if (!hasImageTask) ...postImageSegments,
-    ];
-    RecallDirectiveDto? recall;
-    if (live.recallDirective case final plan? when !hasImageTask) {
-      final draft = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
-        plan.draft,
-      );
-      final before = plan.precedingSegments;
-      if (draft.isNotEmpty &&
-          before < cleanedSegments.length &&
-          cleanedSegments.skip(before).any((s) => s.isNotEmpty)) {
-        recall = RecallDirectiveDto(
-          draft: draft,
-          precedingSegments: cleanedSegments
-              .take(before)
-              .where((s) => s.isNotEmpty)
-              .length,
-        );
-      }
-    }
+    final (:segments, :postImageSegments, :imageQuoteId, :recall) = _visibleReply(
+      live.segments,
+      live.postImageSegments,
+      hasImage: hasImageTask,
+      fallbackText: live.replyText,
+      segmentQuotes: live.segmentQuotes,
+      legacyQuoteId: live.replyToMessageId,
+      singleUserMessageId: interactionContext.singleUserMessageId,
+      recallPlan: live.recallDirective,
+    );
     if (hasImageTask || segments.isNotEmpty) {
       turn.followupDelay = live.followupDelaySec;
     }
@@ -384,11 +327,102 @@ extension _LunaChatDispatch on LunaChatEngine {
       turn,
       segments,
       recall: recall,
-      imageQuoteId: quoteIds[null],
+      imageQuoteId: imageQuoteId,
       reactionEmoji: reaction,
       photo: photo,
-      postImageSegments: hasImageTask ? postImageSegments : const [],
+      postImageSegments: postImageSegments,
     );
     if (reactionLead != null) await reactionLead;
   }
+}
+
+typedef _ReplyBubble = ({String text, String? quoteId});
+
+({
+  List<_ReplyBubble> segments,
+  List<_ReplyBubble> postImageSegments,
+  String? imageQuoteId,
+  RecallDirectiveDto? recall,
+}) _visibleReply(
+  List<String> beforeImage,
+  List<String> afterImage, {
+  required bool hasImage,
+  required List<ReplySegmentQuoteDto>? segmentQuotes,
+  required String? legacyQuoteId,
+  required RecallDirectiveDto? recallPlan,
+  String? singleUserMessageId,
+  String fallbackText = '',
+}) {
+  final cleanedPostImage = afterImage
+      .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
+      .toList(growable: false);
+  final rawSegments = beforeImage.isNotEmpty
+      ? beforeImage
+      : (cleanedPostImage.every((text) => text.isEmpty) &&
+                fallbackText.trim().isNotEmpty
+            ? [fallbackText]
+            : const <String>[]);
+  final cleanedSegments = rawSegments
+      .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
+      .toList(growable: false);
+  final quoteIds = <int?, String>{};
+  final textSegmentCount = cleanedSegments.length + cleanedPostImage.length;
+  if (segmentQuotes case final quotes?) {
+    for (final quote in quotes) {
+      final index = quote.segmentIndex;
+      if (quote.messageId != singleUserMessageId &&
+          (index == null || (index >= 0 && index < textSegmentCount))) {
+        quoteIds.putIfAbsent(index, () => quote.messageId);
+      }
+    }
+  } else if (legacyQuoteId case final legacyId?
+      when legacyId != singleUserMessageId) {
+    final firstText = cleanedSegments.indexWhere((text) => text.isNotEmpty);
+    if (firstText >= 0) {
+      quoteIds[firstText] = legacyId;
+    } else if (hasImage) {
+      quoteIds[null] = legacyId;
+    } else {
+      final firstPost = cleanedPostImage.indexWhere(
+        (text) => text.isNotEmpty,
+      );
+      if (firstPost >= 0) {
+        quoteIds[cleanedSegments.length + firstPost] = legacyId;
+      }
+    }
+  }
+  final postImageSegments = [
+    for (final (index, text) in cleanedPostImage.indexed)
+      if (text.isNotEmpty)
+        (text: text, quoteId: quoteIds[cleanedSegments.length + index]),
+  ];
+  final segments = [
+    for (final (index, text) in cleanedSegments.indexed)
+      if (text.isNotEmpty) (text: text, quoteId: quoteIds[index]),
+    if (!hasImage) ...postImageSegments,
+  ];
+  RecallDirectiveDto? recall;
+  if (recallPlan case final plan? when !hasImage) {
+    final draft = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
+      plan.draft,
+    );
+    final before = plan.precedingSegments;
+    if (draft.isNotEmpty &&
+        before < cleanedSegments.length &&
+        cleanedSegments.skip(before).any((s) => s.isNotEmpty)) {
+      recall = RecallDirectiveDto(
+        draft: draft,
+        precedingSegments: cleanedSegments
+            .take(before)
+            .where((s) => s.isNotEmpty)
+            .length,
+      );
+    }
+  }
+  return (
+    segments: segments,
+    postImageSegments: hasImage ? postImageSegments : const [],
+    imageQuoteId: quoteIds[null],
+    recall: recall,
+  );
 }

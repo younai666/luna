@@ -615,12 +615,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
     }
 
     // 4. Build AI segments, image attachment, quotes, recall, and reaction.
-    final cleanedPre = event.aiSegments
-        .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
-        .toList(growable: false);
-    final cleanedPost = event.postImageSegments
-        .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
-        .toList(growable: false);
     final imagePath = event.generatedImagePath?.trim() ?? '';
     final LunaPickedPhoto? photo = imagePath.isNotEmpty
         ? LunaPickedPhoto(
@@ -630,59 +624,19 @@ extension _LunaBackgroundSync on LunaChatEngine {
         : null;
     final bool hasImage = photo != null;
 
-    final Map<int?, String> quoteIds = <int?, String>{};
-    final int textSegmentCount = cleanedPre.length + cleanedPost.length;
-    if (event.segmentQuotes.isNotEmpty) {
-      for (final q in event.segmentQuotes) {
-        final idx = q.segmentIndex;
-        if (idx == null || (idx >= 0 && idx < textSegmentCount)) {
-          quoteIds.putIfAbsent(idx, () => q.messageId);
-        }
-      }
-    } else if (event.replyToMessageId case final legacyId?) {
-      final firstText = cleanedPre.indexWhere((t) => t.isNotEmpty);
-      if (firstText >= 0) {
-        quoteIds[firstText] = legacyId;
-      } else if (hasImage) {
-        quoteIds[null] = legacyId;
-      } else {
-        final firstPost = cleanedPost.indexWhere((t) => t.isNotEmpty);
-        if (firstPost >= 0) {
-          quoteIds[cleanedPre.length + firstPost] = legacyId;
-        }
-      }
-    }
-
-    final postSegments = [
-      for (final (i, text) in cleanedPost.indexed)
-        if (text.isNotEmpty)
-          (text: text, quoteId: quoteIds[cleanedPre.length + i]),
-    ];
-    final preSegments = [
-      for (final (i, text) in cleanedPre.indexed)
-        if (text.isNotEmpty) (text: text, quoteId: quoteIds[i]),
-      if (!hasImage) ...postSegments,
-    ];
-
-    RecallDirectiveDto? recall;
-    if (event.recallDirective case final plan? when !hasImage) {
-      final draft = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
-        plan.draft,
-      );
-      final before = plan.precedingSegments;
-      if (draft.isNotEmpty &&
-          before < cleanedPre.length &&
-          cleanedPre.skip(before).any((s) => s.isNotEmpty)) {
-        recall = RecallDirectiveDto(
-          draft: draft,
-          precedingSegments: cleanedPre
-              .take(before)
-              .where((s) => s.isNotEmpty)
-              .length,
-        );
-      }
-    }
-
+    final (
+      segments: preSegments,
+      postImageSegments: postSegments,
+      :imageQuoteId,
+      :recall,
+    ) = _visibleReply(
+      event.aiSegments,
+      event.postImageSegments,
+      hasImage: hasImage,
+      segmentQuotes: event.segmentQuotes.isEmpty ? null : event.segmentQuotes,
+      legacyQuoteId: event.replyToMessageId,
+      recallPlan: event.recallDirective,
+    );
     final String reaction = recall == null
         ? (event.reactionEmoji?.trim() ?? '')
         : '';
@@ -708,71 +662,70 @@ extension _LunaBackgroundSync on LunaChatEngine {
       return source != null && source.isUser && !source.isRecalled ? id : null;
     }
 
+    var offset = 0;
+    LunaChatMessage bubble({
+      String text = '',
+      LunaPickedPhoto? image,
+      String? quote,
+      String? recalled,
+    }) {
+      final sentAt = stageForForegroundAnimation ? null : baseSentMs + offset++;
+      return LunaChatMessage(
+        id: 'msg_${++_messageSeq}',
+        sender: LunaMessageSender.ai,
+        text: text,
+        photos: image == null ? const [] : [image],
+        sentAtMs: sentAt,
+        sentAtOffsetMinutes: stageForForegroundAnimation ? null : event.localOffsetMinutes,
+        localDate: stageForForegroundAnimation ? null : localDate,
+        replyToMessageId: validQuote(quote),
+        recall: recalled == null ? null : (text: recalled, atMs: sentAt ?? 0),
+        replyGroupId: stageForForegroundAnimation ? activeTurn.id : groupId,
+        replyTurnId: stageForForegroundAnimation ? activeTurn.id : null,
+        replyDeferred: stageForForegroundAnimation,
+      );
+    }
+
+    final bubbles = [
+      for (final (i, seg) in preSegments.indexed) ...[
+        if (recall != null && i == recall.precedingSegments) bubble(recalled: recall.draft),
+        bubble(text: seg.text, quote: seg.quoteId),
+      ],
+      if (photo != null) ...[
+        bubble(image: photo, quote: imageQuoteId),
+        for (final seg in postSegments) bubble(text: seg.text, quote: seg.quoteId),
+      ],
+    ];
+
     if (stageForForegroundAnimation) {
       if (hasImage || preSegments.isNotEmpty) {
         activeTurn.followupDelay = event.followupDelaySec;
       }
       activeTurn.sustain = event.followupSustain == true;
       _typingRhythm.apply(event.typingRhythm);
-      final staged = <LunaChatMessage>[];
-      LunaChatMessage buildStaged({
-        String text = '',
-        LunaPickedPhoto? photo,
-        String? replyTo,
-        ({String text, int atMs})? recall,
-      }) => LunaChatMessage(
-        id: 'msg_${++_messageSeq}',
-        sender: LunaMessageSender.ai,
-        text: text,
-        photos: photo == null ? const [] : [photo],
-        replyToMessageId: replyTo,
-        recall: recall,
-        replyGroupId: activeTurn.id,
-        replyTurnId: activeTurn.id,
-        replyDeferred: true,
-      );
-
-      for (final (i, seg) in preSegments.indexed) {
-        if (recall != null && i == recall.precedingSegments) {
-          staged.add(buildStaged(recall: (text: recall.draft, atMs: 0)));
-        }
-        staged.add(
-          buildStaged(text: seg.text, replyTo: validQuote(seg.quoteId)),
-        );
-      }
-      if (photo != null) {
-        staged.add(
-          buildStaged(photo: photo, replyTo: validQuote(quoteIds[null])),
-        );
-        for (final seg in postSegments) {
-          staged.add(
-            buildStaged(text: seg.text, replyTo: validQuote(seg.quoteId)),
-          );
-        }
-      }
       final ownerIdx = current.lastIndexWhere(
         (m) => m.isUser && m.replyTurnId == activeTurn.id,
       );
       if (reaction.isNotEmpty && ownerIdx >= 0) {
-        if (staged.isEmpty) {
+        if (bubbles.isEmpty) {
           current[ownerIdx] = current[ownerIdx].copyWith(
             reactionEmoji: reaction,
           );
         } else {
-          staged[0] = staged[0].copyWith(reactionEmoji: reaction);
+          bubbles[0] = bubbles[0].copyWith(reactionEmoji: reaction);
         }
       }
       if (isFollowup) {
-        activeTurn.pendingBubbles = staged;
+        activeTurn.pendingBubbles = bubbles;
         activeTurn.inboxEventId = event.eventId;
         activeTurn.stagedFromInbox = true;
         _signalDetachedResult(activeTurn.detachedJobId!);
         return (changed: false, shouldAck: false, conversationId: null);
       }
       if (ownerIdx >= 0) {
-        current.insertAll(ownerIdx + 1, staged);
+        current.insertAll(ownerIdx + 1, bubbles);
       } else {
-        current.addAll(staged);
+        current.addAll(bubbles);
       }
       _messagesByConversation[convId] = List<LunaChatMessage>.unmodifiable(
         current,
@@ -804,52 +757,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
       current[ownerIdx] = current[ownerIdx].copyWith(reactionEmoji: reaction);
     }
 
-    int offsetMs = 0;
-    LunaChatMessage buildDelivered({
-      String text = '',
-      LunaPickedPhoto? photo,
-      String? replyTo,
-      ({String text, int atMs})? recall,
-    }) {
-      final ts = baseSentMs + offsetMs++;
-      return LunaChatMessage(
-        id: 'msg_${++_messageSeq}',
-        sender: LunaMessageSender.ai,
-        text: text,
-        photos: photo == null ? const [] : [photo],
-        sentAtMs: ts,
-        sentAtOffsetMinutes: event.localOffsetMinutes,
-        localDate: localDate,
-        replyToMessageId: replyTo,
-        recall: recall,
-        replyGroupId: groupId,
-      );
-    }
-
-    final delivered = <LunaChatMessage>[];
-    for (final (i, seg) in preSegments.indexed) {
-      if (recall != null && i == recall.precedingSegments) {
-        delivered.add(
-          buildDelivered(
-            recall: (text: recall.draft, atMs: baseSentMs + offsetMs),
-          ),
-        );
-      }
-      delivered.add(
-        buildDelivered(text: seg.text, replyTo: validQuote(seg.quoteId)),
-      );
-    }
-    if (photo != null) {
-      delivered.add(
-        buildDelivered(photo: photo, replyTo: validQuote(quoteIds[null])),
-      );
-      for (final seg in postSegments) {
-        delivered.add(
-          buildDelivered(text: seg.text, replyTo: validQuote(seg.quoteId)),
-        );
-      }
-    }
-
     if (isFollowup) {
       var shown = 0;
       for (var i = 0; i < current.length; i++) {
@@ -861,12 +768,12 @@ extension _LunaBackgroundSync on LunaChatEngine {
           }
         }
       }
-      delivered.removeRange(0, math.min(shown, delivered.length));
+      bubbles.removeRange(0, math.min(shown, bubbles.length));
     }
     if (ownerIdx >= 0 && replyTurnId != null && replyTurnId.isNotEmpty) {
-      current.insertAll(ownerIdx + 1, delivered);
+      current.insertAll(ownerIdx + 1, bubbles);
     } else {
-      current.addAll(delivered);
+      current.addAll(bubbles);
     }
 
     _messagesByConversation[convId] = List<LunaChatMessage>.unmodifiable(

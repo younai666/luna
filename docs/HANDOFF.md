@@ -2,7 +2,10 @@
 
 ## Current development checkpoint
 
-December 6, 2026. Resume from the local `main` branch in `luna-app/`. This checkpoint builds on foreground followups in `e47fafa`. Alpha 0.1.1 (`v1.0.2`) is the release baseline. [Implementation and verification](DEV_SUMMARY.md#december-6-development-checkpoint)
+December 6, 2026. Resume from local `main` in `luna-app/`. The optimization checkpoint builds on `7be0670`. The release baseline is Alpha 0.1.1 (`v1.0.2`). [Optimization verification](DEV_SUMMARY.md#optimization-checkpoint) · [Earlier feature changes](DEV_SUMMARY.md#december-6-development-checkpoint)
+
+- **Reply delivery.** `rust/src/background_inbox.rs` deserializes detached turns into the chat input types. Keep the legacy defaults and quote-source aliases when editing those types. Flutter's `_visibleReply` in `lib/luna_chat_dispatch.dart` maps visible text, quotes and recall boundaries for both live replies and inbox delivery.
+- **Android build.** The CargoKit Gradle script registers native outputs per variant and ABI set. Keep the explicit JNI name rules for `LunaNativeBridge` and `ProviderVpnObserver`, along with the reflective WorkManager and Room entry points. The final compact x86_64 validation APK cold-started on Android 15 and opened the role's memory page. Full Flutter regression, final ARM packages and a matched cold-start comparison remain outside this checkpoint.
 
 - **Appearance.** Open `我 → 外观 → 主页背景` and choose a color or wallpaper. Check the Luna list, Moments, Me, settings and the floating dock, then enter a private chat to check its own background. Existing installations reuse `settingsBgColor`, `settingsBgImagePath` and the Android wallpaper slot. Both speakers' message rows accept a left swipe to quote, including the space beside a short AI bubble.
 - **Chat.** Edit main-chat wording in `compile_character_system_prompt` and `chat_system_with_card`. Keep card text literal, the optional turn override last, and per-turn context at the request tail. Bubble edits belong in `rust/src/api/chat_completion/segmentation/`, where quote and recall metadata travel with the text. For scene drafts, compare an untouched regeneration with a regeneration after editing the preview.

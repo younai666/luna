@@ -9,13 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.util.LruCache
 import androidx.core.app.NotificationCompat
@@ -299,7 +300,7 @@ internal object LunaNotificationManager {
         val notifId = LunaRoleRegistry.getOrAssignRoleIntId(context, cardId)
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
-            data = Uri.parse("luna://chat/$cardId")
+            data = "luna://chat/$cardId".toUri()
             putExtra(EXTRA_DEEP_LINK_CARD_ID, cardId)
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
@@ -315,7 +316,7 @@ internal object LunaNotificationManager {
             .build()
         val replyIntent = Intent(context, LunaNotificationReplyReceiver::class.java).apply {
             action = ACTION_QUICK_REPLY
-            data = Uri.parse("luna://quick-reply/$cardId")
+            data = "luna://quick-reply/$cardId".toUri()
             putExtra(EXTRA_CARD_ID, cardId)
             putExtra(EXTRA_DISPLAY_NAME, safeName)
             if (!avatarPath.isNullOrBlank()) {
@@ -408,7 +409,7 @@ internal object LunaNotificationManager {
     }
 
     private fun toCircularBitmap(source: Bitmap, sizePx: Int): Bitmap {
-        val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val output = createBitmap(sizePx, sizePx)
         val canvas = Canvas(output)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)

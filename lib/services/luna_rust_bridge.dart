@@ -457,11 +457,7 @@ class LunaRustBridge {
 
   static String displayNameFor(String? cardId) {
     final card = cardId == null ? activeCharacterCard : characterCard(cardId);
-    if (card == null) return 'Luna';
-    final String remark = card.remarkName.trim();
-    if (remark.isNotEmpty) return remark;
-    final String name = card.name.trim();
-    return name.isEmpty ? 'Luna' : name;
+    return card?.displayName ?? 'Luna';
   }
 
   static bool isLiveProviderReadyFor(String cardId) {
@@ -1993,5 +1989,14 @@ class LunaRustBridge {
       isLoopback: isLoopback,
       errorMessage: '',
     );
+  }
+}
+
+extension LunaCardDisplayName on CharacterCardDto {
+  String get displayName {
+    final remark = remarkName.trim();
+    if (remark.isNotEmpty) return remark;
+    final fallback = name.trim();
+    return fallback.isEmpty ? 'Luna' : fallback;
   }
 }

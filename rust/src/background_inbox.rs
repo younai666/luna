@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::chat_completion::{
     complete_chat_internal, ChatImageInput, ChatInteractionContextDto, ChatMessageTimeInput,
-    ChatTimeContextDto, ChatTurnInput, RecallDirectiveDto, ReplyQuoteInput, ReplyQuoteSource,
+    ChatTimeContextDto, ChatTurnInput, RecallDirectiveDto, ReplyQuoteSource,
     ReplySegmentQuoteDto, ReplyTargetInput, ReplyTypingRhythm,
 };
 use crate::api::image_generation::{decode_base64_bytes, generate_luna_image};
@@ -87,19 +87,6 @@ fn save_generated_image_file(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) struct WireSegmentQuote {
-    pub segment_index: Option<u32>,
-    pub message_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct WireRecallDirective {
-    pub draft: String,
-    pub preceding_segments: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InboxPayload {
     #[serde(default)]
     pub silent_completion: bool,
@@ -119,8 +106,8 @@ pub(crate) struct InboxPayload {
     pub post_image_segments: Vec<String>,
     pub reaction_emoji: Option<String>,
     pub reply_to_message_id: Option<String>,
-    pub segment_quotes: Vec<WireSegmentQuote>,
-    pub recall_directive: Option<WireRecallDirective>,
+    pub segment_quotes: Vec<ReplySegmentQuoteDto>,
+    pub recall_directive: Option<RecallDirectiveDto>,
     pub typing_rhythm: String,
     pub generated_image_path: Option<String>,
     pub generated_image_mime: Option<String>,
@@ -173,18 +160,8 @@ impl InboxPayload {
             post_image_segments: self.post_image_segments,
             reaction_emoji: self.reaction_emoji,
             reply_to_message_id: self.reply_to_message_id,
-            segment_quotes: self
-                .segment_quotes
-                .into_iter()
-                .map(|q| ReplySegmentQuoteDto {
-                    segment_index: q.segment_index,
-                    message_id: q.message_id,
-                })
-                .collect(),
-            recall_directive: self.recall_directive.map(|r| RecallDirectiveDto {
-                draft: r.draft,
-                preceding_segments: r.preceding_segments,
-            }),
+            segment_quotes: self.segment_quotes,
+            recall_directive: self.recall_directive,
             typing_rhythm: rhythm,
             generated_image_path: self.generated_image_path,
             generated_image_mime: self.generated_image_mime,
@@ -497,83 +474,12 @@ pub(crate) fn list_active_detached_jobs_internal(
 }
 
 #[derive(Debug, Deserialize)]
-struct WireImageInput {
-    mime_type: String,
-    base64_data: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireReplyQuote {
-    after_bytes: u32,
-    source: String,
-    text: String,
-    #[serde(default)]
-    image_count: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireReplyTarget {
-    message_id: String,
-    after_bytes: u32,
-    #[serde(default)]
-    photo_index: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireMessageTime {
-    after_bytes: u32,
-    #[serde(default)]
-    sent_at: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireTurn {
-    role: String,
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    images: Vec<WireImageInput>,
-    #[serde(default)]
-    reply_quotes: Option<Vec<WireReplyQuote>>,
-    #[serde(default)]
-    reply_targets: Option<Vec<WireReplyTarget>>,
-    #[serde(default)]
-    message_times: Option<Vec<WireMessageTime>>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct WireInteractionContext {
-    #[serde(default)]
-    short_followup: Option<crate::api::chat_completion::ShortFollowupDto>,
-    #[serde(default)]
-    single_user_message_id: Option<String>,
-    #[serde(default)]
-    consecutive_reactions: u32,
-    #[serde(default)]
-    last_recall_at_ms: Option<i64>,
-    #[serde(default)]
-    user_turns_since_recall: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WireTimeContext {
-    #[serde(default)]
-    is_first_turn: bool,
-    #[serde(default)]
-    current_message_at: Option<String>,
-    #[serde(default)]
-    previous_message_at: Option<String>,
-    #[serde(default)]
-    current_user_text: String,
-}
-
-#[derive(Debug, Deserialize)]
 struct WireImageRequest {
     prompt: String,
     #[serde(default)]
     is_gif: bool,
     #[serde(default)]
-    reference_image: Option<WireImageInput>,
+    reference_image: Option<ChatImageInput>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -607,13 +513,34 @@ struct DetachedJobInput {
     #[serde(default = "default_true")]
     auto_generate_image: bool,
     #[serde(default)]
-    messages: Vec<WireTurn>,
+    messages: Vec<ChatTurnInput>,
     #[serde(default)]
-    interaction_context: WireInteractionContext,
+    interaction_context: ChatInteractionContextDto,
     #[serde(default)]
-    time_context: Option<WireTimeContext>,
+    time_context: Option<ChatTimeContextDto>,
     #[serde(default)]
     image_request: Option<WireImageRequest>,
+}
+
+#[test]
+fn detached_input_preserves_legacy_defaults_and_quote_sources() {
+    let input: DetachedJobInput = serde_json::from_value(serde_json::json!({
+        "messages": [{"role":"user"}, {"role":"assistant","reply_quotes":[
+            {"after_bytes":0,"source":" Model ","text":"a"},
+            {"after_bytes":0,"source":"USER","text":"b"},
+            {"after_bytes":0,"source":"recalled","text":"c"},
+            {"after_bytes":0,"source":"unknown","text":"d"}
+        ]}], "time_context":{}
+    })).unwrap();
+    assert!(input.messages[0].images.is_empty() && input.messages[0].content.is_empty());
+    assert_eq!(input.interaction_context, ChatInteractionContextDto::default());
+    assert_eq!(input.time_context, Some(ChatTimeContextDto::default()));
+    let quotes = input.messages[1].reply_quotes.as_ref().unwrap();
+    assert!(quotes.iter().all(|q| q.image_count == 0));
+    assert_eq!(quotes.iter().map(|q| q.source).collect::<Vec<_>>(), [
+        ReplyQuoteSource::Assistant, ReplyQuoteSource::User, ReplyQuoteSource::Recalled, ReplyQuoteSource::Unavailable
+    ]);
+    assert!(serde_json::from_str::<ChatTurnInput>("{}").is_err());
 }
 
 fn default_job_kind() -> String {
@@ -626,58 +553,15 @@ fn default_true() -> bool {
     true
 }
 
-fn parse_quote_source(raw: &str) -> ReplyQuoteSource {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "user" => ReplyQuoteSource::User,
-        "assistant" | "model" => ReplyQuoteSource::Assistant,
-        "recalled" => ReplyQuoteSource::Recalled,
-        _ => ReplyQuoteSource::Unavailable,
+impl From<String> for ReplyQuoteSource {
+    fn from(raw: String) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Self::User,
+            "assistant" | "model" => Self::Assistant,
+            "recalled" => Self::Recalled,
+            _ => Self::Unavailable,
+        }
     }
-}
-
-fn convert_turns(turns: Vec<WireTurn>) -> Vec<ChatTurnInput> {
-    turns
-        .into_iter()
-        .map(|t| ChatTurnInput {
-            role: t.role,
-            content: t.content,
-            images: t
-                .images
-                .into_iter()
-                .map(|i| ChatImageInput {
-                    mime_type: i.mime_type,
-                    base64_data: i.base64_data,
-                })
-                .collect(),
-            reply_quotes: t.reply_quotes.map(|qs| {
-                qs.into_iter()
-                    .map(|q| ReplyQuoteInput {
-                        after_bytes: q.after_bytes,
-                        source: parse_quote_source(&q.source),
-                        text: q.text,
-                        image_count: q.image_count,
-                    })
-                    .collect()
-            }),
-            reply_targets: t.reply_targets.map(|ts| {
-                ts.into_iter()
-                    .map(|target| ReplyTargetInput {
-                        message_id: target.message_id,
-                        after_bytes: target.after_bytes,
-                        photo_index: target.photo_index,
-                    })
-                    .collect()
-            }),
-            message_times: t.message_times.map(|ms| {
-                ms.into_iter()
-                    .map(|m| ChatMessageTimeInput {
-                        after_bytes: m.after_bytes,
-                        sent_at: m.sent_at,
-                    })
-                    .collect()
-            }),
-        })
-        .collect()
 }
 
 fn typing_rhythm_label(r: ReplyTypingRhythm) -> &'static str {
@@ -703,8 +587,8 @@ pub(crate) struct DetachedJobResultJson {
     pub post_image_bubbles: Vec<String>,
     pub reaction_emoji: Option<String>,
     pub reply_to_message_id: Option<String>,
-    pub segment_quotes: Vec<WireSegmentQuote>,
-    pub recall_directive: Option<WireRecallDirective>,
+    pub segment_quotes: Vec<ReplySegmentQuoteDto>,
+    pub recall_directive: Option<RecallDirectiveDto>,
     pub typing_rhythm: String,
     pub generated_image_path: Option<String>,
     pub generated_image_mime: Option<String>,
@@ -819,103 +703,31 @@ async fn execute_registered_job(
             return Err(err);
         };
         let cid = card_id.clone();
-        let ref_img = req.reference_image.map(|r| ChatImageInput {
-            mime_type: r.mime_type,
-            base64_data: r.base64_data,
-        });
         let img_res = tokio::task::spawn_blocking(move || {
-            generate_luna_image(req.prompt, req.is_gif, ref_img, None, Some(cid))
+            generate_luna_image(req.prompt, req.is_gif, req.reference_image, None, Some(cid))
         })
         .await
         .map_err(|e| e.to_string())?;
 
         let done_ms = now_ms();
-        if !img_res.ok {
-            let event_id = unique_id("evt_img_err");
-            let payload = InboxPayload {
-                silent_completion: false,
-                followup_delay_sec: None,
-                followup_sustain: None,
-                event_id: event_id.clone(),
-                kind: "detached_image".to_owned(),
-                card_id: card_id.clone(),
-                conversation_id: conversation_id.clone(),
-                reply_turn_id: input.reply_turn_id.clone(),
-                user_message_id: input.user_message_id.clone(),
-                user_text: None,
-                user_sent_at_ms: None,
-                ai_segments: Vec::new(),
-                post_image_segments: Vec::new(),
-                reaction_emoji: None,
-                reply_to_message_id: None,
-                segment_quotes: Vec::new(),
-                recall_directive: None,
-                typing_rhythm: "Steady".to_owned(),
-                generated_image_path: None,
-                generated_image_mime: None,
-                generated_image_is_sprite_sheet: false,
-                created_at_ms: done_ms,
-                local_offset_minutes: input.local_offset_minutes,
-                ok: false,
-                error_message: img_res.error_message.clone(),
-            };
-            insert_inbox_event(store, &payload)?;
-            let out = DetachedJobResultJson {
-                ok: false,
-                job_id: job_id.to_owned(),
-                status: "failed".to_owned(),
-                card_id: card_id.clone(),
-                conversation_id: conversation_id.clone(),
-                reply_turn_id: input.reply_turn_id.clone(),
-                event_id,
-                display_name,
-                avatar_path: card.avatar_path,
-                bubbles: Vec::new(),
-                post_image_bubbles: Vec::new(),
-                reaction_emoji: None,
-                reply_to_message_id: None,
-                segment_quotes: Vec::new(),
-                recall_directive: None,
-                typing_rhythm: "Steady".to_owned(),
-                generated_image_path: None,
-                generated_image_mime: None,
-                generated_image_is_sprite_sheet: false,
-                error_message: img_res.error_message.clone(),
-            };
-            let res_json = serde_json::to_string(&out).unwrap_or_default();
-            upsert_detached_job(
-                store,
-                job_id,
-                &input.kind,
-                &card_id,
-                &conversation_id,
-                input.reply_turn_id.as_deref(),
-                "failed",
-                &img_res.error_message,
-                &res_json,
-                created_ms,
-                done_ms,
+        let (event_prefix, path, mime, error) = if img_res.ok {
+            let path = save_generated_image_file(
+                &data_root, &conversation_id, &img_res.mime_type, &img_res.base64_data,
             )?;
-            return Ok(out);
-        }
-
-        let saved_path = save_generated_image_file(
-            &data_root,
-            &conversation_id,
-            &img_res.mime_type,
-            &img_res.base64_data,
-        )?;
-        let event_id = unique_id("evt_img");
+            ("evt_img", Some(path), Some(img_res.mime_type), String::new())
+        } else {
+            ("evt_img_err", None, None, img_res.error_message)
+        };
         let payload = InboxPayload {
             silent_completion: false,
             followup_delay_sec: None,
             followup_sustain: None,
-            event_id: event_id.clone(),
-            kind: "detached_image".to_owned(),
-            card_id: card_id.clone(),
-            conversation_id: conversation_id.clone(),
-            reply_turn_id: input.reply_turn_id.clone(),
-            user_message_id: input.user_message_id.clone(),
+            event_id: unique_id(event_prefix),
+            kind: "detached_image".into(),
+            card_id,
+            conversation_id,
+            reply_turn_id: input.reply_turn_id,
+            user_message_id: input.user_message_id,
             user_text: None,
             user_sent_at_ms: None,
             ai_segments: Vec::new(),
@@ -924,79 +736,30 @@ async fn execute_registered_job(
             reply_to_message_id: None,
             segment_quotes: Vec::new(),
             recall_directive: None,
-            typing_rhythm: "Steady".to_owned(),
-            generated_image_path: Some(saved_path.clone()),
-            generated_image_mime: Some(img_res.mime_type.clone()),
-            generated_image_is_sprite_sheet: img_res.is_sprite_sheet_for_gif,
+            typing_rhythm: "Steady".into(),
+            generated_image_path: path,
+            generated_image_mime: mime,
+            generated_image_is_sprite_sheet: img_res.ok && img_res.is_sprite_sheet_for_gif,
             created_at_ms: done_ms,
             local_offset_minutes: input.local_offset_minutes,
-            ok: true,
-            error_message: String::new(),
+            ok: img_res.ok,
+            error_message: error,
         };
-        insert_inbox_event(store, &payload)?;
-        let out = DetachedJobResultJson {
-            ok: true,
-            job_id: job_id.to_owned(),
-            status: "completed".to_owned(),
-            card_id: card_id.clone(),
-            conversation_id: conversation_id.clone(),
-            reply_turn_id: input.reply_turn_id.clone(),
-            event_id,
-            display_name,
-            avatar_path: card.avatar_path,
-            bubbles: Vec::new(),
-            post_image_bubbles: Vec::new(),
-            reaction_emoji: None,
-            reply_to_message_id: None,
-            segment_quotes: Vec::new(),
-            recall_directive: None,
-            typing_rhythm: "Steady".to_owned(),
-            generated_image_path: Some(saved_path),
-            generated_image_mime: Some(img_res.mime_type),
-            generated_image_is_sprite_sheet: img_res.is_sprite_sheet_for_gif,
-            error_message: String::new(),
-        };
-        let res_json = serde_json::to_string(&out).unwrap_or_default();
-        upsert_detached_job(
-            store,
-            job_id,
-            &input.kind,
-            &card_id,
-            &conversation_id,
-            input.reply_turn_id.as_deref(),
-            "completed",
-            "",
-            &res_json,
-            created_ms,
-            done_ms,
-        )?;
-        return Ok(out);
+        return finish_detached_job(store, job_id, &input.kind, created_ms, display_name, card.avatar_path, payload);
     }
 
     // Default: `"chat_reply"`
-    let turns = convert_turns(input.messages);
-    let interaction_ctx = ChatInteractionContextDto {
-        short_followup: input.interaction_context.short_followup,
-        single_user_message_id: input
-            .interaction_context
-            .single_user_message_id
-            .or_else(|| input.user_message_id.clone()),
-        consecutive_reactions: input.interaction_context.consecutive_reactions,
-        last_recall_at_ms: input.interaction_context.last_recall_at_ms,
-        user_turns_since_recall: input.interaction_context.user_turns_since_recall,
-    };
-    let time_ctx = input.time_context.map(|tc| ChatTimeContextDto {
-        is_first_turn: tc.is_first_turn,
-        current_message_at: tc.current_message_at,
-        previous_message_at: tc.previous_message_at,
-        current_user_text: tc.current_user_text,
-    });
+    let short_followup = input.interaction_context.short_followup.is_some();
+    let mut interaction_ctx = input.interaction_context;
+    if interaction_ctx.single_user_message_id.is_none() {
+        interaction_ctx.single_user_message_id = input.user_message_id.clone();
+    }
     let local_time = input
         .local_time
         .or_else(|| Some(rfc3339_from_ms(created_ms, input.local_offset_minutes)));
 
     let reply = complete_chat_internal(
-        turns,
+        input.messages,
         Some(conversation_id.clone()),
         input.retained_start,
         input.system_prompt_override,
@@ -1004,7 +767,7 @@ async fn execute_registered_job(
         Some(card_id.clone()),
         interaction_ctx,
         local_time,
-        time_ctx,
+        input.time_context,
         request,
     ).await;
 
@@ -1039,62 +802,23 @@ async fn execute_registered_job(
     let done_ms = now_ms();
     let event_id = unique_id("evt_rep");
     let rhythm_str = typing_rhythm_label(reply.typing_rhythm).to_owned();
-    let quotes: Vec<WireSegmentQuote> = reply
-        .segment_quotes
-        .unwrap_or_default()
-        .into_iter()
-        .map(|q| WireSegmentQuote {
-            segment_index: q.segment_index,
-            message_id: q.message_id,
-        })
-        .collect();
-    let recall = reply.recall_directive.map(|r| WireRecallDirective {
-        draft: r.draft,
-        preceding_segments: r.preceding_segments,
-    });
+    let quotes = reply.segment_quotes.unwrap_or_default();
+    let recall = reply.recall_directive;
 
     let payload = InboxPayload {
         silent_completion: reply.silent_completion,
         followup_delay_sec: reply.followup_delay_sec,
         followup_sustain: reply.followup_sustain,
-        event_id: event_id.clone(),
-        kind: if input.interaction_context.short_followup.is_some() { "short_followup" } else { "detached_reply" }.to_owned(),
-        card_id: card_id.clone(),
-        conversation_id: conversation_id.clone(),
-        reply_turn_id: input.reply_turn_id.clone(),
-        user_message_id: input.user_message_id.clone(),
+        event_id,
+        kind: if short_followup { "short_followup" } else { "detached_reply" }.to_owned(),
+        card_id,
+        conversation_id,
+        reply_turn_id: input.reply_turn_id,
+        user_message_id: input.user_message_id,
         user_text: None,
         user_sent_at_ms: None,
-        ai_segments: reply.segments.clone(),
-        post_image_segments: reply.post_image_segments.clone(),
-        reaction_emoji: reply.reaction_emoji.clone(),
-        reply_to_message_id: reply.reply_to_message_id.clone(),
-        segment_quotes: quotes.clone(),
-        recall_directive: recall.clone(),
-        typing_rhythm: rhythm_str.clone(),
-        generated_image_path: generated_image_path.clone(),
-        generated_image_mime: generated_image_mime.clone(),
-        generated_image_is_sprite_sheet,
-        created_at_ms: done_ms,
-        local_offset_minutes: input.local_offset_minutes,
-        ok: reply.ok,
-        error_message: reply.error_message.clone(),
-    };
-    insert_inbox_event(store, &payload)?;
-
-    let status = if reply.ok { "completed" } else { "failed" };
-    let out = DetachedJobResultJson {
-        ok: reply.ok,
-        job_id: job_id.to_owned(),
-        status: status.to_owned(),
-        card_id: card_id.clone(),
-        conversation_id: conversation_id.clone(),
-        reply_turn_id: input.reply_turn_id.clone(),
-        event_id,
-        display_name,
-        avatar_path: card.avatar_path,
-        bubbles: reply.segments,
-        post_image_bubbles: reply.post_image_segments,
+        ai_segments: reply.segments,
+        post_image_segments: reply.post_image_segments,
         reaction_emoji: reply.reaction_emoji,
         reply_to_message_id: reply.reply_to_message_id,
         segment_quotes: quotes,
@@ -1103,21 +827,46 @@ async fn execute_registered_job(
         generated_image_path,
         generated_image_mime,
         generated_image_is_sprite_sheet,
-        error_message: reply.error_message.clone(),
+        created_at_ms: done_ms,
+        local_offset_minutes: input.local_offset_minutes,
+        ok: reply.ok,
+        error_message: reply.error_message,
     };
-    let res_json = serde_json::to_string(&out).unwrap_or_default();
+    finish_detached_job(store, job_id, &input.kind, created_ms, display_name, card.avatar_path, payload)
+}
+
+fn finish_detached_job(
+    store: &Store, job_id: &str, kind: &str, created_ms: i64,
+    display_name: String, avatar_path: String, payload: InboxPayload,
+) -> Result<DetachedJobResultJson, String> {
+    insert_inbox_event(store, &payload)?;
+    let status = if payload.ok { "completed" } else { "failed" };
+    let out = DetachedJobResultJson {
+        ok: payload.ok,
+        job_id: job_id.to_owned(),
+        status: status.to_owned(),
+        card_id: payload.card_id,
+        conversation_id: payload.conversation_id,
+        reply_turn_id: payload.reply_turn_id,
+        event_id: payload.event_id,
+        display_name,
+        avatar_path,
+        bubbles: payload.ai_segments,
+        post_image_bubbles: payload.post_image_segments,
+        reaction_emoji: payload.reaction_emoji,
+        reply_to_message_id: payload.reply_to_message_id,
+        segment_quotes: payload.segment_quotes,
+        recall_directive: payload.recall_directive,
+        typing_rhythm: payload.typing_rhythm,
+        generated_image_path: payload.generated_image_path,
+        generated_image_mime: payload.generated_image_mime,
+        generated_image_is_sprite_sheet: payload.generated_image_is_sprite_sheet,
+        error_message: payload.error_message,
+    };
+    let json = serde_json::to_string(&out).map_err(|e| e.to_string())?;
     upsert_detached_job(
-        store,
-        job_id,
-        &input.kind,
-        &card_id,
-        &conversation_id,
-        input.reply_turn_id.as_deref(),
-        status,
-        &reply.error_message,
-        &res_json,
-        created_ms,
-        done_ms,
+        store, job_id, kind, &out.card_id, &out.conversation_id, out.reply_turn_id.as_deref(),
+        status, &out.error_message, &json, created_ms, payload.created_at_ms,
     )?;
     Ok(out)
 }
@@ -1308,19 +1057,8 @@ pub(crate) async fn execute_quick_reply(
         post_image_segments: reply.post_image_segments.clone(),
         reaction_emoji: reply.reaction_emoji.clone(),
         reply_to_message_id: reply.reply_to_message_id.clone(),
-        segment_quotes: reply
-            .segment_quotes
-            .unwrap_or_default()
-            .into_iter()
-            .map(|q| WireSegmentQuote {
-                segment_index: q.segment_index,
-                message_id: q.message_id,
-            })
-            .collect(),
-        recall_directive: reply.recall_directive.map(|r| WireRecallDirective {
-            draft: r.draft,
-            preceding_segments: r.preceding_segments,
-        }),
+        segment_quotes: reply.segment_quotes.unwrap_or_default(),
+        recall_directive: reply.recall_directive,
         typing_rhythm: typing_rhythm_label(reply.typing_rhythm).to_owned(),
         generated_image_path: generated_image_path.clone(),
         generated_image_mime: generated_image_mime.clone(),

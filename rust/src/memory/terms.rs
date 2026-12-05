@@ -82,11 +82,17 @@ fn meaningful(term: &str) -> bool {
 
 pub(super) fn terms(text: &str) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
+    add_terms(text, &mut result);
+    result
+}
+
+fn add_terms(text: &str, result: &mut BTreeSet<String>) {
     // unicode61 alone indexes a contiguous Han sentence as one token.
     let mut word = String::new();
     let mut previous = None;
     for ch in text.chars().chain(std::iter::once(' ')) {
-        if is_cjk(ch) {
+        let cjk = is_cjk(ch);
+        if cjk {
             if let Some(old) = previous {
                 let pair: String = [old, ch].into_iter().collect();
                 if meaningful(&pair) {
@@ -97,7 +103,7 @@ pub(super) fn terms(text: &str) -> BTreeSet<String> {
         } else {
             previous = None;
         }
-        if ch.is_alphanumeric() && !is_cjk(ch) {
+        if !cjk && ch.is_alphanumeric() {
             word.extend(ch.to_lowercase());
         } else if !word.is_empty() {
             if meaningful(&word) {
@@ -106,25 +112,19 @@ pub(super) fn terms(text: &str) -> BTreeSet<String> {
             word.clear();
         }
     }
-    if text
-        .chars()
-        .next()
-        .is_some_and(|ch| is_cjk(ch) && text.chars().nth(1).is_none())
-        && !text.contains(['嗯', '啊', '哦', '好', '是'])
-    {
-        result.insert(text.to_owned());
+    if let Some(ch) = text.chars().next() {
+        if ch.len_utf8() == text.len() && is_cjk(ch) && !"嗯啊哦好是".contains(ch) {
+            result.insert(text.to_owned());
+        }
     }
-    result
 }
 
 pub(super) fn index(texts: &[&str]) -> String {
-    texts
-        .iter()
-        .flat_map(|text| terms(text))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut tokens = BTreeSet::new();
+    for text in texts {
+        add_terms(text, &mut tokens);
+    }
+    tokens.into_iter().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn words_share(first: &str, second: &str) -> bool {

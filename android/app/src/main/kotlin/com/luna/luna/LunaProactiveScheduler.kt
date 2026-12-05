@@ -4,7 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -154,7 +154,7 @@ internal object LunaProactiveScheduler {
         val requestCode = LunaRoleRegistry.getOrAssignRoleIntId(context, cardId)
         val intent = Intent(context, LunaProactiveReceiver::class.java).apply {
             action = ACTION_PROACTIVE_WAKE
-            data = Uri.parse("luna://proactive/$cardId")
+            data = "luna://proactive/$cardId".toUri()
             putExtra(EXTRA_CARD_ID, cardId)
         }
         val flags = if (create) {

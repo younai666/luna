@@ -237,7 +237,7 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
   });
 
   Future<void> _delete(CharacterCardDto card) async {
-    final name = LunaRustBridge.displayNameFor(card.id);
+    final name = card.displayName;
     final confirmed = await showLunaDestructiveConfirmation(
       context,
       title: '删除「$name」？',
@@ -281,7 +281,7 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
             itemBuilder: (context, index) {
               final card = library.cards[index];
               final ink = LunaBackdropStyle.glassForegroundOf(context);
-              final String displayName = LunaRustBridge.displayNameFor(card.id);
+              final String displayName = card.displayName;
               return LiquidGlassCard(
                 key: ValueKey(card.id),
                 borderRadius: 24,
@@ -360,7 +360,7 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
               final card = library.cards[index];
-              final String displayName = LunaRustBridge.displayNameFor(card.id);
+              final String displayName = card.displayName;
               return LiquidGlassCard(
                 key: ValueKey(card.id),
                 borderRadius: 24,

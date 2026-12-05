@@ -262,9 +262,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                                         cardId: card.id,
                                         enabled: false,
                                       );
-                                  final name = LunaRustBridge.displayNameFor(
-                                    card.id,
-                                  );
+                                  final name = card.displayName;
                                   return _RoleProactiveRow(
                                     card: card,
                                     displayName: name,

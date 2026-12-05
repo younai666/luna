@@ -1,6 +1,7 @@
 package com.luna.luna
 
 import android.content.Context
+import androidx.core.content.edit
 
 /**
  * Persists stable, collision-free integer IDs per character `card_id` so every role
@@ -23,10 +24,10 @@ internal object LunaRoleRegistry {
             val existing = prefs.getInt(key, -1)
             if (existing >= BASE_ROLE_ID) return existing
             val next = (prefs.getInt(KEY_NEXT_ROLE_ID, BASE_ROLE_ID)).coerceAtLeast(BASE_ROLE_ID)
-            prefs.edit()
-                .putInt(key, next)
-                .putInt(KEY_NEXT_ROLE_ID, next + 1)
-                .apply()
+            prefs.edit {
+                putInt(key, next)
+                putInt(KEY_NEXT_ROLE_ID, next + 1)
+            }
             return next
         }
     }
@@ -40,6 +41,6 @@ internal object LunaRoleRegistry {
     fun setEnhancedKeepaliveEnabled(context: Context, enabled: Boolean) {
         val prefs = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_ENHANCED_KEEPALIVE, enabled).apply()
+        prefs.edit { putBoolean(KEY_ENHANCED_KEEPALIVE, enabled) }
     }
 }

@@ -7,7 +7,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 
 /// Applies Luna's GPU separable progressive blur + adaptive edge dissolve
-/// (`shaders/chat_soft_edges.frag`) to both the top header zone and bottom
+/// (`shaders/soft_scroll_edge.frag`) to both the top header zone and bottom
 /// floating dock zone of scrollable screens.
 ///
 /// - On solid backdrops (OLED black, warm ivory light, or any custom color):
@@ -317,9 +317,9 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
           return Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              _LunaSoftEdgePass(
+              LunaSoftEdgePass(
                 filter: vertical,
-                child: _LunaSoftEdgePass(
+                child: LunaSoftEdgePass(
                   filter: horizontal,
                   child: ColoredBox(color: canvas, child: widget.child),
                 ),
@@ -377,26 +377,26 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
   }
 }
 
-class _LunaSoftEdgePass extends SingleChildRenderObjectWidget {
-  const _LunaSoftEdgePass({required this.filter, required super.child});
+class LunaSoftEdgePass extends SingleChildRenderObjectWidget {
+  const LunaSoftEdgePass({super.key, required this.filter, required super.child});
 
   final ui.ImageFilter filter;
 
   @override
-  _RenderLunaSoftEdgePass createRenderObject(BuildContext context) =>
-      _RenderLunaSoftEdgePass(filter);
+  RenderLunaSoftEdgePass createRenderObject(BuildContext context) =>
+      RenderLunaSoftEdgePass(filter);
 
   @override
   void updateRenderObject(
     BuildContext context,
-    _RenderLunaSoftEdgePass renderObject,
+    RenderLunaSoftEdgePass renderObject,
   ) {
     renderObject.filter = filter;
   }
 }
 
-class _RenderLunaSoftEdgePass extends RenderProxyBox {
-  _RenderLunaSoftEdgePass(this._filter);
+class RenderLunaSoftEdgePass extends RenderProxyBox {
+  RenderLunaSoftEdgePass(this._filter);
 
   ui.ImageFilter _filter;
 
@@ -414,13 +414,13 @@ class _RenderLunaSoftEdgePass extends RenderProxyBox {
 
   @override
   OffsetLayer updateCompositedLayer({
-    required covariant _LunaSoftEdgeLayer? oldLayer,
+    required covariant LunaSoftEdgeLayer? oldLayer,
   }) {
-    return (oldLayer ?? _LunaSoftEdgeLayer())..filter = _filter;
+    return (oldLayer ?? LunaSoftEdgeLayer())..filter = _filter;
   }
 }
 
-class _LunaSoftEdgeLayer extends ImageFilterLayer {
+class LunaSoftEdgeLayer extends ImageFilterLayer {
   ui.ImageFilter? _filter;
 
   @override

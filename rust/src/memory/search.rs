@@ -51,7 +51,8 @@ impl MemorySearch {
         if !self.words.is_empty() && words.is_empty() {
             return Ok(Vec::new());
         }
-        let expression = Keywords::new([self.words.clone()]).expression();
+        let keywords = Keywords::new([self.words.clone()]);
+        let expression = keywords.expression();
         let (source, order) = if words.is_empty() {
             ("memories m", "m.source_at_ms DESC")
         } else {
@@ -65,7 +66,6 @@ impl MemorySearch {
             AND (r.cleared_at_ms=0 OR m.source_at_ms>r.cleared_at_ms) AND m.source_at_ms<?6
             ORDER BY {order} LIMIT 18"
         ))?;
-        let keywords = Keywords::new([self.words.clone()]);
         let mut output = Vec::new();
         for row in notes.query_map(
             params![card, today, self.from, self.until, expression, before],

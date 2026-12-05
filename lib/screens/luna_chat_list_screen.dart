@@ -161,7 +161,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
         cardIndex: i,
         entry: LunaRoleListEntry(
           card: card,
-          displayName: LunaRustBridge.displayNameFor(card.id),
+          displayName: card.displayName,
           preview: preview,
           hasDraft: hasDraft,
           lastMessageAtMs: lastTime,
@@ -318,6 +318,10 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
               valueListenable: LunaRustBridge.appearanceConfig,
               builder: (context, appearance, _) {
                 final List<LunaRoleListEntry> entries = _buildEntries(library);
+                late final rowByKey = {
+                  for (final (i, entry) in entries.indexed)
+                    LunaChatListScreen.roleTileKey(entry.card.id): i,
+                };
                 final Color pageInk = LunaBackdropStyle.pageForegroundOf(
                   context,
                 );
@@ -380,20 +384,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                                       );
                                     },
                                     childCount: entries.length,
-                                    findChildIndexCallback: (Key key) {
-                                      if (key is! ValueKey<String>) return null;
-                                      const prefix = 'luna_role_tile_';
-                                      if (!key.value.startsWith(prefix)) {
-                                        return null;
-                                      }
-                                      final String id = key.value.substring(
-                                        prefix.length,
-                                      );
-                                      final int idx = entries.indexWhere(
-                                        (e) => e.card.id == id,
-                                      );
-                                      return idx == -1 ? null : idx;
-                                    },
+                                    findChildIndexCallback: (key) => rowByKey[key],
                                   ),
                                 ),
                               ),

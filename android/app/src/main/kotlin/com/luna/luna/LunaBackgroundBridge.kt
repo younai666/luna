@@ -4,7 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -174,7 +174,7 @@ internal class LunaBackgroundBridge(
                             activity.startActivity(
                                 Intent(
                                     Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                    Uri.parse("package:${activity.packageName}")
+                                    "package:${activity.packageName}".toUri()
                                 )
                             )
                             true
@@ -264,7 +264,7 @@ internal class LunaBackgroundBridge(
             } else {
                 Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${activity.packageName}")
+                    "package:${activity.packageName}".toUri()
                 )
             }
             activity.startActivity(intent)

@@ -5,7 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -46,7 +46,7 @@ internal class LunaUpdateBridge(private val activity: Activity, private val task
                 "openRepo" -> {
                     val destination = if (call.arguments == true) "$repo/releases" else repo
                     try {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(destination)))
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, destination.toUri()))
                         result.success(null)
                     } catch (_: ActivityNotFoundException) {
                         result.error("NO_BROWSER", "No browser available.", null)
@@ -98,7 +98,7 @@ internal class LunaUpdateBridge(private val activity: Activity, private val task
                             }
                             pendingUpdatePermission = name to result
                             activity.startActivityForResult(
-                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")),
+                                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${activity.packageName}".toUri()),
                                 REQ_UPDATE_PERMISSION
                             )
                         } else {

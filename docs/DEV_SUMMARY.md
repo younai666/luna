@@ -1,5 +1,21 @@
 # Luna developer summary
 
+## Optimization checkpoint
+
+December 6, 2026. Relative to `7be0670`, the implementation and tests changed across 28 files, with 420 lines added and 1,062 removed. The frontend shares the soft-edge render pass, menu rows and reply mapping. Detached chat and image jobs build the Android result from the persisted inbox payload. A new Rust regression covers omitted fields, historical quote-source spellings and invalid input. The SQLite build omits unused result-column origin metadata. The on-disk schema remains v9.
+
+| Measurement | Baseline | Checkpoint |
+| --- | ---: | ---: |
+| Display names for 1,024 in-memory role cards, median per pass | 3,856 µs | 9.42 µs |
+| Search terms for one four-field memory fixture, median per call | 3.61 µs | 2.58 µs |
+| Compact x86_64 validation APK | 11,790,205 B | 11,779,256 B |
+
+The first two rows measure individual operations. The APK comparison uses the same ABI, signing mode and compact packaging. A matched end-to-end startup comparison is still open.
+
+**Closeout verification.** Five selected Rust tests passed across legacy inbox input and payloads, JNI dispatch, SQLite upgrade and private history search. Nine selected Flutter tests passed across inbox delivery and acknowledgement, quoting, the role menu and legacy conversation merge. The final x86_64 release passed signature and 16 KiB ZIP-alignment checks. On an isolated Android 15 user it installed, cold-started, and navigated from the Luna list through chat and role settings to the memory page. Logs and screenshots are in the sibling `luna-review/audit-7be0670/` directory under `close-*`.
+
+The earlier full Rust run passed 229 tests with eight opt-in cases skipped. Android Lint previously reported five warnings covering HTTP, backup policy, two launcher icons and the WorkManager version. The closeout used targeted tests and a single ABI.
+
 ## December 6 development checkpoint
 
 - **Chat prompts and scene drafts.** The static prefix groups the literal nonempty card fields in `<character_card>`, speaker attribution and bubble guidance in `<chat_guidelines>`, and internal directives in `<system_protocols>`. Image instructions depend on provider readiness. For a given card and capability set, the three protocols share the same stable instructions. A per-turn system override comes last. Scene drafting uses the card for a blank scene, expands an existing scene on the first request, and proposes a fresh take when the preview is regenerated untouched. Editing the preview or supplying new requirements makes its current text the draft for revision.

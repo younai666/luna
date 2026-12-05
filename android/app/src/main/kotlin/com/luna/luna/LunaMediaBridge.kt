@@ -7,6 +7,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
@@ -646,7 +647,6 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         if (count !in 2..VISION_MAX_SLICES) return emptyList()
         val file = resolveVisionPhoto(rawPath)
         val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
-            ?: return emptyList()
         try {
             val vertical = decoder.height >= decoder.width
             val longEdge = maxOf(decoder.width, decoder.height)
@@ -688,7 +688,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 val ratio = VISION_MAX_LONG_EDGE_PX.toFloat() / curLong.toFloat()
                 val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
-                scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                scaled = decoded.scale(targetW, targetH)
                 if (scaled !== decoded) decoded.recycle()
             }
             val out = object : ByteArrayOutputStream(64 * 1024) {
