@@ -177,6 +177,14 @@ pub enum ReplyTypingRhythm {
     DoublePause,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShortFollowupDto {
+    pub elapsed_sec: u32,
+    pub budget_sec: u32,
+    pub sustain: bool,
+    pub wrap_up: bool,
+}
+
 /// The current send batch and the message immediately before it, taken from
 /// the conversation before request history is coalesced or truncated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +199,7 @@ pub struct ChatTimeContextDto {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatInteractionContextDto {
+    pub short_followup: Option<ShortFollowupDto>,
     /// The sole bubble of the current send, when it contains just one bubble.
     pub single_user_message_id: Option<String>,
     pub consecutive_reactions: u32,
@@ -216,6 +225,8 @@ pub struct ReplySegmentQuoteDto {
 /// Live chat completion result returned to Flutter UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatReplyResultDto {
+    pub followup_delay_sec: Option<u32>,
+    pub followup_sustain: Option<bool>,
     pub ok: bool,
     pub status_code: u16,
     pub latency_ms: u32,
@@ -373,10 +384,14 @@ async fn complete_chat(
         return err_reply(0, 0, "消息内容不能为空", model, effort);
     }
 
+    let followup = interaction_context.short_followup;
+    if followup.is_some() && clean_turns.last().is_none_or(|turn| turn.role != "assistant") {
+        return err_reply(0, 0, "续发轮缺少已投递的角色回复", model, effort);
+    }
     let interaction_roll = ring::rand::generate::<[u8; 1]>(&ring::rand::SystemRandom::new())
         .ok()
         .map(|value| value.expose()[0]);
-    let allow_recall = clean_turns
+    let allow_recall = followup.is_none() && clean_turns
         .last()
         .is_some_and(|turn| turn.role == "user" && turn.images.is_empty())
         && interaction_roll.is_some_and(|roll| recall::window_open(&interaction_context, roll));
@@ -410,7 +425,7 @@ async fn complete_chat(
     let timeline_card = active_card;
     let timeline_now_ms = source_at.max(selected_at);
     let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
-    let (memory, mut memory_unavailable) = if forget_request.is_some() {
+    let (memory, mut memory_unavailable) = if followup.is_some() || forget_request.is_some() {
         (DialogueContext::default(), false)
     } else {
         let recall_query = RecallQuery::new(history_recall, recent_memory_messages(&clean_turns))
@@ -438,16 +453,16 @@ async fn complete_chat(
         }
     };
     let reply_targets = ReplyTargets::new(
-        &clean_turns,
+        if followup.is_some() { &[] } else { &clean_turns },
         interaction_context.single_user_message_id.as_deref(),
     );
     let quote_catalog = reply_targets.catalog(&clean_turns);
     let memory_command = forget_request.is_some() || remember_request;
-    let lookup = (!memory_command)
+    let lookup = (followup.is_none() && !memory_command)
         .then(|| search_grounding::plan(&clean_turns, query))
         .flatten();
     let time_gap = time_context.and_then(directives::time_gap_note);
-    let live_timeline_note = if !memory_command {
+    let live_timeline_note = if followup.is_none() && !memory_command {
         if let Ok(store) = Store::current() {
             if let Ok((plan, live)) = crate::living_timeline::ensure_daily_plan_and_live_state(
                 &store,
@@ -521,14 +536,15 @@ async fn complete_chat(
     };
     let started = Instant::now();
 
-    let model_can_search = !history_recall && !memory_command;
     let (chat, system, turns) = (&chat, full_system.as_str(), clean_turns.as_slice());
-    let (result, searched) =
+    let (result, searched) = if let Some(state) = followup {
+        (chat.complete_followup(system, turns, &short_followup_tail(state)).await, false)
+    } else {
         complete_routed(
             lookup,
             current_note,
             prefers_english,
-            model_can_search.then_some(|raw: &str| {
+            (!history_recall && !memory_command).then_some(|raw: &str| {
                 if search_grounding::lookup_suppressed(query) {
                     return None;
                 }
@@ -539,11 +555,15 @@ async fn complete_chat(
             },
             |query| async move { search_web_silently(&query).await },
         )
-        .await;
+        .await
+    };
     let latency_ms = elapsed_ms(started);
     let mut reply = match result {
         Ok((status_code, raw_text)) => {
             let mut parsed = parse_model_reply(&raw_text);
+            if let Some(state) = followup {
+                parsed.restrict_followup(state.wrap_up);
+            }
             if searched {
                 parsed.image_gen_request = None;
                 parsed.reaction_emoji = None;
@@ -659,7 +679,7 @@ async fn complete_chat(
 
             let silent_completion =
                 reaction_emoji.is_none() && reply_text.is_empty() && image_gen_request.is_none();
-            if let Some(cue) = crate::living_timeline::detect_schedule_mutation(query, &reply_text) {
+            if let Some(cue) = followup.is_none().then(|| crate::living_timeline::detect_schedule_mutation(query, &reply_text)).flatten() {
                 let card_for_replan = timeline_card.clone();
                 tokio::task::spawn_blocking(move || {
                     if let Ok(store) = Store::current() {
@@ -675,6 +695,8 @@ async fn complete_chat(
                 });
             }
             ChatReplyResultDto {
+                followup_delay_sec: parsed.followup.map(|(delay, _)| delay),
+                followup_sustain: parsed.followup.map(|(_, sustain)| sustain),
                 ok: true,
                 status_code,
                 latency_ms: elapsed_ms(started),
@@ -981,11 +1003,26 @@ fn chat_system_with_card(
     system
 }
 
+fn short_followup_tail(state: ShortFollowupDto) -> String {
+    update_runtime_context(None, |context| {
+        let mut status = serde_json::json!(state);
+        status["direction"] = if state.wrap_up {
+            "这是本段最后一轮。顺着刚才的话，用角色自己的口气自然换气、打趣或留个话头，别只停在半句或一个数字上。不要再附续发标记。"
+        } else if state.sustain {
+            "对方正等你持续说。接着上一句推进一小步；事情还在继续，就在这次末尾再附 [[FOLLOWUP:N:sustain]]。"
+        } else {
+            "顺着你刚才的话多说一点；说完整了就停。"
+        }.into();
+        context.insert("short_followup".into(), status);
+    })
+}
+
 fn stable_chat_system(base: &str, image_ready: bool) -> String {
     let mut system = append_silent_companion_capabilities(base, image_ready);
     system.push_str("\n\n");
     system.push_str("角色卡定口吻。");
-    system.push_str("另发才换行。用户明确指定条数时照做。\n");
+    system.push_str("另发才换行。起个话头、讲故事或答应马上做什么时，顺势换行把实质内容说出来。用户明确指定条数时照做。\n");
+    system.push_str("确实想先说一句、隔几秒再接时，才在末尾附 [[FOLLOWUP:N]]（N 为 3–10 秒）。对方明确要你持续说或剧情连续推进，且确实要隔几秒接着发时，用 [[FOLLOWUP:N:sustain]]。short_followup 表示对方尚未接话，顺着自己刚说的内容往前推进，别重复回应旧消息或引用、互动、记忆、搜索。wrap_up 为真就按角色口吻自然落个脚，可以留个话头，别再附续发标记。\n");
     system.push_str(directives::PACE_GUIDANCE);
     system.push('\n');
     system.push_str(directives::RUNTIME_CONTEXT_GUIDANCE);
@@ -1252,6 +1289,8 @@ fn err_reply(
     reasoning_effort: ReasoningEffort,
 ) -> ChatReplyResultDto {
     ChatReplyResultDto {
+        followup_delay_sec: None,
+        followup_sustain: None,
         ok: false,
         status_code,
         latency_ms,

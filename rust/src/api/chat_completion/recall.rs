@@ -306,6 +306,7 @@ mod tests {
     #[test]
     fn cooldown_is_stable_for_each_recall_and_uses_a_quarter_of_rolls_afterward() {
         let mut context = ChatInteractionContextDto {
+            short_followup: None,
             single_user_message_id: None,
             consecutive_reactions: 0,
             last_recall_at_ms: None,

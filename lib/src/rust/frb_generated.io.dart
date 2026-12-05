@@ -52,6 +52,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AppearanceConfigDto dco_decode_box_autoadd_appearance_config_dto(dynamic raw);
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
   CharacterCardDto dco_decode_box_autoadd_character_card_dto(dynamic raw);
 
   @protected
@@ -101,6 +104,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SceneDraftRequestDto dco_decode_box_autoadd_scene_draft_request_dto(
     dynamic raw,
   );
+
+  @protected
+  ShortFollowupDto dco_decode_box_autoadd_short_followup_dto(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -266,6 +272,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
   ChatImageInput? dco_decode_opt_box_autoadd_chat_image_input(dynamic raw);
 
   @protected
@@ -303,6 +312,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecallDirectiveDto? dco_decode_opt_box_autoadd_recall_directive_dto(
     dynamic raw,
   );
+
+  @protected
+  ShortFollowupDto? dco_decode_opt_box_autoadd_short_followup_dto(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
@@ -368,6 +380,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SceneDraftResultDto dco_decode_scene_draft_result_dto(dynamic raw);
 
   @protected
+  ShortFollowupDto dco_decode_short_followup_dto(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -410,6 +425,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AppearanceConfigDto sse_decode_box_autoadd_appearance_config_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
   CharacterCardDto sse_decode_box_autoadd_character_card_dto(
@@ -469,6 +487,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SceneDraftRequestDto sse_decode_box_autoadd_scene_draft_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ShortFollowupDto sse_decode_box_autoadd_short_followup_dto(
     SseDeserializer deserializer,
   );
 
@@ -686,6 +709,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   ChatImageInput? sse_decode_opt_box_autoadd_chat_image_input(
     SseDeserializer deserializer,
   );
@@ -725,6 +751,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecallDirectiveDto? sse_decode_opt_box_autoadd_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ShortFollowupDto? sse_decode_opt_box_autoadd_short_followup_dto(
     SseDeserializer deserializer,
   );
 
@@ -812,6 +843,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ShortFollowupDto sse_decode_short_followup_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -861,6 +895,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     AppearanceConfigDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_character_card_dto(
@@ -937,6 +974,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_scene_draft_request_dto(
     SceneDraftRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_short_followup_dto(
+    ShortFollowupDto self,
     SseSerializer serializer,
   );
 
@@ -1211,6 +1254,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_chat_image_input(
     ChatImageInput? self,
     SseSerializer serializer,
@@ -1261,6 +1307,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_recall_directive_dto(
     RecallDirectiveDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_short_followup_dto(
+    ShortFollowupDto? self,
     SseSerializer serializer,
   );
 
@@ -1372,6 +1424,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_scene_draft_result_dto(
     SceneDraftResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_short_followup_dto(
+    ShortFollowupDto self,
     SseSerializer serializer,
   );
 

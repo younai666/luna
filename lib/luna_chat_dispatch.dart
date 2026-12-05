@@ -6,11 +6,14 @@ extension _LunaChatDispatch on LunaChatEngine {
     required int gen,
     required CharacterCardDto card,
     required int? requestId,
-    required ChatTimeContextDto timeContext,
+    required ChatTimeContextDto? timeContext,
     required List<LunaChatMessage> allMessages,
   }) async {
     final conversationId = turn.conversationId;
-    _typingRhythm.begin(readCharacters: allMessages.last.text.runes.length);
+    _typingRhythm.begin(
+      readCharacters: allMessages.last.text.runes.length,
+      immediately: turn.followup != null,
+    );
     final int retainedStart = await _memoryPromptStart(
       conversationId,
       card.id,
@@ -19,7 +22,9 @@ extension _LunaChatDispatch on LunaChatEngine {
     if (!_isCurrentReply(conversationId, gen)) return;
     final startIdx = math.min(
       retainedStart,
-      allMessages.indexWhere((message) => message.replyTurnId == turn.id),
+      turn.followup == null
+          ? allMessages.indexWhere((message) => message.replyTurnId == turn.id)
+          : allMessages.length - 1,
     );
     final List<LunaChatMessage> window = allMessages.sublist(startIdx);
 
@@ -151,23 +156,29 @@ extension _LunaChatDispatch on LunaChatEngine {
               message.replyTurnId == null &&
               interjectedDuring.contains(message.replyGroupId),
         );
-    final bool userAskedForGif = _looksLikeGifRequest(latestUserTurnText);
+    final bool userAskedForGif =
+        turn.followup == null && _looksLikeGifRequest(latestUserTurnText);
     final bool autoGenerateImage = LunaRustBridge.isImageProviderReadyFor(
       card.id,
     );
-    final String? systemPromptOverride = hasCompletedInterjection
-        ? LunaChatEngine._interjectionContext
-        : null;
+    if (hasCompletedInterjection) {
+      turn.systemPromptOverride = LunaChatEngine._interjectionContext;
+    }
+    final systemPromptOverride = turn.systemPromptOverride;
 
     if (chatCompletion == null &&
         LunaBackgroundBridge.isDetachedExecutionAvailable) {
       if (!LunaRustBridge.isLiveProviderReadyFor(card.id)) {
         throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
       }
-      unawaited(_recordUserActivityAndSyncSchedule(card.id, conversationId));
-      final String userMsgId = allMessages
-          .lastWhere((m) => m.isUser && m.replyTurnId == turn.id)
-          .id;
+      if (turn.followup == null) {
+        unawaited(_recordUserActivityAndSyncSchedule(card.id, conversationId));
+      }
+      final String userMsgId = turn.followup != null
+          ? allMessages.lastWhere((m) => m.isUser).id
+          : allMessages
+                .lastWhere((m) => m.isUser && m.replyTurnId == turn.id)
+                .id;
       final String jobId = 'job_${turn.id}';
       final Map<String, Object?> payload = _buildDetachedJobPayload(
         jobId: jobId,
@@ -182,14 +193,21 @@ extension _LunaChatDispatch on LunaChatEngine {
         userAskedForGif: userAskedForGif,
         autoGenerateImage: autoGenerateImage,
       );
+      turn.detachedJobId = jobId;
       final LunaNativeDetachedJob? submitted =
           await LunaBackgroundBridge.submitDetachedJob(payload);
+      if (!_isCurrentReply(conversationId, gen)) return;
       if (submitted != null) {
         turn.detachedJobId = submitted.jobId;
         await _waitForDetachedJob(turn: turn, jobId: submitted.jobId, gen: gen);
         if (turn.detachedErrorEvent case final LunaEvent err) {
           throw _LunaReplyFailure(err);
         }
+        return;
+      }
+      turn.detachedJobId = null;
+      if (turn.followup != null &&
+          (!_foreground || _openCardId != card.id || _followupAnchor == null)) {
         return;
       }
     }
@@ -218,6 +236,8 @@ extension _LunaChatDispatch on LunaChatEngine {
         LunaDiagnostics.chatFailureFor(live.statusCode, live.errorMessage),
       );
     }
+    turn.followupDelay = live.followupDelaySec;
+    turn.sustain = live.followupSustain == true;
     _typingRhythm.apply(live.typingRhythm);
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;

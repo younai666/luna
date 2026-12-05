@@ -827,7 +827,9 @@ return crate::api::provider_config::AppearanceConfigDto{preset_id: var_presetId,
                 
                 impl SseDecode for crate::api::proactive::BackgroundInboxEventDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_seq = <i64>::sse_decode(deserializer);
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
+let mut var_followupSustain = <Option<bool>>::sse_decode(deserializer);
+let mut var_seq = <i64>::sse_decode(deserializer);
 let mut var_eventId = <String>::sse_decode(deserializer);
 let mut var_kind = <String>::sse_decode(deserializer);
 let mut var_cardId = <String>::sse_decode(deserializer);
@@ -850,7 +852,7 @@ let mut var_createdAtMs = <i64>::sse_decode(deserializer);
 let mut var_localOffsetMinutes = <i32>::sse_decode(deserializer);
 let mut var_ok = <bool>::sse_decode(deserializer);
 let mut var_errorMessage = <String>::sse_decode(deserializer);
-return crate::api::proactive::BackgroundInboxEventDto{seq: var_seq, event_id: var_eventId, kind: var_kind, card_id: var_cardId, conversation_id: var_conversationId, reply_turn_id: var_replyTurnId, user_message_id: var_userMessageId, user_text: var_userText, user_sent_at_ms: var_userSentAtMs, ai_segments: var_aiSegments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, recall_directive: var_recallDirective, typing_rhythm: var_typingRhythm, generated_image_path: var_generatedImagePath, generated_image_mime: var_generatedImageMime, generated_image_is_sprite_sheet: var_generatedImageIsSpriteSheet, created_at_ms: var_createdAtMs, local_offset_minutes: var_localOffsetMinutes, ok: var_ok, error_message: var_errorMessage};}
+return crate::api::proactive::BackgroundInboxEventDto{followup_delay_sec: var_followupDelaySec, followup_sustain: var_followupSustain, seq: var_seq, event_id: var_eventId, kind: var_kind, card_id: var_cardId, conversation_id: var_conversationId, reply_turn_id: var_replyTurnId, user_message_id: var_userMessageId, user_text: var_userText, user_sent_at_ms: var_userSentAtMs, ai_segments: var_aiSegments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, recall_directive: var_recallDirective, typing_rhythm: var_typingRhythm, generated_image_path: var_generatedImagePath, generated_image_mime: var_generatedImageMime, generated_image_is_sprite_sheet: var_generatedImageIsSpriteSheet, created_at_ms: var_createdAtMs, local_offset_minutes: var_localOffsetMinutes, ok: var_ok, error_message: var_errorMessage};}
                 }
                 
                 impl SseDecode for bool {
@@ -897,11 +899,12 @@ return crate::api::chat_completion::ChatImageInput{mime_type: var_mimeType, base
                 
                 impl SseDecode for crate::api::chat_completion::ChatInteractionContextDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_singleUserMessageId = <Option<String>>::sse_decode(deserializer);
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_shortFollowup = <Option<crate::api::chat_completion::ShortFollowupDto>>::sse_decode(deserializer);
+let mut var_singleUserMessageId = <Option<String>>::sse_decode(deserializer);
 let mut var_consecutiveReactions = <u32>::sse_decode(deserializer);
 let mut var_lastRecallAtMs = <Option<i64>>::sse_decode(deserializer);
 let mut var_userTurnsSinceRecall = <Option<u32>>::sse_decode(deserializer);
-return crate::api::chat_completion::ChatInteractionContextDto{single_user_message_id: var_singleUserMessageId, consecutive_reactions: var_consecutiveReactions, last_recall_at_ms: var_lastRecallAtMs, user_turns_since_recall: var_userTurnsSinceRecall};}
+return crate::api::chat_completion::ChatInteractionContextDto{short_followup: var_shortFollowup, single_user_message_id: var_singleUserMessageId, consecutive_reactions: var_consecutiveReactions, last_recall_at_ms: var_lastRecallAtMs, user_turns_since_recall: var_userTurnsSinceRecall};}
                 }
                 
                 impl SseDecode for crate::api::chat_completion::ChatMessageTimeInput {
@@ -913,7 +916,9 @@ return crate::api::chat_completion::ChatMessageTimeInput{after_bytes: var_afterB
                 
                 impl SseDecode for crate::api::chat_completion::ChatReplyResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_ok = <bool>::sse_decode(deserializer);
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
+let mut var_followupSustain = <Option<bool>>::sse_decode(deserializer);
+let mut var_ok = <bool>::sse_decode(deserializer);
 let mut var_statusCode = <u16>::sse_decode(deserializer);
 let mut var_latencyMs = <u32>::sse_decode(deserializer);
 let mut var_replyText = <String>::sse_decode(deserializer);
@@ -930,7 +935,7 @@ let mut var_memoryUnavailable = <bool>::sse_decode(deserializer);
 let mut var_errorMessage = <String>::sse_decode(deserializer);
 let mut var_usedModel = <String>::sse_decode(deserializer);
 let mut var_reasoningEffort = <crate::api::provider_config::ReasoningEffort>::sse_decode(deserializer);
-return crate::api::chat_completion::ChatReplyResultDto{ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, reply_text: var_replyText, segments: var_segments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, silent_completion: var_silentCompletion, image_gen_request: var_imageGenRequest, recall_directive: var_recallDirective, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, typing_rhythm: var_typingRhythm, memory_unavailable: var_memoryUnavailable, error_message: var_errorMessage, used_model: var_usedModel, reasoning_effort: var_reasoningEffort};}
+return crate::api::chat_completion::ChatReplyResultDto{followup_delay_sec: var_followupDelaySec, followup_sustain: var_followupSustain, ok: var_ok, status_code: var_statusCode, latency_ms: var_latencyMs, reply_text: var_replyText, segments: var_segments, post_image_segments: var_postImageSegments, reaction_emoji: var_reactionEmoji, silent_completion: var_silentCompletion, image_gen_request: var_imageGenRequest, recall_directive: var_recallDirective, reply_to_message_id: var_replyToMessageId, segment_quotes: var_segmentQuotes, typing_rhythm: var_typingRhythm, memory_unavailable: var_memoryUnavailable, error_message: var_errorMessage, used_model: var_usedModel, reasoning_effort: var_reasoningEffort};}
                 }
                 
                 impl SseDecode for crate::api::chat_completion::ChatTimeContextDto {
@@ -1334,6 +1339,15 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
             }}
                 }
                 
+                impl SseDecode for Option<bool> {
+                    // Codec=Sse (Serialization based), see doc to use other codecs
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
+                return Some(<bool>::sse_decode(deserializer));
+            } else {
+                return None;
+            }}
+                }
+
                 impl SseDecode for Option<crate::api::chat_completion::ChatImageInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1415,6 +1429,15 @@ return crate::api::provider_config::ModelCatalogEntry{id: var_id, display_name: 
             }}
                 }
                 
+                impl SseDecode for Option<crate::api::chat_completion::ShortFollowupDto> {
+                    // Codec=Sse (Serialization based), see doc to use other codecs
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
+                return Some(<crate::api::chat_completion::ShortFollowupDto>::sse_decode(deserializer));
+            } else {
+                return None;
+            }}
+                }
+
                 impl SseDecode for Option<u32> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {if (<bool>::sse_decode(deserializer)) {
@@ -1599,6 +1622,15 @@ let mut var_usedModel = <String>::sse_decode(deserializer);
 return crate::api::provider_config::SceneDraftResultDto{ok: var_ok, scene_text: var_sceneText, error_message: var_errorMessage, used_model: var_usedModel};}
                 }
                 
+                impl SseDecode for crate::api::chat_completion::ShortFollowupDto {
+                    // Codec=Sse (Serialization based), see doc to use other codecs
+                    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {let mut var_elapsedSec = <u32>::sse_decode(deserializer);
+let mut var_budgetSec = <u32>::sse_decode(deserializer);
+let mut var_sustain = <bool>::sse_decode(deserializer);
+let mut var_wrapUp = <bool>::sse_decode(deserializer);
+return crate::api::chat_completion::ShortFollowupDto{elapsed_sec: var_elapsedSec, budget_sec: var_budgetSec, sustain: var_sustain, wrap_up: var_wrapUp};}
+                }
+
                 impl SseDecode for u16 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {deserializer.cursor.read_u16::<NativeEndian>().unwrap()}
@@ -1776,7 +1808,9 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::provider_config::AppearanceCo
             impl flutter_rust_bridge::IntoDart for crate::api::proactive::BackgroundInboxEventDto {
                 fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
                     [
-                    self.seq.into_into_dart().into_dart(),
+                    self.followup_delay_sec.into_into_dart().into_dart(),
+self.followup_sustain.into_into_dart().into_dart(),
+self.seq.into_into_dart().into_dart(),
 self.event_id.into_into_dart().into_dart(),
 self.kind.into_into_dart().into_dart(),
 self.card_id.into_into_dart().into_dart(),
@@ -1873,7 +1907,8 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ChatImageInp
             impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ChatInteractionContextDto {
                 fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
                     [
-                    self.single_user_message_id.into_into_dart().into_dart(),
+                    self.short_followup.into_into_dart().into_dart(),
+self.single_user_message_id.into_into_dart().into_dart(),
 self.consecutive_reactions.into_into_dart().into_dart(),
 self.last_recall_at_ms.into_into_dart().into_dart(),
 self.user_turns_since_recall.into_into_dart().into_dart()
@@ -1905,7 +1940,9 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ChatMessageT
             impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ChatReplyResultDto {
                 fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
                     [
-                    self.ok.into_into_dart().into_dart(),
+                    self.followup_delay_sec.into_into_dart().into_dart(),
+self.followup_sustain.into_into_dart().into_dart(),
+self.ok.into_into_dart().into_dart(),
 self.status_code.into_into_dart().into_dart(),
 self.latency_ms.into_into_dart().into_dart(),
 self.reply_text.into_into_dart().into_dart(),
@@ -2590,6 +2627,23 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::provider_config::SceneDraftRe
                 self
             }
         }
+// Codec=Dco (DartCObject based), see doc to use other codecs
+            impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ShortFollowupDto {
+                fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+                    [
+                    self.elapsed_sec.into_into_dart().into_dart(),
+self.budget_sec.into_into_dart().into_dart(),
+self.sustain.into_into_dart().into_dart(),
+self.wrap_up.into_into_dart().into_dart()
+                ].into_dart()
+                }
+            }
+            impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::chat_completion::ShortFollowupDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ShortFollowupDto> for crate::api::chat_completion::ShortFollowupDto {
+            fn into_into_dart(self) -> crate::api::chat_completion::ShortFollowupDto {
+                self
+            }
+        }
 
                 impl SseEncode for String {
                     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -2625,7 +2679,9 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
                 
                 impl SseEncode for crate::api::proactive::BackgroundInboxEventDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<i64>::sse_encode(self.seq, serializer);
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
+<Option<bool>>::sse_encode(self.followup_sustain, serializer);
+<i64>::sse_encode(self.seq, serializer);
 <String>::sse_encode(self.event_id, serializer);
 <String>::sse_encode(self.kind, serializer);
 <String>::sse_encode(self.card_id, serializer);
@@ -2691,7 +2747,8 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
                 
                 impl SseEncode for crate::api::chat_completion::ChatInteractionContextDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<String>>::sse_encode(self.single_user_message_id, serializer);
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<crate::api::chat_completion::ShortFollowupDto>>::sse_encode(self.short_followup, serializer);
+<Option<String>>::sse_encode(self.single_user_message_id, serializer);
 <u32>::sse_encode(self.consecutive_reactions, serializer);
 <Option<i64>>::sse_encode(self.last_recall_at_ms, serializer);
 <Option<u32>>::sse_encode(self.user_turns_since_recall, serializer);}
@@ -2705,7 +2762,9 @@ crate::api::provider_config::ApiProtocol::Gemini => { 2 }
                 
                 impl SseEncode for crate::api::chat_completion::ChatReplyResultDto {
                     // Codec=Sse (Serialization based), see doc to use other codecs
-                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.ok, serializer);
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
+<Option<bool>>::sse_encode(self.followup_sustain, serializer);
+<bool>::sse_encode(self.ok, serializer);
 <u16>::sse_encode(self.status_code, serializer);
 <u32>::sse_encode(self.latency_ms, serializer);
 <String>::sse_encode(self.reply_text, serializer);
@@ -3060,6 +3119,14 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                 }}
                 }
                 
+                impl SseEncode for Option<bool> {
+                    // Codec=Sse (Serialization based), see doc to use other codecs
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
+                if let Some(value) = self {
+                    <bool>::sse_encode(value, serializer);
+                }}
+                }
+
                 impl SseEncode for Option<crate::api::chat_completion::ChatImageInput> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3132,6 +3199,14 @@ crate::api::character_memory::MemoryActivation::Archived => { 2 }
                 }}
                 }
                 
+                impl SseEncode for Option<crate::api::chat_completion::ShortFollowupDto> {
+                    // Codec=Sse (Serialization based), see doc to use other codecs
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
+                if let Some(value) = self {
+                    <crate::api::chat_completion::ShortFollowupDto>::sse_encode(value, serializer);
+                }}
+                }
+
                 impl SseEncode for Option<u32> {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<bool>::sse_encode(self.is_some(), serializer);
@@ -3291,6 +3366,14 @@ crate::api::chat_completion::ReplyTypingRhythm::DoublePause => { 2 }
 <String>::sse_encode(self.used_model, serializer);}
                 }
                 
+                impl SseEncode for crate::api::chat_completion::ShortFollowupDto {
+                    // Codec=Sse (Serialization based), see doc to use other codecs
+                    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {<u32>::sse_encode(self.elapsed_sec, serializer);
+<u32>::sse_encode(self.budget_sec, serializer);
+<bool>::sse_encode(self.sustain, serializer);
+<bool>::sse_encode(self.wrap_up, serializer);}
+                }
+
                 impl SseEncode for u16 {
                     // Codec=Sse (Serialization based), see doc to use other codecs
                     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {serializer.cursor.write_u16::<NativeEndian>(self).unwrap();}

@@ -1485,6 +1485,7 @@ async fn live_memory_api_evaluation() {
             Some(CARD.into()),
             None,
             ChatInteractionContextDto {
+                short_followup: None,
                 single_user_message_id: None,
                 consecutive_reactions: 0,
                 last_recall_at_ms: None,

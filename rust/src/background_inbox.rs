@@ -101,6 +101,10 @@ pub(crate) struct WireRecallDirective {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InboxPayload {
+    #[serde(default)]
+    pub followup_delay_sec: Option<u32>,
+    #[serde(default)]
+    pub followup_sustain: Option<bool>,
     pub event_id: String,
     pub kind: String,
     pub card_id: String,
@@ -125,6 +129,19 @@ pub(crate) struct InboxPayload {
     pub error_message: String,
 }
 
+#[cfg(test)]
+#[test]
+fn old_inbox_rows_have_no_followup() {
+    let row = serde_json::json!({"event_id":"e","kind":"detached_reply","card_id":"c",
+        "conversation_id":"chat","ai_segments":["old"],"post_image_segments":[],"segment_quotes":[],
+        "typing_rhythm":"Steady","generated_image_is_sprite_sheet":false,"created_at_ms":1,
+        "local_offset_minutes":0,"ok":true,"error_message":""});
+    let dto = serde_json::from_value::<InboxPayload>(row).unwrap().into_dto(1);
+    assert_eq!(dto.followup_delay_sec, None);
+    assert_eq!(dto.followup_sustain, None);
+    assert_eq!(dto.ai_segments, ["old"]);
+}
+
 impl InboxPayload {
     fn into_dto(self, seq: i64) -> BackgroundInboxEventDto {
         let rhythm = match self.typing_rhythm.as_str() {
@@ -134,6 +151,8 @@ impl InboxPayload {
         };
         BackgroundInboxEventDto {
             seq,
+            followup_delay_sec: self.followup_delay_sec,
+            followup_sustain: self.followup_sustain,
             event_id: self.event_id,
             kind: self.kind,
             card_id: self.card_id,
@@ -201,6 +220,8 @@ pub(crate) fn insert_proactive_inbox_event(
 ) -> Result<String, String> {
     let event_id = unique_id("evt_pro");
     let payload = InboxPayload {
+        followup_delay_sec: None,
+        followup_sustain: None,
         event_id: event_id.clone(),
         kind: "proactive".to_owned(),
         card_id: card_id.to_owned(),
@@ -289,6 +310,8 @@ pub(crate) fn pending_turns_for_card(
             for row in rows {
                 let json = row?;
                 if let Ok(p) = serde_json::from_str::<InboxPayload>(&json) {
+                    // Foreground followup drafts may still be interrupted before delivery.
+                    if p.kind == "short_followup" { continue; }
                     if let Some(utext) = p.user_text.filter(|t| !t.trim().is_empty()) {
                         turns.push((true, utext, p.user_sent_at_ms.unwrap_or(p.created_at_ms)));
                     }
@@ -503,6 +526,8 @@ struct WireTurn {
 #[derive(Debug, Default, Deserialize)]
 struct WireInteractionContext {
     #[serde(default)]
+    short_followup: Option<crate::api::chat_completion::ShortFollowupDto>,
+    #[serde(default)]
     single_user_message_id: Option<String>,
     #[serde(default)]
     consecutive_reactions: u32,
@@ -535,6 +560,10 @@ struct WireImageRequest {
 
 #[derive(Debug, Deserialize)]
 struct DetachedJobInput {
+    #[serde(default)]
+    request_id: Option<u32>,
+    #[serde(default)]
+    request_process_id: Option<u32>,
     #[serde(default)]
     job_id: Option<String>,
     #[serde(default = "default_job_kind")]
@@ -682,6 +711,35 @@ pub(crate) async fn execute_detached_job(
         .map(str::to_owned)
         .unwrap_or_else(|| unique_id("job"));
 
+    // FRB and JNI share the request registry in the live Android process.
+    // A WorkManager retry after process death has no foreground waiter to cancel it.
+    let request = input.interaction_context.short_followup
+        .filter(|_| input.request_process_id == Some(std::process::id()))
+        .and(input.request_id);
+    let result = crate::request_tasks::run(request, execute_registered_job(
+        &store, &job_id, input, data_dir, request,
+    )).await;
+    if let Some(result) = result {
+        return result;
+    }
+    store.write_with(|tx| {
+        tx.execute(
+            "UPDATE detached_jobs SET status='failed',error_message=?2,updated_at_ms=?3
+             WHERE job_id=?1 AND status='running'",
+            params![job_id, "续发已取消", now_ms()],
+        )?;
+        Ok(())
+    }).map_err(|e| e.to_string())?;
+    Err("续发已取消".into())
+}
+
+async fn execute_registered_job(
+    store: &Store,
+    job_id: &str,
+    input: DetachedJobInput,
+    data_dir: &str,
+    request: Option<u32>,
+) -> Result<DetachedJobResultJson, String> {
     let (card, _) = character_reply_context(input.card_id.as_deref())
         .ok_or_else(|| "该会话的角色卡已删除".to_string())?;
     let card_id = card.id.clone();
@@ -696,8 +754,8 @@ pub(crate) async fn execute_detached_job(
 
     let created_ms = now_ms();
     upsert_detached_job(
-        &store,
-        &job_id,
+        store,
+        job_id,
         &input.kind,
         &card_id,
         &conversation_id,
@@ -712,13 +770,15 @@ pub(crate) async fn execute_detached_job(
     let lock = role_flight_lock(&card_id);
     let _guard = lock.lock().await;
 
-    let _ = record_user_activity_internal(
-        &store,
-        &card_id,
-        created_ms,
-        input.local_offset_minutes,
-        secure_random_u64(),
-    );
+    if input.interaction_context.short_followup.is_none() {
+        let _ = record_user_activity_internal(
+            store,
+            &card_id,
+            created_ms,
+            input.local_offset_minutes,
+            secure_random_u64(),
+        );
+    }
 
     let data_root = PathBuf::from(data_dir.trim());
 
@@ -726,8 +786,8 @@ pub(crate) async fn execute_detached_job(
         let Some(req) = input.image_request else {
             let err = "缺少生图请求参数".to_string();
             upsert_detached_job(
-                &store,
-                &job_id,
+                store,
+                job_id,
                 &input.kind,
                 &card_id,
                 &conversation_id,
@@ -755,6 +815,8 @@ pub(crate) async fn execute_detached_job(
         if !img_res.ok {
             let event_id = unique_id("evt_img_err");
             let payload = InboxPayload {
+                followup_delay_sec: None,
+                followup_sustain: None,
                 event_id: event_id.clone(),
                 kind: "detached_image".to_owned(),
                 card_id: card_id.clone(),
@@ -778,10 +840,10 @@ pub(crate) async fn execute_detached_job(
                 ok: false,
                 error_message: img_res.error_message.clone(),
             };
-            insert_inbox_event(&store, &payload)?;
+            insert_inbox_event(store, &payload)?;
             let out = DetachedJobResultJson {
                 ok: false,
-                job_id: job_id.clone(),
+                job_id: job_id.to_owned(),
                 status: "failed".to_owned(),
                 card_id: card_id.clone(),
                 conversation_id: conversation_id.clone(),
@@ -803,8 +865,8 @@ pub(crate) async fn execute_detached_job(
             };
             let res_json = serde_json::to_string(&out).unwrap_or_default();
             upsert_detached_job(
-                &store,
-                &job_id,
+                store,
+                job_id,
                 &input.kind,
                 &card_id,
                 &conversation_id,
@@ -826,6 +888,8 @@ pub(crate) async fn execute_detached_job(
         )?;
         let event_id = unique_id("evt_img");
         let payload = InboxPayload {
+            followup_delay_sec: None,
+            followup_sustain: None,
             event_id: event_id.clone(),
             kind: "detached_image".to_owned(),
             card_id: card_id.clone(),
@@ -849,10 +913,10 @@ pub(crate) async fn execute_detached_job(
             ok: true,
             error_message: String::new(),
         };
-        insert_inbox_event(&store, &payload)?;
+        insert_inbox_event(store, &payload)?;
         let out = DetachedJobResultJson {
             ok: true,
-            job_id: job_id.clone(),
+            job_id: job_id.to_owned(),
             status: "completed".to_owned(),
             card_id: card_id.clone(),
             conversation_id: conversation_id.clone(),
@@ -874,8 +938,8 @@ pub(crate) async fn execute_detached_job(
         };
         let res_json = serde_json::to_string(&out).unwrap_or_default();
         upsert_detached_job(
-            &store,
-            &job_id,
+            store,
+            job_id,
             &input.kind,
             &card_id,
             &conversation_id,
@@ -892,6 +956,7 @@ pub(crate) async fn execute_detached_job(
     // Default: `"chat_reply"`
     let turns = convert_turns(input.messages);
     let interaction_ctx = ChatInteractionContextDto {
+        short_followup: input.interaction_context.short_followup,
         single_user_message_id: input
             .interaction_context
             .single_user_message_id
@@ -920,9 +985,8 @@ pub(crate) async fn execute_detached_job(
         interaction_ctx,
         local_time,
         time_ctx,
-        None,
-    )
-    .await;
+        request,
+    ).await;
 
     let mut generated_image_path = None;
     let mut generated_image_mime = None;
@@ -970,8 +1034,10 @@ pub(crate) async fn execute_detached_job(
     });
 
     let payload = InboxPayload {
+        followup_delay_sec: reply.followup_delay_sec,
+        followup_sustain: reply.followup_sustain,
         event_id: event_id.clone(),
-        kind: "detached_reply".to_owned(),
+        kind: if input.interaction_context.short_followup.is_some() { "short_followup" } else { "detached_reply" }.to_owned(),
         card_id: card_id.clone(),
         conversation_id: conversation_id.clone(),
         reply_turn_id: input.reply_turn_id.clone(),
@@ -993,12 +1059,12 @@ pub(crate) async fn execute_detached_job(
         ok: reply.ok,
         error_message: reply.error_message.clone(),
     };
-    insert_inbox_event(&store, &payload)?;
+    insert_inbox_event(store, &payload)?;
 
     let status = if reply.ok { "completed" } else { "failed" };
     let out = DetachedJobResultJson {
         ok: reply.ok,
-        job_id: job_id.clone(),
+        job_id: job_id.to_owned(),
         status: status.to_owned(),
         card_id: card_id.clone(),
         conversation_id: conversation_id.clone(),
@@ -1020,8 +1086,8 @@ pub(crate) async fn execute_detached_job(
     };
     let res_json = serde_json::to_string(&out).unwrap_or_default();
     upsert_detached_job(
-        &store,
-        &job_id,
+        store,
+        job_id,
         &input.kind,
         &card_id,
         &conversation_id,
@@ -1159,6 +1225,7 @@ pub(crate) async fn execute_quick_reply(
         None,
         Some(card.id.clone()),
         ChatInteractionContextDto {
+            short_followup: None,
             single_user_message_id: Some(user_message_id.clone()),
             consecutive_reactions: 0,
             last_recall_at_ms: None,
@@ -1205,6 +1272,8 @@ pub(crate) async fn execute_quick_reply(
     let done_ms = now_ms();
     let event_id = unique_id("evt_qr");
     let payload = InboxPayload {
+        followup_delay_sec: reply.followup_delay_sec,
+        followup_sustain: reply.followup_sustain,
         event_id: event_id.clone(),
         kind: "quick_reply".to_owned(),
         card_id: card.id.clone(),

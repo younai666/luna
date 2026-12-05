@@ -814,6 +814,15 @@ fn is_partial_marker(label: &str, suffix: &str, open_count: usize, tag: &str) ->
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(label))
 }
 
+fn parse_followup_value(suffix: &str) -> Option<(u32, bool)> {
+    let value = suffix.trim().strip_prefix([':', '：'])?;
+    let mut parts = value.split([':', '：']).map(str::trim);
+    let delay = parts.next()?.parse::<i64>().ok()?.clamp(3, 10) as u32;
+    let mode = parts.next();
+    (parts.next().is_none() && mode.is_none_or(|s| s.eq_ignore_ascii_case("sustain")))
+        .then_some((delay, mode.is_some()))
+}
+
 fn is_pace_marker(label: &str, suffix: &str, open_count: usize) -> bool {
     (label.eq_ignore_ascii_case(PACE_TAG)
         && (open_count >= 2
@@ -914,6 +923,7 @@ fn copy_quote_anchors(
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Default)]
 struct ReplyMarkers {
+    followup: Option<(u32, bool)>,
     quotes: Vec<QuoteAnchor>,
     pace: usize,
 }
@@ -1029,7 +1039,9 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             && !suffix.starts_with([':', '：']))
             || ((3..REACTION_TAG.len()).contains(&label.len())
                 && is_partial_marker(label, suffix, open_count, REACTION_TAG));
-        let is_reply_marker = is_ai_quote || is_pace || is_index || is_incomplete_reaction;
+        let is_followup = label.eq_ignore_ascii_case("FOLLOWUP")
+            || is_partial_marker(label, suffix, open_count, "FOLLOWUP");
+        let is_reply_marker = is_followup || is_ai_quote || is_pace || is_index || is_incomplete_reaction;
         let (payload, stop) = if is_reply_marker {
             markers.pace += usize::from(is_pace);
             let end = suffix
@@ -1098,6 +1110,15 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             }
         }
         let prefix = &raw[copied..start];
+        if collect_quotes && is_followup && label.eq_ignore_ascii_case("FOLLOWUP")
+            && open_count == 2 && scan.trim().is_empty() && !prefix.ends_with(['`', '\\'])
+        {
+            let opening = &tag[..tag.len() - tag.trim_start_matches(OPEN).len()];
+            let closing = &payload[stop..payload.len() - scan.len()];
+            if matching_brackets(opening, closing) {
+                markers.followup = parse_followup_value(&suffix[..stop]);
+            }
+        }
         if let Some(unquoted) = prefix.strip_suffix('`') {
             clean.push_str(unquoted);
             scan = scan.strip_prefix('`').unwrap_or(scan);
@@ -1526,6 +1547,7 @@ pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
 }
 
 pub(super) struct ParsedSilentDirectives {
+    pub followup: Option<(u32, bool)>,
     pub(super) visible_text: String,
     pub(super) post_image_text: String,
     pub(super) visible_quotes: Vec<(usize, usize)>,
@@ -1540,7 +1562,55 @@ pub(super) struct ParsedSilentDirectives {
     pub(super) typing_rhythm: ReplyTypingRhythm,
 }
 
+#[cfg(test)]
+mod followup_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_terminal_command_schedules_a_followup() {
+        for (marker, expected) in [
+            ("[[FOLLOWUP:1]]", Some((3, false))),
+            ("【【FOLLOWUP：85：sustain】】", Some((10, true))),
+            ("[[FOLLOWUP:6:sustain]]", Some((6, true))),
+            ("`[[FOLLOWUP:5]]`", None), ("[[FOL", None), ("[[FOLLOWUP:6:sust", None),
+            ("[[FOLLOWUP:5:other]]", None), ("[[FOLLOWUP:no]]", None),
+        ] {
+            let parsed = extract_silent_directives(&format!("你好{marker}"));
+            assert_eq!(parsed.visible_text, "你好", "{marker}");
+            assert_eq!(parsed.followup, expected, "{marker}");
+        }
+        let parsed = extract_silent_directives("前[[FOLLOWUP:3]]后");
+        assert_eq!(parsed.visible_text, "前后");
+        assert_eq!(parsed.followup, None);
+    }
+
+    #[test]
+    fn followup_cannot_interact_with_old_user_text_or_extend_wrap_up() {
+        let raw = "[[REACT:👍]]\n[[QREF:1]]接下来呢\n[[REMEMBER:x|y]]\n[[FOLLOWUP:5]]";
+        for wrap in [false, true] {
+            let mut parsed = extract_silent_directives(raw);
+            parsed.restrict_followup(wrap);
+            assert!(parsed.reaction_emoji.is_none() && parsed.recall.is_none());
+            assert!(parsed.remember.is_empty() && parsed.forget.is_none());
+            assert!(parsed.visible_quotes.is_empty() && parsed.web_search_query.is_none());
+            assert_eq!(parsed.followup.is_some(), !wrap);
+        }
+    }
+}
+
 impl ParsedSilentDirectives {
+    pub(super) fn restrict_followup(&mut self, wrap_up: bool) {
+        self.visible_quotes.clear();
+        self.post_image_quotes.clear();
+        self.image_quote_slot = None;
+        self.reaction_emoji = None;
+        self.recall = None;
+        self.remember.clear();
+        self.forget = None;
+        self.web_search_query = None;
+        if wrap_up { self.followup = None; }
+    }
+
     pub(super) fn has_visible_text(&self) -> bool {
         !self.visible_text.is_empty() || !self.post_image_text.is_empty()
     }
@@ -1763,6 +1833,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let (visible, image_quote_slot) = stable_text(visible, false);
     let (post_image, _) = stable_text(post_visible, true);
     ParsedSilentDirectives {
+        followup: markers.followup,
         visible_text: visible.text,
         post_image_text: post_image.text,
         visible_quotes: visible.quotes,

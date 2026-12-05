@@ -9,8 +9,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `map_reply_segments`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `map_reply_segments`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,
@@ -63,6 +63,8 @@ class ChatImageInput {
 }
 
 class ChatInteractionContextDto {
+  final ShortFollowupDto? shortFollowup;
+
   /// The sole bubble of the current send, when it contains just one bubble.
   final String? singleUserMessageId;
   final int consecutiveReactions;
@@ -72,6 +74,7 @@ class ChatInteractionContextDto {
   final int? userTurnsSinceRecall;
 
   const ChatInteractionContextDto({
+    this.shortFollowup,
     this.singleUserMessageId,
     required this.consecutiveReactions,
     this.lastRecallAtMs,
@@ -80,6 +83,7 @@ class ChatInteractionContextDto {
 
   @override
   int get hashCode =>
+      shortFollowup.hashCode ^
       singleUserMessageId.hashCode ^
       consecutiveReactions.hashCode ^
       lastRecallAtMs.hashCode ^
@@ -90,6 +94,7 @@ class ChatInteractionContextDto {
       identical(this, other) ||
       other is ChatInteractionContextDto &&
           runtimeType == other.runtimeType &&
+          shortFollowup == other.shortFollowup &&
           singleUserMessageId == other.singleUserMessageId &&
           consecutiveReactions == other.consecutiveReactions &&
           lastRecallAtMs == other.lastRecallAtMs &&
@@ -119,6 +124,8 @@ class ChatMessageTimeInput {
 
 /// Live chat completion result returned to Flutter UI.
 class ChatReplyResultDto {
+  final int? followupDelaySec;
+  final bool? followupSustain;
   final bool ok;
   final int statusCode;
   final int latencyMs;
@@ -150,6 +157,8 @@ class ChatReplyResultDto {
   final ReasoningEffort reasoningEffort;
 
   const ChatReplyResultDto({
+    this.followupDelaySec,
+    this.followupSustain,
     required this.ok,
     required this.statusCode,
     required this.latencyMs,
@@ -171,6 +180,8 @@ class ChatReplyResultDto {
 
   @override
   int get hashCode =>
+      followupDelaySec.hashCode ^
+      followupSustain.hashCode ^
       ok.hashCode ^
       statusCode.hashCode ^
       latencyMs.hashCode ^
@@ -194,6 +205,8 @@ class ChatReplyResultDto {
       identical(this, other) ||
       other is ChatReplyResultDto &&
           runtimeType == other.runtimeType &&
+          followupDelaySec == other.followupDelaySec &&
+          followupSustain == other.followupSustain &&
           ok == other.ok &&
           statusCode == other.statusCode &&
           latencyMs == other.latencyMs &&
@@ -424,3 +437,34 @@ class ReplyTargetInput {
 
 /// Private timing choice for the pending chat reply indicator.
 enum ReplyTypingRhythm { steady, singlePause, doublePause }
+
+class ShortFollowupDto {
+  final int elapsedSec;
+  final int budgetSec;
+  final bool sustain;
+  final bool wrapUp;
+
+  const ShortFollowupDto({
+    required this.elapsedSec,
+    required this.budgetSec,
+    required this.sustain,
+    required this.wrapUp,
+  });
+
+  @override
+  int get hashCode =>
+      elapsedSec.hashCode ^
+      budgetSec.hashCode ^
+      sustain.hashCode ^
+      wrapUp.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ShortFollowupDto &&
+          runtimeType == other.runtimeType &&
+          elapsedSec == other.elapsedSec &&
+          budgetSec == other.budgetSec &&
+          sustain == other.sustain &&
+          wrapUp == other.wrapUp;
+}

@@ -40,6 +40,8 @@ pub struct LiveCharacterStateDto {
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundInboxEventDto {
+    pub followup_delay_sec: Option<u32>,
+    pub followup_sustain: Option<bool>,
     pub seq: i64,
     pub event_id: String,
     pub kind: String,

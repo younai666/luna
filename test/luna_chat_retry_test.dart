@@ -10,6 +10,7 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
@@ -222,6 +223,8 @@ class _ImageFixture implements RustLibApi {
 
 ChatReplyResultDto _reply(
   List<String> segments, {
+  int? followupDelay,
+  bool sustain = false,
   int status = 200,
   String? error,
   String? reactionEmoji,
@@ -233,6 +236,8 @@ ChatReplyResultDto _reply(
   ImageGenDirectiveDto? imageGenRequest,
   ReplyTypingRhythm typingRhythm = ReplyTypingRhythm.steady,
 }) => ChatReplyResultDto(
+  followupDelaySec: followupDelay,
+  followupSustain: sustain,
   ok: error == null,
   statusCode: status,
   latencyMs: latencyMs,
@@ -362,6 +367,249 @@ Future<void> _flush(WidgetTester tester) async {
 }
 
 void main() {
+  test('followup directives never appear in assistant bubbles', () {
+    for (final marker in [
+      '[[FOLLOWUP:3]]',
+      '`【【FOLLOWUP：8：sustain】】`',
+      '［［FOL',
+      '[[FOLLOWUP:4:sust',
+      '[[F',
+    ]) {
+      expect(
+        LunaDirectiveSanitizer.sanitizeAssistantVisibleText('好$marker'),
+        '好',
+      );
+    }
+  });
+
+  for (final sustain in [false, true]) {
+    testWidgets(
+      'short followup budget, user reset and wrap up sustain=$sustain',
+      (tester) async {
+        final fixture = _ChatFixture();
+        var ms = 0;
+        final engine = LunaChatEngine(
+          chatCompletion: fixture.complete,
+          monotonicMs: () => ms,
+        );
+        addTearDown(engine.dispose);
+        await tester.pump();
+        final card = LunaRustBridge.activeCharacterCard.id;
+        await engine.enterRoleChat(card);
+        Future<void> tick(int delta) async {
+          ms += delta;
+          await tester.pump(Duration(milliseconds: delta));
+          await tester.pump();
+        }
+
+        void send(String text) {
+          expect(
+            engine.sendMessage(
+              cardId: card,
+              scope: engine.composerScopeForCard(card),
+              message: LunaOutgoingMessage(text: text, photos: const []),
+              photos: const [],
+              quoteId: null,
+            ),
+            isTrue,
+          );
+        }
+
+        send('请往下说');
+        await tick(2200);
+        fixture.calls.single.result.complete(
+          _reply(['一'], followupDelay: 3, sustain: sustain),
+        );
+        await tick(0);
+        await tick(1000);
+        engine.updateMergeTyping('');
+        await tick(1799);
+        expect(fixture.calls.length, 1);
+        await tick(1);
+        final first = fixture.calls[1];
+        expect(first.messages.map((m) => m.role), ['user', 'assistant']);
+        expect(first.timeContext, isNull);
+        expect(
+          first.interactionContext.shortFollowup!.budgetSec,
+          sustain ? 90 : 30,
+        );
+        expect(first.interactionContext.shortFollowup!.wrapUp, false);
+        final budget = sustain ? 90 : 30;
+        await tick((budget - 14) * 1000);
+        // Returning another directive cannot restart the clock or change its tier.
+        first.result.complete(
+          _reply(['二'], followupDelay: 3, sustain: !sustain),
+        );
+        await tick(0);
+        await tick(2010);
+        final last = fixture.calls[2];
+        expect(last.interactionContext.shortFollowup!.wrapUp, true);
+        expect(last.interactionContext.shortFollowup!.sustain, sustain);
+        expect(
+          last.interactionContext.shortFollowup!.elapsedSec,
+          greaterThan(budget - 15),
+        );
+        last.result.complete(_reply(['三'], followupDelay: 3, sustain: true));
+        await tick(0);
+        await tick(3000);
+        await tick(6000);
+        expect(fixture.calls.length, 3);
+        expect(engine.visibleMessagesForCard(card).map((m) => m.text), [
+          '请往下说',
+          '一',
+          '二',
+          '三',
+        ]);
+        send('重新来');
+        await tick(2200);
+        fixture.calls.last.result.complete(_reply(['新'], followupDelay: 3));
+        await tick(0);
+        await tick(1000);
+        await tick(1800);
+        expect(
+          fixture.calls.last.interactionContext.shortFollowup!.elapsedSec,
+          1,
+        );
+        fixture.calls.last.result.complete(_reply([], error: 'offline'));
+        await tick(0);
+        expect(
+          engine
+              .visibleMessagesForCard(card)
+              .any((m) => m.replyState == LunaReplyState.failed),
+          false,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'typing grace, send interruption, page and lifecycle cancel followups',
+    (tester) async {
+      final fixture = _ChatFixture();
+      int ms = 0;
+      final engine = LunaChatEngine(
+        chatCompletion: fixture.complete,
+        monotonicMs: () => ms,
+      );
+      addTearDown(engine.dispose);
+      await tester.pump();
+      final card = LunaRustBridge.activeCharacterCard.id;
+      await engine.enterRoleChat(card);
+      Future<void> tick(int delta) async {
+        ms += delta;
+        await tester.pump(Duration(milliseconds: delta));
+        await tester.pump();
+      }
+
+      void send(String text) => engine.sendMessage(
+        cardId: card,
+        scope: engine.composerScopeForCard(card),
+        message: LunaOutgoingMessage(text: text, photos: const []),
+        photos: const [],
+        quoteId: null,
+      );
+      Future<void> mainReply() async {
+        await tick(2200);
+        fixture.calls.last.result.complete(_reply(['好'], followupDelay: 3));
+        await tick(0);
+        await tick(1000);
+      }
+
+      send('开始');
+      await mainReply();
+      for (var i = 0; i < 4; i++) {
+        engine.updateMergeTyping('草稿$i');
+        await tick(4000);
+        expect(fixture.calls.length, 1);
+      }
+      await tick(1800);
+      expect(fixture.calls.length, 2);
+      send('插话');
+      fixture.calls[1].result.complete(_reply(['已丢弃']));
+      await mainReply();
+      expect(
+        engine.visibleMessagesForCard(card).any((m) => m.text == '已丢弃'),
+        false,
+      );
+      engine.updateMergeTyping('草稿');
+      await tick(2300);
+      expect(fixture.calls.length, 3);
+      engine.updateMergeTyping('');
+      await tick(0);
+      expect(fixture.calls.length, 4);
+      fixture.calls.last.result.complete(_reply(['静'], followupDelay: 3));
+      await tick(0);
+      await tick(1500);
+      engine.leaveRoleChat(card);
+      await engine.enterRoleChat(card);
+      await tick(10000);
+      expect(fixture.calls.length, 4);
+      send('继续');
+      await mainReply();
+      engine.handleLifecycleState(AppLifecycleState.paused);
+      engine.handleLifecycleState(AppLifecycleState.resumed);
+      await tick(10000);
+      expect(fixture.calls.length, 5);
+    },
+  );
+  testWidgets(
+    'an imminent followup bubble lands before the interjection; remaining drafts are discarded',
+    (tester) async {
+      final fixture = _ChatFixture();
+      var ms = 0;
+      final chat = LunaChatEngine(
+        chatCompletion: fixture.complete,
+        monotonicMs: () => ms,
+      );
+      addTearDown(chat.dispose);
+      await tester.pump();
+      final card = LunaRustBridge.activeCharacterCard.id;
+      await chat.enterRoleChat(card);
+      Future<void> tick(int d) async {
+        ms += d;
+        await tester.pump(Duration(milliseconds: d));
+        await tester.pump();
+      }
+
+      void send(String text) => chat.sendMessage(
+        cardId: card,
+        scope: chat.composerScopeForCard(card),
+        message: LunaOutgoingMessage(text: text, photos: const []),
+        photos: const [],
+        quoteId: null,
+      );
+      send('数吧');
+      await tick(2200);
+      fixture.calls.single.result.complete(_reply(['一'], followupDelay: 3));
+      await tick(0);
+      await tick(1000);
+      await tick(1800);
+      fixture.calls.last.result.complete(
+        _reply(['二', '未发出的三'], followupDelay: 3),
+      );
+      await tick(0);
+      await tick(400);
+      expect(chat.visibleMessagesForCard(card).map((m) => m.text), ['数吧', '一']);
+      send('等一下');
+      await tick(900);
+      await tick(1400);
+      final call = fixture.calls.last;
+      expect(call.messages.map((m) => m.content), ['数吧', '一\n二', '等一下']);
+      expect(call.interactionContext.shortFollowup, isNull);
+      expect(call.systemPromptOverride, isNotNull);
+      call.result.complete(_reply(['好']));
+      await tick(0);
+      await tick(1000);
+      expect(chat.visibleMessagesForCard(card).map((m) => m.text), [
+        '数吧',
+        '一',
+        '二',
+        '等一下',
+        '好',
+      ]);
+    },
+  );
+
   test(
     'a synchronized startup checkpoint only decodes its anchor block',
     () async {

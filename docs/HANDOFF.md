@@ -1,5 +1,15 @@
 # Luna handoff
 
+## Unreleased foreground chat followups
+
+Development checkpoint, December 5, 2026. The public release baseline is Alpha 0.1.1 at `v1.0.2`. A role can now start a story or action in the same reply and continue briefly after a pause using its configured chat model. The conversation needs no additional controls, settings, or dependencies.
+
+- Start a synthetic chat on the role's page. Ask for a story and check that the opening contains an actual event. Then explicitly ask the role to keep going. When it requests a followup, watch the header show the role name during the initial pause, then the typing indicator. Check bubble order and that the text contains no directive fragments.
+- Leave the empty composer focused through a continuation. Type a draft during the pause, clear it, then repeat and send during the pause. Editing can delay delivery. Sending cancels an undelivered followup, except that a ready bubble within about 1.5 seconds of delivery can land alongside the new message.
+- Leave the chat, switch roles, retry, or background the app during the pause. Each action cancels the pending countdown. An Android job already dispatched to the short service can finish its current turn. The offline proactive scheduler maintains its own quota and backoff.
+
+The foreground timing and interruption tests live in `test/luna_chat_retry_test.dart`. For protocol coverage, delivery semantics, and the live emulator acceptance record, see [Unreleased foreground chat](DEV_SUMMARY.md#unreleased-foreground-chat).
+
 ## Release checkpoint
 
 **luna Alpha 0.1.1** (`v1.0.2`, Android `1.0.2+4012`) integrates the local memory rewrite, incremental history storage, character routines, detached Android replies, per-role proactive messages, and native `MessagingStyle` and `RemoteInput`. The final UI pass moves proactive messages under a dedicated Special page, consolidates background permissions, and shares the send button with the appearance preview. [Release notes](releases/v1.0.2.md)

@@ -61,6 +61,22 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     }
   }
 
+  bool? _routeCurrent;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final current = ModalRoute.isCurrentOf(context);
+    if (current == _routeCurrent) return;
+    final wasCovered = _routeCurrent == false;
+    _routeCurrent = current;
+    if (current == false) {
+      widget.engine._chatRouteCovered(widget.cardId);
+    } else if (wasCovered && current == true && !_leftChat) {
+      widget.engine._chatRouteUncovered(widget.cardId);
+    }
+  }
+
   @override
   void dispose() {
     LunaRustBridge.personaLibrary.removeListener(_handlePersonaLibraryChanged);

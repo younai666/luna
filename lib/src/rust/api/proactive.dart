@@ -78,6 +78,8 @@ Future<List<DetachedJobStatusDto>> listActiveDetachedJobs() =>
 /// Durable background completion event produced by Kotlin/Rust headless workers
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 class BackgroundInboxEventDto {
+  final int? followupDelaySec;
+  final bool? followupSustain;
   final PlatformInt64 seq;
   final String eventId;
   final String kind;
@@ -103,6 +105,8 @@ class BackgroundInboxEventDto {
   final String errorMessage;
 
   const BackgroundInboxEventDto({
+    this.followupDelaySec,
+    this.followupSustain,
     required this.seq,
     required this.eventId,
     required this.kind,
@@ -130,6 +134,8 @@ class BackgroundInboxEventDto {
 
   @override
   int get hashCode =>
+      followupDelaySec.hashCode ^
+      followupSustain.hashCode ^
       seq.hashCode ^
       eventId.hashCode ^
       kind.hashCode ^
@@ -159,6 +165,8 @@ class BackgroundInboxEventDto {
       identical(this, other) ||
       other is BackgroundInboxEventDto &&
           runtimeType == other.runtimeType &&
+          followupDelaySec == other.followupDelaySec &&
+          followupSustain == other.followupSustain &&
           seq == other.seq &&
           eventId == other.eventId &&
           kind == other.kind &&

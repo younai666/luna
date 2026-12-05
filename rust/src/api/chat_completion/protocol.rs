@@ -61,10 +61,30 @@ impl ChatModel<'_> {
         context: Option<&str>,
     ) -> Reply {
         let wire_turns = build_provider_turns(self.protocol, turns, self.local_time, context);
+        self.send_turns(system, wire_turns, None).await
+    }
+
+    pub(super) async fn complete_followup(
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        tail: &str,
+    ) -> Reply {
+        let wire = build_provider_turns(self.protocol, turns, None, None);
+        self.send_turns(system, wire, Some(tail)).await
+    }
+
+    async fn send_turns(&self, system: &str, mut wire: Vec<Value>, tail: Option<&str>) -> Reply {
         match self.protocol {
-            ApiProtocol::OpenAiCompatible => self.openai(system, wire_turns).await,
-            ApiProtocol::Anthropic => self.anthropic(system, wire_turns).await,
-            ApiProtocol::Gemini => self.gemini(system, wire_turns).await,
+            ApiProtocol::Anthropic => self.anthropic(system, wire, tail).await,
+            ApiProtocol::OpenAiCompatible => {
+                if let Some(tail) = tail { append_followup_tail(self.protocol, &mut wire, tail); }
+                self.openai(system, wire).await
+            }
+            ApiProtocol::Gemini => {
+                if let Some(tail) = tail { append_followup_tail(self.protocol, &mut wire, tail); }
+                self.gemini(system, wire).await
+            }
         }
     }
 
@@ -394,11 +414,11 @@ impl ChatModel<'_> {
             .await
     }
 
-    async fn anthropic(&self, system_prompt: &str, wire_messages: Vec<Value>) -> Reply {
+    async fn anthropic(&self, system_prompt: &str, wire_messages: Vec<Value>, tail: Option<&str>) -> Reply {
         let (model, effort) = (self.model, self.effort);
 
         let mut payload =
-            anthropic_payload(model, system_prompt, wire_messages, ANTHROPIC_CHAT_TOKENS);
+            anthropic_chat_payload(model, system_prompt, wire_messages, tail);
         if let Some(budget) = effort.anthropic_budget_tokens() {
             payload["thinking"] = json!({
                 "type": "enabled",
@@ -526,6 +546,17 @@ fn anthropic_payload(model: &str, system: &str, mut turns: Vec<Value>, limit: u3
     payload
 }
 
+fn anthropic_chat_payload(model: &str, system: &str, wire: Vec<Value>, tail: Option<&str>) -> Value {
+    let mut payload = anthropic_payload(model, system, wire, ANTHROPIC_CHAT_TOKENS);
+    if let Some(tail) = tail {
+        // Add the volatile tail after applying the normal history cache breakpoint.
+        payload["messages"].as_array_mut().expect("messages array").push(
+            json!({"role":"user","content":[{"type":"text","text":tail}]}),
+        );
+    }
+    payload
+}
+
 fn strip_anthropic_cache(payload: &mut Value) {
     if let Some(text) = payload["system"][0]["text"].as_str() {
         payload["system"] = json!(text);
@@ -591,6 +622,13 @@ fn trim_truncated_secret(body: &mut Vec<u8>, secret: &str) {
 
 fn chat_client() -> Result<&'static Client, (u16, String)> {
     crate::api::provider_config::provider_http_client().map_err(|msg| (0, msg))
+}
+
+fn append_followup_tail(protocol: ApiProtocol, wire: &mut Vec<Value>, tail: &str) {
+    wire.push(match protocol {
+        ApiProtocol::Gemini => json!({"role":"user","parts":[{"text":tail}]}),
+        _ => json!({"role":"user","content":tail}),
+    });
 }
 
 fn build_provider_turns(
@@ -831,6 +869,39 @@ mod tests {
             role: role.into(),
             content: content.into(),
             images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn followup_appends_one_user_message_after_identical_wire_history_for_all_protocols() {
+        use crate::api::chat_completion::{short_followup_tail, ShortFollowupDto};
+        let turns = [text_turn("user", "Tell a story"), text_turn("assistant", "Once upon a time")];
+        for protocol in PROTOCOLS {
+            let prefix = build_provider_turns(protocol, &turns, None, None);
+            let bytes = serde_json::to_vec(&prefix).unwrap();
+            for wrap_up in [false, true] {
+                let note = short_followup_tail(ShortFollowupDto { elapsed_sec: 20, budget_sec: 30, sustain: false, wrap_up });
+                if let ApiProtocol::Anthropic = protocol {
+                    let original = anthropic_chat_payload("model", "persona", prefix.clone(), None);
+                    let mut request = anthropic_chat_payload("model", "persona", prefix.clone(), Some(&note));
+                    let tail = request["messages"].as_array_mut().unwrap().pop().unwrap();
+                    assert_eq!(tail["content"][0]["text"], note);
+                    assert_eq!(serde_json::to_vec(&request).unwrap(), serde_json::to_vec(&original).unwrap());
+                }
+                let mut wire = prefix.clone();
+                append_followup_tail(protocol, &mut wire, &note);
+                let tail = wire.pop().unwrap();
+                assert_eq!(tail["role"], "user");
+                assert_eq!(serde_json::to_vec(&wire).unwrap(), bytes);
+                let context = match protocol {
+                    ApiProtocol::Gemini => &tail["parts"][0]["text"],
+                    _ => &tail["content"],
+                };
+                assert_eq!(context.as_str(), Some(note.as_str()));
+                let data: Value = serde_json::from_str(note.strip_prefix("[[LUNA_CONTEXT:").unwrap().strip_suffix("]]").unwrap()).unwrap();
+                assert_eq!(data["short_followup"]["wrap_up"], wrap_up);
+                assert_eq!(data.as_object().unwrap().len(), 1);
+            }
         }
     }
 

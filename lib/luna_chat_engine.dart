@@ -12,11 +12,25 @@ typedef LunaChatCompletion = Future<ChatReplyResultDto?> Function({
 });
 
 class _LunaReplyTurn {
-  _LunaReplyTurn(this.conversationId, this.id, {required this.useLiveApi});
+  _LunaReplyTurn(
+    this.conversationId,
+    this.id, {
+    required this.useLiveApi,
+    this.followup,
+  });
 
   final String conversationId;
   final String id;
   final bool useLiveApi;
+  final ShortFollowupDto? followup;
+  int? followupDelay;
+  bool sustain = false;
+  String? systemPromptOverride;
+  // Short followups have no user bubble to own a durable pending reply.
+  // Keep their draft here until each bubble is actually delivered.
+  List<LunaChatMessage> pendingBubbles = const [];
+  String? inboxEventId;
+  bool stopAfterBubble = false;
   int? responseStatus;
   int? responseLatencyMs;
   String? detachedJobId;
@@ -35,12 +49,33 @@ class _LunaReplyFailure implements Exception {
 /// history, legacy multi-conversation consolidation, typing rhythm, merge-send,
 /// media caching, composer drafts, and SQLite memory maintenance.
 class LunaChatEngine extends ChangeNotifier {
-  LunaChatEngine({this.chatCompletion, this.onToast}) {
+  LunaChatEngine({
+    this.chatCompletion,
+    this.onToast,
+    int Function()? monotonicMs,
+  }) : _nowMs = monotonicMs ?? _monotonicClock() {
     _historyReady = _hydratePersistedChatHistory();
     LunaRustBridge.syncHistoryBeforeMemoryRefresh = _memoryRefreshSync;
     LunaRoleChatActions.clearRoleChat = clearRoleChat;
     LunaRoleChatActions.deleteRoleChat = deleteRoleChat;
   }
+
+  static int Function() _monotonicClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsedMilliseconds;
+  }
+
+  final int Function() _nowMs;
+  Timer? _followupTimer;
+  void Function()? _resumeFollowup;
+  int? _followupStarted;
+  int _followupRounds = 0;
+  bool _followupSustain = false;
+  String? _followupAnchor;
+  int? _editingUntil;
+  int? _earliestBubble;
+  bool _waitingForFollowupGap = false;
+  bool _foreground = true;
 
   static const int _encodedPhotoCacheBudget = 8 * 1024 * 1024;
   static const int _reactionLeadMs = 240;
@@ -85,7 +120,10 @@ class LunaChatEngine extends ChangeNotifier {
 
   late final Future<void> Function(String) _memoryRefreshSync =
       _syncHistoryForMemoryRefresh;
-  late final LunaTypingRhythm _typingRhythm = LunaTypingRhythm(_setAiTyping);
+  late final LunaTypingRhythm _typingRhythm = LunaTypingRhythm(
+    _setAiTyping,
+    nowMs: _nowMs,
+  );
   late final Future<void> _historyReady;
 
   Future<void>? _memoryReconciliation;
@@ -159,6 +197,8 @@ class LunaChatEngine extends ChangeNotifier {
   }
 
   void handleLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) _invalidateFollowupView();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -254,6 +294,7 @@ class LunaChatEngine extends ChangeNotifier {
 
   Future<void> enterRoleChat(String cardId) async {
     if (_disposed) return;
+    if (_openCardId != cardId) _invalidateFollowupView();
     _openCardId = cardId;
     if (!_historyHydrated) {
       await _historyReady;
@@ -267,10 +308,16 @@ class LunaChatEngine extends ChangeNotifier {
         // Keep Android shortService running for the previous role; only detach
         // the foreground UI watcher and reset local typing state.
         final previousJobId = _activeReplyTurn!.detachedJobId!;
+        final wasStaged =
+            _activeReplyTurn!.followup != null &&
+            _activeReplyTurn!.stagedFromInbox;
+        _replyRequest = null;
         _replyGen++;
         _activeReplyTurn = null;
         _typingRhythm.stop(keepVisible: false);
-        _detachedJobCompleters.remove(previousJobId)?.complete();
+        _signalDetachedResult(previousJobId);
+        _detachedJobCompleters.remove(previousJobId);
+        if (wasStaged) unawaited(syncBackgroundInbox());
       } else {
         historyChanged = _cancelPendingReply();
       }
@@ -299,6 +346,7 @@ class LunaChatEngine extends ChangeNotifier {
 
   void leaveRoleChat(String cardId, {bool fromDispose = false}) {
     if (_disposed || _openCardId != cardId) return;
+    _invalidateFollowupView();
     _openCardId = null;
     unawaited(LunaBackgroundBridge.setActiveForegroundRole(null));
     unawaited(_composerDrafts.flush());
@@ -404,6 +452,7 @@ class LunaChatEngine extends ChangeNotifier {
     final List<LunaChatMessage> oldMessages =
         _messagesByConversation[convId] ?? const <LunaChatMessage>[];
     if (_activeConversationId == convId) {
+      _endFollowupChain();
       _cancelPendingReply(retryable: false);
     }
     _queuedMaintenance.remove(convId);
@@ -599,6 +648,7 @@ class LunaChatEngine extends ChangeNotifier {
 
   void _stopActiveReply({bool keepTyping = false}) {
     _replyGen++;
+    _waitingForFollowupGap = false;
     _activeReplyTurn = null;
     _typingRhythm.stop(keepVisible: keepTyping);
     LunaRustBridge.cancelRequest(_replyRequest);
@@ -628,6 +678,8 @@ class LunaChatEngine extends ChangeNotifier {
   }
 
   void updateMergeTyping(String text) {
+    _editingUntil = text.trim().isEmpty ? null : _nowMs() + 6000;
+    _resumeFollowup?.call();
     if (_mergingReplyTurn == null) return;
     _mergeTypingTimer?.cancel();
     _mergeTypingTimer = null;
@@ -800,6 +852,10 @@ class LunaChatEngine extends ChangeNotifier {
     if (staged.isEmpty && reaction.isEmpty) {
       throw const _LunaReplyFailure(LunaEvent.chatInvalidResponse);
     }
+    if (turn.followup != null) {
+      turn.pendingBubbles = staged;
+      return;
+    }
     final current = [..._messagesByConversation[turn.conversationId]!];
     final owner = current.lastIndexWhere(
       (message) => message.isUser && message.replyTurnId == turn.id,
@@ -843,9 +899,13 @@ class LunaChatEngine extends ChangeNotifier {
     required int gen,
   }) async {
     final conversationId = turn.conversationId;
-    final staged = _messagesByConversation[conversationId]!
-        .where((message) => !message.isUser && message.replyTurnId == turn.id)
-        .toList(growable: false);
+    final staged = turn.followup != null
+        ? turn.pendingBubbles
+        : _messagesByConversation[conversationId]!
+              .where(
+                (message) => !message.isUser && message.replyTurnId == turn.id,
+              )
+              .toList(growable: false);
     final start = staged.indexWhere((message) => message.replyDeferred);
     if (start < 0) return;
     if (staged[start].reactionEmoji case final emoji?
@@ -867,11 +927,28 @@ class LunaChatEngine extends ChangeNotifier {
         );
         if (!_isCurrentReply(conversationId, gen)) return;
       }
+      if (i == start && turn.followup != null && _earliestBubble != null) {
+        final wait = _earliestBubble! - _nowMs();
+        _waitingForFollowupGap = wait > 0;
+        if (wait > 0 &&
+            !await _waitForReplySegment(conversationId, gen, wait)) {
+          return;
+        }
+      }
+      _waitingForFollowupGap = false;
       _typingRhythm.bubbleDelivered();
       final sentAt = DateTime.now();
       final sentAtMs = sentAt.millisecondsSinceEpoch;
       final current = [..._messagesByConversation[conversationId]!];
-      final index = current.indexWhere((entry) => entry.id == message.id);
+      var index = current.indexWhere((entry) => entry.id == message.id);
+      if (turn.followup != null && index < 0) {
+        // Keep an already composed bubble with its turn if the user interjects.
+        index = current.indexWhere(
+          (m) => m.interjectedDuringReplyId == turn.id,
+        );
+        if (index < 0) index = current.length;
+        current.insert(index, message);
+      }
       if (message.reactionEmoji case final reaction?) {
         final owner = current.lastIndexWhere(
           (entry) => entry.isUser && entry.replyTurnId == turn.id,
@@ -889,6 +966,7 @@ class LunaChatEngine extends ChangeNotifier {
       if (draft == null) {
         current[index] = delivered;
         _saveReplyMessages(conversationId, current);
+        if (turn.stopAfterBubble) return;
         continue;
       }
 
@@ -956,6 +1034,7 @@ class LunaChatEngine extends ChangeNotifier {
       if (lastRecall != null && !countReactions) break;
     }
     return ChatInteractionContextDto(
+      shortFollowup: turn.followup,
       singleUserMessageId: currentBubbles == 1 ? currentMessageId : null,
       consecutiveReactions: consecutiveReactions,
       lastRecallAtMs: lastRecall,
@@ -975,7 +1054,19 @@ class LunaChatEngine extends ChangeNotifier {
       for (final message in history)
         if (!message.isUser && !message.replyDeferred) ?message.replyTurnId,
     };
-    if (shownTurns.contains(active.id)) return const <String>{};
+    if (active.followup != null &&
+        (_typingRhythm.bubbleImminent || _waitingForFollowupGap) &&
+        (_earliestBubble ?? 0) - _nowMs() < 1500) {
+      active.stopAfterBubble = true;
+      return const <String>{};
+    }
+    if (active.followup == null && shownTurns.contains(active.id)) {
+      return const <String>{};
+    }
+    if (active.detachedJobId case final job? when active.followup != null) {
+      final waiter = _detachedJobCompleters.remove(job);
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
+    }
 
     final replaced = {active.id};
     _replyQueue.removeWhere((turn) {
@@ -1040,6 +1131,7 @@ class LunaChatEngine extends ChangeNotifier {
         .firstOrNull;
     final turnId = target?.failedReplyGroupId;
     if (turnId == null) return;
+    _endFollowupChain();
     _saveReplyMessages(conversationId, [
       for (final message in current)
         if (message.failedReplyGroupId == turnId)
@@ -1085,26 +1177,32 @@ class LunaChatEngine extends ChangeNotifier {
           if (card == null) {
             throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
           }
-          final throughUser = history.take(owner + 1);
+          final throughUser = turn.followup == null
+              ? history.take(owner + 1)
+              : history;
           final first = history.indexWhere(
             (message) => message.isUser && message.replyTurnId == turn.id,
           );
-          final previous = history
-              .take(first)
-              .where((message) => !message.replyDeferred)
-              .lastOrNull;
-          final timeContext = ChatTimeContextDto(
-            isFirstTurn: previous == null,
-            currentMessageAt: _messageTime(history[first]),
-            previousMessageAt: _messageTime(previous),
-            currentUserText: [
-              for (final message in throughUser.skip(first))
-                if (message.isUser &&
-                    !message.isRecalled &&
-                    message.replyTurnId == turn.id)
-                  message.text,
-            ].join('\n'),
-          );
+          final previous = first < 0
+              ? null
+              : history
+                    .take(first)
+                    .where((message) => !message.replyDeferred)
+                    .lastOrNull;
+          final timeContext = first < 0
+              ? null
+              : ChatTimeContextDto(
+                  isFirstTurn: previous == null,
+                  currentMessageAt: _messageTime(history[first]),
+                  previousMessageAt: _messageTime(previous),
+                  currentUserText: [
+                    for (final message in throughUser.skip(first))
+                      if (message.isUser &&
+                          !message.isRecalled &&
+                          message.replyTurnId == turn.id)
+                        message.text,
+                  ].join('\n'),
+                );
           _replyRequest = LunaRustBridge.beginRequest();
           await _dispatchLiveCompletion(
             turn: turn,
@@ -1175,7 +1273,114 @@ class LunaChatEngine extends ChangeNotifier {
     if (failure == null) {
       _scheduleMaintenance(conversationId);
     }
+    if (failure == null &&
+        current.any(
+          (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == turn.id,
+        )) {
+      _scheduleFollowup(turn);
+    }
+    if (turn.inboxEventId case final id?) {
+      unawaited(_ackDeliveredFollowup(id));
+    }
     _drainReplyQueue();
+  }
+
+  void _endFollowupChain() {
+    _followupTimer?.cancel();
+    _followupTimer = null;
+    _resumeFollowup = null;
+    _followupAnchor = null;
+    _editingUntil = null;
+  }
+
+  void _chatRouteCovered(String card) {
+    if (_openCardId != card) return;
+    _openCardId = null;
+    _invalidateFollowupView();
+    unawaited(LunaBackgroundBridge.setActiveForegroundRole(null));
+  }
+
+  void _chatRouteUncovered(String card) {
+    if (_activeCardId != card) return;
+    _openCardId = card;
+    if (_foreground) {
+      unawaited(LunaBackgroundBridge.setActiveForegroundRole(card));
+    }
+  }
+
+  void _invalidateFollowupView() {
+    _endFollowupChain();
+    final turn = _activeReplyTurn;
+    if (turn != null && turn.followup != null && turn.detachedJobId == null) {
+      _finishReply(turn, null);
+    }
+  }
+
+  void _scheduleFollowup(_LunaReplyTurn turn) {
+    final delay = turn.followupDelay;
+    final card = _activeCardId;
+    final anchor = _followupAnchor;
+    if (delay == null ||
+        card == null ||
+        anchor == null ||
+        !_foreground ||
+        _openCardId != card ||
+        _replyQueue.isNotEmpty ||
+        turn.followup?.wrapUp == true ||
+        (turn.followup == null && turn.id != anchor)) {
+      return;
+    }
+    final now = _nowMs();
+    _followupStarted ??= now;
+    if (turn.followup == null) _followupSustain = turn.sustain;
+    final budget = _followupSustain ? 90 : 30;
+    final limit = _followupSustain ? 10 : 3;
+    final deadline = _followupStarted! + budget * 1000;
+    final gap = delay.clamp(3, 10) * 1000 + _followupRounds * 200;
+    final breatheUntil = now + 1800 + _followupRounds * 200;
+    if (now + gap >= deadline || _followupRounds >= limit) return;
+    void resume() {
+      _followupTimer?.cancel();
+      final tick = _nowMs();
+      final due = math.max(
+        breatheUntil,
+        math.min(_editingUntil ?? 0, breatheUntil + 15000),
+      );
+      if (tick < due) {
+        _followupTimer = Timer(Duration(milliseconds: due - tick), resume);
+        return;
+      }
+      _resumeFollowup = null;
+      _followupTimer = null;
+      if (!_foreground ||
+          _openCardId != card ||
+          _followupAnchor != anchor ||
+          _activeReplyTurn != null ||
+          _replyQueue.isNotEmpty ||
+          tick >= deadline) {
+        return;
+      }
+      final elapsed = (tick - _followupStarted!) ~/ 1000;
+      _earliestBubble = tick + gap - (breatheUntil - now);
+      if (_earliestBubble! >= deadline) return;
+      _followupRounds++;
+      _enqueueReply(
+        _LunaReplyTurn(
+          turn.conversationId,
+          'followup_${anchor}_$_followupRounds',
+          useLiveApi: true,
+          followup: ShortFollowupDto(
+            elapsedSec: elapsed,
+            budgetSec: budget,
+            sustain: _followupSustain,
+            wrapUp: deadline - tick <= 15000 || _followupRounds >= limit,
+          ),
+        )..systemPromptOverride = turn.systemPromptOverride,
+      );
+    }
+
+    _resumeFollowup = resume;
+    resume();
   }
 
   String _buildSimulatedReply(LunaOutgoingMessage outgoing) {
@@ -1256,6 +1461,11 @@ class LunaChatEngine extends ChangeNotifier {
             useLiveApi: useLiveApi,
           );
 
+    _endFollowupChain();
+    _followupAnchor = turn.id;
+    _followupStarted = null;
+    _followupSustain = false;
+    _followupRounds = 0;
     final sentAt = DateTime.now();
     final LunaChatMessage userMessage = LunaChatMessage(
       id: userMessageId,
@@ -1301,6 +1511,8 @@ class LunaChatEngine extends ChangeNotifier {
           for (final previous in current)
             if (!replaced.contains(previous.replyTurnId))
               previous
+            else if (!previous.isUser && !previous.replyDeferred)
+              previous.copyWith(completeReply: true)
             else if (previous.isUser)
               previous.copyWith(
                 replyTurnId: turn.id,
@@ -1328,6 +1540,8 @@ class LunaChatEngine extends ChangeNotifier {
 
   @override
   void dispose() {
+    _endFollowupChain();
+    if (_activeReplyTurn?.detachedJobId != null) _replyRequest = null;
     _disposed = true;
     unawaited(_composerDrafts.flush());
     if (identical(

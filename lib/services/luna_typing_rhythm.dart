@@ -25,14 +25,21 @@ class LunaTypingRhythm {
   _Phase _phase = _Phase.idle;
   bool _visible = false;
   int? _changedAtMs;
+  int? _deliveryAtMs;
+  bool get bubbleImminent =>
+      _deliveryAtMs != null && _deliveryAtMs! - _nowMs() < 1500;
   ReplyTypingRhythm? _rhythm;
   int _hesitations = 0;
   bool _longWaitPauseUsed = false;
 
-  void begin({required int readCharacters}) {
+  void begin({required int readCharacters, bool immediately = false}) {
     final continuing = _phase == _Phase.idle && _visible;
     stop(keepVisible: continuing);
     _phase = _Phase.reply;
+    if (immediately) {
+      _showWaiting();
+      return;
+    }
     if (continuing) {
       // The indicator carried through the merge window, but only this
       // request's own wait counts toward its first bubble.
@@ -95,6 +102,7 @@ class LunaTypingRhythm {
     final bubble = _bubble = Completer<void>();
     if (!_visible && pauses == 0 && remaining < 420) {
       // Avoid flashing the pill for a very short, fast delivery.
+      _deliveryAtMs = _nowMs() + remaining;
       _schedule(remaining, _completeBubble);
     } else if (_visible || _changedAtMs == null) {
       _compose(remaining, pauses);
@@ -108,6 +116,7 @@ class LunaTypingRhythm {
   void _compose(int remaining, int pauses) {
     _setVisible(true);
     if (pauses == 0) {
+      _deliveryAtMs = _nowMs() + remaining;
       _schedule(remaining, _completeBubble);
       return;
     }
@@ -171,6 +180,7 @@ class LunaTypingRhythm {
   }
 
   void _completeBubble() {
+    _deliveryAtMs = null;
     final bubble = _bubble;
     _bubble = null;
     bubble?.complete();

@@ -3029,32 +3029,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BackgroundInboxEventDto dco_decode_background_inbox_event_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 23)
-      throw Exception('unexpected arr length: expect 23 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return BackgroundInboxEventDto(
-      seq: dco_decode_i_64(arr[0]),
-      eventId: dco_decode_String(arr[1]),
-      kind: dco_decode_String(arr[2]),
-      cardId: dco_decode_String(arr[3]),
-      conversationId: dco_decode_String(arr[4]),
-      replyTurnId: dco_decode_opt_String(arr[5]),
-      userMessageId: dco_decode_opt_String(arr[6]),
-      userText: dco_decode_opt_String(arr[7]),
-      userSentAtMs: dco_decode_opt_box_autoadd_i_64(arr[8]),
-      aiSegments: dco_decode_list_String(arr[9]),
-      postImageSegments: dco_decode_list_String(arr[10]),
-      reactionEmoji: dco_decode_opt_String(arr[11]),
-      replyToMessageId: dco_decode_opt_String(arr[12]),
-      segmentQuotes: dco_decode_list_reply_segment_quote_dto(arr[13]),
-      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[14]),
-      typingRhythm: dco_decode_reply_typing_rhythm(arr[15]),
-      generatedImagePath: dco_decode_opt_String(arr[16]),
-      generatedImageMime: dco_decode_opt_String(arr[17]),
-      generatedImageIsSpriteSheet: dco_decode_bool(arr[18]),
-      createdAtMs: dco_decode_i_64(arr[19]),
-      localOffsetMinutes: dco_decode_i_32(arr[20]),
-      ok: dco_decode_bool(arr[21]),
-      errorMessage: dco_decode_String(arr[22]),
+      followupDelaySec: dco_decode_opt_box_autoadd_u_32(arr[0]),
+      followupSustain: dco_decode_opt_box_autoadd_bool(arr[1]),
+      seq: dco_decode_i_64(arr[2]),
+      eventId: dco_decode_String(arr[3]),
+      kind: dco_decode_String(arr[4]),
+      cardId: dco_decode_String(arr[5]),
+      conversationId: dco_decode_String(arr[6]),
+      replyTurnId: dco_decode_opt_String(arr[7]),
+      userMessageId: dco_decode_opt_String(arr[8]),
+      userText: dco_decode_opt_String(arr[9]),
+      userSentAtMs: dco_decode_opt_box_autoadd_i_64(arr[10]),
+      aiSegments: dco_decode_list_String(arr[11]),
+      postImageSegments: dco_decode_list_String(arr[12]),
+      reactionEmoji: dco_decode_opt_String(arr[13]),
+      replyToMessageId: dco_decode_opt_String(arr[14]),
+      segmentQuotes: dco_decode_list_reply_segment_quote_dto(arr[15]),
+      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[16]),
+      typingRhythm: dco_decode_reply_typing_rhythm(arr[17]),
+      generatedImagePath: dco_decode_opt_String(arr[18]),
+      generatedImageMime: dco_decode_opt_String(arr[19]),
+      generatedImageIsSpriteSheet: dco_decode_bool(arr[20]),
+      createdAtMs: dco_decode_i_64(arr[21]),
+      localOffsetMinutes: dco_decode_i_32(arr[22]),
+      ok: dco_decode_bool(arr[23]),
+      errorMessage: dco_decode_String(arr[24]),
     );
   }
 
@@ -3076,6 +3078,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_appearance_config_dto(raw);
+  }
+
+  @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
   }
 
   @protected
@@ -3171,6 +3179,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ShortFollowupDto dco_decode_box_autoadd_short_followup_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_short_followup_dto(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -3234,13 +3248,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return ChatInteractionContextDto(
-      singleUserMessageId: dco_decode_opt_String(arr[0]),
-      consecutiveReactions: dco_decode_u_32(arr[1]),
-      lastRecallAtMs: dco_decode_opt_box_autoadd_i_64(arr[2]),
-      userTurnsSinceRecall: dco_decode_opt_box_autoadd_u_32(arr[3]),
+      shortFollowup: dco_decode_opt_box_autoadd_short_followup_dto(arr[0]),
+      singleUserMessageId: dco_decode_opt_String(arr[1]),
+      consecutiveReactions: dco_decode_u_32(arr[2]),
+      lastRecallAtMs: dco_decode_opt_box_autoadd_i_64(arr[3]),
+      userTurnsSinceRecall: dco_decode_opt_box_autoadd_u_32(arr[4]),
     );
   }
 
@@ -3260,28 +3275,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
     return ChatReplyResultDto(
-      ok: dco_decode_bool(arr[0]),
-      statusCode: dco_decode_u_16(arr[1]),
-      latencyMs: dco_decode_u_32(arr[2]),
-      replyText: dco_decode_String(arr[3]),
-      segments: dco_decode_list_String(arr[4]),
-      postImageSegments: dco_decode_list_String(arr[5]),
-      reactionEmoji: dco_decode_opt_String(arr[6]),
-      silentCompletion: dco_decode_bool(arr[7]),
+      followupDelaySec: dco_decode_opt_box_autoadd_u_32(arr[0]),
+      followupSustain: dco_decode_opt_box_autoadd_bool(arr[1]),
+      ok: dco_decode_bool(arr[2]),
+      statusCode: dco_decode_u_16(arr[3]),
+      latencyMs: dco_decode_u_32(arr[4]),
+      replyText: dco_decode_String(arr[5]),
+      segments: dco_decode_list_String(arr[6]),
+      postImageSegments: dco_decode_list_String(arr[7]),
+      reactionEmoji: dco_decode_opt_String(arr[8]),
+      silentCompletion: dco_decode_bool(arr[9]),
       imageGenRequest: dco_decode_opt_box_autoadd_image_gen_directive_dto(
-        arr[8],
+        arr[10],
       ),
-      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[9]),
-      replyToMessageId: dco_decode_opt_String(arr[10]),
-      segmentQuotes: dco_decode_opt_list_reply_segment_quote_dto(arr[11]),
-      typingRhythm: dco_decode_reply_typing_rhythm(arr[12]),
-      memoryUnavailable: dco_decode_bool(arr[13]),
-      errorMessage: dco_decode_String(arr[14]),
-      usedModel: dco_decode_String(arr[15]),
-      reasoningEffort: dco_decode_reasoning_effort(arr[16]),
+      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[11]),
+      replyToMessageId: dco_decode_opt_String(arr[12]),
+      segmentQuotes: dco_decode_opt_list_reply_segment_quote_dto(arr[13]),
+      typingRhythm: dco_decode_reply_typing_rhythm(arr[14]),
+      memoryUnavailable: dco_decode_bool(arr[15]),
+      errorMessage: dco_decode_String(arr[16]),
+      usedModel: dco_decode_String(arr[17]),
+      reasoningEffort: dco_decode_reasoning_effort(arr[18]),
     );
   }
 
@@ -3747,6 +3764,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_bool(raw);
+  }
+
+  @protected
   ChatImageInput? dco_decode_opt_box_autoadd_chat_image_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_chat_image_input(raw);
@@ -3822,6 +3845,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return raw == null
         ? null
         : dco_decode_box_autoadd_recall_directive_dto(raw);
+  }
+
+  @protected
+  ShortFollowupDto? dco_decode_opt_box_autoadd_short_followup_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_short_followup_dto(raw);
   }
 
   @protected
@@ -4036,6 +4065,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ShortFollowupDto dco_decode_short_followup_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return ShortFollowupDto(
+      elapsedSec: dco_decode_u_32(arr[0]),
+      budgetSec: dco_decode_u_32(arr[1]),
+      sustain: dco_decode_bool(arr[2]),
+      wrapUp: dco_decode_bool(arr[3]),
+    );
+  }
+
+  @protected
   int dco_decode_u_16(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -4116,6 +4159,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_followupDelaySec = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_followupSustain = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_seq = sse_decode_i_64(deserializer);
     var var_eventId = sse_decode_String(deserializer);
     var var_kind = sse_decode_String(deserializer);
@@ -4144,6 +4189,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_ok = sse_decode_bool(deserializer);
     var var_errorMessage = sse_decode_String(deserializer);
     return BackgroundInboxEventDto(
+      followupDelaySec: var_followupDelaySec,
+      followupSustain: var_followupSustain,
       seq: var_seq,
       eventId: var_eventId,
       kind: var_kind,
@@ -4190,6 +4237,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_appearance_config_dto(deserializer));
+  }
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bool(deserializer));
   }
 
   @protected
@@ -4295,6 +4348,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ShortFollowupDto sse_decode_box_autoadd_short_followup_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_short_followup_dto(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
@@ -4371,6 +4432,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_shortFollowup = sse_decode_opt_box_autoadd_short_followup_dto(
+      deserializer,
+    );
     var var_singleUserMessageId = sse_decode_opt_String(deserializer);
     var var_consecutiveReactions = sse_decode_u_32(deserializer);
     var var_lastRecallAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
@@ -4378,6 +4442,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     return ChatInteractionContextDto(
+      shortFollowup: var_shortFollowup,
       singleUserMessageId: var_singleUserMessageId,
       consecutiveReactions: var_consecutiveReactions,
       lastRecallAtMs: var_lastRecallAtMs,
@@ -4400,6 +4465,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_followupDelaySec = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_followupSustain = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_ok = sse_decode_bool(deserializer);
     var var_statusCode = sse_decode_u_16(deserializer);
     var var_latencyMs = sse_decode_u_32(deserializer);
@@ -4423,6 +4490,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_usedModel = sse_decode_String(deserializer);
     var var_reasoningEffort = sse_decode_reasoning_effort(deserializer);
     return ChatReplyResultDto(
+      followupDelaySec: var_followupDelaySec,
+      followupSustain: var_followupSustain,
       ok: var_ok,
       statusCode: var_statusCode,
       latencyMs: var_latencyMs,
@@ -5097,6 +5166,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bool(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   ChatImageInput? sse_decode_opt_box_autoadd_chat_image_input(
     SseDeserializer deserializer,
   ) {
@@ -5206,6 +5286,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_recall_directive_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ShortFollowupDto? sse_decode_opt_box_autoadd_short_followup_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_short_followup_dto(deserializer));
     } else {
       return null;
     }
@@ -5479,6 +5572,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ShortFollowupDto sse_decode_short_followup_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_elapsedSec = sse_decode_u_32(deserializer);
+    var var_budgetSec = sse_decode_u_32(deserializer);
+    var var_sustain = sse_decode_bool(deserializer);
+    var var_wrapUp = sse_decode_bool(deserializer);
+    return ShortFollowupDto(
+      elapsedSec: var_elapsedSec,
+      budgetSec: var_budgetSec,
+      sustain: var_sustain,
+      wrapUp: var_wrapUp,
+    );
+  }
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint16();
@@ -5546,6 +5654,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_u_32(self.followupDelaySec, serializer);
+    sse_encode_opt_box_autoadd_bool(self.followupSustain, serializer);
     sse_encode_i_64(self.seq, serializer);
     sse_encode_String(self.eventId, serializer);
     sse_encode_String(self.kind, serializer);
@@ -5596,6 +5706,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_appearance_config_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self, serializer);
   }
 
   @protected
@@ -5716,6 +5832,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_short_followup_dto(
+    ShortFollowupDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_short_followup_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
@@ -5776,6 +5901,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_short_followup_dto(
+      self.shortFollowup,
+      serializer,
+    );
     sse_encode_opt_String(self.singleUserMessageId, serializer);
     sse_encode_u_32(self.consecutiveReactions, serializer);
     sse_encode_opt_box_autoadd_i_64(self.lastRecallAtMs, serializer);
@@ -5798,6 +5927,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_u_32(self.followupDelaySec, serializer);
+    sse_encode_opt_box_autoadd_bool(self.followupSustain, serializer);
     sse_encode_bool(self.ok, serializer);
     sse_encode_u_16(self.statusCode, serializer);
     sse_encode_u_32(self.latencyMs, serializer);
@@ -6328,6 +6459,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bool(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_chat_image_input(
     ChatImageInput? self,
     SseSerializer serializer,
@@ -6441,6 +6582,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_recall_directive_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_short_followup_dto(
+    ShortFollowupDto? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_short_followup_dto(self, serializer);
     }
   }
 
@@ -6666,6 +6820,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.sceneText, serializer);
     sse_encode_String(self.errorMessage, serializer);
     sse_encode_String(self.usedModel, serializer);
+  }
+
+  @protected
+  void sse_encode_short_followup_dto(
+    ShortFollowupDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.elapsedSec, serializer);
+    sse_encode_u_32(self.budgetSec, serializer);
+    sse_encode_bool(self.sustain, serializer);
+    sse_encode_bool(self.wrapUp, serializer);
   }
 
   @protected

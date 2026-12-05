@@ -292,9 +292,9 @@ class LunaDirectiveSanitizer {
   );
 
   static final RegExp _paceOrReactionDirectiveRegex = RegExp(
-    r'[`\\]?(?:[\[【［]{2,}[^\S\r\n]*(?:PACE|REACT)(?![A-Z0-9_])'
-    r'|[\[【［]+[^\S\r\n]*(?:PACE|REACT)[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
-    r'|[\[【［]{2,}[^\S\r\n]*(?:P(?:AC?)?|REAC?)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
+    r'[`\\]?(?:[\[【［]{2,}[^\S\r\n]*(?:PACE|REACT|FOLLOWUP)(?![A-Z0-9_])'
+    r'|[\[【［]+[^\S\r\n]*(?:PACE|REACT|FOLLOWUP)[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
+    r'|[\[【［]{2,}[^\S\r\n]*(?:P(?:AC?)?|REAC?|F(?:O(?:L(?:L(?:O(?:WU?)?)?)?)?)?)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
     r'[^\r\n\[【［\]】］]*(?:[^\S\r\n]*[\]】］])*`?',
     caseSensitive: false,
     multiLine: true,
@@ -306,13 +306,13 @@ class LunaDirectiveSanitizer {
   );
 
   static final RegExp _barePaceOrReactionDirectiveRegex = RegExp(
-    r'^[ \t`]*(?:PACE|REACT)[ \t]*(?:[:：][^\r\n\]】］]*|(?=[\]】］]))[\]】］]*`?',
+    r'^[ \t`]*(?:PACE|REACT|FOLLOWUP)[ \t]*(?:[:：][^\r\n\]】］]*|(?=[\]】］]))[\]】］]*`?',
     caseSensitive: false,
     multiLine: true,
   );
 
   static final RegExp _possibleContext = RegExp(
-    r'LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|PACE|REACT|[\[【［]{2,}[ \t]*(?:Q|U|P|REA)|\bU[ \t]*[:：]',
+    r'LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|PACE|REACT|FOLLOWUP|[\[【［]{2,}[ \t]*(?:Q|U|P|REA|F)|\bU[ \t]*[:：]',
     caseSensitive: false,
   );
 
@@ -320,11 +320,11 @@ class LunaDirectiveSanitizer {
   // such as "pace" and "React", require a bracketed tag or a bare line prefix.
   static final RegExp _contextSyntax = RegExp(
     r'[\[【［]+[^\S\r\n]*(?:LOCAL_TI|CHAT_TI|REPLY_QU|LUNA_|QREF|U[^\S\r\n]*[:：]'
-    r'|(?:PACE|REACT)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
-    r'|[\[【［]{2,}[^\S\r\n]*(?:Q|U|P|REA)'
+    r'|(?:PACE|REACT|FOLLOWUP)[^\S\r\n]*(?=[:：\]】］`]|\r?$))'
+    r'|[\[【［]{2,}[^\S\r\n]*(?:Q|U|P|REA|F)'
     r'|^[ \t`]*(?:(?:LOCAL_TIME|CHAT_TIME|REPLY_QUOTE|LUNA_CONTEXT|U)[ \t]*[:：]'
     r'|QREF[0-9_]*[^\S\r\n]*(?=[:：\]】］`]|\r?$)'
-    r'|(?:PACE|REACT)[ \t]*(?=[:：\]】］]))',
+    r'|(?:PACE|REACT|FOLLOWUP)[ \t]*(?=[:：\]】］]))',
     caseSensitive: false,
     multiLine: true,
   );

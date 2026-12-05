@@ -45,7 +45,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
     required String? systemPromptOverride,
     required List<ChatTurnInput> turns,
     required ChatInteractionContextDto interactionContext,
-    required ChatTimeContextDto timeContext,
+    required ChatTimeContextDto? timeContext,
     required String userMessageId,
     required bool userAskedForGif,
     required bool autoGenerateImage,
@@ -53,7 +53,11 @@ extension _LunaBackgroundSync on LunaChatEngine {
     final now = DateTime.now();
     return <String, Object?>{
       'job_id': jobId,
-      'kind': 'chat_reply',
+      'kind': turn.followup == null ? 'chat_reply' : 'short_followup',
+      if (turn.followup != null) ...{
+        'request_id': _replyRequest,
+        'request_process_id': pid,
+      },
       'card_id': card.id,
       'conversation_id': turn.conversationId,
       'reply_turn_id': turn.id,
@@ -112,18 +116,40 @@ extension _LunaBackgroundSync on LunaChatEngine {
           },
       ],
       'interaction_context': <String, Object?>{
+        if (turn.followup case final state?)
+          'short_followup': {
+            'elapsed_sec': state.elapsedSec,
+            'budget_sec': state.budgetSec,
+            'sustain': state.sustain,
+            'wrap_up': state.wrapUp,
+          },
         'single_user_message_id': interactionContext.singleUserMessageId,
         'consecutive_reactions': interactionContext.consecutiveReactions,
         'last_recall_at_ms': interactionContext.lastRecallAtMs,
         'user_turns_since_recall': interactionContext.userTurnsSinceRecall,
       },
-      'time_context': <String, Object?>{
-        'is_first_turn': timeContext.isFirstTurn,
-        'current_message_at': timeContext.currentMessageAt,
-        'previous_message_at': timeContext.previousMessageAt,
-        'current_user_text': timeContext.currentUserText,
-      },
+      if (timeContext != null)
+        'time_context': <String, Object?>{
+          'is_first_turn': timeContext.isFirstTurn,
+          'current_message_at': timeContext.currentMessageAt,
+          'previous_message_at': timeContext.previousMessageAt,
+          'current_user_text': timeContext.currentUserText,
+        },
     };
+  }
+
+  Future<void> _ackDeliveredFollowup(String id) async {
+    // The inbox is the crash-recovery source until visible history is durable.
+    if (await _persistChatHistory() ||
+        !LunaChatStorage.isPersistenceAvailable) {
+      _rememberMergedEventId(id);
+      await LunaRustBridge.ackBackgroundInboxEvents([id]);
+    }
+  }
+
+  void _signalDetachedResult(String jobId) {
+    final waiter = _detachedJobCompleters[jobId];
+    if (waiter != null && !waiter.isCompleted) waiter.complete();
   }
 
   Future<void> _waitForDetachedJob({
@@ -145,7 +171,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
     // Also poll once after checking active status in case a native callback was missed.
     final status =
         await LunaBackgroundBridge.getDetachedJobStatus(jobId) ??
-        await _toNativeJob(await LunaRustBridge.getRustDetachedJobStatus(jobId));
+        await _toNativeJob(
+          await LunaRustBridge.getRustDetachedJobStatus(jobId),
+        );
     if (status != null && !status.isRunning) {
       await _syncBackgroundInboxInternal(fromBackground: false);
       if (turn.completedDirectlyFromInbox || turn.stagedFromInbox) {
@@ -250,7 +278,6 @@ extension _LunaBackgroundSync on LunaChatEngine {
       }
       if (result.shouldAck) {
         ackIds.add(event.eventId);
-        _rememberMergedEventId(event.eventId);
       }
     }
 
@@ -270,6 +297,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
       final bool saved = await _persistChatHistory();
       if ((saved || !LunaChatStorage.isPersistenceAvailable) &&
           ackIds.isNotEmpty) {
+        for (final id in ackIds) {
+          _rememberMergedEventId(id);
+        }
         await LunaRustBridge.ackBackgroundInboxEvents(ackIds);
       }
       for (final convId in touchedConversations) {
@@ -404,8 +434,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
 
     final String desiredId = event.conversationId.trim();
     String convId;
-    if (desiredId.isNotEmpty &&
-        !_conversations.any((c) => c.id == desiredId)) {
+    if (desiredId.isNotEmpty && !_conversations.any((c) => c.id == desiredId)) {
       convId = desiredId;
       final parsedSeq = _extractChatSeq(convId);
       if (parsedSeq != null && parsedSeq > _conversationSeq) {
@@ -451,6 +480,17 @@ extension _LunaBackgroundSync on LunaChatEngine {
       return (changed: false, shouldAck: true, conversationId: null);
     }
 
+    final isFollowup = event.kind == 'short_followup';
+    if (isFollowup) {
+      final history = _messagesByConversation[event.conversationId];
+      final lastUser = history?.where((m) => m.isUser).lastOrNull;
+      if (lastUser == null ||
+          (lastUser.id != event.userMessageId &&
+              !(lastUser.interjectedDuringReplyId == event.replyTurnId &&
+                  _activeReplyTurn?.id == event.replyTurnId))) {
+        return (changed: false, shouldAck: true, conversationId: null);
+      }
+    }
     final convId = _ensureConversationForInbox(event);
     final current = List<LunaChatMessage>.from(
       _messagesByConversation[convId] ?? const <LunaChatMessage>[],
@@ -463,6 +503,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
         event.replyTurnId != null &&
         activeTurn.id == event.replyTurnId;
 
+    if (matchesActiveDetachedTurn && isFollowup && activeTurn.stagedFromInbox) {
+      return (changed: false, shouldAck: false, conversationId: null);
+    }
     // 1. Handle failed detached turn or failed quick reply.
     if (!event.ok) {
       bool changed = false;
@@ -473,7 +516,8 @@ extension _LunaBackgroundSync on LunaChatEngine {
             ? event.userMessageId!.trim()
             : 'msg_${++_messageSeq}';
         if (!current.any((m) => m.id == userId)) {
-          final sentMs = event.userSentAtMs?.toInt() ?? event.createdAtMs.toInt();
+          final sentMs =
+              event.userSentAtMs?.toInt() ?? event.createdAtMs.toInt();
           current.add(
             LunaChatMessage(
               id: userId,
@@ -515,7 +559,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           0,
           event.errorMessage,
         );
-        _detachedJobCompleters[activeTurn.detachedJobId!]?.complete();
+        _signalDetachedResult(activeTurn.detachedJobId!);
       }
       return (
         changed: changed,
@@ -528,10 +572,11 @@ extension _LunaBackgroundSync on LunaChatEngine {
     final String? replyTurnId = event.replyTurnId?.trim();
     if (replyTurnId != null &&
         replyTurnId.isNotEmpty &&
+        !isFollowup &&
         current.any((m) => !m.isUser && m.replyGroupId == replyTurnId)) {
       if (matchesActiveDetachedTurn) {
         activeTurn.completedDirectlyFromInbox = true;
-        _detachedJobCompleters[activeTurn.detachedJobId!]?.complete();
+        _signalDetachedResult(activeTurn.detachedJobId!);
       }
       return (changed: false, shouldAck: true, conversationId: null);
     }
@@ -660,6 +705,8 @@ extension _LunaBackgroundSync on LunaChatEngine {
     }
 
     if (stageForForegroundAnimation) {
+      activeTurn.followupDelay = event.followupDelaySec;
+      activeTurn.sustain = event.followupSustain == true;
       _typingRhythm.apply(event.typingRhythm);
       final staged = <LunaChatMessage>[];
       LunaChatMessage buildStaged({
@@ -709,6 +756,13 @@ extension _LunaBackgroundSync on LunaChatEngine {
           staged[0] = staged[0].copyWith(reactionEmoji: reaction);
         }
       }
+      if (isFollowup) {
+        activeTurn.pendingBubbles = staged;
+        activeTurn.inboxEventId = event.eventId;
+        activeTurn.stagedFromInbox = true;
+        _signalDetachedResult(activeTurn.detachedJobId!);
+        return (changed: false, shouldAck: false, conversationId: null);
+      }
       if (ownerIdx >= 0) {
         current.insertAll(ownerIdx + 1, staged);
       } else {
@@ -718,7 +772,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
         current,
       );
       activeTurn.stagedFromInbox = true;
-      _detachedJobCompleters[activeTurn.detachedJobId!]?.complete();
+      _signalDetachedResult(activeTurn.detachedJobId!);
       return (changed: true, shouldAck: true, conversationId: convId);
     }
 
@@ -729,7 +783,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
         final m = current[i];
         if (m.isUser &&
             (m.replyTurnId == replyTurnId || m.replyGroupId == replyTurnId)) {
-          current[i] = m.copyWith(completeReply: true, replyGroupId: replyTurnId);
+          current[i] = m.copyWith(
+            completeReply: true,
+            replyGroupId: replyTurnId,
+          );
           ownerIdx = i;
         }
       }
@@ -787,6 +844,19 @@ extension _LunaBackgroundSync on LunaChatEngine {
       }
     }
 
+    if (isFollowup) {
+      var shown = 0;
+      for (var i = 0; i < current.length; i++) {
+        final message = current[i];
+        if (!message.isUser && message.replyGroupId == groupId) {
+          shown++;
+          if (message.replyTurnId != null) {
+            current[i] = message.copyWith(completeReply: true);
+          }
+        }
+      }
+      delivered.removeRange(0, math.min(shown, delivered.length));
+    }
     if (ownerIdx >= 0 && replyTurnId != null && replyTurnId.isNotEmpty) {
       current.insertAll(ownerIdx + 1, delivered);
     } else {
@@ -804,7 +874,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
 
     if (matchesActiveDetachedTurn) {
       activeTurn.completedDirectlyFromInbox = true;
-      _detachedJobCompleters[activeTurn.detachedJobId!]?.complete();
+      _signalDetachedResult(activeTurn.detachedJobId!);
     }
 
     return (changed: true, shouldAck: true, conversationId: convId);

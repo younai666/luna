@@ -529,7 +529,7 @@ void main() {
         nativeMsg,
         (_) {},
       );
-      await _drainDiskIo(tester);
+      await pumpUntilIo(tester, () => pendingEvents.isEmpty);
       await tester.pumpAndSettle();
 
       expect(find.text('后台顺利生成完啦'), findsOneWidget);
