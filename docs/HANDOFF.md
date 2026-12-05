@@ -2,7 +2,7 @@
 
 ## Current development checkpoint
 
-December 6, 2026. Resume from local `main` in `luna-app/`. The optimization checkpoint builds on `7be0670`. The release baseline is Alpha 0.1.1 (`v1.0.2`). [Optimization verification](DEV_SUMMARY.md#optimization-checkpoint) · [Earlier feature changes](DEV_SUMMARY.md#december-6-development-checkpoint)
+December 6, 2026. Resume from local `main` in `luna-app/`. The optimization checkpoint builds on `7be0670`. The new release is [luna Alpha 0.1.2](releases/v1.0.3.md) (`v1.0.3`, Android `1.0.3+4013`). [Optimization verification](DEV_SUMMARY.md#optimization-checkpoint) · [Earlier feature changes](DEV_SUMMARY.md#december-6-development-checkpoint)
 
 - **Reply delivery.** `rust/src/background_inbox.rs` deserializes detached turns into the chat input types. Keep the legacy defaults and quote-source aliases when editing those types. Flutter's `_visibleReply` in `lib/luna_chat_dispatch.dart` maps visible text, quotes and recall boundaries for both live replies and inbox delivery.
 - **Android build.** The CargoKit Gradle script registers native outputs per variant and ABI set. Keep the explicit JNI name rules for `LunaNativeBridge` and `ProviderVpnObserver`, along with the reflective WorkManager and Room entry points. The final compact x86_64 validation APK cold-started on Android 15 and opened the role's memory page. Full Flutter regression, final ARM packages and a matched cold-start comparison remain outside this checkpoint.
@@ -22,12 +22,12 @@ Development checkpoint, December 5, 2026. The public release baseline is Alpha 0
 
 The foreground timing and interruption tests live in `test/luna_chat_retry_test.dart`. For protocol coverage, delivery semantics, and the live emulator acceptance record, see [Unreleased foreground chat](DEV_SUMMARY.md#unreleased-foreground-chat).
 
-## Release checkpoint
+## Alpha 0.1.1 release history
 
 **luna Alpha 0.1.1** (`v1.0.2`, Android `1.0.2+4012`) integrates the local memory rewrite, incremental history storage, character routines, detached Android replies, per-role proactive messages, and native `MessagingStyle` and `RemoteInput`. The final UI pass moves proactive messages under a dedicated Special page, consolidates background permissions, and shares the send button with the appearance preview. [Release notes](releases/v1.0.2.md)
 
 - The upgrade baseline is Alpha 0.1 (`v1.0.1` at `9ee995c`, Android `1.0.1+4011`). [Previous release notes](releases/v1.0.1.md)
-- GitHub marks `v1.0.2` at `fa61fa1` as Latest. Both README download links point to the release, which includes all three signed APKs and `SHA256SUMS.txt`. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.2)
+- The previous release, `v1.0.2` at `fa61fa1`, includes all three signed APKs and `SHA256SUMS.txt`. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.2)
 - Check `git status --short --branch` in the main checkout before resuming. The validation record covers 196 passing Rust tests, 186 passing Flutter tests, three Android ABIs, and Android 15 emulator checks. [Verification record](DEV_SUMMARY.md#verification)
 
 ## Upgrade and rollback
@@ -82,7 +82,7 @@ See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
 Keep the package ID and signing fingerprint in `android/github-release.properties`. Bump the app version and Android version code together, and build all three ABIs from the same tag on `main` with the same version code.
 
-Alpha 0.1.1 uses `com.luna.luna.beta`, `versionName=1.0.2`, and `versionCode=4012`. Alpha 0.1 used `1.0.1+4011`, and Beta 7 used `1.0.1-beta.7+4010`. Keep the public package ID and original signing certificate to preserve the Android and in-app upgrade path.
+Alpha 0.1.2 uses `com.luna.luna.beta`, `versionName=1.0.3`, and `versionCode=4013`. Alpha 0.1.1 used `1.0.2+4012`. Alpha 0.1 used `1.0.1+4011`, and Beta 7 used `1.0.1-beta.7+4010`. Keep the public package ID and original signing certificate to preserve the Android and in-app upgrade path.
 
 Use the [release workflow](../.github/workflows/release.yml) or build locally with Python 3.11+, `ANDROID_HOME`, `LUNA_PUBLIC_BETA=true`, and `LUNA_COMPACT_APK=true` using the original keystore (`android/key.properties` or `LUNA_KEYSTORE_*` env vars). Set `RELEASE_TAG` to the new release tag.
 
