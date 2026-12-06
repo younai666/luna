@@ -21,6 +21,12 @@ pub fn start_luna_request() -> u32 {
     crate::request_tasks::start()
 }
 
+/// Identifies the current request registry across Android process restarts.
+#[flutter_rust_bridge::frb(sync)]
+pub fn luna_request_process_id() -> String {
+    crate::request_tasks::process_id().to_owned()
+}
+
 /// Interrupts the request or releases its slot after completion.
 #[flutter_rust_bridge::frb(sync)]
 pub fn cancel_luna_request(id: u32) {

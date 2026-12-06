@@ -1,9 +1,7 @@
 package com.luna.luna
 
-import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.work.BackoffPolicy
@@ -12,436 +10,284 @@ import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 internal object LunaDetachedTaskCoordinator {
     private const val TAG = "LunaDetachedTasks"
-    private const val MAX_IN_MEMORY_STATUS = 64
+    private val executions = ConcurrentHashMap<String, CompletableFuture<Outcome>>()
+    private val running = ConcurrentHashMap<String, JSONObject>()
+    private val suppressed = ConcurrentHashMap.newKeySet<String>()
+    val submissionExecutor = Executors.newSingleThreadExecutor()
 
-    private val activeCount = AtomicInteger(0)
-    private val localStatuses = ConcurrentHashMap<String, JSONObject>()
+    enum class Outcome { FINISHED, FAILED, RETRY }
 
-    fun hasActiveTasks(): Boolean = activeCount.get() > 0
+    fun hasActiveTasks(): Boolean = executions.isNotEmpty()
 
-    fun incrementActive(): Int = activeCount.incrementAndGet()
-
-    fun decrementActive(): Int = activeCount.updateAndGet { current ->
-        if (current > 0) current - 1 else 0
+    fun recoverPersistedJobs(context: Context) {
+        LunaDetachedJobFiles.pruneStaging(context)
+        for (jobId in LunaDetachedJobFiles.persistedIds(context)) {
+            try {
+                when (LunaNativeBridge.getDetachedJobStatus(context, jobId)?.getString("status")) {
+                    "canceled", "failed" -> if (!executions.containsKey(jobId)) {
+                        LunaDetachedJobFiles.discard(context, jobId)
+                    }
+                    else -> enqueueRecovery(context, jobId)
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not restore job $jobId", error)
+            }
+        }
     }
 
-    fun submitDetachedJob(context: Context, rawJobJson: String): Map<String, Any?> {
-        val appContext = context.applicationContext
-        val parsed = JSONObject(rawJobJson)
-        val jobId = parsed.optText("job_id").ifBlank {
-            UUID.randomUUID().toString().also { parsed.put("job_id", it) }
+    fun submitDetachedJob(context: Context, jobId: String, payload: ByteArray): Map<String, Any?> {
+        val registration = registerPayload(context, jobId, payload)
+        if (registration.getString("status") == "running") {
+            running[jobId] = registration
+            try {
+                // Wait for WorkManager's durable enqueue before acknowledging the turn.
+                enqueueRecovery(context, jobId)
+            } catch (error: Exception) {
+                persistFailure(context, jobId, registration, error.message ?: "Could not enqueue recovery.")
+                throw error
+            }
+            val intent = Intent(context, LunaForegroundTaskService::class.java)
+                .putExtra(LunaForegroundTaskService.EXTRA_JOB_ID, jobId)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (error: IllegalStateException) {
+                Log.i(TAG, "Foreground service unavailable; WorkManager owns $jobId", error)
+            } catch (error: SecurityException) {
+                Log.w(TAG, "Foreground service denied; WorkManager owns $jobId", error)
+            } catch (error: IllegalArgumentException) {
+                Log.w(TAG, "Foreground service rejected; WorkManager owns $jobId", error)
+            }
+        } else if (!executions.containsKey(jobId)) {
+            LunaDetachedJobFiles.discard(context, jobId)
         }
-        val kind = parsed.optText("kind", "chat_reply").ifBlank { "chat_reply" }
-        val cardId = parsed.optText("card_id")
-        val conversationId = parsed.optText("conversation_id")
-        val replyTurnId = parsed.optText("reply_turn_id")
-        val nowMs = System.currentTimeMillis()
-
-        val runningSnapshot = JSONObject().apply {
-            put("job_id", jobId)
-            put("kind", kind)
-            put("card_id", cardId)
-            put("conversation_id", conversationId)
-            if (replyTurnId.isNotBlank()) put("reply_turn_id", replyTurnId)
-            put("status", "running")
-            put("created_at_ms", nowMs)
-            put("updated_at_ms", nowMs)
-        }
-        recordStatus(jobId, runningSnapshot)
-
-        val normalizedJson = parsed.toString()
-        val intent = Intent(appContext, LunaForegroundTaskService::class.java).apply {
-            action = LunaForegroundTaskService.ACTION_RUN_DETACHED_JOB
-            putExtra(LunaForegroundTaskService.EXTRA_JOB_ID, jobId)
-            putExtra(LunaForegroundTaskService.EXTRA_JOB_JSON, normalizedJson)
-        }
-        if (!tryStartForegroundTaskService(appContext, intent)) {
-            enqueueFallbackJobWorker(appContext, jobId, normalizedJson)
-        }
-
-        return mapOf(
-            "jobId" to jobId,
-            "cardId" to cardId,
-            "kind" to kind,
-            "status" to "running"
-        )
+        return jsonStatusToMap(registration)
     }
 
     fun submitQuickReply(
-        context: Context,
-        cardId: String,
-        displayName: String,
-        avatarPath: String?,
-        userText: String
+        context: Context, cardId: String, displayName: String, avatarPath: String?, userText: String
     ) {
-        if (cardId.isBlank() || userText.isBlank()) return
-        val appContext = context.applicationContext
-        val jobId = "qr_${UUID.randomUUID()}"
-        val nowMs = System.currentTimeMillis()
+        val jobId = "qr_" + UUID.randomUUID()
+        val payload = quickReplyPayload(cardId, userText)
+        submitDetachedJob(context, jobId, payload)
+        LunaNotificationManager.recordQuickReplyUserMessage(context, cardId, displayName, avatarPath, userText)
+    }
 
-        LunaNotificationManager.recordQuickReplyUserMessage(
-            context = appContext,
-            cardId = cardId,
-            displayName = displayName,
-            avatarPath = avatarPath,
-            userText = userText
-        )
+    fun quickReplyPayload(cardId: String, userText: String): ByteArray {
+        val now = System.currentTimeMillis()
+        return JSONObject().apply {
+            put("kind", "quick_reply")
+            put("card_id", cardId)
+            put("user_text", userText)
+            put("user_sent_at_ms", now)
+            put("local_offset_minutes", LunaNativeBridge.localOffsetMinutes(now))
+        }.toString().toByteArray()
+    }
 
-        recordStatus(
-            jobId,
-            JSONObject().apply {
-                put("job_id", jobId)
-                put("kind", "quick_reply")
-                put("card_id", cardId)
-                put("status", "running")
-                put("created_at_ms", nowMs)
-                put("updated_at_ms", nowMs)
-            }
-        )
-
-        val intent = Intent(appContext, LunaForegroundTaskService::class.java).apply {
-            action = LunaForegroundTaskService.ACTION_RUN_QUICK_REPLY
-            putExtra(LunaForegroundTaskService.EXTRA_JOB_ID, jobId)
-            putExtra(LunaForegroundTaskService.EXTRA_CARD_ID, cardId)
-            putExtra(LunaForegroundTaskService.EXTRA_DISPLAY_NAME, displayName)
-            if (!avatarPath.isNullOrBlank()) {
-                putExtra(LunaForegroundTaskService.EXTRA_AVATAR_PATH, avatarPath)
-            }
-            putExtra(LunaForegroundTaskService.EXTRA_USER_TEXT, userText)
-        }
-        if (!tryStartForegroundTaskService(appContext, intent)) {
-            enqueueFallbackQuickReplyWorker(
-                appContext,
-                jobId = jobId,
-                cardId = cardId,
-                displayName = displayName,
-                avatarPath = avatarPath,
-                userText = userText
-            )
+    private fun registerPayload(context: Context, jobId: String, payload: ByteArray): JSONObject {
+        LunaDetachedJobFiles.writeIfAbsent(context, jobId, payload)
+        try {
+            val prepared = LunaNativeBridge.registerDetachedJob(context, jobId)
+            val status = checkNotNull(LunaNativeBridge.getDetachedJobStatus(context, jobId))
+            status.put("ready_to_type_ms", prepared.opt("ready_to_type_ms"))
+            return status
+        } catch (error: Exception) {
+            // Invalid payloads cannot be replayed. Retain an existing duplicate's
+            // payload if it is already owned by an executing service or worker.
+            if (!executions.containsKey(jobId)) LunaDetachedJobFiles.discard(context, jobId)
+            throw error
         }
     }
 
-    fun getJobStatusMap(context: Context, jobId: String): Map<String, Any?>? {
-        if (jobId.isBlank()) return null
-        val nativeStatus = try {
-            LunaNativeBridge.getDetachedJobStatus(context.applicationContext, jobId)
-        } catch (_: Throwable) {
-            null
-        }
-        val merged = nativeStatus ?: localStatuses[jobId] ?: return null
-        return jsonStatusToMap(merged)
+    fun getJobStatusMap(context: Context, jobId: String): Map<String, Any?>? =
+        (running[jobId] ?: LunaNativeBridge.getDetachedJobStatus(context, jobId))?.let(::jsonStatusToMap)
+
+    fun listActiveJobs(): List<Map<String, Any?>> = running.values.map(::jsonStatusToMap)
+
+    fun suppressDelivery(jobId: String) {
+        suppressed.add(jobId)
     }
 
-    fun listActiveJobs(context: Context): List<Map<String, Any?>> {
-        val active = mutableListOf<Map<String, Any?>>()
-        val seen = HashSet<String>()
-        for ((jobId, snapshot) in localStatuses) {
-            if (snapshot.optString("status") == "running") {
-                val refreshed = getJobStatusMap(context, jobId) ?: jsonStatusToMap(snapshot)
-                if (refreshed["status"] == "running" && seen.add(jobId)) {
-                    active.add(refreshed)
+    fun cancel(context: Context, jobId: String) {
+        try {
+            LunaNativeBridge.stopDetachedJob(context, jobId, "")
+            running.remove(jobId)
+            val active = executions[jobId]
+            if (active == null) {
+                LunaDetachedJobFiles.discard(context, jobId)
+                suppressed.remove(jobId)
+            } else {
+                active.whenComplete { _, _ -> suppressed.remove(jobId) }
+            }
+        } catch (error: Exception) {
+            if (!executions.containsKey(jobId)) suppressed.remove(jobId)
+            throw error
+        }
+    }
+
+    fun executeOnce(
+        context: Context,
+        jobId: String,
+        legacyPayload: (() -> ByteArray?)? = null,
+        lastAttempt: Boolean = false
+    ): CompletableFuture<Outcome> {
+        val completion = CompletableFuture<Outcome>()
+        val owner = executions.putIfAbsent(jobId, completion)
+        if (owner != null) return owner
+
+        var registration: JSONObject? = null
+        fun finish(outcome: Outcome) {
+            completion.complete(outcome)
+            executions.remove(jobId, completion)
+        }
+
+        try {
+            registration = running[jobId] ?: LunaNativeBridge.getDetachedJobStatus(context, jobId)
+            if ((registration == null || registration?.optText("status") == "running") &&
+                legacyPayload != null && !LunaDetachedJobFiles.exists(context, jobId)) {
+                legacyPayload()?.let { registration = registerPayload(context, jobId, it) }
+            }
+            if (registration == null && LunaDetachedJobFiles.exists(context, jobId)) {
+                val ready = LunaNativeBridge.registerDetachedJob(context, jobId)
+                registration = checkNotNull(LunaNativeBridge.getDetachedJobStatus(context, jobId))
+                    .put("ready_to_type_ms", ready.opt("ready_to_type_ms"))
+            }
+
+            val snapshot = registration
+            if (jobId in suppressed || snapshot?.optText("status") == "canceled") {
+                if (jobId in suppressed && snapshot != null) LunaNativeBridge.stopDetachedJob(context, jobId, "")
+                running.remove(jobId)
+                LunaDetachedJobFiles.discard(context, jobId)
+                finish(Outcome.FINISHED)
+                return completion
+            }
+            if (snapshot == null) {
+                Log.e(TAG, "Detached job $jobId has no persisted payload or receipt")
+                finish(Outcome.FAILED)
+                return completion
+            }
+            val priorStatus = snapshot.getString("status")
+            if (priorStatus == "failed" || (priorStatus == "completed" && !LunaDetachedJobFiles.exists(context, jobId))) {
+                LunaDetachedJobFiles.discard(context, jobId)
+                finish(if (priorStatus == "failed") Outcome.FAILED else Outcome.FINISHED)
+                return completion
+            }
+            running[jobId] = snapshot
+            val response = LunaNativeBridge.executeDetachedJob(context, jobId)
+            when {
+                jobId in suppressed || response.optText("status") == "canceled" -> {
+                    running.remove(jobId)
+                    LunaDetachedJobFiles.discard(context, jobId)
+                    finish(Outcome.FINISHED)
+                }
+                response.optText("status") == "in_flight" -> finish(Outcome.RETRY)
+                !response.getBoolean("ok") -> {
+                    persistFailure(context, jobId, snapshot, response.getString("error_message"))
+                    finish(Outcome.FAILED)
+                }
+                else -> {
+                    running.remove(jobId)
+                    if (jobId !in suppressed) emitStatus(jobId, snapshot, "completed")
+                    val cardId = response.optText("card_id")
+                    response.optNullableLong("next_wake_epoch_ms")?.let {
+                        LunaProactiveScheduler.scheduleRoleWake(context, cardId, it)
+                    }
+                    val delivery = if (cardId.isNotEmpty()) {
+                        LunaNotificationManager.deliverRoleBubbles(
+                            context, cardId, response.getString("display_name"),
+                            response.optText("avatar_path"), response
+                        ) { jobId !in suppressed }
+                    } else {
+                        CompletableFuture.completedFuture(Unit)
+                    }
+                    delivery.whenComplete { _, error ->
+                        if (error != null) Log.e(TAG, "Notification delivery failed for $jobId", error)
+                        LunaDetachedJobFiles.discard(context, jobId)
+                        finish(Outcome.FINISHED)
+                    }
                 }
             }
-        }
-        return active
-    }
-
-    /**
-     * Executes a detached chat/image job synchronously on the caller's background thread.
-     * Returns `true` if finished (ok or permanent failure), `false` if Keystore/Direct Boot
-     * is locked and caller should retry via WorkManager.
-     */
-    fun executeDetachedJobBlocking(context: Context, jobId: String, jobJson: String): Boolean {
-        val appContext = context.applicationContext
-        val parsedReq = try {
-            JSONObject(jobJson)
-        } catch (_: Throwable) {
-            JSONObject()
-        }
-        val fallbackCardId = parsedReq.optText("card_id")
-        val fallbackKind = parsedReq.optText("kind", "chat_reply")
-        val fallbackConvId = parsedReq.optText("conversation_id")
-
-        return try {
-            val response = LunaNativeBridge.executeDetachedJob(appContext, jobJson)
-            handleExecutionResponse(
-                context = appContext,
-                jobId = jobId,
-                fallbackKind = fallbackKind,
-                fallbackCardId = fallbackCardId,
-                fallbackConversationId = fallbackConvId,
-                fallbackDisplayName = "",
-                fallbackAvatarPath = null,
-                response = response
-            )
-            true
         } catch (locked: LunaVaultLockedException) {
-            Log.i(TAG, "Vault locked (Direct Boot); deferring detached job $jobId", locked)
-            false
-        } catch (t: Throwable) {
-            Log.e(TAG, "Detached job $jobId failed", t)
-            markFailed(
-                jobId = jobId,
-                kind = fallbackKind,
-                cardId = fallbackCardId,
-                conversationId = fallbackConvId,
-                errorMessage = t.message ?: "Background execution failed."
-            )
-            true
-        }
-    }
-
-    fun executeQuickReplyBlocking(
-        context: Context,
-        jobId: String,
-        cardId: String,
-        displayName: String,
-        avatarPath: String?,
-        userText: String
-    ): Boolean {
-        val appContext = context.applicationContext
-        return try {
-            val response = LunaNativeBridge.executeQuickReply(
-                context = appContext,
-                cardId = cardId,
-                userText = userText
-            )
-            handleExecutionResponse(
-                context = appContext,
-                jobId = jobId,
-                fallbackKind = "quick_reply",
-                fallbackCardId = cardId,
-                fallbackConversationId = "",
-                fallbackDisplayName = displayName,
-                fallbackAvatarPath = avatarPath,
-                response = response
-            )
-            true
-        } catch (locked: LunaVaultLockedException) {
-            Log.i(TAG, "Vault locked (Direct Boot); deferring quick reply $jobId", locked)
-            false
-        } catch (t: Throwable) {
-            Log.e(TAG, "Quick reply $jobId failed", t)
-            markFailed(
-                jobId = jobId,
-                kind = "quick_reply",
-                cardId = cardId,
-                conversationId = "",
-                errorMessage = t.message ?: "Quick reply failed."
-            )
-            true
-        }
-    }
-
-    private fun handleExecutionResponse(
-        context: Context,
-        jobId: String,
-        fallbackKind: String,
-        fallbackCardId: String,
-        fallbackConversationId: String,
-        fallbackDisplayName: String,
-        fallbackAvatarPath: String?,
-        response: JSONObject
-    ) {
-        val ok = response.optBoolean("ok", false)
-        val cardId = response.optText("card_id", fallbackCardId).ifBlank { fallbackCardId }
-        val resolvedJobId = response.optText("job_id", jobId).ifBlank { jobId }
-        val eventId = response.optText("event_id").takeIf { it.isNotBlank() }
-        val displayName = response.optText("display_name", fallbackDisplayName)
-            .ifBlank { fallbackDisplayName.ifBlank { "Luna" } }
-        val avatarPath = response.optText("avatar_path").ifBlank { fallbackAvatarPath }
-        val errorMessage = response.optText("error_message").takeIf { it.isNotBlank() }
-        val nowMs = System.currentTimeMillis()
-
-        val status = if (ok) "completed" else "failed"
-        val snapshot = JSONObject().apply {
-            put("job_id", resolvedJobId)
-            put("kind", fallbackKind)
-            put("card_id", cardId)
-            if (fallbackConversationId.isNotBlank()) put("conversation_id", fallbackConversationId)
-            if (eventId != null) put("event_id", eventId)
-            put("status", status)
-            if (errorMessage != null) put("error_message", errorMessage)
-            put("updated_at_ms", nowMs)
-        }
-        recordStatus(resolvedJobId, snapshot)
-        if (resolvedJobId != jobId) recordStatus(jobId, snapshot)
-
-        LunaForegroundState.emitDetachedJobUpdated(
-            mapOf(
-                "jobId" to resolvedJobId,
-                "cardId" to cardId,
-                "kind" to fallbackKind,
-                "eventId" to eventId,
-                "status" to status,
-                "ok" to ok,
-                "error" to errorMessage
-            )
-        )
-
-        if (ok && cardId.isNotBlank() && !LunaForegroundState.isViewingRole(cardId)) {
-            val bubbles = extractStringArray(response.optJSONArray("bubbles")).toMutableList()
-            val hasImage = response.optText("generated_image_path").isNotBlank()
-            val postImageBubbles = extractStringArray(response.optJSONArray("post_image_bubbles"))
-            if (hasImage) {
-                bubbles.add("[图片]")
-            }
-            bubbles.addAll(postImageBubbles)
-            LunaNotificationManager.deliverRoleBubbles(
-                context = context,
-                cardId = cardId,
-                displayName = displayName,
-                avatarPath = avatarPath,
-                bubbles = bubbles,
-                hasImage = hasImage,
-                alertFirst = true
-            )
-        }
-
-        val nextWake = response.optNullableLong("next_wake_epoch_ms")
-        if (nextWake != null && cardId.isNotBlank()) {
-            LunaProactiveScheduler.scheduleRoleWake(context, cardId, nextWake)
-        }
-    }
-
-    private fun markFailed(
-        jobId: String,
-        kind: String,
-        cardId: String,
-        conversationId: String,
-        errorMessage: String
-    ) {
-        val nowMs = System.currentTimeMillis()
-        recordStatus(
-            jobId,
-            JSONObject().apply {
-                put("job_id", jobId)
-                put("kind", kind)
-                put("card_id", cardId)
-                if (conversationId.isNotBlank()) put("conversation_id", conversationId)
-                put("status", "failed")
-                put("error_message", errorMessage)
-                put("updated_at_ms", nowMs)
-            }
-        )
-        LunaForegroundState.emitDetachedJobUpdated(
-            mapOf(
-                "jobId" to jobId,
-                "cardId" to cardId,
-                "kind" to kind,
-                "status" to "failed",
-                "ok" to false,
-                "error" to errorMessage
-            )
-        )
-    }
-
-    private fun tryStartForegroundTaskService(context: Context, intent: Intent): Boolean {
-        return try {
-            ContextCompat.startForegroundService(context, intent)
-            true
-        } catch (e: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                e is ForegroundServiceStartNotAllowedException
-            ) {
-                Log.w(TAG, "ForegroundService start disallowed; falling back to WorkManager", e)
+            if (lastAttempt) {
+                finish(failExecution(context, jobId, registration, "后台任务等待解锁超时", lastAttempt))
             } else {
-                Log.w(TAG, "Unable to start foreground service; falling back to WorkManager", e)
+                Log.i(TAG, "Vault locked; deferring $jobId")
+                finish(Outcome.RETRY)
             }
-            false
+        } catch (error: Exception) {
+            Log.e(TAG, "Detached job $jobId failed", error)
+            finish(failExecution(context, jobId, registration, error.message ?: "Background execution failed.", lastAttempt))
         }
+        return completion
     }
 
-    private fun enqueueFallbackJobWorker(context: Context, jobId: String, jobJson: String) {
-        val input = Data.Builder()
-            .putString(LunaDetachedTaskWorker.KEY_MODE, LunaDetachedTaskWorker.MODE_DETACHED_JOB)
-            .putString(LunaDetachedTaskWorker.KEY_JOB_ID, jobId)
-            .putString(LunaDetachedTaskWorker.KEY_JOB_JSON, jobJson)
-            .build()
-        val request = OneTimeWorkRequestBuilder<LunaDetachedTaskWorker>()
-            .setInputData(input)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
+    private fun failExecution(
+        context: Context, jobId: String, snapshot: JSONObject?, error: String, lastAttempt: Boolean
+    ): Outcome = try {
+        persistFailure(context, jobId, snapshot, error)
+        Outcome.FAILED
+    } catch (storageError: Exception) {
+        Log.e(TAG, "Could not record failure for $jobId", storageError)
+        if (lastAttempt) Outcome.FAILED else Outcome.RETRY
+    }
+
+    private fun persistFailure(context: Context, jobId: String, snapshot: JSONObject?, error: String) {
+        LunaNativeBridge.stopDetachedJob(context, jobId, error)
+        running.remove(jobId)
+        LunaDetachedJobFiles.discard(context, jobId)
+        if (snapshot != null && jobId !in suppressed) emitStatus(jobId, snapshot, "failed", error)
+    }
+
+    private fun emitStatus(jobId: String, snapshot: JSONObject, status: String, error: String? = null) {
+        LunaForegroundState.emitDetachedJobUpdated(
+            mapOf(
+                "jobId" to jobId, "cardId" to snapshot.optText("card_id"),
+                "kind" to snapshot.getString("kind"), "status" to status,
+                "ok" to (status == "completed"), "error" to error
             )
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        )
+    }
+
+    private fun enqueueRecovery(context: Context, jobId: String) {
+        val request = OneTimeWorkRequestBuilder<LunaDetachedTaskWorker>()
+            .setInputData(Data.Builder().putString(LunaDetachedTaskWorker.KEY_JOB_ID, jobId).build())
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInitialDelay(8, TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context)
-            .enqueueUniqueWork("luna_job_$jobId", ExistingWorkPolicy.KEEP, request)
-    }
-
-    private fun enqueueFallbackQuickReplyWorker(
-        context: Context,
-        jobId: String,
-        cardId: String,
-        displayName: String,
-        avatarPath: String?,
-        userText: String
-    ) {
-        val input = Data.Builder()
-            .putString(LunaDetachedTaskWorker.KEY_MODE, LunaDetachedTaskWorker.MODE_QUICK_REPLY)
-            .putString(LunaDetachedTaskWorker.KEY_JOB_ID, jobId)
-            .putString(LunaDetachedTaskWorker.KEY_CARD_ID, cardId)
-            .putString(LunaDetachedTaskWorker.KEY_DISPLAY_NAME, displayName)
-            .putString(LunaDetachedTaskWorker.KEY_AVATAR_PATH, avatarPath)
-            .putString(LunaDetachedTaskWorker.KEY_USER_TEXT, userText)
-            .build()
-        val request = OneTimeWorkRequestBuilder<LunaDetachedTaskWorker>()
-            .setInputData(input)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
-            .build()
-        WorkManager.getInstance(context)
-            .enqueueUniqueWork("luna_job_$jobId", ExistingWorkPolicy.KEEP, request)
-    }
-
-    private fun recordStatus(jobId: String, snapshot: JSONObject) {
-        if (localStatuses.size >= MAX_IN_MEMORY_STATUS) {
-            val completedKey = localStatuses.entries
-                .firstOrNull { it.value.optString("status") != "running" }
-                ?.key
-            if (completedKey != null) localStatuses.remove(completedKey)
-        }
-        localStatuses[jobId] = snapshot
+            .enqueueUniqueWork("luna_job_" + jobId, ExistingWorkPolicy.KEEP, request).result.get()
     }
 
     private fun jsonStatusToMap(obj: JSONObject): Map<String, Any?> = mapOf(
-        "jobId" to obj.optText("job_id"),
-        "kind" to obj.optText("kind"),
+        "jobId" to obj.getString("job_id"),
+        "kind" to obj.getString("kind"),
         "cardId" to obj.optText("card_id"),
         "conversationId" to obj.optText("conversation_id"),
         "replyTurnId" to obj.optText("reply_turn_id").takeIf { it.isNotBlank() },
-        "status" to obj.optText("status", "running"),
+        "status" to obj.getString("status"),
         "errorMessage" to obj.optText("error_message").takeIf { it.isNotBlank() },
-        "createdAtMs" to obj.optLong("created_at_ms", 0L),
-        "updatedAtMs" to obj.optLong("updated_at_ms", 0L)
+        "createdAtMs" to obj.getLong("created_at_ms"),
+        "updatedAtMs" to obj.getLong("updated_at_ms"),
+        "readyToTypeMs" to obj.optNullableLong("ready_to_type_ms")
     )
 
-    fun extractStringArray(array: JSONArray?): List<String> {
-        if (array == null) return emptyList()
-        val list = ArrayList<String>(array.length())
-        for (i in 0 until array.length()) {
-            val item = array.optString(i, "")
-            if (item.isNotBlank()) list.add(item)
+    fun extractStringArray(array: JSONArray?): List<String> = buildList {
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val item = array.getString(index)
+                if (item.isNotBlank()) add(item)
+            }
         }
-        return list
     }
 }

@@ -1831,7 +1831,8 @@ mod tests {
         user.images = vec![
             ChatImageInput {
                 mime_type: "image/png".into(),
-                base64_data: "dGVzdA==".into()
+                base64_data: "dGVzdA==".into(),
+                file_path: None,
             };
             2
         ];
@@ -1911,6 +1912,7 @@ mod tests {
                 images: vec![ChatImageInput {
                     mime_type: "image/png".into(),
                     base64_data: "aGVsbG8=".into(),
+                    file_path: None,
                 }],
                 ..text_turn("user", caption)
             }];

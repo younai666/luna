@@ -8,6 +8,8 @@ import 'chat_completion.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'reply_delivery.dart';
+
 // These functions are ignored because they are not marked as `pub`: `to_config_dto`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -89,6 +91,7 @@ Future<List<DetachedJobStatusDto>> listActiveDetachedJobs() =>
 /// Durable background completion event produced by Kotlin/Rust headless workers
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 class BackgroundInboxEventDto {
+  final List<ReplyDeliveryTiming>? deliveryTiming;
   final bool? silentCompletion;
   final int? followupDelaySec;
   final bool? followupSustain;
@@ -117,6 +120,7 @@ class BackgroundInboxEventDto {
   final String errorMessage;
 
   const BackgroundInboxEventDto({
+    this.deliveryTiming,
     this.silentCompletion,
     this.followupDelaySec,
     this.followupSustain,
@@ -147,6 +151,7 @@ class BackgroundInboxEventDto {
 
   @override
   int get hashCode =>
+      deliveryTiming.hashCode ^
       silentCompletion.hashCode ^
       followupDelaySec.hashCode ^
       followupSustain.hashCode ^
@@ -179,6 +184,7 @@ class BackgroundInboxEventDto {
       identical(this, other) ||
       other is BackgroundInboxEventDto &&
           runtimeType == other.runtimeType &&
+          deliveryTiming == other.deliveryTiming &&
           silentCompletion == other.silentCompletion &&
           followupDelaySec == other.followupDelaySec &&
           followupSustain == other.followupSustain &&
@@ -266,6 +272,8 @@ class LiveCharacterStateDto {
   final String location;
   final String activity;
   final String mood;
+  final ReplyAttention attention;
+  final int emotionStrength;
   final PlatformInt64 updatedAtMs;
 
   const LiveCharacterStateDto({
@@ -274,6 +282,8 @@ class LiveCharacterStateDto {
     required this.location,
     required this.activity,
     required this.mood,
+    required this.attention,
+    required this.emotionStrength,
     required this.updatedAtMs,
   });
 
@@ -284,6 +294,8 @@ class LiveCharacterStateDto {
       location.hashCode ^
       activity.hashCode ^
       mood.hashCode ^
+      attention.hashCode ^
+      emotionStrength.hashCode ^
       updatedAtMs.hashCode;
 
   @override
@@ -296,6 +308,8 @@ class LiveCharacterStateDto {
           location == other.location &&
           activity == other.activity &&
           mood == other.mood &&
+          attention == other.attention &&
+          emotionStrength == other.emotionStrength &&
           updatedAtMs == other.updatedAtMs;
 }
 

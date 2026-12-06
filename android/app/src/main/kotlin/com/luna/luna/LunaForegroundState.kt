@@ -6,9 +6,8 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Tracks whether the Flutter UI is currently in foreground, which role's chat
- * is actively open on screen (for notification suppression), pending deep-links,
- * and live event forwarding to the attached Flutter engine.
+ * Tracks the visible app for notification ownership, the open role for
+ * notification clearing, and callbacks to the attached Flutter engine.
  */
 internal object LunaForegroundState {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -27,9 +26,6 @@ internal object LunaForegroundState {
     fun attachChannel(channel: MethodChannel?) {
         backgroundChannel = channel
     }
-
-    fun isViewingRole(cardId: String): Boolean =
-        isAppInForeground && !cardId.isBlank() && activeRoleCardId == cardId
 
     fun setPendingDeepLink(cardId: String?) {
         if (!cardId.isNullOrBlank()) {

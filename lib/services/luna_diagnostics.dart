@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
+    show AnyhowException;
 import 'package:luna/services/luna_secure_vault.dart';
 
 enum LunaEvent {
@@ -56,10 +58,11 @@ typedef LunaLogEntry = ({
   LunaEvent event,
   int? statusCode,
   int? latencyMs,
+  String? detail,
 });
 
-/// Bounded, app-private diagnostics. Callers can only record known events, so
-/// provider payloads, credentials, media names and paths cannot enter this log.
+/// Bounded, app-private diagnostics. Free-form details are reserved for local
+/// memory history errors. Provider responses are classified by event only.
 class LunaDiagnostics {
   LunaDiagnostics._();
   static const int _limit = 240;
@@ -109,6 +112,9 @@ class LunaDiagnostics {
               event: event,
               statusCode: row.length > 2 ? _statusCode(row[2]) : null,
               latencyMs: row.length > 3 ? _latency(row[3]) : null,
+              detail: row.length > 4 && row[4] is String
+                  ? _localDetail(row[4] as String)
+                  : null,
             ));
           }
         }
@@ -162,13 +168,37 @@ class LunaDiagnostics {
   static int? _latency(Object? value) =>
       value is int && value >= 0 ? value : null;
 
-  static void record(LunaEvent event, {int? statusCode, int? latencyMs}) {
+  static String _localDetail(String message) => String.fromCharCodes(
+    message.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' ').runes.take(160),
+  );
+
+  static void recordMemoryHistoryFailure(Object error) {
+    final cause = switch (error) {
+      String message => message,
+      AnyhowException(:final message) => message,
+      StateError(:final message) => message,
+      FileSystemException(:final osError) => osError?.message ?? '文件系统错误',
+      _ => error.runtimeType.toString(),
+    };
+    _record(LunaEvent.memoryFailed, detail: _localDetail(cause));
+  }
+
+  static void record(LunaEvent event, {int? statusCode, int? latencyMs}) =>
+      _record(event, statusCode: statusCode, latencyMs: latencyMs);
+
+  static void _record(
+    LunaEvent event, {
+    int? statusCode,
+    int? latencyMs,
+    String? detail,
+  }) {
     _publish([
       (
         time: DateTime.now(),
         event: event,
         statusCode: _statusCode(statusCode),
         latencyMs: _latency(latencyMs),
+        detail: detail,
       ),
       ..._entries.value,
     ]);
@@ -213,6 +243,7 @@ class LunaDiagnostics {
                 entry.event.name,
                 entry.statusCode,
                 entry.latencyMs,
+                if (entry.detail != null) entry.detail,
               ],
           ]),
         );
@@ -222,4 +253,15 @@ class LunaDiagnostics {
       }
     });
   }
+}
+
+void runLunaDetached(Future<dynamic> task, LunaEvent failure) {
+  unawaited(
+    task.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace trace) {
+        LunaDiagnostics.record(failure);
+      },
+    ),
+  );
 }

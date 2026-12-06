@@ -11,6 +11,12 @@ struct Tasks {
 }
 
 static TASKS: LazyLock<Mutex<Tasks>> = LazyLock::new(|| Mutex::new(Tasks::default()));
+static PROCESS_ID: LazyLock<String> =
+    LazyLock::new(|| format!("{:016x}", crate::proactive_engine::secure_random_u64()));
+
+pub(crate) fn process_id() -> &'static str {
+    &PROCESS_ID
+}
 
 struct ActiveGuard(u32);
 

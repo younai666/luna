@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:luna/main.dart';
+import 'package:luna/luna_chat_screen.dart';
+import 'package:luna/luna_home_page.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/appearance_screen.dart';
 import 'package:luna/screens/character_memory_screen.dart';
@@ -393,7 +395,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // Long-pressing the character row opens the fluid context menu.
-      await tester.longPress(find.byKey(LunaChatListScreen.roleTileKey(defaultId)));
+      await tester.longPress(
+        find.byKey(LunaChatListScreen.roleTileKey(defaultId)),
+      );
       await tester.pumpAndSettle();
       expect(find.text('置顶聊天'), findsOneWidget);
       expect(find.text('清空聊天记录'), findsOneWidget);
@@ -566,7 +570,9 @@ void main() {
           .getTopLeft(find.byKey(LunaChatListScreen.roleTileKey(other.id)))
           .dy;
       final defaultRowY = tester
-          .getTopLeft(find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)))
+          .getTopLeft(
+            find.byKey(LunaChatListScreen.roleTileKey(defaultCard.id)),
+          )
           .dy;
       expect(otherRowY, lessThan(defaultRowY));
 
@@ -659,7 +665,7 @@ void main() {
   );
 
   testWidgets(
-    'Switching characters cancels pending AI reply timers without leaking replies',
+    'Switching characters keeps pending AI replies with their owners',
     (WidgetTester tester) async {
       final original = LunaRustBridge.personaLibrary.value;
       final defaultCard = original.cards.firstWhere((card) => card.isDefault);
@@ -688,7 +694,7 @@ void main() {
       await _openRoleChat(tester, defaultCard.id);
 
       // Send message then switch to another character before the merge window closes.
-      await tester.enterText(find.byType(TextField), '待取消消息');
+      await tester.enterText(find.byType(TextField), '等待回复的消息');
       await tester.pump();
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
       await tester.pump();
@@ -702,16 +708,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       await tester.pumpAndSettle();
 
-      // Fresh character chat stays clean; cancelled timer never leaked an AI reply.
+      // The new role's chat stays empty while the original role replies.
       expect(_findUserBubbles(), findsNothing);
       expect(_findAiBubbles(), findsNothing);
 
-      // Switch back to default character and confirm it still has only the user message.
+      // The original role completes its reply on its own schedule.
       await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
       await tester.pumpAndSettle();
       await _openRoleChat(tester, defaultCard.id);
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pumpAndSettle();
       expect(_findUserBubbles(), findsOneWidget);
-      expect(_findAiBubbles(), findsNothing);
+      expect(_findAiBubbles(), findsOneWidget);
     },
   );
 
@@ -1026,7 +1034,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(CustomizeScreen.saveButtonKey));
       await tester.pumpAndSettle();
-      final lan = LunaRustBridge.textModelFor(LunaRustBridge.activeCharacterCard.id).value;
+      final lan = LunaRustBridge.textModelFor(
+        LunaRustBridge.activeCharacterCard.id,
+      ).value;
       expect(lan.baseUrl, 'http://192.168.1.114:3425/v1');
       expect(lan.hasApiKey, isFalse);
 

@@ -1,3 +1,5 @@
+import 'package:clock/clock.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -5,7 +7,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:luna/main.dart';
+import 'package:luna/luna_chat_engine.dart';
+import 'package:luna/luna_chat_screen.dart';
+import 'package:luna/luna_home_page.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
@@ -343,7 +347,9 @@ Future<void> _mount(
   });
   await tester.pumpAndSettle();
   final targetCardId = cardId ?? LunaRustBridge.activeCharacterCard.id;
-  await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(targetCardId)));
+  final tile = find.byKey(LunaChatListScreen.roleTileKey(targetCardId));
+  await pumpUntilIo(tester, () => tile.evaluate().isNotEmpty);
+  await tester.tap(tile);
   await tester.pumpAndSettle();
   await waitForComposer(tester);
   await tester.pumpAndSettle();
@@ -420,17 +426,12 @@ void main() {
       'short followup budget, user reset and wrap up sustain=$sustain',
       (tester) async {
         final fixture = _ChatFixture();
-        var ms = 0;
-        final engine = LunaChatEngine(
-          chatCompletion: fixture.complete,
-          monotonicMs: () => ms,
-        );
+        final engine = LunaChatEngine(chatCompletion: fixture.complete);
         addTearDown(engine.dispose);
         await tester.pump();
         final card = LunaRustBridge.activeCharacterCard.id;
         await engine.enterRoleChat(card);
         Future<void> tick(int delta) async {
-          ms += delta;
           await tester.pump(Duration(milliseconds: delta));
           await tester.pump();
         }
@@ -454,7 +455,7 @@ void main() {
           _reply(['一'], followupDelay: 3, sustain: sustain),
         );
         await tick(0);
-        await tick(1000);
+        await tick(330);
         engine.updateMergeTyping('');
         await tick(1799);
         expect(fixture.calls.length, 1);
@@ -474,7 +475,7 @@ void main() {
           _reply(['二'], followupDelay: 3, sustain: !sustain),
         );
         await tick(0);
-        await tick(2010);
+        await tick(2340);
         final last = fixture.calls[2];
         expect(last.interactionContext.shortFollowup!.wrapUp, true);
         expect(last.interactionContext.shortFollowup!.sustain, sustain);
@@ -497,8 +498,7 @@ void main() {
         await tick(2200);
         fixture.calls.last.result.complete(_reply(['新'], followupDelay: 3));
         await tick(0);
-        await tick(1000);
-        await tick(1800);
+        await tick(2150);
         expect(
           fixture.calls.last.interactionContext.shortFollowup!.elapsedSec,
           1,
@@ -519,17 +519,12 @@ void main() {
     'typing grace, send interruption, page and lifecycle cancel followups',
     (tester) async {
       final fixture = _ChatFixture();
-      int ms = 0;
-      final engine = LunaChatEngine(
-        chatCompletion: fixture.complete,
-        monotonicMs: () => ms,
-      );
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
       addTearDown(engine.dispose);
       await tester.pump();
       final card = LunaRustBridge.activeCharacterCard.id;
       await engine.enterRoleChat(card);
       Future<void> tick(int delta) async {
-        ms += delta;
         await tester.pump(Duration(milliseconds: delta));
         await tester.pump();
       }
@@ -555,7 +550,9 @@ void main() {
         await tick(4000);
         expect(fixture.calls.length, 1);
       }
-      await tick(1800);
+      await tick(1999);
+      expect(fixture.calls.length, 1);
+      await tick(1);
       expect(fixture.calls.length, 2);
       send('插话');
       fixture.calls[1].result.complete(_reply(['已丢弃']));
@@ -589,17 +586,12 @@ void main() {
     'an imminent followup bubble lands before the interjection; remaining drafts are discarded',
     (tester) async {
       final fixture = _ChatFixture();
-      var ms = 0;
-      final chat = LunaChatEngine(
-        chatCompletion: fixture.complete,
-        monotonicMs: () => ms,
-      );
+      final chat = LunaChatEngine(chatCompletion: fixture.complete);
       addTearDown(chat.dispose);
       await tester.pump();
       final card = LunaRustBridge.activeCharacterCard.id;
       await chat.enterRoleChat(card);
       Future<void> tick(int d) async {
-        ms += d;
         await tester.pump(Duration(milliseconds: d));
         await tester.pump();
       }
@@ -632,7 +624,7 @@ void main() {
       expect(call.systemPromptOverride, isNotNull);
       call.result.complete(_reply(['好']));
       await tick(0);
-      await tick(2000);
+      await tick(3500);
       expect(chat.visibleMessagesForCard(card).map((m) => m.text), [
         '数吧',
         '一',
@@ -1136,7 +1128,7 @@ void main() {
 
       await _send(tester, '还想补一句', waitForMerge: false);
       expect(fixture.calls, hasLength(1));
-      expect(_pillStatus(tester), LunaTopPillStatus.typing);
+      expect(_pillStatus(tester), LunaTopPillStatus.idle);
       expect(_feedMessages(tester).map((message) => message.replyTurnId), [
         'msg_2',
         'msg_2',
@@ -1630,7 +1622,17 @@ void main() {
         usedModel: 'fixture',
       ),
     );
-    await pumpUntilIo(tester, () => find.byType(Badge).evaluate().isNotEmpty);
+    for (
+      var frame = 0;
+      frame < 30 && find.byType(Badge).evaluate().isEmpty;
+      frame++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(Badge), findsOneWidget);
     expect(find.text('[图片]'), findsOneWidget);
     await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
     await tester.pumpAndSettle();
@@ -1894,7 +1896,7 @@ void main() {
     (tester) async {
       final fixture = _ChatFixture();
       await _mount(tester, fixture);
-      await _send(tester, '想你');
+      await _send(tester, '想你' * 35);
       fixture.calls.single.result.complete(
         _reply(
           ['我也一直很想你'],
@@ -1905,9 +1907,9 @@ void main() {
       );
       await tester.pump();
       final badge = find.byKey(LunaChatFeed.reactionBadgeKey('msg_1'));
-      await tester.pump(const Duration(milliseconds: 49));
+      await tester.pump(const Duration(milliseconds: 2069));
       expect(badge, findsNothing);
-      await tester.pump(const Duration(milliseconds: 601));
+      await tester.pump(const Duration(milliseconds: 1));
       expect(badge, findsOneWidget);
       expect(find.text('我也一直很想你'), findsNothing);
       await _finishMotion(tester);
@@ -2039,70 +2041,62 @@ void main() {
     },
   );
 
-  testWidgets(
-    'detaching and restart keep the prefix and restore only the queued suffix',
-    (tester) async {
-      final storage = Directory.systemTemp.createTempSync('luna_chat_retry_');
-      LunaChatStorage.storageDirOverride = storage.path;
-      addTearDown(() {
-        LunaChatStorage.resetForTest();
-        storage.deleteSync(recursive: true);
-      });
-      final fixture = _ChatFixture();
-      await _mount(tester, fixture);
-      await _send(tester, '交付中断的用户消息');
-      fixture.calls.single.result.complete(_reply(['已验证的前缀', '已验证且尚未投递的后缀']));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 3500));
-      final prefixKey = find.byKey(LunaChatFeed.aiBubbleKey('msg_2'));
-      expect(prefixKey, findsOneWidget);
-      expect(find.text('已验证且尚未投递的后缀'), findsNothing);
+  testWidgets('detaching and cold start keep the scheduled suffix', (
+    tester,
+  ) async {
+    final storage = Directory.systemTemp.createTempSync('luna_chat_retry_');
+    LunaChatStorage.storageDirOverride = storage.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      storage.deleteSync(recursive: true);
+    });
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture);
+    await _send(tester, '交付中断的用户消息');
+    fixture.calls.single.result.complete(_reply(['已验证的前缀', '已验证且尚未投递的后缀']));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 3500));
+    final prefixKey = find.byKey(LunaChatFeed.aiBubbleKey('msg_2'));
+    expect(prefixKey, findsOneWidget);
+    expect(find.text('已验证且尚未投递的后缀'), findsNothing);
 
-      await _lifecycle(tester, AppLifecycleState.detached);
-      await _lifecycle(tester, AppLifecycleState.resumed);
-      await tester.pump();
-      expect(_retry('msg_1'), findsOneWidget);
-      expect(prefixKey, findsOneWidget);
+    await _lifecycle(tester, AppLifecycleState.detached);
+    await _flush(tester);
+    final partial = (await tester.runAsync(LunaChatStorage.load))!;
+    final suffix = partial.messagesByConversation.values.single.last;
+    final due = suffix.deliveryTiming!.deliverAtMs.toInt();
+    expect(suffix.replyDeferred, isTrue);
+    expect(suffix.sentAtMs, isNull);
 
-      // A normal send following the interrupted turn must not receive its prefix.
-      await _send(tester, '独立的新用户消息');
-      expect(fixture.calls[1].messages.single.content, '独立的新用户消息');
-      fixture.calls[1].result.complete(_reply(['独立的回复']));
-      await _finishMotion(tester);
-      await tester.tap(_retry('msg_1'));
-      await tester.pump();
-      expect(_retry('msg_1'), findsNothing);
-      expect(fixture.calls, hasLength(2));
-      await _flush(tester);
-
-      // Restart during the pending local delivery, with the durable snapshot.
-      await tester.pumpWidget(const SizedBox.shrink());
-      await _mount(tester, fixture);
-      expect(_retry('msg_1'), findsOneWidget);
-      expect(prefixKey, findsOneWidget);
-      expect(find.text('已验证且尚未投递的后缀'), findsNothing);
-      await tester.tap(_retry('msg_1'));
-      await tester.pump(const Duration(seconds: 8));
-      await tester.pumpAndSettle();
-      expect(fixture.calls, hasLength(2));
-      expect(_retry('msg_1'), findsNothing);
-      expect(prefixKey, findsOneWidget);
-      expect(find.text('已验证的前缀'), findsOneWidget);
-      expect(find.text('已验证且尚未投递的后缀'), findsOneWidget);
-      expect(find.text('交付中断的用户消息'), findsOneWidget);
-      expect(find.text('独立的回复'), findsOneWidget);
-      await _flush(tester);
-      final reload = (await tester.runAsync(LunaChatStorage.load))!;
-      final segments = reload.messagesByConversation.values.single.where(
-        (message) => message.id == 'msg_2' || message.id == 'msg_3',
-      );
-      expect(segments.map((message) => message.replyGroupId), [
-        'msg_1',
-        'msg_1',
-      ]);
-      expect(segments.every((message) => message.replyTurnId == null), isTrue);
-    },
-  );
+    await tester.pumpWidget(const SizedBox.shrink());
+    final restarted = LunaChatEngine(chatCompletion: fixture.complete);
+    addTearDown(restarted.dispose);
+    await pumpUntilIo(tester, () => restarted.historyHydrated);
+    final card = LunaRustBridge.activeCharacterCard.id;
+    await restarted.enterRoleChat(card);
+    expect(_retry('msg_1'), findsNothing);
+    List<String> visible() =>
+        restarted.visibleMessagesForCard(card).map((m) => m.text).toList();
+    expect(visible(), ['交付中断的用户消息', '已验证的前缀']);
+    await tester.pump(
+      Duration(milliseconds: due - clock.now().millisecondsSinceEpoch - 1),
+    );
+    expect(visible(), hasLength(2));
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(visible().last, '已验证且尚未投递的后缀');
+    expect(fixture.calls, hasLength(1));
+    await _flush(tester);
+    final reload = (await tester.runAsync(LunaChatStorage.load))!;
+    final segments = reload.messagesByConversation.values.single.where(
+      (m) => !m.isUser,
+    );
+    expect(segments.map((m) => m.replyGroupId), ['msg_1', 'msg_1']);
+    expect(segments.last.sentAtMs, due);
+    expect(segments.every((m) => m.replyTurnId == null), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await readDurableDrafts(tester);
+  });
 
   testWidgets(
     'typing delays the next request and clearing the draft releases it',
@@ -2146,73 +2140,67 @@ void main() {
     },
   );
 
-  testWidgets(
-    'switching chats clears a typing extension and preserves the unsent draft',
-    (tester) async {
-      _withTwoRoles('other_role', '另一个角色');
-      final fixture = _ChatFixture();
-      await _mount(tester, fixture, cardId: 'luna_default');
-      await _send(tester, '切换前发送', waitForMerge: false);
-      await tester.pump(const Duration(seconds: 2));
-      await tester.enterText(find.byType(TextField), '切换前草稿');
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(fixture.calls, isEmpty);
-      await _switchToRole(tester, 'other_role');
-      await _send(tester, '新对话');
-      expect(fixture.calls.single.messages.single.content, '新对话');
-      fixture.calls.single.result.complete(_reply(['好！']));
-      await _finishMotion(tester);
-      expect(fixture.calls, hasLength(1));
-    },
-  );
+  testWidgets('switching chats keeps a pending send and its unsent draft', (
+    tester,
+  ) async {
+    _withTwoRoles('other_role', '另一个角色');
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture, cardId: 'luna_default');
+    await _send(tester, '切换前发送', waitForMerge: false);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.enterText(find.byType(TextField), '切换前草稿');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fixture.calls, isEmpty);
+    await _switchToRole(tester, 'other_role');
+    await _send(tester, '新对话');
+    expect(fixture.calls.map((call) => call.messages.single.content), [
+      '切换前发送',
+      '新对话',
+    ]);
+    fixture.calls.first.result.complete(_reply(['前一角色答复']));
+    fixture.calls.last.result.complete(_reply(['好！']));
+    await _finishMotion(tester);
+    await _switchToRole(tester, 'luna_default');
+    expect(find.text('切换前草稿'), findsOneWidget);
+    expect(find.text('前一角色答复'), findsOneWidget);
+  });
 
-  testWidgets(
-    'switching chats isolates stale results and keeps one retry for a merge window',
-    (tester) async {
-      _withTwoRoles('other_role', '另一个角色');
-      final fixture = _ChatFixture();
-      await _mount(tester, fixture, cardId: 'luna_default');
-      await _send(tester, '合并的第一句', waitForMerge: false);
-      await tester.pump(const Duration(milliseconds: 150));
-      await _send(tester, '合并的第二句', waitForMerge: false);
-      expect(fixture.calls, isEmpty);
-      await tester.pump(const Duration(milliseconds: 2199));
-      expect(fixture.calls, isEmpty);
-      await tester.pump(const Duration(milliseconds: 1));
-      expect(fixture.calls.single.messages.single.content, '合并的第一句\n合并的第二句');
-      expect(
-        fixture.calls.single.timeContext!.currentUserText,
-        '合并的第一句\n合并的第二句',
-      );
-      expect(fixture.calls.single.timeContext!.isFirstTurn, isTrue);
+  testWidgets('two open turns deliver independently across a role switch', (
+    tester,
+  ) async {
+    _withTwoRoles('other_role', '另一个角色');
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture, cardId: 'luna_default');
+    await _send(tester, '合并的第一句', waitForMerge: false);
+    await tester.pump(const Duration(milliseconds: 150));
+    await _send(tester, '合并的第二句', waitForMerge: false);
+    expect(fixture.calls, isEmpty);
+    await tester.pump(const Duration(milliseconds: 2199));
+    expect(fixture.calls, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(fixture.calls.single.messages.single.content, '合并的第一句\n合并的第二句');
+    expect(fixture.calls.single.timeContext!.currentUserText, '合并的第一句\n合并的第二句');
+    expect(fixture.calls.single.timeContext!.isFirstTurn, isTrue);
 
-      await _switchToRole(tester, 'other_role');
-      await _send(tester, '另一会话');
-      expect(fixture.calls, hasLength(2));
-      expect(fixture.calls[1].timeContext!.isFirstTurn, isTrue);
-      expect(
-        fixture.calls[1].conversationId,
-        isNot(fixture.calls[0].conversationId),
-      );
-      fixture.calls[0].result.complete(_reply(['上一会话迟到的回复']));
-      fixture.calls[1].result.complete(_reply(['当前会话正常回复']));
-      await _finishMotion(tester);
-      expect(find.text('当前会话正常回复'), findsOneWidget);
-      expect(find.text('上一会话迟到的回复'), findsNothing);
+    await _switchToRole(tester, 'other_role');
+    await _send(tester, '另一会话');
+    expect(fixture.calls, hasLength(2));
+    expect(fixture.calls[1].timeContext!.isFirstTurn, isTrue);
+    expect(
+      fixture.calls[1].conversationId,
+      isNot(fixture.calls[0].conversationId),
+    );
+    fixture.calls[0].result.complete(_reply(['上一会话迟到的回复']));
+    fixture.calls[1].result.complete(_reply(['当前会话正常回复']));
+    await _finishMotion(tester);
+    expect(find.text('当前会话正常回复'), findsOneWidget);
+    expect(find.text('上一会话迟到的回复'), findsNothing);
 
-      await _switchToRole(tester, 'luna_default');
-      expect(_retry('msg_1'), findsNothing);
-      expect(_retry('msg_2'), findsOneWidget);
-      expect(find.text('上一会话迟到的回复'), findsNothing);
-      await tester.tap(_retry('msg_2'));
-      await tester.pump();
-      expect(fixture.calls, hasLength(3));
-      expect(fixture.calls[2].conversationId, fixture.calls[0].conversationId);
-      expect(fixture.calls[2].messages.single.content, '合并的第一句\n合并的第二句');
-      fixture.calls[2].result.complete(_reply(['恢复合并回复']));
-      await _finishMotion(tester);
-      expect(find.text('恢复合并回复'), findsOneWidget);
-      expect(_retry('msg_2'), findsNothing);
-    },
-  );
+    await _switchToRole(tester, 'luna_default');
+    expect(_retry('msg_1'), findsNothing);
+    expect(_retry('msg_2'), findsNothing);
+    expect(find.text('上一会话迟到的回复'), findsOneWidget);
+    expect(find.text('当前会话正常回复'), findsNothing);
+    expect(fixture.calls, hasLength(2));
+  });
 }

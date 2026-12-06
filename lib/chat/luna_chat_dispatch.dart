@@ -1,39 +1,38 @@
-part of 'main.dart';
+part of '../luna_chat_engine.dart';
 
 extension _LunaChatDispatch on LunaChatEngine {
   Future<void> _dispatchLiveCompletion({
     required _LunaReplyTurn turn,
-    required int gen,
     required CharacterCardDto card,
-    required int? requestId,
     required ChatTimeContextDto? timeContext,
     required List<LunaChatMessage> allMessages,
   }) async {
     final conversationId = turn.conversationId;
-    if (turn.readingStarted) {
-      _typingRhythm.providerStarted();
-    } else {
+    if (turn.reading case final reading?) await reading;
+    if (!_isCurrentReply(turn)) return;
+    if (turn.followup == null && turn.readyToTypeMs == null) {
       final previous = DateTime.tryParse(timeContext?.previousMessageAt ?? '');
       final current = DateTime.tryParse(timeContext?.currentMessageAt ?? '');
-      _typingRhythm.begin(
-        attention: turn.followup == null
-            ? _attentionFor(
-                card.id,
-                previous == null || current == null
-                    ? null
-                    : current.difference(previous),
-              )
-            : null,
-        readCharacters: allMessages.last.text.runes.length,
-        immediately: turn.followup != null,
+      final sent = allMessages.where(
+        (m) => m.isUser && m.replyTurnId == turn.id,
+      );
+      await _beginTurnReading(
+        turn,
+        sentAtMs: LunaChatEngine._epochMs(),
+        characters: sent.fold(0, (n, m) => n + m.text.runes.length),
+        photos: sent.fold(0, (n, m) => n + m.photos.length),
+        gap: previous == null || current == null
+            ? null
+            : current.difference(previous),
       );
     }
+    if (!_isCurrentReply(turn)) return;
     final int retainedStart = await _memoryPromptStart(
       conversationId,
       card.id,
       allMessages,
     );
-    if (!_isCurrentReply(conversationId, gen)) return;
+    if (!_isCurrentReply(turn)) return;
     final startIdx = math.min(
       retainedStart,
       turn.followup == null
@@ -41,7 +40,45 @@ extension _LunaChatDispatch on LunaChatEngine {
           : allMessages.length - 1,
     );
     final List<LunaChatMessage> window = allMessages.sublist(startIdx);
+    final String? jobId;
+    if (turn.followup == null &&
+        chatCompletion == null &&
+        LunaBackgroundBridge.isDetachedExecutionAvailable) {
+      if (!LunaRustBridge.isLiveProviderReadyFor(card.id)) {
+        throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
+      }
+      jobId =
+          'job_${turn.id}_${LunaChatEngine._epochMs()}_${++_detachedAttempt}';
+    } else {
+      jobId = null;
+    }
+    try {
+      await _dispatchPreparedCompletion(
+        turn: turn,
+        card: card,
+        allMessages: allMessages,
+        window: window,
+        startIdx: startIdx,
+        timeContext: timeContext,
+        jobId: jobId,
+      );
+    } finally {
+      if (jobId != null && turn.detachedJobId == null) {
+        await LunaBackgroundBridge.discardPreparedDetachedMedia(jobId);
+      }
+    }
+  }
 
+  Future<void> _dispatchPreparedCompletion({
+    required _LunaReplyTurn turn,
+    required CharacterCardDto card,
+    required List<LunaChatMessage> allMessages,
+    required List<LunaChatMessage> window,
+    required int startIdx,
+    required ChatTimeContextDto? timeContext,
+    required String? jobId,
+  }) async {
+    final conversationId = turn.conversationId;
     final encodedByMessageId = await encodeVisionWindow(
       window.reversed
           .where((message) => message.isUser && !message.isRecalled)
@@ -49,12 +86,23 @@ extension _LunaChatDispatch on LunaChatEngine {
             (message) =>
                 message.photos.map((photo) => MapEntry(message.id, photo)),
           ),
-      loadPhoto: _loadEncodedPhoto,
-      loadSlices: _loadPhotoEncoding,
-      isCurrent: () => !_disposed && gen == _replyGen,
+      loadPhoto: jobId == null
+          ? _loadEncodedPhoto
+          : (photo) => LunaPhotoPicker.encodePhotoForVision(
+              photo,
+              detachedJobId: jobId,
+            ),
+      loadSlices: jobId == null
+          ? _loadPhotoEncoding
+          : (photo, count) => LunaPhotoPicker.encodePhotoSlicesForVision(
+              photo,
+              count,
+              detachedJobId: jobId,
+            ),
+      isCurrent: () => _isCurrentReply(turn),
     );
 
-    if (!_isCurrentReply(conversationId, gen)) return;
+    if (!_isCurrentReply(turn)) return;
 
     final List<ChatTurnInput> turns = <ChatTurnInput>[];
     final quoteSourceIndices =
@@ -73,6 +121,7 @@ extension _LunaChatDispatch on LunaChatEngine {
           ChatImageInput(
             mimeType: image.mimeType,
             base64Data: image.base64Data,
+            filePath: image.filePath,
           ),
       ];
       final bool previousTurnIsSameRole =
@@ -180,20 +229,16 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
     final systemPromptOverride = turn.systemPromptOverride;
 
-    if (chatCompletion == null &&
-        LunaBackgroundBridge.isDetachedExecutionAvailable) {
-      if (!LunaRustBridge.isLiveProviderReadyFor(card.id)) {
-        throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
+    if (jobId != null) {
+      final committed = await _persistChatHistory();
+      if (!_isCurrentReply(turn)) return;
+      if (!committed && LunaChatStorage.isPersistenceAvailable) {
+        throw const _LunaReplyFailure(LunaEvent.storageFailed);
       }
-      if (turn.followup == null) {
-        unawaited(_recordUserActivityAndSyncSchedule(card.id, conversationId));
-      }
-      final String userMsgId = turn.followup != null
-          ? allMessages.lastWhere((m) => m.isUser).id
-          : allMessages
-                .lastWhere((m) => m.isUser && m.replyTurnId == turn.id)
-                .id;
-      final String jobId = 'job_${turn.id}';
+      final userMsgId = allMessages
+          .lastWhere((m) => m.isUser && m.replyTurnId == turn.id)
+          .id;
+      turn.requestId = LunaRustBridge.beginRequest();
       final Map<String, Object?> payload = _buildDetachedJobPayload(
         jobId: jobId,
         turn: turn,
@@ -208,37 +253,46 @@ extension _LunaChatDispatch on LunaChatEngine {
         autoGenerateImage: autoGenerateImage,
       );
       turn.detachedJobId = jobId;
-      final LunaNativeDetachedJob? submitted =
-          await LunaBackgroundBridge.submitDetachedJob(payload);
-      if (!_isCurrentReply(conversationId, gen)) return;
-      if (submitted != null) {
-        turn.detachedJobId = submitted.jobId;
-        await _waitForDetachedJob(turn: turn, jobId: submitted.jobId, gen: gen);
-        if (turn.detachedErrorEvent case final LunaEvent err) {
-          throw _LunaReplyFailure(err);
+      final LunaNativeDetachedJob submitted;
+      try {
+        final result = await LunaBackgroundBridge.submitDetachedJob(
+          payload,
+          isCurrent: () => _isCurrentReply(turn) || _disposed,
+        );
+        if (result == null) {
+          LunaRustBridge.cancelRequest(turn.requestId);
+          turn.detachedJobId = null;
+          if (!_isCurrentReply(turn)) return;
+          throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
         }
-        return;
+        submitted = result;
+      } catch (_) {
+        LunaRustBridge.cancelRequest(turn.requestId);
+        turn.detachedJobId = null;
+        rethrow;
       }
-      turn.detachedJobId = null;
-      if (turn.followup != null &&
-          (!_foreground || _openCardId != card.id || _followupAnchor == null)) {
-        return;
+      if (!_isCurrentReply(turn)) return;
+      await _waitForDetachedJob(turn, submitted.jobId);
+      if (turn.detachedErrorEvent case final LunaEvent err) {
+        throw _LunaReplyFailure(err);
       }
+      return;
     }
 
     final complete = chatCompletion ?? LunaRustBridge.sendLiveChatMessage;
+    if (chatCompletion == null) turn.requestId = LunaRustBridge.beginRequest();
     final live = await complete(
       messages: turns,
       conversationId: conversationId,
       retainedStart: startIdx,
       interactionContext: interactionContext,
       cardId: card.id,
-      requestId: requestId,
+      requestId: turn.requestId,
       timeContext: timeContext,
       systemPromptOverride: systemPromptOverride,
     );
 
-    if (!_isCurrentReply(conversationId, gen)) return;
+    if (!_isCurrentReply(turn)) return;
 
     if (live == null) {
       throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
@@ -252,7 +306,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
     turn.sustain = live.followupSustain == true;
     turn.checkinDelivery = live.checkinDelivery;
-    _typingRhythm.apply(live.typingRhythm);
+    turn.rhythm = live.typingRhythm;
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
     if (autoGenerateImage) {
@@ -277,7 +331,12 @@ extension _LunaChatDispatch on LunaChatEngine {
     final bool hasImageTask =
         imageDirective != null &&
         LunaRustBridge.isImageProviderReadyFor(card.id);
-    final (:segments, :postImageSegments, :imageQuoteId, :recall) = _visibleReply(
+    final (
+      :segments,
+      :postImageSegments,
+      :imageQuoteId,
+      :recall,
+    ) = _visibleReply(
       live.segments,
       live.postImageSegments,
       hasImage: hasImageTask,
@@ -292,20 +351,19 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
     if (live.silentCompletion && segments.isEmpty && !hasImageTask) return;
 
-    final reaction = recall == null ? live.reactionEmoji : null;
+    final reaction = recall == null && turn.followup == null
+        ? live.reactionEmoji
+        : null;
     Future<bool>? reactionLead;
     if (reaction != null) {
-      final readingMs = 500 + _interactionRandom.nextInt(601);
-      final remainingMs = readingMs - live.latencyMs;
-      if (remainingMs > 0 &&
-          !await _waitForReplySegment(conversationId, gen, remainingMs)) {
+      final remainingMs = turn.readyToTypeMs! - LunaChatEngine._epochMs();
+      if (remainingMs > 0 && !await _waitForReplySegment(turn, remainingMs)) {
         return;
       }
       if (segments.isNotEmpty || hasImageTask) {
         _previewReplyReaction(turn, reaction);
         reactionLead = _waitForReplySegment(
-          conversationId,
-          gen,
+          turn,
           LunaChatEngine._reactionLeadMs,
         );
       }
@@ -314,13 +372,12 @@ extension _LunaChatDispatch on LunaChatEngine {
     LunaPickedPhoto? photo;
     if (hasImageTask) {
       photo = await _prepareReplyImage(
-        conversationId: conversationId,
-        gen: gen,
+        turn: turn,
         directive: imageDirective,
         cardId: card.id,
         history: allMessages,
       );
-      if (!_isCurrentReply(conversationId, gen)) return;
+      if (!_isCurrentReply(turn)) return;
       LunaDiagnostics.record(LunaEvent.imageReady);
     }
     _stageReply(
@@ -343,7 +400,8 @@ typedef _ReplyBubble = ({String text, String? quoteId});
   List<_ReplyBubble> postImageSegments,
   String? imageQuoteId,
   RecallDirectiveDto? recall,
-}) _visibleReply(
+})
+_visibleReply(
   List<String> beforeImage,
   List<String> afterImage, {
   required bool hasImage,
@@ -383,9 +441,7 @@ typedef _ReplyBubble = ({String text, String? quoteId});
     } else if (hasImage) {
       quoteIds[null] = legacyId;
     } else {
-      final firstPost = cleanedPostImage.indexWhere(
-        (text) => text.isNotEmpty,
-      );
+      final firstPost = cleanedPostImage.indexWhere((text) => text.isNotEmpty);
       if (firstPost >= 0) {
         quoteIds[cleanedSegments.length + firstPost] = legacyId;
       }

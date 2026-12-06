@@ -189,6 +189,7 @@ fn sanitize_reference_image(mut img: ChatImageInput) -> Option<ChatImageInput> {
     Some(ChatImageInput {
         mime_type: mime,
         base64_data: img.base64_data,
+        file_path: None,
     })
 }
 
@@ -832,7 +833,7 @@ fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(String, St
     Ok((mime, encoded))
 }
 
-fn encode_downloaded_image(
+pub(crate) fn encode_downloaded_image(
     reader: impl Read,
     max_bytes: usize,
 ) -> Result<(&'static str, String), String> {
@@ -1040,6 +1041,7 @@ mod tests {
         let cleaned_ref = sanitize_reference_image(ChatImageInput {
             mime_type: String::new(),
             base64_data: format!("data:image/png;base64, {b64} \n"),
+            file_path: None,
         })
         .expect("sanitized reference image");
         assert_eq!(cleaned_ref.mime_type, "image/png");

@@ -46,6 +46,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
+        LunaForegroundState.isAppInForeground = true
         // Silent, zero-jank background cache hygiene on launch/foreground.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
     }
@@ -58,12 +59,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onPause() {
-        LunaForegroundState.isAppInForeground = false
-        super.onPause()
-    }
-
     override fun onStop() {
+        LunaForegroundState.isAppInForeground = false
         super.onStop()
         // Reclaim stale temporary images/tmp artifacts silently when backgrounded.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)

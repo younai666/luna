@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +31,8 @@ class LunaNativeDetachedJob {
     this.conversationId,
     this.replyTurnId,
     this.error,
+    this.createdAtMs = 0,
+    this.readyToTypeMs,
   });
 
   final String jobId;
@@ -39,14 +42,16 @@ class LunaNativeDetachedJob {
   final String? conversationId;
   final String? replyTurnId;
   final String? error;
+  final int createdAtMs;
+  final int? readyToTypeMs;
 
   bool get isRunning => status == 'running' || status == 'pending';
   bool get isCompleted => status == 'completed';
   bool get isFailed => status == 'failed';
 
   static LunaNativeDetachedJob? fromMap(Map<Object?, Object?> raw) {
-    final String jobId = (raw['jobId'] as String? ?? raw['job_id'] as String? ?? '')
-        .trim();
+    final String jobId =
+        (raw['jobId'] as String? ?? raw['job_id'] as String? ?? '').trim();
     if (jobId.isEmpty) return null;
     final String status = (raw['status'] as String? ?? 'running').trim();
     return LunaNativeDetachedJob(
@@ -61,7 +66,10 @@ class LunaNativeDetachedJob {
       replyTurnId:
           (raw['replyTurnId'] as String? ?? raw['reply_turn_id'] as String?)
               ?.trim(),
-      error: (raw['error'] as String? ?? raw['errorMessage'] as String?)?.trim(),
+      error: (raw['error'] as String? ?? raw['errorMessage'] as String?)
+          ?.trim(),
+      createdAtMs: (raw['createdAtMs'] as int?) ?? 0,
+      readyToTypeMs: raw['readyToTypeMs'] as int?,
     );
   }
 }
@@ -155,14 +163,19 @@ class LunaBackgroundBridge {
   /// `shortService` + Rust JNI runner. Returns `null` when running in a
   /// headless/non-Android environment without the native host channel.
   static Future<LunaNativeDetachedJob?> submitDetachedJob(
-    Map<String, Object?> jobPayload,
-  ) async {
+    Map<String, Object?> jobPayload, {
+    required bool Function() isCurrent,
+  }) async {
     if (!_isAndroid) return null;
     try {
-      final raw = await _channel.invokeMethod<Object?>(
-        'submitDetachedJob',
-        jsonEncode(jobPayload),
+      final payload = await Isolate.run(
+        () => utf8.encode(jsonEncode(jobPayload)),
       );
+      if (!isCurrent()) return null;
+      final raw = await _channel.invokeMethod<Object?>('submitDetachedJob', {
+        'jobId': jobPayload['job_id'],
+        'payload': payload,
+      });
       if (raw is Map<Object?, Object?>) {
         return LunaNativeDetachedJob.fromMap(raw);
       }
@@ -171,6 +184,16 @@ class LunaBackgroundBridge {
       return null;
     }
   }
+
+  static Future<void> cancelDetachedJob(String jobId) =>
+      _invoke<void>('cancelDetachedJob', arguments: jobId, fallback: null);
+
+  static Future<void> discardPreparedDetachedMedia(String jobId) =>
+      _invoke<void>(
+        'discardPreparedDetachedMedia',
+        arguments: jobId,
+        fallback: null,
+      );
 
   static Future<LunaNativeDetachedJob?> getDetachedJobStatus(
     String jobId,
@@ -192,8 +215,7 @@ class LunaBackgroundBridge {
     if (raw == null || raw.isEmpty) return const <LunaNativeDetachedJob>[];
     return [
       for (final item in raw)
-        if (item is Map<Object?, Object?>)
-          ?LunaNativeDetachedJob.fromMap(item),
+        if (item is Map<Object?, Object?>) ?LunaNativeDetachedJob.fromMap(item),
     ];
   }
 
@@ -237,34 +259,24 @@ class LunaBackgroundBridge {
     );
   }
 
-  static Future<bool> requestNotificationPermission() => _invoke<bool>(
-    'requestNotificationPermission',
-    fallback: true,
-  );
+  static Future<bool> requestNotificationPermission() =>
+      _invoke<bool>('requestNotificationPermission', fallback: true);
 
-  static Future<bool> getExactAlarmPermissionStatus() => _invoke<bool>(
-    'getExactAlarmPermissionStatus',
-    fallback: true,
-  );
+  static Future<bool> getExactAlarmPermissionStatus() =>
+      _invoke<bool>('getExactAlarmPermissionStatus', fallback: true);
 
-  static Future<bool> openExactAlarmSettings() => _invoke<bool>(
-    'openExactAlarmSettings',
-    fallback: false,
-  );
+  static Future<bool> openExactAlarmSettings() =>
+      _invoke<bool>('openExactAlarmSettings', fallback: false);
 
-  static Future<bool> isIgnoringBatteryOptimizations() => _invoke<bool>(
-    'isIgnoringBatteryOptimizations',
-    fallback: true,
-  );
+  static Future<bool> isIgnoringBatteryOptimizations() =>
+      _invoke<bool>('isIgnoringBatteryOptimizations', fallback: true);
 
   /// Opens the system exemption prompt or application details as appropriate.
   static Future<bool> openBatteryPermissionSettings() =>
       _invoke<bool>('openBatteryPermissionSettings', fallback: false);
 
-  static Future<bool> isEnhancedKeepaliveEnabled() => _invoke<bool>(
-    'isEnhancedKeepaliveEnabled',
-    fallback: false,
-  );
+  static Future<bool> isEnhancedKeepaliveEnabled() =>
+      _invoke<bool>('isEnhancedKeepaliveEnabled', fallback: false);
 
   static Future<bool> setEnhancedKeepaliveEnabled(bool enabled) =>
       _invoke<bool>(

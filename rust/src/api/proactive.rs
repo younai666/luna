@@ -1,10 +1,11 @@
 use crate::api::chat_completion::{RecallDirectiveDto, ReplySegmentQuoteDto, ReplyTypingRhythm};
 use crate::api::provider_config::all_character_cards_snapshot;
+use crate::api::reply_delivery::{ReplyAttention, ReplyDeliveryTiming};
 use crate::background_inbox::{
     ack_inbox_events_internal, get_detached_job_status_internal,
     list_active_detached_jobs_internal, list_pending_inbox_events_internal,
 };
-use crate::living_timeline::{advance_live_state_0token, load_live_state, resolve_local_clock};
+use crate::living_timeline::{advance_live_state_0token, resolve_local_clock};
 use crate::memory::Store;
 use crate::proactive_engine::{
     load_proactive_state, record_user_activity_internal, secure_random_u64,
@@ -33,6 +34,8 @@ pub struct LiveCharacterStateDto {
     pub location: String,
     pub activity: String,
     pub mood: String,
+    pub attention: ReplyAttention,
+    pub emotion_strength: u8,
     pub updated_at_ms: i64,
 }
 
@@ -40,6 +43,7 @@ pub struct LiveCharacterStateDto {
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundInboxEventDto {
+    pub delivery_timing: Option<Vec<ReplyDeliveryTiming>>,
     pub silent_completion: Option<bool>,
     pub followup_delay_sec: Option<u32>,
     pub followup_sustain: Option<bool>,
@@ -162,7 +166,12 @@ pub fn record_user_message_activity(
 
 /// Confirms the precise check-in bubble after Flutter has persisted a direct reply.
 pub fn confirm_event_checkin(card_id: String, text: String, sent_at_ms: i64) -> Result<(), String> {
-    Store::current().and_then(|s| s.write_with(|tx| Store::confirm_reserved_checkin(tx, &card_id, &text, sent_at_ms).map(|_| ())))
+    Store::current()
+        .and_then(|s| {
+            s.write_with(|tx| {
+                Store::confirm_reserved_checkin(tx, &card_id, &text, sent_at_ms).map(|_| ())
+            })
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -172,26 +181,25 @@ pub fn load_live_character_state(
     local_offset_minutes: i32,
 ) -> Result<Option<LiveCharacterStateDto>, String> {
     let store = Store::current().map_err(|e| e.to_string())?;
-    if let Some((_, live)) =
-        advance_live_state_0token(&store, &card_id, now_ms, local_offset_minutes)?
-    {
-        return Ok(Some(LiveCharacterStateDto {
-            card_id: live.card_id,
-            local_date: live.local_date,
-            location: live.location,
-            activity: live.activity,
-            mood: live.mood,
-            updated_at_ms: live.updated_at_ms,
-        }));
-    }
-    Ok(load_live_state(&store, &card_id)?.map(|live| LiveCharacterStateDto {
-        card_id: live.card_id,
-        local_date: live.local_date,
-        location: live.location,
-        activity: live.activity,
-        mood: live.mood,
-        updated_at_ms: live.updated_at_ms,
-    }))
+    Ok(
+        advance_live_state_0token(&store, &card_id, now_ms, local_offset_minutes)?.map(
+            |(_, live)| {
+                let attention = live.attention_at(now_ms);
+                let emotion_strength = live.emotion_strength(now_ms);
+                let mood = live.mood_at(now_ms);
+                LiveCharacterStateDto {
+                    card_id: live.card_id,
+                    local_date: live.local_date,
+                    location: live.location,
+                    activity: live.activity,
+                    mood,
+                    attention,
+                    emotion_strength,
+                    updated_at_ms: live.updated_at_ms,
+                }
+            },
+        ),
+    )
 }
 
 pub fn list_pending_inbox_events() -> Result<Vec<BackgroundInboxEventDto>, String> {

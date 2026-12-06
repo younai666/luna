@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_silent_companion_capabilities`, `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
+// These functions are ignored because they are not marked as `pub`: `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
@@ -48,10 +48,18 @@ class ChatImageInput {
   /// Raw base64 payload (without `data:...;base64,` prefix).
   final String base64Data;
 
-  const ChatImageInput({required this.mimeType, required this.base64Data});
+  /// Prepared image in the private spool for a detached job.
+  final String? filePath;
+
+  const ChatImageInput({
+    required this.mimeType,
+    required this.base64Data,
+    this.filePath,
+  });
 
   @override
-  int get hashCode => mimeType.hashCode ^ base64Data.hashCode;
+  int get hashCode =>
+      mimeType.hashCode ^ base64Data.hashCode ^ filePath.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -59,7 +67,8 @@ class ChatImageInput {
       other is ChatImageInput &&
           runtimeType == other.runtimeType &&
           mimeType == other.mimeType &&
-          base64Data == other.base64Data;
+          base64Data == other.base64Data &&
+          filePath == other.filePath;
 }
 
 class ChatInteractionContextDto {
@@ -80,6 +89,9 @@ class ChatInteractionContextDto {
     this.lastRecallAtMs,
     this.userTurnsSinceRecall,
   });
+
+  static Future<ChatInteractionContextDto> default_() => RustLib.instance.api
+      .crateApiChatCompletionChatInteractionContextDtoDefault();
 
   @override
   int get hashCode =>
@@ -249,6 +261,9 @@ class ChatTimeContextDto {
     this.previousMessageAt,
     required this.currentUserText,
   });
+
+  static Future<ChatTimeContextDto> default_() =>
+      RustLib.instance.api.crateApiChatCompletionChatTimeContextDtoDefault();
 
   @override
   int get hashCode =>

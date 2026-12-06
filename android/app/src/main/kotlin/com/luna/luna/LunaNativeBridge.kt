@@ -47,7 +47,7 @@ internal object LunaNativeBridge {
         storageDir: ByteArray,
         textVaultJson: ByteArray,
         imageVaultJson: ByteArray,
-        jobJson: ByteArray
+        jobId: ByteArray
     ): ByteArray
 
     private external fun nativeExecuteProactiveTick(
@@ -59,15 +59,9 @@ internal object LunaNativeBridge {
         localOffsetMinutes: Int
     ): ByteArray
 
-    private external fun nativeExecuteQuickReply(
-        storageDir: ByteArray,
-        textVaultJson: ByteArray,
-        imageVaultJson: ByteArray,
-        cardId: ByteArray,
-        userText: ByteArray,
-        nowMs: Long,
-        localOffsetMinutes: Int
-    ): ByteArray
+    private external fun nativeRegisterDetachedJob(storageDir: ByteArray, jobId: ByteArray): ByteArray
+
+    private external fun nativeStopDetachedJob(storageDir: ByteArray, jobId: ByteArray, error: ByteArray): ByteArray
 
     private external fun nativeListProactiveSchedules(
         storageDir: ByteArray,
@@ -89,14 +83,9 @@ internal object LunaNativeBridge {
     fun localOffsetMinutes(nowMs: Long = System.currentTimeMillis()): Int =
         TimeZone.getDefault().getOffset(nowMs) / 60_000
 
-    fun executeDetachedJob(context: Context, jobJson: String): JSONObject {
+    fun executeDetachedJob(context: Context, jobId: String): JSONObject {
         val result = withVaultAndNative(context) { storageDirBytes, textBytes, imageBytes ->
-            val jobBytes = jobJson.toByteArray(StandardCharsets.UTF_8)
-            try {
-                nativeExecuteDetachedJob(storageDirBytes, textBytes, imageBytes, jobBytes)
-            } finally {
-                Arrays.fill(jobBytes, 0.toByte())
-            }
+            nativeExecuteDetachedJob(storageDirBytes, textBytes, imageBytes, jobId.toByteArray())
         }
         return finalizeGeneratedSpriteIfNeeded(context, result)
     }
@@ -119,25 +108,17 @@ internal object LunaNativeBridge {
         }
     }
 
-    fun executeQuickReply(
-        context: Context,
-        cardId: String,
-        userText: String,
-        nowMs: Long = System.currentTimeMillis()
-    ): JSONObject {
-        val offset = localOffsetMinutes(nowMs)
-        val result = withVaultAndNative(context) { storageDirBytes, textBytes, imageBytes ->
-            nativeExecuteQuickReply(
-                storageDirBytes,
-                textBytes,
-                imageBytes,
-                cardId.toByteArray(StandardCharsets.UTF_8),
-                userText.toByteArray(StandardCharsets.UTF_8),
-                nowMs,
-                offset
-            )
-        }
-        return finalizeGeneratedSpriteIfNeeded(context, result)
+    fun registerDetachedJob(context: Context, jobId: String): JSONObject {
+        ensureLoaded()
+        val result = parseJsonObject(nativeRegisterDetachedJob(context.filesDir.path.toByteArray(), jobId.toByteArray()))
+        check(result.getBoolean("ok")) { result.getString("error_message") }
+        return result
+    }
+
+    fun stopDetachedJob(context: Context, jobId: String, error: String) {
+        ensureLoaded()
+        val result = parseJsonObject(nativeStopDetachedJob(context.filesDir.path.toByteArray(), jobId.toByteArray(), error.toByteArray()))
+        check(result.getBoolean("ok")) { result.getString("error_message") }
     }
 
     fun listProactiveSchedules(
@@ -159,7 +140,8 @@ internal object LunaNativeBridge {
         )
         if (raw.isEmpty()) return null
         val parsed = parseJsonObject(raw)
-        return if (parsed.optBoolean("found", true) && parsed.has("job_id")) parsed else null
+        check(parsed.getBoolean("ok")) { parsed.getString("error_message") }
+        return if (parsed.getBoolean("found")) parsed else null
     }
 
     fun finalizeInboxMedia(context: Context, eventId: String, finalPath: String): JSONObject {
@@ -209,7 +191,6 @@ internal object LunaNativeBridge {
             val dir = spriteFile.parentFile ?: return result
             val gifFile = File(dir, "luna_gif_${System.currentTimeMillis()}.gif")
             val tmpFile = File.createTempFile("luna_gif_", ".tmp", dir)
-            var committed = false
             try {
                 val sprite = LunaGifEncoder.decodeGifSprite(spriteFile)
                 try {
@@ -226,19 +207,21 @@ internal object LunaNativeBridge {
                 if (!tmpFile.renameTo(gifFile)) {
                     throw IllegalStateException("Failed to commit animated GIF.")
                 }
-                committed = true
             } finally {
                 tmpFile.delete()
-                if (!committed) gifFile.delete()
             }
-            val finalizeResp = finalizeInboxMedia(context, eventId, gifFile.absolutePath)
-            if (finalizeResp.optBoolean("ok", false)) {
-                result.put("generated_image_path", gifFile.absolutePath)
-                result.put("generated_image_mime", "image/gif")
-                result.put("generated_image_is_sprite_sheet", false)
+            try {
+                val finalizeResp = finalizeInboxMedia(context, eventId, gifFile.absolutePath)
+                check(finalizeResp.getBoolean("ok")) { finalizeResp.optText("error_message", "Inbox event disappeared.") }
+            } catch (error: Exception) {
+                gifFile.delete()
+                throw error
             }
+            result.put("generated_image_path", gifFile.absolutePath)
+            result.put("generated_image_mime", "image/gif")
+            result.put("generated_image_is_sprite_sheet", false)
             result
-        } catch (t: Throwable) {
+        } catch (t: Exception) {
             Log.w(TAG, "Sprite-to-GIF conversion failed; keeping raw generated image", t)
             result
         }

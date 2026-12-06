@@ -1,0 +1,124 @@
+part of '../luna_chat_feed.dart';
+
+class _PhotoBubbleGroup extends StatelessWidget {
+  const _PhotoBubbleGroup({
+    required this.photos,
+    required this.messageId,
+    required this.maxWidth,
+    required this.alignRight,
+    this.onReply,
+  });
+
+  final List<LunaPickedPhoto> photos;
+  final String messageId;
+  final double maxWidth;
+  final bool alignRight;
+  final VoidCallback? onReply;
+
+  @override
+  Widget build(BuildContext context) {
+    if (photos.length == 1) {
+      return _PhotoPreviewBubble(
+        photo: photos.first,
+        heroTag: alignRight ? null : (messageId, 0),
+        width: math.min(220.0, maxWidth),
+        height: 176.0,
+        onReply: onReply,
+      );
+    }
+
+    final double tileSize = math.min(126.0, (maxWidth - 8.0) * 0.5);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Wrap(
+        spacing: 8.0,
+        runSpacing: 8.0,
+        alignment: alignRight ? WrapAlignment.end : WrapAlignment.start,
+        children: <Widget>[
+          for (final (index, photo) in photos.indexed)
+            _PhotoPreviewBubble(
+              photo: photo,
+              heroTag: alignRight ? null : (messageId, index),
+              width: tileSize,
+              height: tileSize,
+              onReply: onReply,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoPreviewBubble extends StatelessWidget {
+  const _PhotoPreviewBubble({
+    required this.photo,
+    required this.heroTag,
+    required this.width,
+    required this.height,
+    this.onReply,
+  });
+
+  final LunaPickedPhoto photo;
+  final Object? heroTag;
+  final double width;
+  final double height;
+  final VoidCallback? onReply;
+
+  static Widget _fallback() => const ColoredBox(
+    color: Color(0xFF141416),
+    child: Center(child: LunaGlyph.photo(size: 28.0)),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: const Color(0xFF141416),
+        borderRadius: BorderRadius.circular(18.0),
+        border: Border.all(color: LunaColors.userBubbleBorder, width: 0.5),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(17.5),
+        child: photo.path.isEmpty
+            ? _fallback()
+            : LunaCoverFileImage(
+                path: photo.path,
+                resizeGif:
+                    photo.path.toLowerCase().endsWith('.gif') ||
+                    photo.name.toLowerCase().endsWith('.gif'),
+                errorBuilder: (_, _, _) => _fallback(),
+              ),
+      ),
+    );
+    final tag = heroTag;
+    if (tag == null || photo.path.isEmpty) {
+      return onReply == null
+          ? preview
+          : LunaPhotoActions(
+              path: photo.path,
+              onReply: onReply,
+              child: preview,
+            );
+    }
+    void open() {
+      LunaDiagnostics.record(LunaEvent.mediaOpened);
+      showLunaPhotoViewer(context, photo.path, tag);
+    }
+
+    return Semantics(
+      button: true,
+      label: '放大 AI 图片',
+      child: LunaPhotoActions(
+        path: photo.path,
+        onTap: open,
+        onReply: onReply,
+        child: HeroMode(
+          enabled: !MediaQuery.disableAnimationsOf(context),
+          child: Hero(tag: tag, child: preview),
+        ),
+      ),
+    );
+  }
+}

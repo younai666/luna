@@ -103,10 +103,14 @@ impl Store {
         conversation: &str,
         card: &str,
     ) -> DbResult<MemoryCheckpointDto> {
-        Ok(history(&*self.connect(None)?, conversation)?
-            .filter(|row| row.card == card && !row.deleted)
-            .map(History::checkpoint)
-            .unwrap_or_default())
+        Ok(match history(&*self.connect(None)?, conversation)? {
+            Some(row) if row.card == card && !row.deleted => row.checkpoint(),
+            Some(row) => MemoryCheckpointDto {
+                history_version: row.version,
+                ..MemoryCheckpointDto::default()
+            },
+            None => MemoryCheckpointDto::default(),
+        })
     }
 
     pub(crate) fn sync_history(
@@ -150,8 +154,22 @@ impl Store {
         self.write(None, |tx| {
             establish(tx, &conversation, &card)?;
             let Some(mut current) = history(tx, &conversation)? else { return Ok(None); };
-            if current.deleted || current.card != card || current.indexed != expected_count
-                || current.last_id != expected_last_id || current.version != expected_history_version {
+            if current.version != expected_history_version {
+                return Ok(None);
+            }
+            let reestablish = current.deleted || current.card != card;
+            if reestablish {
+                // A new owner receives an empty checkpoint carrying the old row's
+                // version. Work queued before a delete or rebind cannot revive it.
+                if (!reset && (expected_count != 0 || !expected_last_id.is_empty()))
+                    || !local_minutes.is_empty() {
+                    return Ok(None);
+                }
+                purge_history(tx, &conversation)?;
+                tx.execute("UPDATE conversations SET card_id=?2,deleted=0,changed_at_ms=?3
+                    WHERE conversation_id=?1", params![conversation,card,at])?;
+                current = history(tx, &conversation)?.expect("reestablished conversation");
+            } else if current.indexed != expected_count || current.last_id != expected_last_id {
                 return Ok(None);
             }
             let old_timed = current.timed;
@@ -166,7 +184,7 @@ impl Store {
                 current.timed = end;
             }
             let cutoff: i64 = tx.query_row("SELECT cleared_at_ms FROM role_memory WHERE card_id=?1", [&card], |row| row.get(0))?;
-            if reset {
+            if reset && !reestablish {
                 retire_replaced_history(tx, &card, &conversation, at)?;
                 purge_history(tx, &conversation)?;
                 current = history(tx, &conversation)?.expect("reset conversation");

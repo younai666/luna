@@ -1,4 +1,4 @@
-part of 'main.dart';
+part of '../luna_chat_engine.dart';
 
 extension _LunaConversationMaintenance on LunaChatEngine {
   Future<void> _reconcileMemory(
@@ -10,8 +10,8 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       await LunaRustBridge.reconcileStoredMemory([
         for (final conversation in conversations) conversation.id,
       ]);
-    } catch (_) {
-      LunaDiagnostics.record(LunaEvent.memoryFailed);
+    } catch (error) {
+      LunaDiagnostics.recordMemoryHistoryFailure(error);
     }
   }
 
@@ -33,8 +33,8 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       }
       try {
         await _indexMemoryHistory(id, cardId);
-      } catch (_) {
-        LunaDiagnostics.record(LunaEvent.memoryFailed);
+      } catch (error) {
+        LunaDiagnostics.recordMemoryHistoryFailure(error);
       } finally {
         _maintaining.remove(id);
         if (_queuedMaintenance.containsKey(id)) _scheduleMaintenance(id);
@@ -58,7 +58,10 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       ifAbsent: () => flushTail,
     );
     if (_maintaining.add(conversationId)) {
-      _runDetached(_drainMaintenance(conversationId), LunaEvent.memoryFailed);
+      runLunaDetached(
+        _drainMaintenance(conversationId),
+        LunaEvent.memoryFailed,
+      );
     }
   }
 
@@ -85,7 +88,12 @@ extension _LunaConversationMaintenance on LunaChatEngine {
           indexed = previous.history;
         } else {
           if (!await LunaChatStorage.flushPending()) continue;
-          indexed = await _indexMemoryHistory(conversationId, cardId);
+          try {
+            indexed = await _indexMemoryHistory(conversationId, cardId);
+          } catch (error) {
+            LunaDiagnostics.recordMemoryHistoryFailure(error);
+            continue;
+          }
         }
         if (indexed == null ||
             _disposed ||
@@ -154,23 +162,24 @@ extension _LunaConversationMaintenance on LunaChatEngine {
   Future<void> _syncHistoryForMemoryRefresh(String cardId) async {
     await _historyReady;
     await _memoryReconciliation;
-    if (_disposed ||
-        _historyLoadFailed ||
-        !await LunaChatStorage.flushPending()) {
-      throw StateError('无法同步对话历史，请稍后重试');
-    }
-    for (final conversation in _conversations.toList(growable: false)) {
-      if (conversation.characterCardId != cardId) continue;
-      try {
-        if (await _indexMemoryHistory(conversation.id, cardId) != null) {
-          continue;
+    try {
+      if (_disposed || _historyLoadFailed) {
+        throw StateError('聊天记录未就绪');
+      }
+      if (!await LunaChatStorage.flushPending()) {
+        throw StateError('聊天记录尚未写入磁盘');
+      }
+      for (final conversation in _conversations.toList(growable: false)) {
+        if (conversation.characterCardId != cardId) continue;
+        final indexed = await _indexMemoryHistory(conversation.id, cardId);
+        if (indexed == null &&
+            _conversation(conversation.id)?.characterCardId == cardId) {
+          throw StateError('记忆索引检查点已变更');
         }
-      } catch (_) {
-        LunaDiagnostics.record(LunaEvent.memoryFailed);
       }
-      if (_conversation(conversation.id)?.characterCardId == cardId) {
-        throw StateError('无法同步对话历史，请稍后重试');
-      }
+    } catch (error) {
+      LunaDiagnostics.recordMemoryHistoryFailure(error);
+      rethrow;
     }
   }
 
@@ -291,9 +300,12 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     List<int> recalled,
   ) async {
     if (recalled.length <= checkpoint.recalledCount) return checkpoint;
-    final updated = await LunaRustBridge.syncIndexedRetractions(conversationId, cardId, [
-      for (final i in recalled) messages[i].id,
-    ], checkpoint.historyVersion);
+    final updated = await LunaRustBridge.syncIndexedRetractions(
+      conversationId,
+      cardId,
+      [for (final i in recalled) messages[i].id],
+      checkpoint.historyVersion,
+    );
     return updated?.indexedCount == checkpoint.indexedCount ? updated : null;
   }
 
@@ -351,7 +363,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       () {
         _reflectionTimers.remove(cardId);
         if (_disposed || LunaRustBridge.characterCard(cardId) == null) return;
-        _runDetached(
+        runLunaDetached(
           _reflectMemory(cardId, idle: !doNow),
           LunaEvent.memoryFailed,
         );

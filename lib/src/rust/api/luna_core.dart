@@ -14,6 +14,10 @@ String engineStatus() => RustLib.instance.api.crateApiLunaCoreEngineStatus();
 int startLunaRequest() =>
     RustLib.instance.api.crateApiLunaCoreStartLunaRequest();
 
+/// Identifies the current request registry across Android process restarts.
+String lunaRequestProcessId() =>
+    RustLib.instance.api.crateApiLunaCoreLunaRequestProcessId();
+
 /// Interrupts the request or releases its slot after completion.
 void cancelLunaRequest({required int id}) =>
     RustLib.instance.api.crateApiLunaCoreCancelLunaRequest(id: id);

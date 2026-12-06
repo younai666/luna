@@ -6,17 +6,32 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Base64-encoded image ready for multimodal LLM APIs.
+/// Prepared vision attachment. Detached jobs own their encoded files on disk.
 @immutable
 class LunaEncodedPhoto {
   const LunaEncodedPhoto({
     required this.mimeType,
     required this.base64Data,
     this.sliceCount = 0,
-  });
+  }) : filePath = null,
+       byteLength = null;
+
+  const LunaEncodedPhoto.file({
+    required this.mimeType,
+    required String path,
+    required this.byteLength,
+    this.sliceCount = 0,
+  }) : filePath = path,
+       base64Data = '';
 
   final String mimeType;
   final String base64Data;
+  final String? filePath;
+  final int? byteLength;
+  int get encodedLength => switch (byteLength) {
+    final bytes? => 4 * ((bytes + 2) ~/ 3),
+    null => base64Data.length,
+  };
   final int sliceCount;
 }
 
@@ -38,10 +53,10 @@ Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
     if (slots == 0 || bytes == 0) break;
     final whole = await loadPhoto(entry.value);
     if (!isCurrent()) return {};
-    if (whole == null || whole.base64Data.length > bytes) continue;
+    if (whole == null || whole.encodedLength > bytes) continue;
     selected.add((entry, whole));
     slots--;
-    bytes -= whole.base64Data.length;
+    bytes -= whole.encodedLength;
   }
 
   // Keep earlier image blocks stable when a newer photo can fit as a whole.
@@ -52,8 +67,8 @@ Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
       final slices = await loadSlices(entry.value, whole.sliceCount);
       if (!isCurrent()) return {};
       final extraBytes = slices.fold<int>(
-        -whole.base64Data.length,
-        (total, slice) => total + slice.base64Data.length,
+        -whole.encodedLength,
+        (total, slice) => total + slice.encodedLength,
       );
       if (slices.length == whole.sliceCount && extraBytes <= bytes) {
         upgrades[index] = slices;
@@ -140,49 +155,62 @@ class LunaPhotoPicker {
   /// on a background thread via Android native `BitmapFactory`, with a pure-Dart
   /// file fallback for tests/non-Android runtimes).
   static Future<LunaEncodedPhoto?> encodePhotoForVision(
-    LunaPickedPhoto photo,
-  ) async {
+    LunaPickedPhoto photo, {
+    String? detachedJobId,
+  }) async {
     if (photo.path.isEmpty) return null;
     try {
       final Map<Object?, Object?>? raw = await _channel
-          .invokeMapMethod<Object?, Object?>(
-            'encodePhotoForVision',
-            <String, Object?>{'path': photo.path},
-          );
+          .invokeMapMethod<Object?, Object?>('encodePhotoForVision', {
+            'path': photo.path,
+            'jobId': ?detachedJobId,
+          });
       if (raw != null) {
         return _readEncodedPhoto(raw);
       }
       return null;
     } on MissingPluginException {
-      return _encodeLocalPhoto(photo);
-    } catch (_) {
+      if (detachedJobId == null) return _encodeLocalPhoto(photo);
+      return null;
+    } on PlatformException {
       return null;
     }
   }
 
   static LunaEncodedPhoto? _readEncodedPhoto(Map<Object?, Object?> raw) {
     final mime = raw['mimeType'];
-    final b64 = raw['base64'];
     final width = raw['sliceWidth'];
     final height = raw['sliceHeight'];
-    if (mime is! String || b64 is! String || b64.isEmpty) return null;
-    return LunaEncodedPhoto(
-      mimeType: mime,
-      base64Data: b64,
-      sliceCount: width is int && height is int
-          ? visionSliceCount(width, height)
-          : 0,
-    );
+    if (mime is! String) return null;
+    final count = width is int && height is int
+        ? visionSliceCount(width, height)
+        : 0;
+    return switch (raw) {
+      {'path': final String path, 'byteLength': final int length} =>
+        LunaEncodedPhoto.file(
+          mimeType: mime,
+          path: path,
+          byteLength: length,
+          sliceCount: count,
+        ),
+      {'base64': final String data} when data.isNotEmpty => LunaEncodedPhoto(
+        mimeType: mime,
+        base64Data: data,
+        sliceCount: count,
+      ),
+      _ => null,
+    };
   }
 
   static Future<List<LunaEncodedPhoto>> encodePhotoSlicesForVision(
     LunaPickedPhoto photo,
-    int count,
-  ) async {
+    int count, {
+    String? detachedJobId,
+  }) async {
     try {
       final raw = await _channel.invokeListMethod<Map<Object?, Object?>>(
         'encodePhotoSlicesForVision',
-        {'path': photo.path, 'count': count},
+        {'path': photo.path, 'count': count, 'jobId': ?detachedJobId},
       );
       return [for (final value in raw ?? const []) ?_readEncodedPhoto(value)];
     } on PlatformException {

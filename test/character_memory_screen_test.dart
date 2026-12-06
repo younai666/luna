@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:luna/screens/character_memory_screen.dart';
+import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
@@ -134,6 +135,17 @@ class _MemoryApi extends RustLibApi {
 }
 
 void main() {
+  test('memory history diagnostics keep the Rust bridge error text', () {
+    addTearDown(LunaDiagnostics.clear);
+    const cause = 'UNIQUE constraint failed: chat_messages.message_id';
+
+    LunaDiagnostics.recordMemoryHistoryFailure(cause);
+
+    final entry = LunaDiagnostics.entries.value.first;
+    expect(entry.event, LunaEvent.memoryFailed);
+    expect(entry.detail, cause);
+  });
+
   testWidgets('refresh on an empty vault shows a quiet no-new-memory toast', (
     tester,
   ) async {

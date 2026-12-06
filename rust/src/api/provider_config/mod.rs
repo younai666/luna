@@ -1,0 +1,704 @@
+use serde::{Deserialize, Serialize};
+
+mod appearance;
+mod character;
+mod http;
+mod image;
+mod models;
+mod storage;
+mod vault;
+
+// FRB generates bindings from the definitions in this module. Keep its
+// public DTOs and entry points here while the domains own the implementations.
+pub(crate) use character::{
+    all_character_cards_snapshot, character_reply_context, display_name_for_card,
+    strip_thinking_blocks,
+};
+pub(crate) use http::{
+    apply_reqwest_auth_headers, block_on_http, elapsed_ms, external_image_http_client,
+    image_provider_http_client, is_html_content_type, provider_http_client, read_bounded_bytes,
+    redact_secret, send_json_request, upstream_status_message, MAX_ERROR_RESPONSE_BYTES,
+    MAX_RESPONSE_BYTES,
+};
+pub(crate) use image::{image_request_config, is_image_provider_ready_internal};
+pub(crate) use models::{memory_context_threshold, sanitize_model_id, text_request_config};
+#[cfg(test)]
+pub(crate) use storage::STATE_TEST_LOCK;
+pub(crate) use storage::{ensure_headless_storage, storage_dir_clone};
+#[cfg(test)]
+pub(crate) use vault::reset_foreground_keys_flag_for_test;
+pub(crate) use vault::HeadlessVaultGuard;
+
+/// Supported upstream LLM API wire protocols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ApiProtocol {
+    OpenAiCompatible,
+    Anthropic,
+    Gemini,
+}
+
+impl Default for ApiProtocol {
+    fn default() -> Self {
+        Self::OpenAiCompatible
+    }
+}
+
+/// Global model reasoning / thinking effort level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReasoningEffort {
+    Off,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl Default for ReasoningEffort {
+    fn default() -> Self {
+        Self::Off
+    }
+}
+
+impl ReasoningEffort {
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn openai_wire_value(self) -> &'static str {
+        match self {
+            Self::Off => "none",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn anthropic_budget_tokens(self) -> Option<u32> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some(1_024),
+            Self::Medium => Some(4_096),
+            Self::High => Some(10_240),
+            Self::XHigh => Some(20_480),
+            Self::Max => Some(32_768),
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn gemini_thinking_budget(self) -> i32 {
+        match self {
+            Self::Off => 0,
+            Self::Low => 1_024,
+            Self::Medium => 4_096,
+            Self::High => 10_240,
+            Self::XHigh => 20_480,
+            Self::Max => 24_576,
+        }
+    }
+}
+
+impl ApiProtocol {
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "https://api.openai.com/v1",
+            Self::Anthropic => "https://api.anthropic.com/v1",
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn display_name(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "OpenAI 兼容",
+            Self::Anthropic => "Anthropic",
+            Self::Gemini => "Gemini",
+        }
+    }
+}
+
+/// A model entry stored inside Luna's persisted model catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCatalogEntry {
+    pub id: String,
+    pub display_name: String,
+    pub owned_by: String,
+    pub is_manual: bool,
+}
+
+/// Non-sensitive provider configuration returned to Flutter UI.
+/// API keys are strictly excluded from this struct and from disk JSON.
+/// Supported upstream image-generation API wire protocols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageApiProtocol {
+    /// Standard OpenAI Images API (`/images/generations` & `/images/edits`).
+    OpenAiImages,
+    /// Google Gemini native multimodal image generation (`:generateContent`).
+    GeminiImage,
+    /// OpenAI-compatible Chat Completions image models (`gpt-4o-image`, `nano-banana`, etc.).
+    OpenAiChatImage,
+}
+
+impl Default for ImageApiProtocol {
+    fn default() -> Self {
+        Self::OpenAiImages
+    }
+}
+
+impl ImageApiProtocol {
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OpenAiImages | Self::OpenAiChatImage => "https://api.openai.com/v1",
+            Self::GeminiImage => "https://generativelanguage.googleapis.com/v1beta",
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn display_name(self) -> &'static str {
+        match self {
+            Self::OpenAiImages => "OpenAI",
+            Self::GeminiImage => "Gemini",
+            Self::OpenAiChatImage => "Chat生图",
+        }
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn as_base_api_protocol(self) -> ApiProtocol {
+        match self {
+            Self::OpenAiImages | Self::OpenAiChatImage => ApiProtocol::OpenAiCompatible,
+            Self::GeminiImage => ApiProtocol::Gemini,
+        }
+    }
+}
+
+/// Image generation quality level (`auto`, `low`, `medium`, `high`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageQuality {
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl Default for ImageQuality {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl ImageQuality {
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(crate) fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+/// Persisted non-sensitive image-model provider configuration.
+/// API keys are strictly kept in Android Keystore + zeroized Rust memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageProviderConfigDto {
+    pub protocol: ImageApiProtocol,
+    pub base_url: String,
+    pub primary_model: String,
+    pub models: Vec<ModelCatalogEntry>,
+    pub quality: ImageQuality,
+    pub has_api_key: bool,
+    pub api_key_preview: String,
+    pub inherits_text_api_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderConfigDto {
+    pub protocol: ApiProtocol,
+    pub base_url: String,
+    pub primary_model: String,
+    pub models: Vec<ModelCatalogEntry>,
+    pub has_api_key: bool,
+    pub api_key_preview: String,
+    pub context_length: u32,
+    pub context_threshold: u32,
+    pub reasoning_effort: ReasoningEffort,
+}
+
+/// Local non-sensitive user preferences for Luna's Settings screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSettingsDto {
+    pub haptics_enabled: bool,
+    pub soft_glass_rim: bool,
+    pub auto_save_draft: bool,
+}
+
+impl Default for AppSettingsDto {
+    fn default() -> Self {
+        Self {
+            haptics_enabled: true,
+            soft_glass_rim: false,
+            auto_save_draft: true,
+        }
+    }
+}
+
+/// Persisted AI persona summary (kept synced with the active character card).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaConfigDto {
+    #[serde(default = "default_persona_name")]
+    pub name: String,
+    #[serde(default)]
+    pub system_prompt: String,
+}
+
+fn default_persona_name() -> String {
+    "Luna".to_string()
+}
+
+fn default_character_card_id() -> String {
+    "luna_default".to_string()
+}
+
+const DEFAULT_IMMERSIVE_PROMPT: &str = "像平时给对方发消息一样，只写聊天框里对方会看到的口语。每换行一次就单独发送一条气泡，按当下的语速和情绪决定一口气说完还是分条发。数数、连着说几句或转折补句都可以换行；对方指定单独气泡或条数时照做。起了话头、开始讲故事或答应马上做什么时，顺势把实质内容也说出来。";
+
+impl Default for PersonaConfigDto {
+    fn default() -> Self {
+        Self {
+            name: default_persona_name(),
+            system_prompt: String::new(),
+        }
+    }
+}
+
+/// Structured AI roleplay character card (inspired by AAswordman/Operit CharacterCard,
+/// streamlined for Luna's immersive companion chat).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterCardDto {
+    #[serde(default = "default_character_card_id")]
+    pub id: String,
+    #[serde(default = "default_persona_name")]
+    pub name: String,
+    /// Optional custom UI display alias shown in the top Liquid Glass status pill
+    /// (falls back to `name` when empty; never overrides roleplay persona identity).
+    #[serde(default)]
+    pub remark_name: String,
+    /// Brief tagline / role summary shown in the card switcher.
+    #[serde(default)]
+    pub description: String,
+    /// Core character personality, identity, relationship & worldview.
+    #[serde(default)]
+    pub character_setting: String,
+    /// Optional opening statement automatically sent when starting a new chat.
+    #[serde(default)]
+    pub opening_statement: String,
+    /// Conversational tone, verbal quirks, and addressing rules (Operit `otherContentChat`).
+    #[serde(default)]
+    pub chat_style: String,
+    /// Advanced custom instructions appended at high priority (Operit `advancedCustomPrompt`).
+    #[serde(default)]
+    pub advanced_prompt: String,
+    /// Private user notes — NEVER injected into LLM prompts (Operit `marks`).
+    #[serde(default)]
+    pub marks: String,
+    /// Optional local avatar image path for this character card.
+    #[serde(default)]
+    pub avatar_path: String,
+    #[serde(default)]
+    pub is_default: bool,
+    /// Optional L1 static world/living-rhythm scene description (maps, regular spots,
+    /// elastic weekday/weekend routines & shared relationship setting).
+    /// Included in the static System Prompt prefix for Prompt Prefix Cache stability.
+    #[serde(default)]
+    pub scene: String,
+}
+
+impl Default for CharacterCardDto {
+    fn default() -> Self {
+        Self {
+            id: default_character_card_id(),
+            name: default_persona_name(),
+            remark_name: String::new(),
+            description: "温柔自然、细腻懂你的深夜陪伴者".to_string(),
+            character_setting: String::new(),
+            opening_statement: String::new(),
+            chat_style: String::new(),
+            advanced_prompt: String::new(),
+            marks: String::new(),
+            avatar_path: String::new(),
+            is_default: true,
+            scene: String::new(),
+        }
+    }
+}
+
+/// Request payload for "AI 帮写场景" (AI scene writer) using the role's BYOK model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneDraftRequestDto {
+    pub card_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub character_setting: String,
+    pub chat_style: String,
+    pub current_scene: String,
+    pub user_hint: String,
+    /// Last preview to distinguish from a fresh alternative, never a revision draft.
+    pub previous_scene: Option<String>,
+}
+
+/// Result of "AI 帮写场景" generation/polishing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneDraftResultDto {
+    pub ok: bool,
+    pub scene_text: String,
+    pub error_message: String,
+    pub used_model: String,
+}
+
+/// Complete collection of roleplay character cards and active card pointer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaLibraryDto {
+    pub active_card_id: String,
+    pub cards: Vec<CharacterCardDto>,
+}
+
+const APPEARANCE_COLOR_CONFIG_ID: &str = "custom_colors";
+
+/// Persisted accent, background and bubble colors, plus wallpaper paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppearanceConfigDto {
+    #[serde(default = "default_preset_id")]
+    pub preset_id: String,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: u32,
+    #[serde(default = "default_background_color")]
+    pub chat_bg_color: u32,
+    #[serde(default)]
+    pub chat_bg_image_path: String,
+    #[serde(default = "default_background_color")]
+    pub settings_bg_color: u32,
+    #[serde(default)]
+    pub settings_bg_image_path: String,
+    #[serde(default = "default_user_bubble_color")]
+    pub user_bubble_color: u32,
+    #[serde(default = "default_ai_bubble_color")]
+    pub ai_bubble_color: u32,
+}
+
+fn default_preset_id() -> String {
+    APPEARANCE_COLOR_CONFIG_ID.to_string()
+}
+
+fn default_accent_color() -> u32 {
+    0xFFF973A8
+}
+
+fn default_background_color() -> u32 {
+    0xFFF4EBDD
+}
+
+fn default_user_bubble_color() -> u32 {
+    0xFF57388B
+}
+
+fn default_ai_bubble_color() -> u32 {
+    0xFF2C2C30
+}
+
+impl Default for AppearanceConfigDto {
+    fn default() -> Self {
+        Self {
+            preset_id: default_preset_id(),
+            accent_color: default_accent_color(),
+            chat_bg_color: default_background_color(),
+            chat_bg_image_path: String::new(),
+            settings_bg_color: default_background_color(),
+            settings_bg_image_path: String::new(),
+            user_bubble_color: default_user_bubble_color(),
+            ai_bubble_color: default_ai_bubble_color(),
+        }
+    }
+}
+
+/// Validation & endpoint resolution preview for user-entered API base URLs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointValidationDto {
+    pub is_valid: bool,
+    pub normalized_base_url: String,
+    pub models_endpoint: String,
+    pub chat_endpoint: String,
+    pub is_loopback: bool,
+    pub error_message: String,
+}
+
+/// Result of fetching models from the configured upstream API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchModelsResultDto {
+    pub ok: bool,
+    pub status_code: u16,
+    pub latency_ms: u32,
+    pub fetched_count: u32,
+    pub models: Vec<ModelCatalogEntry>,
+    pub primary_model: String,
+    pub message: String,
+}
+
+/// Result of running a live connectivity & auth probe against the upstream API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionTestResultDto {
+    pub ok: bool,
+    pub status_code: u16,
+    pub latency_ms: u32,
+    pub probed_endpoint: String,
+    pub message: String,
+    pub detail: String,
+}
+
+/// Initializes Rust's local non-sensitive configuration directory and loads saved state.
+pub fn init_storage(data_dir: String) -> Result<ProviderConfigDto, String> {
+    storage::init_storage(data_dir)
+}
+
+/// Hydrates one encrypted vault pool in zeroizing runtime memory.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_runtime_model_keys(
+    image: bool,
+    slot_ids: Vec<String>,
+    secrets: Vec<String>,
+    legacy_slot: Option<String>,
+) {
+    vault::set_runtime_model_keys(image, slot_ids, secrets, legacy_slot)
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_model_key_slot(card_id: String, image: bool) -> Option<String> {
+    vault::load_model_key_slot(card_id, image)
+}
+
+pub fn bind_model_key_slot(
+    card_id: String,
+    image: bool,
+    slot_id: Option<String>,
+) -> Result<(), String> {
+    vault::bind_model_key_slot(card_id, image, slot_id)
+}
+
+/// Loads current non-sensitive image-model configuration plus masked key state.
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_image_provider_config(card_id: Option<String>) -> ImageProviderConfigDto {
+    image::load_image_provider_config(card_id)
+}
+
+/// Validates and atomically persists image-model configuration (never writes API keys).
+pub fn save_image_provider_config(
+    protocol: ImageApiProtocol,
+    base_url: String,
+    primary_model: String,
+    models: Vec<ModelCatalogEntry>,
+    quality: ImageQuality,
+    card_id: Option<String>,
+    key_slot: Option<String>,
+) -> Result<ImageProviderConfigDto, String> {
+    image::save_image_provider_config(
+        protocol,
+        base_url,
+        primary_model,
+        models,
+        quality,
+        card_id,
+        key_slot,
+    )
+}
+
+/// Validates and normalizes an image-generation provider base URL.
+#[flutter_rust_bridge::frb(sync)]
+pub fn normalize_and_validate_image_endpoint(
+    protocol: ImageApiProtocol,
+    raw_base_url: String,
+) -> EndpointValidationDto {
+    image::normalize_and_validate_image_endpoint(protocol, raw_base_url)
+}
+
+/// Fetches available models from the configured image provider endpoint.
+pub fn fetch_image_models(
+    protocol: ImageApiProtocol,
+    raw_base_url: String,
+    api_key_override: Option<String>,
+    card_id: Option<String>,
+) -> FetchModelsResultDto {
+    image::fetch_image_models(protocol, raw_base_url, api_key_override, card_id)
+}
+
+/// Probes connectivity and authentication for the configured image provider without
+/// billing a full image generation request.
+pub fn test_image_provider_connection(
+    protocol: ImageApiProtocol,
+    raw_base_url: String,
+    model_id: String,
+    api_key_override: Option<String>,
+    card_id: Option<String>,
+) -> ConnectionTestResultDto {
+    image::test_image_provider_connection(
+        protocol,
+        raw_base_url,
+        model_id,
+        api_key_override,
+        card_id,
+    )
+}
+
+/// Returns the default base URL for the selected API protocol.
+#[flutter_rust_bridge::frb(sync)]
+pub fn default_base_url_for_protocol(protocol: ApiProtocol) -> String {
+    models::default_base_url_for_protocol(protocol)
+}
+
+/// Returns current provider configuration (without exposing raw secrets).
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_provider_config(card_id: Option<String>) -> ProviderConfigDto {
+    models::load_provider_config(card_id)
+}
+
+/// Validates, normalizes, and atomically persists non-sensitive provider configuration.
+pub fn save_provider_config(
+    protocol: ApiProtocol,
+    base_url: String,
+    primary_model: String,
+    models: Vec<ModelCatalogEntry>,
+    context_length: u32,
+    context_threshold: u32,
+    reasoning_effort: ReasoningEffort,
+    card_id: Option<String>,
+    key_slot: Option<String>,
+) -> Result<ProviderConfigDto, String> {
+    models::save_provider_config(
+        protocol,
+        base_url,
+        primary_model,
+        models,
+        context_length,
+        context_threshold,
+        reasoning_effort,
+        card_id,
+        key_slot,
+    )
+}
+
+/// Adds or updates a manual model ID inside the persisted model catalog.
+pub fn add_manual_model(
+    model_id: String,
+    set_as_primary: bool,
+    card_id: Option<String>,
+) -> Result<ProviderConfigDto, String> {
+    models::add_manual_model(model_id, set_as_primary, card_id)
+}
+
+/// Removes a model from the persisted catalog (clears primary model if it matched).
+pub fn remove_catalog_model(
+    model_id: String,
+    card_id: Option<String>,
+) -> Result<ProviderConfigDto, String> {
+    models::remove_catalog_model(model_id, card_id)
+}
+
+/// Loads persisted non-sensitive settings for the Settings screen.
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_app_settings() -> AppSettingsDto {
+    appearance::load_app_settings()
+}
+
+/// Saves non-sensitive settings atomically to local storage.
+pub fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsDto, String> {
+    appearance::save_app_settings(settings)
+}
+
+/// Loads persisted AI persona summary (synchronized with the active character card).
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_persona_config() -> PersonaConfigDto {
+    character::load_persona_config()
+}
+
+/// Loads all roleplay character cards and the active card ID.
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_persona_library() -> PersonaLibraryDto {
+    character::load_persona_library()
+}
+
+/// Creates or updates a structured roleplay character card, optionally activating it.
+pub fn save_character_card(
+    card: CharacterCardDto,
+    set_active: bool,
+) -> Result<PersonaLibraryDto, String> {
+    character::save_character_card(card, set_active)
+}
+
+/// Switches the active roleplay character card.
+pub fn select_active_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
+    character::select_active_character_card(card_id)
+}
+
+/// Deletes a non-default character card.
+pub fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
+    character::delete_character_card(card_id)
+}
+
+/// Resume SQLite cleanup if the app stopped after committing a card deletion.
+pub fn finish_pending_character_deletions() -> Result<(), String> {
+    character::finish_pending_character_deletions()
+}
+
+/// Generates or polishes an elastic L1 `scene` description using the role's configured BYOK model.
+pub async fn generate_character_scene_draft(
+    request: SceneDraftRequestDto,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+) -> SceneDraftResultDto {
+    character::generate_character_scene_draft(request, api_key_override, request_id).await
+}
+
+/// Loads persisted global appearance configuration.
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_appearance_config() -> AppearanceConfigDto {
+    appearance::load_appearance_config()
+}
+
+/// Atomically persists global appearance configuration (colors & background paths).
+pub fn save_appearance_config(config: AppearanceConfigDto) -> Result<AppearanceConfigDto, String> {
+    appearance::save_appearance_config(config)
+}
+
+/// Validates the syntax of a user-configured HTTP(S) provider base URL.
+#[flutter_rust_bridge::frb(sync)]
+pub fn normalize_and_validate_endpoint(
+    protocol: ApiProtocol,
+    raw_base_url: String,
+) -> EndpointValidationDto {
+    http::normalize_and_validate_endpoint(protocol, raw_base_url)
+}
+
+/// Fetches the live model catalog from the upstream API, merges manual entries,
+/// persists the catalog locally, and returns structured status + latency.
+pub fn fetch_remote_models(
+    protocol: ApiProtocol,
+    base_url: String,
+    api_key_override: Option<String>,
+    card_id: Option<String>,
+) -> FetchModelsResultDto {
+    models::fetch_remote_models(protocol, base_url, api_key_override, card_id)
+}
+
+/// Executes a live end-to-end connection & authentication test against the configured API.
+pub fn test_provider_connection(
+    protocol: ApiProtocol,
+    base_url: String,
+    primary_model: String,
+    api_key_override: Option<String>,
+    card_id: Option<String>,
+) -> ConnectionTestResultDto {
+    models::test_provider_connection(protocol, base_url, primary_model, api_key_override, card_id)
+}
+
+#[cfg(test)]
+mod tests;

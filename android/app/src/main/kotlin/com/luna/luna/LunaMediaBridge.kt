@@ -83,16 +83,20 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 }
                 "encodePhotoForVision", "encodePhotoSlicesForVision" -> {
                     val path = call.argument<String>("path")
+                    val jobId = call.argument<String>("jobId")
                     if (path.isNullOrBlank()) {
                         result.error("INVALID_ARGS", "Missing photo path.", null)
                         return@setMethodCallHandler
                     }
                     tasks.executeIo(tasks.mediaExecutor) {
                         try {
+                            val destination = jobId?.let {
+                                LunaDetachedJobFiles.mediaDirectory(activity, it)
+                            }
                             val encoded = if (call.method == "encodePhotoForVision") {
-                                encodePhotoForVision(path)
+                                encodePhotoForVision(path, destination)
                             } else {
-                                encodePhotoSlicesForVision(path, call.argument<Int>("count") ?: 0)
+                                encodePhotoSlicesForVision(path, call.argument<Int>("count") ?: 0, destination)
                             }
                             tasks.postSuccess(result, encoded)
                         } catch (e: Exception) {
@@ -605,7 +609,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         return bounds
     }
 
-    private fun encodePhotoForVision(rawPath: String): Map<String, Any> {
+    private fun encodePhotoForVision(rawPath: String, destination: File?): Map<String, Any> {
         val file = resolveVisionPhoto(rawPath)
         val bounds = visionPhotoBounds(file)
         val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
@@ -621,16 +625,14 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
             longEdge <= VISION_MAX_LONG_EDGE_PX
         ) {
-            val rawBytes = file.readBytes()
-            val b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-            return mapOf("mimeType" to passthroughMime, "base64" to b64)
+            return writeVisionPhoto(passthroughMime, destination) { output ->
+                file.inputStream().use { it.copyTo(output) }
+            }
         }
 
         val decoded = BitmapFactory.decodeFile(file.absolutePath, visionDecodeOptions(longEdge))
             ?: throw IllegalStateException("Failed to decode image.")
-        val encoded = mutableMapOf<String, Any>(
-            "mimeType" to "image/jpeg", "base64" to encodeVisionJpeg(decoded)
-        )
+        val encoded = encodeVisionJpeg(decoded, destination).toMutableMap()
         // Screenshots may be sliced. Leave animated and other formats on the
         // existing whole-image path.
         if (longEdge > VISION_MAX_LONG_EDGE_PX &&
@@ -643,7 +645,9 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
     }
 
     @Suppress("DEPRECATION") // The two-argument region decoder supports Android API 24–30.
-    private fun encodePhotoSlicesForVision(rawPath: String, count: Int): List<Map<String, String>> {
+    private fun encodePhotoSlicesForVision(
+        rawPath: String, count: Int, destination: File?
+    ): List<Map<String, Any>> {
         if (count !in 2..VISION_MAX_SLICES) return emptyList()
         val file = resolveVisionPhoto(rawPath)
         val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
@@ -662,7 +666,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 val decoded = decoder.decodeRegion(
                     region, visionDecodeOptions(maxOf(region.width(), region.height()))
                 ) ?: throw IllegalStateException("Failed to decode photo slice.")
-                mapOf("mimeType" to "image/jpeg", "base64" to encodeVisionJpeg(decoded))
+                encodeVisionJpeg(decoded, destination)
             }
         } finally {
             decoder.recycle()
@@ -680,7 +684,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
     }
 
-    private fun encodeVisionJpeg(decoded: Bitmap): String {
+    private fun encodeVisionJpeg(decoded: Bitmap, destination: File?): Map<String, Any> {
         var scaled: Bitmap = decoded
         try {
             val curLong = maxOf(decoded.width, decoded.height)
@@ -689,21 +693,40 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
                 scaled = decoded.scale(targetW, targetH)
-                if (scaled !== decoded) decoded.recycle()
             }
-            val out = object : ByteArrayOutputStream(64 * 1024) {
+            return writeVisionPhoto("image/jpeg", destination) { output ->
+                check(scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, output)) {
+                    "Failed to compress photo."
+                }
+            }
+        } finally {
+            if (scaled !== decoded) scaled.recycle()
+            decoded.recycle()
+        }
+    }
+
+    private fun writeVisionPhoto(
+        mime: String, destination: File?, write: (OutputStream) -> Unit
+    ): Map<String, Any> {
+        if (destination == null) {
+            val output = object : ByteArrayOutputStream(64 * 1024) {
                 fun toBase64(): String = Base64.encodeToString(buf, 0, count, Base64.NO_WRAP)
             }
-            scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, out)
-            return out.toBase64()
-        } finally {
-            if (scaled !== decoded && !scaled.isRecycled) {
-                scaled.recycle()
-            }
-            if (!decoded.isRecycled) {
-                decoded.recycle()
-            }
+            write(output)
+            return mapOf("mimeType" to mime, "base64" to output.toBase64())
         }
+        destination.mkdirs()
+        val file = File.createTempFile("vision_", ".bin", destination)
+        try {
+            FileOutputStream(file).use { output ->
+                write(output)
+                output.fd.sync()
+            }
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+        return mapOf("mimeType" to mime, "path" to file.absolutePath, "byteLength" to file.length())
     }
 
     private fun saveGeneratedMediaFile(

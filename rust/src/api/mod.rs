@@ -5,4 +5,5 @@ pub mod image_generation;
 pub mod luna_core;
 pub mod proactive;
 pub mod provider_config;
+pub mod reply_delivery;
 pub mod web_search;

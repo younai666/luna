@@ -20,21 +20,21 @@ use crate::background_inbox::{
     list_pending_inbox_events_internal, pending_turns_for_card,
 };
 use crate::jni_bridge::{
-    jni_exec_detached_job, jni_exec_proactive_tick, jni_exec_quick_reply,
+    jni_exec_detached_job, jni_exec_proactive_tick,
     jni_finalize_inbox_media, jni_get_detached_job_status, jni_list_proactive_schedules,
     JbyteArray, JniEnv,
 };
 use crate::living_timeline::{
     advance_live_state_0token, apply_reactive_replan, detect_schedule_mutation,
     ensure_daily_plan_with_runner, format_live_timeline_tail, load_live_state,
-    merge_slot_with_priority, resolve_local_clock, PlanSource, TimelineSlot,
+    merge_slot_with_priority, resolve_local_clock, PlanSource, ScheduleMutationCue, TimelineSlot,
 };
 use crate::memory::{ProactiveMemorySummary, RoleProactiveContext, Store};
 use crate::proactive_engine::{
     compute_next_wake_at_ms, evaluate_stage1_gate, execute_proactive_tick_with_runner,
     load_proactive_state, record_user_activity_internal, save_proactive_state,
     set_role_proactive_enabled_internal, ProactiveRoleState, ProactiveTickAction, SkipReason,
-    Stage1Decision,
+    Stage1Decision, TickCommit,
 };
 
 struct TempFixture(PathBuf);
@@ -164,6 +164,7 @@ fn reactive_replanning_respects_priority_order() {
         location: "图书馆".into(),
         activity: "看书".into(),
         mood: "安静".into(),
+        condition: Default::default(),
         source: PlanSource::DailyPlan,
     };
     let static_cand = TimelineSlot {
@@ -209,8 +210,9 @@ fn reactive_replanning_respects_priority_order() {
         &card,
         t_overtime,
         8 * 60,
-        &cue,
+        Some(&cue),
         PlanSource::ChatMutation,
+        None,
     )
     .unwrap()
     .unwrap();
@@ -226,17 +228,87 @@ fn reactive_replanning_respects_priority_order() {
         &card,
         t_overtime + 60_000,
         8 * 60,
-        &lower_cue,
+        Some(&lower_cue),
         PlanSource::MemoryPlan,
+        None,
     )
     .unwrap()
     .unwrap();
     assert!(live_after.activity.contains("加班"));
     assert_eq!(live_after.source, PlanSource::ChatMutation);
     let semantic = crate::living_timeline::ScheduleMutationCue::from_directive("排练厅|试琴|轻松").unwrap();
-    apply_reactive_replan(&store, &card, t_overtime + 120_000, 480, &semantic, PlanSource::ChatMutation).unwrap();
+    apply_reactive_replan(&store, &card, t_overtime + 120_000, 480, Some(&semantic), PlanSource::ChatMutation, None).unwrap();
     let live = load_live_state(&store, &card.id).unwrap().unwrap();
     assert_eq!((live.location.as_str(), live.activity.as_str(), live.mood.as_str()), ("排练厅","试琴","轻松"));
+}
+
+#[tokio::test]
+async fn emotion_decays_across_slot_changes_and_reopen() {
+    use crate::api::reply_delivery::ReplyAttention;
+    let fixture = TempFixture::new("emotion");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto { id: "emotion".into(), ..Default::default() };
+    let now = ts_ms(2026, 12, 5, 11, 55);
+    ensure_daily_plan_with_runner(&store, &card, &RoleProactiveContext::default(), "", now, 480, |_, _| async {
+        Ok(r#"{"slots":[
+            {"start":"00:00","end":"12:00","location":"家里","mood":"平和"},
+            {"start":"12:00","end":"24:00","location":"公园","mood":"轻松","availability":"available","energy":"normal","tone":"neutral"}
+        ]}"#.into())
+    }).await.unwrap();
+    let cue = ScheduleMutationCue::from_directive("家里|收起信|委屈|available|normal|upset").unwrap();
+    apply_reactive_replan(&store, &card, now, 480, Some(&cue), PlanSource::ChatMutation, None).unwrap();
+    drop(store);
+
+    let store = Store::at(&fixture.0).unwrap();
+    let state_at = |minutes: i64| {
+        advance_live_state_0token(&store, &card.id, now + minutes * 60_000, 480).unwrap().unwrap().1
+    };
+    let after_boundary = state_at(20);
+    assert_eq!(after_boundary.location, "公园");
+    assert!(after_boundary.mood_at(now + 20 * 60_000).contains("委屈"));
+    assert_eq!(after_boundary.attention_at(now + 20 * 60_000), ReplyAttention::Reflective);
+    let fading = state_at(95);
+    assert!(fading.mood_at(now + 95 * 60_000).contains("一点"));
+    assert!(after_boundary.emotion_strength(now + 20 * 60_000) > fading.emotion_strength(now + 95 * 60_000));
+    let expired = state_at(151);
+    assert_eq!(expired.mood_at(now + 151 * 60_000), "轻松");
+    assert_eq!(expired.emotion_strength(now + 151 * 60_000), 0);
+    assert_eq!(expired.attention_at(now + 151 * 60_000), ReplyAttention::Regular);
+}
+
+#[tokio::test]
+async fn late_chat_moves_recovery_even_when_todays_plan_already_exists() {
+    use crate::api::reply_delivery::ReplyAttention;
+    let fixture = TempFixture::new("late_chat");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto { id: "sleeper".into(), ..Default::default() };
+    let yesterday = ts_ms(2026, 12, 5, 23, 52);
+    let cue = ScheduleMutationCue::from_directive("家里|准备关灯|安心|available|low|neutral").unwrap();
+    apply_reactive_replan(&store, &card, yesterday, 480, Some(&cue), PlanSource::ChatMutation, None).unwrap();
+    let late = ts_ms(2026, 12, 6, 3, 0);
+    ensure_daily_plan_with_runner(&store, &card, &RoleProactiveContext::default(), "", late, 480, |_, user| async move {
+        assert!(user.contains("2026-12-05 23:52"));
+        assert!(user.contains("收尾心情：安心，精力：疲惫"));
+        Ok(r#"{"slots":[
+            {"start":"00:00","end":"07:00","activity":"睡觉","energy":"low"},
+            {"start":"07:00","end":"12:00","activity":"早饭出门","energy":"high"},
+            {"start":"12:00","end":"24:00","activity":"平常安排","energy":"normal"}
+        ]}"#.into())
+    }).await.unwrap();
+    apply_reactive_replan(&store, &card, late, 480, None, PlanSource::ChatMutation, None).unwrap();
+
+    let morning = ts_ms(2026, 12, 6, 8, 0);
+    let (plan, early) = advance_live_state_0token(&store, &card.id, morning, 480).unwrap().unwrap();
+    assert!(early.activity.contains("补觉"));
+    assert_eq!(plan.slots[early.slot_index].end_minute, 9 * 60);
+    let waking = ts_ms(2026, 12, 6, 9, 10);
+    let (_, waking_state) = advance_live_state_0token(&store, &card.id, waking, 480).unwrap().unwrap();
+    assert!(waking_state.activity.contains("刚醒"));
+    assert_eq!(waking_state.attention_at(waking), ReplyAttention::Drowsy);
+    let recovered = ts_ms(2026, 12, 6, 10, 30);
+    let (_, rested) = advance_live_state_0token(&store, &card.id, recovered, 480).unwrap().unwrap();
+    assert_eq!(rested.activity, "早饭出门");
+    assert_eq!(rested.attention_at(recovered), ReplyAttention::Engaged);
 }
 
 #[test]
@@ -384,18 +456,25 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
         .unwrap();
         let mut st = set_role_proactive_enabled_internal(&store, &c.id, true, now, 8 * 60, 1).unwrap();
         st.next_wake_at_ms = Some(now - 1_000);
+        if c.id == card_a.id {
+            st.consecutive_unread = 1;
+            st.last_user_msg_at_ms = now - 15 * 60_000;
+        }
         save_proactive_state(&store, &st).unwrap();
     }
 
     seed_checkin(&store, &card_b.id, "event-b", "2026-12-03");
     // Run role_a (outputs SKIP) and role_b (outputs 2 segmented bubbles) CONCURRENTLY!
     let (res_a, res_b) = tokio::join!(
-        execute_proactive_tick_with_runner(&store, &card_a, now, 8 * 60, 10, |_, _| async {
+        execute_proactive_tick_with_runner(&store, &card_a, now, 8 * 60, 10, |system, user| async move {
+            assert!(system.contains("已有未读就默认 SKIP"));
+            assert!(user.contains("连续未读的主动消息：1 条"));
+            assert!(user.contains("0 小时 15 分 0 秒"));
             Ok("<think>此刻没什么特别想打扰的</think>\nSKIP".to_string())
         }),
         execute_proactive_tick_with_runner(&store, &card_b, now, 8 * 60, 20, |_, user| async move {
             assert!(user.contains("post_event_checkins") && user.contains("参加乐团面试"));
-            Ok("刚在公园看到一只三花猫。\n过来了！\n给你看看～\n前两天发挥得怎么样？[[CHECKIN]]".to_string())
+            Ok("[[PACE:B]]\n刚在公园看到一只三花猫。\n过来了！\n给你看看～\n前两天发挥得怎么样？[[CHECKIN]]".to_string())
         }),
     );
 
@@ -403,7 +482,7 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(res_a.skip_reason, "value_gate_skip");
     let st_a = load_proactive_state(&store, &card_a.id).unwrap();
     assert_eq!(st_a.sent_today_count, 0);
-    assert_eq!(st_a.consecutive_unread, 0);
+    assert_eq!(st_a.consecutive_unread, 1);
 
     assert_eq!(res_b.action, ProactiveTickAction::Sent);
     assert_eq!(res_b.bubbles, ["刚在公园看到一只三花猫", "过来了！", "给你看看～", "前两天发挥得怎么样？"]);
@@ -418,6 +497,46 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(pending[0].card_id, "role_b");
     assert_eq!(pending[0].kind, "proactive");
     assert_eq!(pending[0].ai_segments, res_b.bubbles);
+    assert_eq!(pending[0].typing_rhythm, ReplyTypingRhythm::SinglePause);
+    assert!(res_b.delivery_timing[0].pause_at_ms.is_some());
+    assert_eq!(pending[0].delivery_timing.as_deref(), Some(res_b.delivery_timing.as_slice()));
+}
+
+#[tokio::test]
+async fn user_activity_during_stage2_keeps_new_schedule_and_discards_candidate() {
+    let fixture = TempFixture::new("proactive_user_race");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto { id: "race".into(), ..Default::default() };
+    let now = ts_ms(2026, 12, 5, 16, 0);
+    ensure_daily_plan_with_runner(&store, &card, &RoleProactiveContext::default(), "", now, 480, |_, _| async {
+        Err("use local plan".into())
+    }).await.unwrap();
+    let mut state = set_role_proactive_enabled_internal(&store, &card.id, true, now, 480, 0).unwrap();
+    state.next_wake_at_ms = Some(now - 1000);
+    state.consecutive_unread = 1;
+    state.sent_today_count = 1;
+    state.sent_today_date = "2026-12-05".into();
+    state.last_user_msg_at_ms = now - 14 * 3_600_000 - 3_000;
+    save_proactive_state(&store, &state).unwrap();
+    seed_checkin(&store, &card.id, "race-checkin", "2026-12-03");
+
+    let result = execute_proactive_tick_with_runner(&store, &card, now, 480, 0, |_, user| {
+        assert!(user.contains("14 小时 0 分 3 秒"));
+        assert!(user.contains("连续未读的主动消息：1 条"));
+        assert!(user.contains("参加乐团面试"));
+        record_user_activity_internal(&store, &card.id, now + 1, 480, 0).unwrap();
+        async { Ok("前两天的面试怎么样？[[CHECKIN]]".into()) }
+    }).await;
+    let current = load_proactive_state(&store, &card.id).unwrap();
+    assert_eq!(result.action, ProactiveTickAction::Skip);
+    assert_eq!(result.skip_reason, "user_active");
+    assert_eq!(result.next_wake_epoch_ms, current.next_wake_at_ms);
+    assert_eq!(current.last_user_msg_at_ms, now + 1);
+    assert_eq!(current.sent_today_count, 1);
+    assert_eq!(current.consecutive_unread, 0);
+    assert!(current.pending_followup);
+    assert!(list_pending_inbox_events_internal(&store).unwrap().is_empty());
+    assert!(store.reserve_event_checkin(&card.id, "2026-12-05", now + 2).unwrap().is_some());
 }
 
 fn seed_checkin(store: &Store, card: &str, note: &str, date: &str) {
@@ -556,15 +675,22 @@ fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
     assert_eq!(imp, "温柔体贴");
 
     // Inbox insert -> pending_turns -> finalize media -> ack consistency
-    let evt_id = insert_proactive_inbox_event(
+    let state = set_role_proactive_enabled_internal(
+        &store, "luna_default", true, 1_733_324_400_000, 8 * 60, 100,
+    ).unwrap();
+    let TickCommit::Committed((evt_id, timing)) = insert_proactive_inbox_event(
         &store,
-        "luna_default",
+        &state,
         "chat_1",
         &["早呀宝宝".into(), "起床了吗".into()],
+        crate::api::reply_delivery::ReplyAttention::Regular,
+        ReplyTypingRhythm::Steady,
+        1_733_324_400_000,
         1_733_324_400_000,
         8 * 60,
-    )
-    .unwrap();
+        |_| Ok(()),
+    ).unwrap() else { panic!("expected queued proactive event") };
+    assert!(timing[0].deliver_at_ms < timing[1].deliver_at_ms);
     let pending = list_pending_inbox_events_internal(&store).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].event_id, evt_id);
@@ -674,17 +800,25 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     // Start a tiny local OpenAI-compatible mock HTTP server to verify headless detached job,
     // proactive tick, and quick reply all the way through real HTTP + SQLite inbox!
     let rt = tokio::runtime::Runtime::new().unwrap();
+    let canceled_requests = Arc::new(AtomicUsize::new(0));
+    let stalled_requests = canceled_requests.clone();
     let addr = rt.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             for _ in 0..10 {
                 if let Ok((mut sock, _)) = listener.accept().await {
+                    let stalled_requests = stalled_requests.clone();
                     tokio::spawn(async move {
                         use tokio::io::{AsyncReadExt, AsyncWriteExt};
                         let mut buf = vec![0u8; 32768];
                         let n = sock.read(&mut buf).await.unwrap_or(0);
                         let req = String::from_utf8_lossy(&buf[..n]);
+                        if req.contains("A2-cancel-while-http") {
+                            stalled_requests.fetch_add(1, Ordering::SeqCst);
+                            std::future::pending::<()>().await;
+                            return;
+                        }
                         let reply = if req.contains("\"slots\"") {
                             r#"{"slots":[{"start":"00:00","end":"08:00","label":"夜间","location":"家","activity":"休息","mood":"平静"},{"start":"08:00","end":"12:00","label":"上午","location":"花店","activity":"修剪花枝","mood":"愉快"},{"start":"12:00","end":"18:00","label":"午后","location":"花店","activity":"接待客人","mood":"温柔"},{"start":"18:00","end":"24:00","label":"晚间","location":"家","activity":"看书喝茶","mood":"放松"}]}"#
                         } else if req.contains("跳过请只回复 SKIP") || req.contains("SKIP") {
@@ -783,11 +917,14 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
         "messages": [{"role": "user", "content": "宝宝在干嘛"}],
     })
     .to_string();
+    let jobs = std::path::Path::new(&data_dir).join("luna_detached_jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    std::fs::write(jobs.join("job_test_1.json"), job_json).unwrap();
     let job_res = jni_exec_detached_job(
         data_dir.as_bytes(),
         vault_payload.as_bytes(),
         &[],
-        job_json.as_bytes(),
+        b"job_test_1",
     );
     let job_val: serde_json::Value = serde_json::from_slice(&job_res).unwrap();
     assert_eq!(job_val["ok"], true, "job failed: {job_val}");
@@ -803,15 +940,48 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     assert_eq!(st_val["found"], true);
     assert_eq!(st_val["status"], "completed");
 
-    // 4. nativeExecuteQuickReply
-    let qr_bytes = jni_exec_quick_reply(
+    std::fs::remove_file(jobs.join("job_test_1.json")).unwrap();
+    let duplicate = jni_exec_detached_job(data_dir.as_bytes(), vault_payload.as_bytes(), &[], b"job_test_1");
+    let duplicate: serde_json::Value = serde_json::from_slice(&duplicate).unwrap();
+    assert_eq!(duplicate["event_id"], job_val["event_id"]);
+    assert_eq!(duplicate["resumed"], true);
+
+    let request = crate::request_tasks::start();
+    let process = crate::request_tasks::process_id();
+    std::fs::write(jobs.join("job_canceled.json"), json!({
+        "kind": "chat_reply", "card_id": cid, "conversation_id": "chat_jni_1",
+        "reply_turn_id": "turn_canceled", "request_id": request, "request_process_id": process,
+        "messages": [{"role": "user", "content": "A2-cancel-while-http"}]
+    }).to_string()).unwrap();
+    let execution = std::thread::scope(|scope| {
+        let execution = scope.spawn(|| jni_exec_detached_job(data_dir.as_bytes(), vault_payload.as_bytes(), &[], b"job_canceled"));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while canceled_requests.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let concurrent = jni_exec_detached_job(data_dir.as_bytes(), vault_payload.as_bytes(), &[], b"job_canceled");
+        crate::request_tasks::cancel(request);
+        let concurrent: serde_json::Value = serde_json::from_slice(&concurrent).unwrap();
+        assert_eq!(concurrent["status"], "in_flight");
+        execution.join().unwrap()
+    });
+    assert_eq!(canceled_requests.load(Ordering::SeqCst), 1);
+    let execution: serde_json::Value = serde_json::from_slice(&execution).unwrap();
+    assert_eq!(execution["status"], "canceled");
+    assert!(execution.get("event_id").is_none());
+    let st = jni_get_detached_job_status(data_dir.as_bytes(), b"job_canceled");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&st).unwrap()["status"], "canceled");
+
+    // 4. Quick reply uses the same durable job receipt.
+    std::fs::write(jobs.join("qr_test_1.json"), json!({
+        "kind": "quick_reply", "card_id": cid, "user_text": "晚点回家哦",
+        "user_sent_at_ms": ts_ms(2026, 12, 5, 18, 0), "local_offset_minutes": 8 * 60
+    }).to_string()).unwrap();
+    let qr_bytes = jni_exec_detached_job(
         data_dir.as_bytes(),
         vault_payload.as_bytes(),
         &[],
-        cid.as_bytes(),
-        "晚点回家哦".as_bytes(),
-        ts_ms(2026, 12, 5, 18, 0),
-        8 * 60,
+        b"qr_test_1",
     );
     let qr_val: serde_json::Value = serde_json::from_slice(&qr_bytes).unwrap();
     assert_eq!(qr_val["ok"], true, "quick reply failed: {qr_val}");

@@ -13,6 +13,7 @@ import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_secure_vault.dart';
+import 'package:luna/src/rust/api/reply_delivery.dart';
 
 part 'luna_composer_drafts.dart';
 part 'luna_chat_history_files.dart';
@@ -27,6 +28,7 @@ class LunaChatHistorySnapshot {
     required this.activeConversationId,
     required this.conversationSeq,
     required this.messageSeq,
+    this.messageIdsNormalized = false,
     this.sentComposerDrafts = const {},
   });
 
@@ -35,6 +37,7 @@ class LunaChatHistorySnapshot {
   final String? activeConversationId;
   final int conversationSeq;
   final int messageSeq;
+  final bool messageIdsNormalized;
   final Map<String, int> sentComposerDrafts;
 
   bool get isEmpty => conversations.isEmpty && messagesByConversation.isEmpty;
@@ -213,20 +216,52 @@ class LunaChatStorage {
       );
     }
 
+    var nextConvSeq = snapshot.conversationSeq;
+    var nextMsgSeq = snapshot.messageSeq;
     final Map<String, List<LunaConversationSummary>> byCard = {};
     for (final conv in snapshot.conversations) {
       final String cardId = conv.characterCardIdOr(defaultCardId);
       (byCard[cardId] ??= <LunaConversationSummary>[]).add(conv);
+      nextConvSeq = max(
+        nextConvSeq,
+        _extractTrailingInt(conv.id, 'chat_') ?? 0,
+      );
+      final messages = snapshot.messagesByConversation[conv.id];
+      if (messages != null && messages is! _StoredMessages) {
+        for (final message in messages) {
+          nextMsgSeq = max(nextMsgSeq, messageSequence(message.id) ?? 0);
+        }
+      }
     }
 
-    var changed = false;
-    var nextConvSeq = snapshot.conversationSeq;
-    var nextMsgSeq = snapshot.messageSeq;
+    var changed =
+        nextConvSeq != snapshot.conversationSeq ||
+        nextMsgSeq != snapshot.messageSeq;
     final List<LunaConversationSummary> consolidatedConvs = [];
     final Map<String, List<LunaChatMessage>> consolidatedMsgs = {};
     final Map<String, List<String>> mergedSourcesByTarget = {};
     final Map<String, String> remappedConvId = {};
     final remappedMessageIdsBySource = <String, Map<String, String>>{};
+
+    List<LunaChatMessage> uniqueMessages(String sourceId, Set<String> usedIds) {
+      final messages = snapshot.messagesByConversation[sourceId] ?? const [];
+      final remap = <String, String>{};
+      final firstDuplicate = messages.indexWhere((m) => !usedIds.add(m.id));
+      if (firstDuplicate < 0) return messages;
+      final updated = <LunaChatMessage>[
+        ...messages.take(firstDuplicate),
+        for (final message in messages.skip(firstDuplicate))
+          _remapMessageIds(
+            message,
+            usedIds,
+            remap,
+            () => 'msg_${++nextMsgSeq}',
+          ),
+      ];
+      changed = true;
+      remappedMessageIdsBySource[sourceId] = remap;
+      return List.unmodifiable(updated);
+    }
 
     int? earliestMessageTime(String convId) {
       final msgs = snapshot.messagesByConversation[convId];
@@ -252,9 +287,11 @@ class LunaChatStorage {
             : only;
         if (normalized != only) changed = true;
         consolidatedConvs.add(normalized);
+        final messages = snapshot.messagesByConversation[only.id];
         consolidatedMsgs[normalized.id] =
-            snapshot.messagesByConversation[only.id] ??
-            const <LunaChatMessage>[];
+            messages is _StoredMessages && messages.uniqueIds
+            ? messages
+            : uniqueMessages(only.id, {});
         remappedConvId[only.id] = normalized.id;
         continue;
       }
@@ -290,55 +327,7 @@ class LunaChatStorage {
       for (final item in indexed) {
         sourceIds.add(item.conv.id);
         remappedConvId[item.conv.id] = mergedId;
-        final msgs =
-            snapshot.messagesByConversation[item.conv.id] ??
-            const <LunaChatMessage>[];
-        final Map<String, String> localIdRemap = {};
-        for (final msg in msgs) {
-          var targetId = msg.id;
-          if (!usedMessageIds.add(targetId)) {
-            targetId = 'msg_${++nextMsgSeq}';
-            usedMessageIds.add(targetId);
-            localIdRemap[msg.id] = targetId;
-          }
-          final nextReplyTo =
-              localIdRemap[msg.replyToMessageId] ?? msg.replyToMessageId;
-          final nextGroup = localIdRemap[msg.replyGroupId] ?? msg.replyGroupId;
-          final nextInterjection =
-              localIdRemap[msg.interjectedDuringReplyId] ??
-              msg.interjectedDuringReplyId;
-          final nextTurn = localIdRemap[msg.replyTurnId] ?? msg.replyTurnId;
-          if (targetId == msg.id &&
-              nextReplyTo == msg.replyToMessageId &&
-              nextGroup == msg.replyGroupId &&
-              nextInterjection == msg.interjectedDuringReplyId &&
-              nextTurn == msg.replyTurnId) {
-            mergedMessages.add(msg);
-          } else {
-            mergedMessages.add(
-              LunaChatMessage(
-                id: targetId,
-                sender: msg.sender,
-                text: msg.text,
-                photos: msg.photos,
-                reactionEmoji: msg.reactionEmoji,
-                sentAtMs: msg.sentAtMs,
-                sentAtOffsetMinutes: msg.sentAtOffsetMinutes,
-                localDate: msg.localDate,
-                recall: msg.recall,
-                replyToMessageId: nextReplyTo,
-                replyGroupId: nextGroup,
-                interjectedDuringReplyId: nextInterjection,
-                replyTurnId: nextTurn,
-                replyState: msg.replyState,
-                replyDeferred: msg.replyDeferred,
-              ),
-            );
-          }
-        }
-        if (localIdRemap.isNotEmpty) {
-          remappedMessageIdsBySource[item.conv.id] = localIdRemap;
-        }
+        mergedMessages.addAll(uniqueMessages(item.conv.id, usedMessageIds));
       }
 
       final newestConv = indexed.last.conv;
@@ -375,6 +364,7 @@ class LunaChatStorage {
         activeConversationId: nextActive,
         conversationSeq: nextConvSeq,
         messageSeq: nextMsgSeq,
+        messageIdsNormalized: true,
         sentComposerDrafts: snapshot.sentComposerDrafts,
       ),
       changed: changed,
@@ -382,6 +372,53 @@ class LunaChatStorage {
         mergedSourcesByTarget,
       ),
       remappedMessageIdsBySource: remappedMessageIdsBySource,
+    );
+  }
+
+  static int? messageSequence(String id) => _extractTrailingInt(id, 'msg_');
+
+  static LunaChatMessage _remapMessageIds(
+    LunaChatMessage message,
+    Set<String> usedIds,
+    Map<String, String> remap,
+    String Function() allocateId,
+  ) {
+    var id = message.id;
+    if (!usedIds.add(id)) {
+      id = allocateId();
+      usedIds.add(id);
+      remap[message.id] = id;
+    }
+    final replyTo = remap[message.replyToMessageId] ?? message.replyToMessageId;
+    final group = remap[message.replyGroupId] ?? message.replyGroupId;
+    final interjection =
+        remap[message.interjectedDuringReplyId] ??
+        message.interjectedDuringReplyId;
+    final turn = remap[message.replyTurnId] ?? message.replyTurnId;
+    if (id == message.id &&
+        replyTo == message.replyToMessageId &&
+        group == message.replyGroupId &&
+        interjection == message.interjectedDuringReplyId &&
+        turn == message.replyTurnId) {
+      return message;
+    }
+    return LunaChatMessage(
+      id: id,
+      sender: message.sender,
+      text: message.text,
+      photos: message.photos,
+      reactionEmoji: message.reactionEmoji,
+      sentAtMs: message.sentAtMs,
+      sentAtOffsetMinutes: message.sentAtOffsetMinutes,
+      localDate: message.localDate,
+      recall: message.recall,
+      replyToMessageId: replyTo,
+      replyGroupId: group,
+      interjectedDuringReplyId: interjection,
+      replyTurnId: turn,
+      replyState: message.replyState,
+      replyDeferred: message.replyDeferred,
+      deliveryTiming: message.deliveryTiming,
     );
   }
 
@@ -483,6 +520,12 @@ class LunaChatStorage {
         .where((message) => message.replyTurnId == null)
         .toList(growable: false);
   }
+
+  static Iterable<LunaChatMessage> deferredReplyMessages(
+    List<LunaChatMessage> messages,
+  ) => messages is _StoredMessages
+      ? messages._deferred.map((index) => messages[index])
+      : messages.where((m) => m.replyDeferred);
 
   static Iterable<int> recalledMemoryPositions(
     List<LunaChatMessage> messages,
@@ -711,6 +754,17 @@ class LunaChatStorage {
       if (m.replyTurnId != null) 'replyTurnId': m.replyTurnId,
       if (m.replyState != null) 'replyState': m.replyState!.name,
       if (m.replyDeferred) 'replyDeferred': true,
+      if (m.replyDeferred && m.deliveryTiming != null)
+        'deliveryTiming': {
+          'typingAtMs': m.deliveryTiming!.typingAtMs,
+          'deliverAtMs': m.deliveryTiming!.deliverAtMs,
+          if (m.deliveryTiming!.pauseAtMs != null)
+            'pauseAtMs': m.deliveryTiming!.pauseAtMs,
+          if (m.deliveryTiming!.resumeAtMs != null)
+            'resumeAtMs': m.deliveryTiming!.resumeAtMs,
+          if (m.deliveryTiming!.recallUntilMs != null)
+            'recallUntilMs': m.deliveryTiming!.recallUntilMs,
+        },
       if (m.recall case final recall?)
         'recall': {'text': recall.text, 'atMs': recall.atMs},
       if (m.reactionEmoji != null && m.reactionEmoji!.trim().isNotEmpty)
@@ -750,7 +804,6 @@ class LunaChatStorage {
     }
 
     int maxConvSeq = (map['conversationSeq'] as num?)?.toInt() ?? 0;
-    int maxMsgSeq = (map['messageSeq'] as num?)?.toInt() ?? 0;
     for (final LunaConversationSummary c in conversations) {
       final int? n = _extractTrailingInt(c.id, 'chat_');
       if (n != null && n > maxConvSeq) maxConvSeq = n;
@@ -774,11 +827,18 @@ class LunaChatStorage {
         for (final rawMessage in value) {
           final message = _decodeMessage(rawMessage, () => parsed.lastOrNull);
           if (message == null) continue;
-          final seq = _extractTrailingInt(message.id, 'msg_');
-          if (seq != null && seq > maxMsgSeq) maxMsgSeq = seq;
           parsed.add(message);
         }
         messagesByConv[key] = List.unmodifiable(parsed);
+      }
+    }
+
+    var maxMsgSeq = (map['messageSeq'] as num?)?.toInt() ?? 0;
+    if (blocks == null) {
+      for (final messages in messagesByConv.values) {
+        for (final message in messages) {
+          maxMsgSeq = max(maxMsgSeq, messageSequence(message.id) ?? 0);
+        }
       }
     }
 
@@ -800,6 +860,7 @@ class LunaChatStorage {
       activeConversationId: activeId,
       conversationSeq: maxConvSeq,
       messageSeq: maxMsgSeq,
+      messageIdsNormalized: map['uniqueMessageIds'] == true,
       sentComposerDrafts: {
         if (sentDrafts is Map<Object?, Object?>)
           for (final MapEntry(:key, :value) in sentDrafts.entries)
@@ -907,6 +968,31 @@ class LunaChatStorage {
           sender == LunaMessageSender.ai &&
           turnId != null &&
           entry['replyDeferred'] == true,
+      deliveryTiming: switch (entry['deliveryTiming']) {
+        final Map<Object?, Object?> timing &&
+                {
+                  'typingAtMs': final int typingAt,
+                  'deliverAtMs': final int deliverAt,
+                }
+            when typingAt <= deliverAt =>
+          ReplyDeliveryTiming(
+            typingAtMs: typingAt,
+            deliverAtMs: deliverAt,
+            pauseAtMs: switch (timing['pauseAtMs']) {
+              final int value => value,
+              _ => null,
+            },
+            resumeAtMs: switch (timing['resumeAtMs']) {
+              final int value => value,
+              _ => null,
+            },
+            recallUntilMs: switch (timing['recallUntilMs']) {
+              final int value => value,
+              _ => null,
+            },
+          ),
+        _ => null,
+      },
     );
   }
 

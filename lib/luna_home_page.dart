@@ -1,5 +1,28 @@
-part of 'main.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:luna/screens/luna_chat_list_screen.dart';
+import 'package:luna/screens/moments_screen.dart';
+import 'package:luna/screens/persona_screen.dart';
+import 'package:luna/screens/settings_screen.dart';
+import 'package:luna/services/luna_background_bridge.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_floating_navigation_dock.dart';
+import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_wallpaper_availability.dart';
+
+import 'luna_chat_engine.dart';
+import 'luna_chat_screen.dart';
+
+/// Root 3-tab shell hosting:
+/// - Tab 0 (`Luna`): WeChat-style character message list
+/// - Tab 1 (`朋友圈`): Reserved moments screen
+/// - Tab 2 (`我`): Global settings & management hub
+/// Floating above all tabs is [LunaFloatingNavigationDock].
 class LunaHomePage extends StatefulWidget {
   const LunaHomePage({super.key, this.chatCompletion});
 
@@ -223,6 +246,8 @@ class _LunaHomePageState extends State<LunaHomePage>
               conversations: _engine.conversations,
               messagesByConversation: _engine.messagesByConversation,
               draftPreviewFor: _engine.draftPreviewForCard,
+              isTypingFor: _engine.isTypingForCard,
+              lastDeliveredReply: _engine.lastDeliveredReply,
               onOpenRole: _openRoleChat,
               onCreateRole: _createRole,
               onTogglePinRole: _engine.togglePinRole,

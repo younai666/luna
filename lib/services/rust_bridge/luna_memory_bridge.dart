@@ -1,0 +1,421 @@
+part of '../luna_rust_bridge.dart';
+
+abstract final class _LunaMemoryBridge {
+  static const int _fallbackImpressionLimit = 560;
+
+  static final ValueNotifier<CharacterMemoryVaultDto> activeCharacterMemory =
+      ValueNotifier<CharacterMemoryVaultDto>(
+        const CharacterMemoryVaultDto(
+          cardId: 'luna_default',
+          cardName: 'Luna',
+          summary: '',
+          impressionLimit: _fallbackImpressionLimit,
+          entries: <MemoryEntryDto>[],
+          recentBackground: <RecentMemoryBackgroundDto>[],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+        ),
+      );
+
+  static final Map<String, CharacterMemoryVaultDto> _fallbackMemoryVaults =
+      <String, CharacterMemoryVaultDto>{};
+  static final _memoryRequests = <String, Set<int>>{};
+
+  static int? beginMemoryRequest(String cardId) {
+    final request = LunaRustBridge.beginRequest();
+    if (request != null) {
+      (_memoryRequests[cardId] ??= {}).add(request);
+    }
+    return request;
+  }
+
+  static void finishMemoryRequest(String cardId, int request) {
+    final active = _memoryRequests[cardId];
+    if (active == null || !active.remove(request)) return;
+    if (active.isEmpty) _memoryRequests.remove(cardId);
+    LunaRustBridge.cancelRequest(request);
+  }
+
+  static void cancelMemoryMaintenance({String? cardId}) {
+    for (final id
+        in cardId == null ? _memoryRequests.keys.toList() : [cardId]) {
+      for (final request in _memoryRequests.remove(id) ?? const <int>{}) {
+        LunaRustBridge.cancelRequest(request);
+      }
+    }
+  }
+
+  static String get _today =>
+      _LunaChatBridge.formatDeviceLocalTime(DateTime.now()).substring(0, 10);
+
+  static Future<int> countMemoryEntries(String cardId) async {
+    await LunaRustBridge.ensureInitialized();
+    _LunaProfileBridge._requireCard(cardId);
+    if (LunaRustBridge._modelApiReady && LunaRustBridge.hasMemoryStorage) {
+      return countCharacterMemoryEntries(cardId: cardId);
+    }
+    return _fallbackMemoryVaults[cardId]?.entries.length ?? 0;
+  }
+
+  static Future<MemoryCheckpointDto?> conversationMemoryCheckpoint({
+    required String conversationId,
+    required String cardId,
+  }) async {
+    if (!LunaRustBridge.hasMemoryStorage) return null;
+    return readMemoryCheckpoint(conversationId: conversationId, cardId: cardId);
+  }
+
+  static Future<MemoryCheckpointDto?> syncMemoryHistory(
+    MemoryHistorySyncDto history,
+  ) => syncConversationMemoryHistory(history: history);
+
+  static Future<MemoryCheckpointDto?> syncIndexedRetractions(
+    String conversationId,
+    String cardId,
+    List<String> ids,
+    int version,
+  ) => syncMemoryRetractions(
+    conversationId: conversationId,
+    cardId: cardId,
+    messageIds: ids,
+    historyVersion: version,
+  );
+
+  static Future<void> reconcileStoredMemory(List<String> conversationIds) =>
+      reconcileMemoryHistory(conversationIds: conversationIds);
+
+  static Future<void> deleteMemoryHistory(
+    String conversationId,
+    String cardId,
+  ) async {
+    if (!LunaRustBridge.hasMemoryStorage) return;
+    await deleteConversationMemoryHistory(
+      conversationId: conversationId,
+      cardId: cardId,
+    );
+  }
+
+  static Future<MemoryMaintenanceDto> observeMemory({
+    required String conversationId,
+    required String cardId,
+    required int requestId,
+    required bool flushTail,
+  }) async {
+    final result = await observeConversationMemory(
+      conversationId: conversationId,
+      cardId: cardId,
+      today: _today,
+      requestId: requestId,
+      flushTail: flushTail,
+    );
+    if (result.committed &&
+        _LunaProfileBridge.activeCharacterCard.id == cardId) {
+      await LunaRustBridge._refreshActiveMemory();
+    }
+    return result;
+  }
+
+  static Future<void> reflectMemory(
+    String cardId, {
+    required bool idle,
+    required int requestId,
+  }) async {
+    final changed = await reflectCharacterMemory(
+      cardId: cardId,
+      today: _today,
+      idle: idle,
+      allowRemote: _LunaModelBridge.isLiveProviderReadyFor(cardId),
+      requestId: requestId,
+    );
+    if (changed && _LunaProfileBridge.activeCharacterCard.id == cardId) {
+      await LunaRustBridge._refreshActiveMemory();
+    }
+  }
+
+  static CharacterMemoryVaultDto _fallbackMemoryFor(String id, String name) =>
+      _fallbackMemoryVaults.putIfAbsent(
+        id,
+        () => CharacterMemoryVaultDto(
+          cardId: id,
+          cardName: name,
+          summary: '',
+          impressionLimit: _fallbackImpressionLimit,
+          entries: const [],
+          recentBackground: const [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+        ),
+      );
+
+  static CharacterMemoryVaultDto _publishMemory(CharacterMemoryVaultDto vault) {
+    final current = activeCharacterMemory.value;
+    if (_LunaProfileBridge.activeCharacterCard.id == vault.cardId &&
+        (current.cardId != vault.cardId ||
+            current.updatedAtMs <= vault.updatedAtMs)) {
+      activeCharacterMemory.value = vault;
+    }
+    return vault;
+  }
+
+  static Future<CharacterMemoryVaultDto> loadMemoryVault({
+    String? cardId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    final card = cardId == null
+        ? _LunaProfileBridge.activeCharacterCard
+        : _LunaProfileBridge.characterCard(cardId);
+    if (card == null) throw StateError('该角色卡已删除');
+    final vault = LunaRustBridge.hasMemoryStorage
+        ? await loadCharacterMemory(cardId: card.id, today: _today)
+        : _fallbackMemoryFor(card.id, card.name);
+    return _publishMemory(vault);
+  }
+
+  static CharacterMemoryVaultDto _saveFallbackMemory(
+    String cardId, {
+    String? summary,
+    List<MemoryEntryDto>? entries,
+    List<RecentMemoryBackgroundDto>? recentBackground,
+  }) {
+    final card = _LunaProfileBridge.characterCard(cardId);
+    if (card == null) throw StateError('该角色卡已删除');
+    final before = _fallbackMemoryFor(card.id, card.name);
+    final updated = CharacterMemoryVaultDto(
+      cardId: cardId,
+      cardName: card.name,
+      summary: summary ?? before.summary,
+      impressionLimit: before.impressionLimit,
+      entries: List.unmodifiable(entries ?? before.entries),
+      recentBackground: List.unmodifiable(
+        recentBackground ?? before.recentBackground,
+      ),
+      updatedAtMs: before.updatedAtMs + 1,
+      totalTurnsIngested: before.totalTurnsIngested,
+    );
+    _fallbackMemoryVaults[cardId] = updated;
+    return _publishMemory(updated);
+  }
+
+  static Future<CharacterMemoryVaultDto> saveMemoryEntry({
+    required String cardId,
+    String? entryId,
+    required String content,
+    required int importance,
+    required bool pinned,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      return _publishMemory(
+        await addOrUpdateMemoryEntry(
+          cardId: cardId,
+          entryId: entryId,
+          content: content,
+          importance: importance,
+          pinned: pinned,
+          today: _today,
+        ),
+      );
+    }
+    final previous = await loadMemoryVault(cardId: cardId);
+    final text = content.trim();
+    if (text.isEmpty || text.runes.length > 180) throw StateError('记忆内容无效');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = previous.entries
+        .where((entry) => entry.id == entryId)
+        .firstOrNull;
+    if (entryId != null && existing == null) throw StateError('这条记忆已变更');
+    return _saveFallbackMemory(
+      cardId,
+      entries: [
+        ...previous.entries.where((entry) => entry.id != entryId),
+        MemoryEntryDto(
+          id: entryId ?? 'memory_$now-${previous.updatedAtMs}',
+          content: text,
+          editableContent: text,
+          importance: importance,
+          pinned: pinned,
+          active: true,
+          activation: pinned
+              ? MemoryActivation.active
+              : existing?.activation ?? MemoryActivation.active,
+          createdAtMs: existing?.createdAtMs ?? now,
+          updatedAtMs: now,
+        ),
+      ],
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> toggleMemoryPin({
+    required String cardId,
+    required String entryId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      return _publishMemory(
+        await toggleMemoryEntryPin(
+          cardId: cardId,
+          entryId: entryId,
+          today: _today,
+        ),
+      );
+    }
+    return _setFallbackMemoryState(
+      cardId,
+      entryId,
+      (entry) => !entry.pinned,
+      MemoryActivation.active,
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> setMemoryArchived({
+    required String cardId,
+    required String entryId,
+    required bool archived,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      return _publishMemory(
+        await setMemoryEntryArchived(
+          cardId: cardId,
+          entryId: entryId,
+          archived: archived,
+          today: _today,
+        ),
+      );
+    }
+    return _setFallbackMemoryState(
+      cardId,
+      entryId,
+      (entry) => !archived && entry.pinned,
+      archived ? MemoryActivation.archived : MemoryActivation.active,
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> _setFallbackMemoryState(
+    String cardId,
+    String entryId,
+    bool Function(MemoryEntryDto) pinned,
+    MemoryActivation activation,
+  ) async {
+    final previous = await loadMemoryVault(cardId: cardId);
+    final entries = previous.entries.toList();
+    final index = entries.indexWhere(
+      (entry) => entry.id == entryId && entry.active,
+    );
+    if (index < 0) throw StateError('这条记忆已变更');
+    final entry = entries[index];
+    entries[index] = MemoryEntryDto(
+      id: entry.id,
+      content: entry.content,
+      editableContent: entry.editableContent,
+      importance: entry.importance,
+      pinned: pinned(entry),
+      active: true,
+      activation: activation,
+      createdAtMs: entry.createdAtMs,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    return _saveFallbackMemory(cardId, entries: entries);
+  }
+
+  static Future<CharacterMemoryVaultDto> removeRecentMemoryBackground({
+    required String cardId,
+    required RecentMemoryBackgroundDto background,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) throw StateError('这段语境已变更');
+    return _publishMemory(
+      await deleteRecentMemoryBackground(
+        cardId: cardId,
+        conversationId: background.conversationId,
+        backgroundId: background.id,
+        today: _today,
+      ),
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> removeMemoryEntry({
+    required String cardId,
+    required String entryId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      return _publishMemory(
+        await deleteMemoryEntry(
+          cardId: cardId,
+          entryId: entryId,
+          today: _today,
+        ),
+      );
+    }
+    final previous = await loadMemoryVault(cardId: cardId);
+    return _saveFallbackMemory(
+      cardId,
+      entries: previous.entries.where((entry) => entry.id != entryId).toList(),
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> saveMemorySummary({
+    required String cardId,
+    required String summary,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      return _publishMemory(
+        await updateCharacterMemorySummary(
+          cardId: cardId,
+          summary: summary,
+          today: _today,
+        ),
+      );
+    }
+    final text = summary.trim();
+    if (text.runes.length > _fallbackImpressionLimit) {
+      throw StateError('核心印象最多 $_fallbackImpressionLimit 字');
+    }
+    return _saveFallbackMemory(cardId, summary: text);
+  }
+
+  static Future<CharacterMemoryVaultDto> wipeCharacterMemory({
+    required String cardId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      cancelMemoryMaintenance(cardId: cardId);
+      return _publishMemory(
+        await clearCharacterMemory(cardId: cardId, today: _today),
+      );
+    }
+    return _saveFallbackMemory(
+      cardId,
+      summary: '',
+      entries: const [],
+      recentBackground: const [],
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> regenerateMemorySummary({
+    required String cardId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      final request = beginMemoryRequest(cardId);
+      if (request == null) throw StateError('记忆存储尚未初始化');
+      try {
+        await LunaRustBridge.syncHistoryBeforeMemoryRefresh?.call(cardId);
+        return _publishMemory(
+          await refreshCharacterMemorySummary(
+            cardId: cardId,
+            today: _today,
+            requestId: request,
+          ),
+        );
+      } finally {
+        finishMemoryRequest(cardId, request);
+      }
+    }
+    final previous = await loadMemoryVault(cardId: cardId);
+    if (previous.entries.isNotEmpty) throw StateError('请先配置文本模型');
+    return previous;
+  }
+}

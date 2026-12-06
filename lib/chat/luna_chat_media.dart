@@ -1,17 +1,16 @@
-part of 'main.dart';
+part of '../luna_chat_engine.dart';
 
 extension _LunaChatMedia on LunaChatEngine {
   bool _looksLikeGifRequest(String text) =>
       LunaChatEngine._gifIntentRegex.hasMatch(text.trim());
 
   Future<LunaPickedPhoto?> _prepareReplyImage({
-    required String conversationId,
-    required int gen,
+    required _LunaReplyTurn turn,
     required ImageGenDirectiveDto directive,
     required String cardId,
     required List<LunaChatMessage> history,
   }) async {
-    _typingRhythm.waitForMedia();
+    final conversationId = turn.conversationId;
 
     ChatImageInput? referenceImage;
     if (directive.useImg2Img) {
@@ -53,14 +52,14 @@ extension _LunaChatMedia on LunaChatEngine {
       }
     }
 
-    if (!_isCurrentReply(conversationId, gen)) return null;
+    if (!_isCurrentReply(turn)) return null;
     final result = await LunaRustBridge.generateImage(
       cardId: cardId,
       prompt: directive.prompt,
       isGif: directive.isGif,
       referenceImage: referenceImage,
     );
-    if (!_isCurrentReply(conversationId, gen)) return null;
+    if (!_isCurrentReply(turn)) return null;
     if (result == null || !result.ok) {
       throw const _LunaReplyFailure(LunaEvent.imageFailed);
     }
@@ -69,7 +68,7 @@ extension _LunaChatMedia on LunaChatEngine {
       mimeType: result.mimeType,
       isSpriteSheetForGif: result.isSpriteSheetForGif,
     );
-    if (!_isCurrentReply(conversationId, gen)) return null;
+    if (!_isCurrentReply(turn)) return null;
     if (savedPhoto == null) {
       throw const _LunaReplyFailure(LunaEvent.mediaSaveFailed);
     }
@@ -107,11 +106,10 @@ extension _LunaChatMedia on LunaChatEngine {
       _encodedPhotoCache[key] = cached;
       return cached;
     }
-    final int gen = _replyGen;
     final encoded = sliceCount != 0
         ? await LunaPhotoPicker.encodePhotoSlicesForVision(photo, sliceCount)
         : [?await LunaPhotoPicker.encodePhotoForVision(photo)];
-    if (encoded.isEmpty || _disposed || gen != _replyGen) return encoded;
+    if (encoded.isEmpty || _disposed) return encoded;
 
     final bytes = encoded.fold<int>(
       0,

@@ -42,10 +42,10 @@ use protocol::ChatModel;
 use search_grounding::Lookup;
 
 /// Maximum base64 characters accepted per image attachment (~9 MB decoded).
-const MAX_IMAGE_BASE64_CHARS: usize = 12 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BASE64_CHARS: usize = 12 * 1024 * 1024;
 /// Maximum image attachments per single turn.
 const MAX_IMAGES_PER_TURN: usize = 6;
-const MAX_REQUEST_BASE64_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BASE64_BYTES: usize = 16 * 1024 * 1024;
 const MEMORY_READ_BUDGET: Duration = Duration::from_millis(120);
 
 fn within_image_budget(messages: &[ChatTurnInput]) -> bool {
@@ -65,7 +65,11 @@ pub struct ChatImageInput {
     /// Standard MIME type (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
     pub mime_type: String,
     /// Raw base64 payload (without `data:...;base64,` prefix).
+    #[serde(default)]
     pub base64_data: String,
+    /// Prepared image in the private spool for a detached job.
+    #[serde(default)]
+    pub file_path: Option<String>,
 }
 
 /// Single dialogue turn forwarded into live LLM completion.
@@ -507,7 +511,9 @@ async fn complete_chat(
     );
     let current_note = if let Some(live_tail) = live_timeline_note {
         Some(update_runtime_context(current_note.as_deref(), |context| {
-            context.insert("live_timeline".into(), live_tail.into());
+            context.insert("live_timeline".into(), format!(
+                "{live_tail}\nSTATE 可继续用地点|正在做的事|心情。有明显变化时，可以在末尾追加 |忙闲|精力|情绪走向 三项，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset。"
+            ).into());
         }))
     } else {
         current_note
@@ -697,20 +703,23 @@ async fn complete_chat(
 
             let silent_completion =
                 reaction_emoji.is_none() && reply_text.is_empty() && image_gen_request.is_none();
-            if let Some(cue) = followup.is_none().then(|| parsed.state.or_else(|| crate::living_timeline::detect_schedule_mutation(query, &reply_text))).flatten() {
-                let card_for_replan = timeline_card.clone();
-                let saved = tokio::task::spawn_blocking(move || {
-                    let store = Store::current().map_err(|e| e.to_string())?;
-                    crate::living_timeline::apply_reactive_replan(
-                            &store,
-                            &card_for_replan,
-                            now_ms(),
-                            timeline_offset_minutes,
-                            &cue,
-                            crate::living_timeline::PlanSource::ChatMutation,
+            if followup.is_none() {
+                let ended_at = now_ms();
+                let cue = parsed.state.or_else(|| {
+                    crate::living_timeline::detect_schedule_mutation(query, &reply_text)
+                });
+                if cue.is_some() || (!memory_command && crate::living_timeline::is_late_night(
+                    crate::living_timeline::resolve_local_clock(ended_at, timeline_offset_minutes).minute_of_day,
+                )) {
+                    let saved = tokio::task::spawn_blocking(move || {
+                        let store = Store::current().map_err(|e| e.to_string())?;
+                        crate::living_timeline::apply_reactive_replan(
+                            &store, &timeline_card, ended_at, timeline_offset_minutes, cue.as_ref(),
+                            crate::living_timeline::PlanSource::ChatMutation, request_id,
                         )
-                }).await;
-                memory_unavailable |= !matches!(saved, Ok(Ok(_)));
+                    }).await;
+                    memory_unavailable |= !matches!(saved, Ok(Ok(_)));
+                }
             }
             ChatReplyResultDto {
                 checkin_delivery,
@@ -752,9 +761,9 @@ fn keep_reaction(consecutive: u32, recalled: bool, roll: Option<u8>, reaction_on
     !recalled && (consecutive < 2 || roll.is_none_or(|value| value & 1 != 0 || (reaction_only && value & 8 != 0)))
 }
 
-pub(crate) fn proactive_reply_body(text: &str) -> (String, bool) {
-    let parsed = directives::extract_silent_directives(text);
-    (parsed.visible.text, parsed.checkin)
+pub(crate) fn proactive_reply_body(text: &str) -> (String, bool, ReplyTypingRhythm) {
+    let parsed = parse_model_reply(text);
+    (parsed.visible.text, parsed.checkin, parsed.typing_rhythm)
 }
 
 fn parse_model_reply(text: &str) -> directives::ParsedSilentDirectives {
@@ -1170,6 +1179,7 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
         clean_images.push(ChatImageInput {
             mime_type: normalize_image_mime(&img.mime_type),
             base64_data: b64,
+            file_path: None,
         });
     }
     let (content, message_times, reply_quotes) =
@@ -1895,6 +1905,7 @@ mod tests {
         let image = || ChatImageInput {
             mime_type: "image/png".into(),
             base64_data: "a".repeat(MAX_REQUEST_BASE64_BYTES / 2),
+            file_path: None,
         };
         let turn = || ChatTurnInput {
             message_times: None,
@@ -1988,6 +1999,7 @@ mod tests {
             images: vec![ChatImageInput {
                 mime_type: "IMAGE/PNG".to_string(),
                 base64_data: "data:image/png;base64, iVBORw0KGgo= \n".to_string(),
+                file_path: None,
             }],
         });
         assert_eq!(turn.images.len(), 1);
@@ -2030,6 +2042,7 @@ mod tests {
             images: vec![ChatImageInput {
                 mime_type: "image/jpg".to_string(),
                 base64_data: "/9j/4AAQ".to_string(),
+                file_path: None,
             }],
         });
         assert_eq!(img_only.images[0].mime_type, "image/jpeg");

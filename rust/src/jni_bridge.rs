@@ -10,10 +10,8 @@ use crate::api::provider_config::{
     all_character_cards_snapshot, character_reply_context, display_name_for_card,
     ensure_headless_storage, HeadlessVaultGuard,
 };
-use crate::background_inbox::{
-    execute_detached_job, execute_quick_reply, finalize_inbox_media_internal,
-    get_detached_job_status_internal,
-};
+use crate::background_inbox::{execute_detached_job, finalize_inbox_media_internal,
+    get_detached_job_status_internal, register_detached_job, stop_detached_job};
 use crate::memory::Store;
 use crate::proactive_engine::{
     execute_proactive_tick, load_proactive_state, ProactiveTickAction,
@@ -52,10 +50,13 @@ pub(crate) fn jni_exec_detached_job(
     storage_dir: &[u8],
     text_vault: &[u8],
     image_vault: &[u8],
-    job_json: &[u8],
+    job_id: &[u8],
 ) -> Vec<u8> {
     let Ok(dir) = std::str::from_utf8(storage_dir) else {
         return json_err("存储路径编码无效");
+    };
+    let Ok(id) = std::str::from_utf8(job_id) else {
+        return json_err("任务 ID 编码无效");
     };
     let _vault_guard = match HeadlessVaultGuard::enter(text_vault, image_vault) {
         Ok(g) => g,
@@ -65,7 +66,7 @@ pub(crate) fn jni_exec_detached_job(
         Ok(rt) => rt,
         Err(e) => return json_err(&e),
     };
-    match rt.block_on(execute_detached_job(dir, job_json)) {
+    match rt.block_on(execute_detached_job(dir, id)) {
         Ok(res) => json_ok(&res),
         Err(e) => json_err(&e),
     }
@@ -124,47 +125,10 @@ pub(crate) fn jni_exec_proactive_tick(
         "display_name": outcome.display_name,
         "avatar_path": outcome.avatar_path,
         "bubbles": outcome.bubbles,
+        "delivery_timing": outcome.delivery_timing,
         "next_wake_epoch_ms": outcome.next_wake_epoch_ms,
         "error_message": outcome.error_message,
     }))
-}
-
-pub(crate) fn jni_exec_quick_reply(
-    storage_dir: &[u8],
-    text_vault: &[u8],
-    image_vault: &[u8],
-    card_id: &[u8],
-    user_text: &[u8],
-    now_ms: i64,
-    local_offset_minutes: i32,
-) -> Vec<u8> {
-    let Ok(dir) = std::str::from_utf8(storage_dir) else {
-        return json_err("存储路径编码无效");
-    };
-    let Ok(cid) = std::str::from_utf8(card_id) else {
-        return json_err("角色 ID 编码无效");
-    };
-    let Ok(text) = std::str::from_utf8(user_text) else {
-        return json_err("回复文本编码无效");
-    };
-    let _vault_guard = match HeadlessVaultGuard::enter(text_vault, image_vault) {
-        Ok(g) => g,
-        Err(e) => return json_err(&e),
-    };
-    let rt = match runtime() {
-        Ok(rt) => rt,
-        Err(e) => return json_err(&e),
-    };
-    match rt.block_on(execute_quick_reply(
-        dir,
-        cid.trim(),
-        text,
-        now_ms,
-        local_offset_minutes,
-    )) {
-        Ok(res) => json_ok(&res),
-        Err(e) => json_err(&e),
-    }
 }
 
 pub(crate) fn jni_list_proactive_schedules(
@@ -321,12 +285,12 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteD
     storage_dir: JbyteArray,
     text_vault_json: JbyteArray,
     image_vault_json: JbyteArray,
-    job_json: JbyteArray,
+    job_id: JbyteArray,
 ) -> JbyteArray {
     let dir = read_jbyte_array(env, storage_dir);
     let text_vault = read_jbyte_array(env, text_vault_json);
     let image_vault = read_jbyte_array(env, image_vault_json);
-    let job = read_jbyte_array(env, job_json);
+    let job = read_jbyte_array(env, job_id);
     let res = jni_exec_detached_job(&dir, &text_vault, &image_vault, &job);
     write_jbyte_array(env, &res)
 }
@@ -358,31 +322,42 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteP
 }
 
 #[no_mangle]
-pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteQuickReply(
+pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeRegisterDetachedJob(
     env: JniEnv,
     _class: Jobject,
     storage_dir: JbyteArray,
-    text_vault_json: JbyteArray,
-    image_vault_json: JbyteArray,
-    card_id: JbyteArray,
-    user_text: JbyteArray,
-    now_ms: i64,
-    local_offset_minutes: i32,
+    job_id: JbyteArray,
 ) -> JbyteArray {
     let dir = read_jbyte_array(env, storage_dir);
-    let text_vault = read_jbyte_array(env, text_vault_json);
-    let image_vault = read_jbyte_array(env, image_vault_json);
-    let cid = read_jbyte_array(env, card_id);
-    let text = read_jbyte_array(env, user_text);
-    let res = jni_exec_quick_reply(
-        &dir,
-        &text_vault,
-        &image_vault,
-        &cid,
-        &text,
-        now_ms,
-        local_offset_minutes,
-    );
+    let id = read_jbyte_array(env, job_id);
+    let res = match (std::str::from_utf8(&dir), std::str::from_utf8(&id)) {
+        (Ok(dir), Ok(id)) => match register_detached_job(dir, id) {
+            Ok(ready) => json_ok(&json!({"ok": true, "ready_to_type_ms": ready})),
+            Err(error) => json_err(&error),
+        },
+        _ => json_err("后台任务参数编码无效"),
+    };
+    write_jbyte_array(env, &res)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeStopDetachedJob(
+    env: JniEnv,
+    _class: Jobject,
+    storage_dir: JbyteArray,
+    job_id: JbyteArray,
+    error: JbyteArray,
+) -> JbyteArray {
+    let dir = read_jbyte_array(env, storage_dir);
+    let id = read_jbyte_array(env, job_id);
+    let error = read_jbyte_array(env, error);
+    let res = match (std::str::from_utf8(&dir), std::str::from_utf8(&id), std::str::from_utf8(&error)) {
+        (Ok(dir), Ok(id), Ok(error)) => match stop_detached_job(dir, id, error) {
+            Ok(()) => json_ok(&json!({"ok": true})),
+            Err(error) => json_err(&error),
+        },
+        _ => json_err("后台任务参数编码无效"),
+    };
     write_jbyte_array(env, &res)
 }
 

@@ -1,0 +1,619 @@
+part of '../luna_chat_engine.dart';
+
+extension _LunaBackgroundSync on LunaChatEngine {
+  static const int _maxMergedEventCache = 256;
+
+  Future<void> _recordUserActivityAndSyncSchedule(
+    String cardId,
+    String conversationId,
+    DateTime sentAt,
+  ) async {
+    final nextWake = await LunaRustBridge.recordUserMessageActivity(
+      cardId: cardId,
+      conversationId: conversationId,
+      sentAt: sentAt,
+    );
+    final cfg = LunaRustBridge.proactiveConfigFor(cardId);
+    if (cfg.enabled) {
+      await LunaBackgroundBridge.syncProactiveSchedule(
+        cardId: cardId,
+        enabled: true,
+        nextWakeEpochMs: nextWake,
+      );
+    }
+  }
+
+  Map<String, Object?> _buildDetachedJobPayload({
+    required String jobId,
+    required _LunaReplyTurn turn,
+    required CharacterCardDto card,
+    required int retainedStart,
+    required String? systemPromptOverride,
+    required List<ChatTurnInput> turns,
+    required ChatInteractionContextDto interactionContext,
+    required ChatTimeContextDto? timeContext,
+    required String userMessageId,
+    required bool userAskedForGif,
+    required bool autoGenerateImage,
+  }) {
+    final now = clock.now();
+    return <String, Object?>{
+      'job_id': jobId,
+      if (turn.requestId != null) ...{
+        'request_id': turn.requestId,
+        'request_process_id': LunaRustBridge.requestProcessId,
+      },
+      'kind': 'chat_reply',
+      'attention': turn.attention.name,
+      'ready_to_type_ms': turn.readyToTypeMs,
+      'card_id': card.id,
+      'conversation_id': turn.conversationId,
+      'reply_turn_id': turn.id,
+      'user_message_id': userMessageId,
+      'user_sent_at_ms': turn.userSentAtMs,
+      'user_asked_for_gif': userAskedForGif,
+      'retained_start': retainedStart,
+      'system_prompt_override': systemPromptOverride,
+      'local_time': LunaRustBridge.formatDeviceLocalTime(now),
+      'local_offset_minutes': now.timeZoneOffset.inMinutes,
+      'auto_generate_image': autoGenerateImage,
+      'messages': <Map<String, Object?>>[
+        for (final t in turns)
+          <String, Object?>{
+            'role': t.role,
+            'content': t.content,
+            'images': <Map<String, Object?>>[
+              for (final img in t.images)
+                <String, Object?>{
+                  'mime_type': img.mimeType,
+                  if (img.filePath case final path?)
+                    'file_path': path
+                  else
+                    'base64_data': img.base64Data,
+                },
+            ],
+            if (t.replyQuotes case final quotes?)
+              'reply_quotes': <Map<String, Object?>>[
+                for (final q in quotes)
+                  <String, Object?>{
+                    'after_bytes': q.afterBytes,
+                    'source': switch (q.source) {
+                      ReplyQuoteSource.user => 'user',
+                      ReplyQuoteSource.assistant => 'assistant',
+                      ReplyQuoteSource.recalled => 'recalled',
+                      ReplyQuoteSource.unavailable => 'unavailable',
+                    },
+                    'text': q.text,
+                    'image_count': q.imageCount,
+                  },
+              ],
+            if (t.replyTargets case final targets?)
+              'reply_targets': <Map<String, Object?>>[
+                for (final target in targets)
+                  <String, Object?>{
+                    'message_id': target.messageId,
+                    'after_bytes': target.afterBytes,
+                    if (target.photoIndex != null)
+                      'photo_index': target.photoIndex,
+                  },
+              ],
+            if (t.messageTimes case final times?)
+              'message_times': <Map<String, Object?>>[
+                for (final mt in times)
+                  <String, Object?>{
+                    'after_bytes': mt.afterBytes,
+                    if (mt.sentAt != null) 'sent_at': mt.sentAt,
+                  },
+              ],
+          },
+      ],
+      'interaction_context': <String, Object?>{
+        'single_user_message_id': interactionContext.singleUserMessageId,
+        'consecutive_reactions': interactionContext.consecutiveReactions,
+        'last_recall_at_ms': interactionContext.lastRecallAtMs,
+        'user_turns_since_recall': interactionContext.userTurnsSinceRecall,
+      },
+      if (timeContext != null)
+        'time_context': <String, Object?>{
+          'is_first_turn': timeContext.isFirstTurn,
+          'current_message_at': timeContext.currentMessageAt,
+          'previous_message_at': timeContext.previousMessageAt,
+          'current_user_text': timeContext.currentUserText,
+        },
+    };
+  }
+
+  void _signalDetachedResult(String jobId) {
+    final waiter = _detachedJobCompleters[jobId];
+    if (waiter != null && !waiter.isCompleted) waiter.complete();
+  }
+
+  Future<void> _waitForDetachedJob(_LunaReplyTurn turn, String jobId) async {
+    final completer = _detachedJobCompleters[jobId] = Completer<void>();
+    try {
+      await _syncBackgroundInboxInternal();
+      if (!_isCurrentReply(turn) || turn.stagedFromInbox) return;
+      // The job can finish before the watcher is attached. Check the durable
+      // inbox again if the Android callback raced submission.
+      final status = await LunaBackgroundBridge.getDetachedJobStatus(jobId);
+      if (status != null && !status.isRunning) {
+        await _syncBackgroundInboxInternal();
+        if (!_isCurrentReply(turn) || turn.stagedFromInbox) return;
+        if (status.isFailed) {
+          throw const _LunaReplyFailure(LunaEvent.chatFailed);
+        }
+        return;
+      }
+      await completer.future;
+    } finally {
+      _detachedJobCompleters.remove(jobId);
+    }
+  }
+
+  Future<void> _syncBackgroundInboxInternal() async {
+    if (_disposed || _historyLoadFailed) return;
+    if (_inboxSyncInFlight case final running?) {
+      _inboxSyncQueued = true;
+      return running;
+    }
+    final run = () async {
+      do {
+        _inboxSyncQueued = false;
+        await _performInboxSyncPass();
+      } while (_inboxSyncQueued && !_disposed && !_historyLoadFailed);
+    }();
+    _inboxSyncInFlight = run;
+    try {
+      await run;
+    } finally {
+      _inboxSyncInFlight = null;
+    }
+  }
+
+  Future<void> _performInboxSyncPass() async {
+    final activeJobs = await _fetchActiveDetachedJobs();
+    final events = await LunaRustBridge.listPendingBackgroundInboxEvents();
+    if (_disposed) return;
+    final runningTurnIds = {
+      for (final job in activeJobs)
+        if (job.isRunning && job.replyTurnId != null) job.replyTurnId!,
+    };
+    var historyChanged = false;
+    final ackIds = <String>[];
+    for (final event in events) {
+      // The native worker replaces its sprite with an animated GIF before
+      // telling Flutter the job is complete.
+      final missingOwner = _missingDetachedOwner(event);
+      if (!missingOwner &&
+          event.generatedImageIsSpriteSheet &&
+          runningTurnIds.contains(event.replyTurnId)) {
+        continue;
+      }
+      if (!missingOwner && !_mergedInboxEventIds.contains(event.eventId)) {
+        historyChanged = _mergeSingleInboxEvent(event) || historyChanged;
+      }
+      final lastDue = event.deliveryTiming?.lastOrNull?.deliverAtMs.toInt();
+      if (!event.ok ||
+          event.kind == 'short_followup' ||
+          LunaRustBridge.characterCard(event.cardId) == null ||
+          missingOwner ||
+          lastDue == null ||
+          lastDue <= LunaChatEngine._epochMs()) {
+        ackIds.add(event.eventId);
+      }
+    }
+    historyChanged =
+        _reconcileRunningDetachedJobs(activeJobs, runningTurnIds) ||
+        historyChanged;
+    if (historyChanged) _emit();
+    if (historyChanged || ackIds.isNotEmpty) {
+      await _ackInboxAfterSave(ackIds, _persistChatHistory());
+    }
+  }
+
+  Future<void> _ackInboxAfterSave(List<String> ids, Future<bool> saved) async {
+    final committed = await saved;
+    if ((!committed && LunaChatStorage.isPersistenceAvailable) || ids.isEmpty) {
+      return;
+    }
+    for (final id in ids) {
+      _rememberMergedEventId(id);
+    }
+    await LunaRustBridge.ackBackgroundInboxEvents(ids);
+  }
+
+  Future<List<LunaNativeDetachedJob>> _fetchActiveDetachedJobs() async {
+    final bridgeJobs = await LunaBackgroundBridge.listActiveDetachedJobs();
+    final rustJobs = await LunaRustBridge.listRustActiveDetachedJobs();
+    return {
+      for (final r in rustJobs)
+        r.jobId: LunaNativeDetachedJob(
+          jobId: r.jobId,
+          status: r.status,
+          kind: r.kind,
+          cardId: r.cardId,
+          conversationId: r.conversationId,
+          replyTurnId: r.replyTurnId,
+          error: r.errorMessage,
+          createdAtMs: r.createdAtMs.toInt(),
+        ),
+      for (final b in bridgeJobs) b.jobId: b,
+    }.values.toList(growable: false);
+  }
+
+  bool _reconcileRunningDetachedJobs(
+    List<LunaNativeDetachedJob> jobs,
+    Set<String> runningTurnIds,
+  ) {
+    final observedCards = <String>{};
+    for (final job in jobs) {
+      if (!job.isRunning ||
+          job.kind == 'short_followup' ||
+          job.cardId == null) {
+        continue;
+      }
+      final cardId = job.cardId!;
+      if (!observedCards.add(cardId)) continue;
+      final session = _replySession(cardId);
+      if (session.active == null && session.merging == null) {
+        session.observingNativeJob = true;
+        session.typing.beginReading(
+          job.readyToTypeMs ??
+              job.createdAtMs +
+                  LunaLocalCadence.readingMs(ReplyAttention.regular, 0, 0),
+        );
+      }
+    }
+    for (final session in _replySessions.values) {
+      if (session.observingNativeJob &&
+          !observedCards.contains(session.cardId)) {
+        session.observingNativeJob = false;
+        if (session.active == null && session.merging == null) {
+          session.typing.stop();
+        }
+      }
+    }
+
+    var changed = false;
+    if (runningTurnIds.isEmpty) return changed;
+    for (final entry in _messagesByConversation.entries) {
+      final recovered = entry.value
+          .where(
+            (m) =>
+                m.isUser &&
+                m.replyState == LunaReplyState.failed &&
+                runningTurnIds.contains(m.replyTurnId ?? m.replyGroupId),
+          )
+          .toSet();
+      if (recovered.isEmpty) continue;
+      _messagesByConversation[entry.key] = List.unmodifiable([
+        for (final m in entry.value)
+          if (recovered.contains(m))
+            m.copyWith(
+              replyState: LunaReplyState.pending,
+              replyTurnId: m.replyGroupId,
+            )
+          else
+            m,
+      ]);
+      changed = true;
+    }
+    return changed;
+  }
+
+  void _resumeScheduledReplies() {
+    final now = LunaChatEngine._epochMs();
+    for (final conv in _conversations) {
+      final messages = _messagesByConversation[conv.id]!;
+      final deferred = LunaChatStorage.deferredReplyMessages(messages);
+      if (deferred.isEmpty) continue;
+      final session = _replySession(
+        conv.characterCardIdOr(LunaRustBridge.defaultCharacterCardId),
+      );
+      final queued = {
+        session.active?.id,
+        session.activeInbox?.id,
+        ...session.queue.map((turn) => turn.id),
+        ...session.inboxQueue.map((turn) => turn.id),
+      };
+      final recovered = deferred
+          .map((m) => m.replyTurnId!)
+          .toSet()
+          .difference(queued);
+      if (recovered.isEmpty) continue;
+      _messagesByConversation[conv.id] = List.unmodifiable([
+        for (final m in messages)
+          if (m.replyDeferred && m.deliveryTiming == null)
+            m.copyWith(
+              deliveryTiming: ReplyDeliveryTiming(
+                typingAtMs: now,
+                deliverAtMs: m.sentAtMs ?? now,
+              ),
+            )
+          else if (m.isUser &&
+              recovered.contains(m.replyGroupId) &&
+              m.replyState == LunaReplyState.failed)
+            m.copyWith(
+              replyState: LunaReplyState.pending,
+              replyTurnId: m.replyGroupId,
+            )
+          else
+            m,
+      ]);
+      for (final group in recovered) {
+        session.inboxQueue.add(
+          _LunaReplyTurn(
+            session,
+            conv.id,
+            group,
+            useLiveApi: false,
+            fromInbox: true,
+          )..stagedFromInbox = true,
+        );
+      }
+      _drainInboxQueue(session);
+    }
+  }
+
+  void _rememberMergedEventId(String eventId) {
+    _mergedInboxEventIds.add(eventId);
+    if (_mergedInboxEventIds.length > _maxMergedEventCache) {
+      _mergedInboxEventIds.removeAt(0);
+    }
+  }
+
+  String _ensureConversationForInbox(
+    rust_proactive.BackgroundInboxEventDto event,
+  ) {
+    final existing = conversationForCard(event.cardId);
+    if (existing != null) return existing.id;
+    final desiredId = event.conversationId.trim();
+    final convId =
+        desiredId.isNotEmpty && !_conversations.any((c) => c.id == desiredId)
+        ? desiredId
+        : 'chat_${++_conversationSeq}';
+    _conversationSeq = math.max(_conversationSeq, _extractChatSeq(convId) ?? 0);
+    final title = (event.userText ?? event.aiSegments.firstOrNull ?? '')
+        .replaceAll('\n', ' ')
+        .trim();
+    _conversations.insert(
+      0,
+      LunaConversationSummary(
+        id: convId,
+        title: title.isEmpty
+            ? LunaRustBridge.displayNameFor(event.cardId)
+            : title.runes.length > 26
+            ? '${String.fromCharCodes(title.runes.take(26))}…'
+            : title,
+        characterCardId: event.cardId,
+      ),
+    );
+    _messagesByConversation[convId] = const [];
+    if (event.cardId == _activeCardId) _activeConversationId = convId;
+    return convId;
+  }
+
+  static int? _extractChatSeq(String convId) {
+    if (!convId.startsWith('chat_')) return null;
+    return int.tryParse(convId.substring(5));
+  }
+
+  bool _missingDetachedOwner(rust_proactive.BackgroundInboxEventDto event) {
+    if (event.kind != 'detached_reply') return false;
+    final turnId = event.replyTurnId;
+    final ownerId = event.userMessageId;
+    if ((turnId == null || turnId.isEmpty) && ownerId == null) return false;
+    final conversation = conversationForCard(event.cardId);
+    if (conversation == null) return true;
+    final messages = _messagesByConversation[conversation.id]!;
+    return !messages.any(
+      (m) =>
+          m.isUser &&
+          (turnId != null && turnId.isNotEmpty
+              ? (m.replyTurnId ?? m.replyGroupId) == turnId
+              : m.id == ownerId),
+    );
+  }
+
+  bool _mergeSingleInboxEvent(rust_proactive.BackgroundInboxEventDto event) {
+    // An older Android build could leave an unshown continuation in SQLite.
+    if (event.kind == 'short_followup' ||
+        LunaRustBridge.characterCard(event.cardId) == null) {
+      return false;
+    }
+    final convId = _ensureConversationForInbox(event);
+    final current = [..._messagesByConversation[convId]!];
+    final session = _replySession(event.cardId);
+    final groupId = event.replyTurnId ?? event.eventId;
+    final active = session.active;
+    final localTurn = active?.id == groupId && active?.detachedJobId != null
+        ? active
+        : null;
+    if (localTurn?.stagedFromInbox == true) return false;
+    if (current.any((m) => !m.isUser && m.replyGroupId == groupId)) {
+      // A restarted engine may already own this event's deferred bubbles.
+      for (final staged in [?session.activeInbox, ...session.inboxQueue]) {
+        if (staged.id == groupId) staged.inboxEventId = event.eventId;
+      }
+      return false;
+    }
+
+    final quickReply = event.kind == 'quick_reply';
+    final incomingId = event.userMessageId;
+    int owner = current.lastIndexWhere(
+      (m) =>
+          m.isUser &&
+          (m.replyTurnId == groupId ||
+              m.replyGroupId == groupId ||
+              (!quickReply && m.id == incomingId)),
+    );
+    if (event.userText case final text? when quickReply && owner < 0) {
+      final sentAt = event.userSentAtMs?.toInt() ?? event.createdAtMs.toInt();
+      final String id;
+      if (incomingId != null && !current.any((m) => m.id == incomingId)) {
+        _messageSeq = math.max(
+          _messageSeq,
+          LunaChatStorage.messageSequence(incomingId) ?? 0,
+        );
+        id = incomingId;
+      } else {
+        id = 'msg_${++_messageSeq}';
+      }
+      owner = current.length;
+      current.add(
+        LunaChatMessage(
+          id: id,
+          sender: LunaMessageSender.user,
+          text: text,
+          sentAtMs: sentAt,
+          sentAtOffsetMinutes: event.localOffsetMinutes,
+          localDate: _localDateFromMs(sentAt, event.localOffsetMinutes),
+          replyGroupId: groupId,
+          replyTurnId: groupId,
+          replyState: LunaReplyState.pending,
+        ),
+      );
+    }
+
+    if (!event.ok) {
+      if (owner >= 0) {
+        for (final (i, message) in current.indexed) {
+          if (message.isUser &&
+              (i == owner || message.replyTurnId == groupId)) {
+            current[i] = message.markReplyFailed();
+          }
+        }
+        _messagesByConversation[convId] = List.unmodifiable(current);
+      }
+      if (localTurn != null) {
+        localTurn.stagedFromInbox = true;
+        localTurn.detachedErrorEvent = LunaDiagnostics.chatFailureFor(
+          0,
+          event.errorMessage,
+        );
+        _signalDetachedResult(localTurn.detachedJobId!);
+      }
+      return owner >= 0;
+    }
+
+    final LunaPickedPhoto? photo = switch (event.generatedImagePath) {
+      final path? when path.isNotEmpty => LunaPickedPhoto(
+        path: path,
+        name: path.split(RegExp(r'[/\\]')).last,
+      ),
+      _ => null,
+    };
+    final (
+      segments: pre,
+      postImageSegments: post,
+      :imageQuoteId,
+      :recall,
+    ) = _visibleReply(
+      event.aiSegments,
+      event.postImageSegments,
+      hasImage: photo != null,
+      segmentQuotes: event.segmentQuotes.isEmpty ? null : event.segmentQuotes,
+      legacyQuoteId: event.replyToMessageId,
+      recallPlan: event.recallDirective,
+    );
+    LunaChatMessage bubble({
+      String text = '',
+      LunaPickedPhoto? image,
+      String? quote,
+      String? draft,
+    }) => LunaChatMessage(
+      id: 'msg_${++_messageSeq}',
+      sender: LunaMessageSender.ai,
+      text: text,
+      photos: image == null ? const [] : [image],
+      sentAtOffsetMinutes: event.localOffsetMinutes,
+      replyToMessageId: _validAiReplySource(convId, quote),
+      recall: draft == null ? null : (text: draft, atMs: 0),
+      replyGroupId: groupId,
+      replyTurnId: groupId,
+      replyDeferred: true,
+    );
+    final bubbles = [
+      for (final (i, segment) in pre.indexed) ...[
+        if (recall != null && i == recall.precedingSegments)
+          bubble(draft: recall.draft),
+        bubble(text: segment.text, quote: segment.quoteId),
+      ],
+      if (photo != null) bubble(image: photo, quote: imageQuoteId),
+      for (final segment in post)
+        bubble(text: segment.text, quote: segment.quoteId),
+    ];
+
+    final turn =
+        localTurn ??
+        _LunaReplyTurn(
+          session,
+          convId,
+          groupId,
+          useLiveApi: false,
+          fromInbox: true,
+        );
+    turn.stagedFromInbox = true;
+    if ((event.deliveryTiming?.lastOrNull?.deliverAtMs.toInt() ?? 0) >
+        LunaChatEngine._epochMs()) {
+      turn.inboxEventId = event.eventId;
+    }
+    if (localTurn != null && bubbles.isNotEmpty) {
+      turn.followupDelay = event.followupDelaySec;
+      turn.sustain = event.followupSustain == true;
+    }
+
+    final reaction = event.reactionEmoji;
+    if (recall == null &&
+        reaction != null &&
+        reaction.isNotEmpty &&
+        owner >= 0) {
+      if (bubbles.isEmpty) {
+        current[owner] = current[owner].copyWith(reactionEmoji: reaction);
+      } else {
+        bubbles[0] = bubbles[0].copyWith(reactionEmoji: reaction);
+      }
+    }
+
+    // Legacy inbox rows have already completed delivery. Their event time was
+    // the only timestamp recorded by old versions.
+    final timing = event.deliveryTiming;
+    if (timing != null && timing.length != bubbles.length) {
+      LunaDiagnostics.record(LunaEvent.backgroundFailed);
+    }
+    for (final (i, message) in bubbles.indexed) {
+      final oldTimestamp = event.createdAtMs.toInt() + i;
+      bubbles[i] = message.copyWith(
+        deliveryTiming: timing != null && timing.length == bubbles.length
+            ? timing[i]
+            : ReplyDeliveryTiming(
+                typingAtMs: oldTimestamp,
+                deliverAtMs: oldTimestamp,
+              ),
+      );
+    }
+    if (owner >= 0) {
+      current[owner] = current[owner].copyWith(replyTurnId: groupId);
+      current.insertAll(owner + 1, bubbles);
+    } else {
+      current.addAll(bubbles);
+    }
+    _messagesByConversation[convId] = List.unmodifiable(current);
+    if (localTurn != null) {
+      _signalDetachedResult(localTurn.detachedJobId!);
+    } else {
+      session.inboxQueue.add(turn);
+      _drainInboxQueue(session);
+    }
+    return true;
+  }
+
+  static String _localDateFromMs(int sentAtMs, int offsetMinutes) {
+    final local = DateTime.fromMillisecondsSinceEpoch(
+      sentAtMs,
+      isUtc: true,
+    ).add(Duration(minutes: offsetMinutes));
+    if (local.year < 0 || local.year > 9999) return '';
+    return local.toIso8601String().substring(0, 10);
+  }
+}

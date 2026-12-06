@@ -32,6 +32,10 @@ internal class LunaBackgroundBridge(
         )
         channel = methodChannel
         LunaForegroundState.attachChannel(methodChannel)
+        val appContext = activity.applicationContext
+        LunaDetachedTaskCoordinator.submissionExecutor.execute {
+            LunaDetachedTaskCoordinator.recoverPersistedJobs(appContext)
+        }
 
         methodChannel.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -59,16 +63,40 @@ internal class LunaBackgroundBridge(
                 }
 
                 "submitDetachedJob" -> {
-                    val jobJson = (call.arguments as? String) ?: call.argument<String>("jobJson")
-                    if (jobJson.isNullOrBlank()) {
-                        result.error("INVALID_ARGS", "Missing detached job JSON.", null)
+                    val jobId = call.argument<String>("jobId")
+                    val payload = call.argument<ByteArray>("payload")
+                    if (jobId.isNullOrBlank() || payload == null) {
+                        result.error("INVALID_ARGS", "Missing detached job payload.", null)
                         return@setMethodCallHandler
                     }
-                    try {
-                        val submitted = LunaDetachedTaskCoordinator.submitDetachedJob(activity, jobJson)
-                        result.success(submitted)
-                    } catch (e: Exception) {
-                        result.error("JOB_SUBMIT_FAILED", e.message ?: "Failed to submit job.", null)
+                    val context = activity.applicationContext
+                    LunaDetachedTaskCoordinator.submissionExecutor.execute {
+                        try {
+                            val submitted = LunaDetachedTaskCoordinator.submitDetachedJob(context, jobId, payload)
+                            tasks.postSuccess(result, submitted)
+                        } catch (e: Exception) {
+                            tasks.postError(result, "JOB_SUBMIT_FAILED", e.message ?: "Failed to submit job.")
+                        }
+                    }
+                }
+
+                "cancelDetachedJob", "discardPreparedDetachedMedia" -> {
+                    val jobId = call.arguments as? String
+                    if (jobId.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing jobId.", null)
+                        return@setMethodCallHandler
+                    }
+                    val context = activity.applicationContext
+                    val cancel = call.method == "cancelDetachedJob"
+                    if (cancel) LunaDetachedTaskCoordinator.suppressDelivery(jobId)
+                    LunaDetachedTaskCoordinator.submissionExecutor.execute {
+                        try {
+                            if (cancel) LunaDetachedTaskCoordinator.cancel(context, jobId)
+                            else LunaDetachedJobFiles.discardUnsubmittedMedia(context, jobId)
+                            tasks.postSuccess(result, null)
+                        } catch (error: Exception) {
+                            tasks.postError(result, "JOB_CLEANUP_FAILED", error.message ?: "Job cleanup failed.")
+                        }
                     }
                 }
 
@@ -91,7 +119,7 @@ internal class LunaBackgroundBridge(
                 "listActiveDetachedJobs" -> {
                     tasks.executeIo(tasks.vaultExecutor) {
                         try {
-                            val active = LunaDetachedTaskCoordinator.listActiveJobs(activity)
+                            val active = LunaDetachedTaskCoordinator.listActiveJobs()
                             tasks.postSuccess(result, active)
                         } catch (e: Exception) {
                             tasks.postError(result, "JOB_LIST_FAILED", e.message ?: "Failed to list active jobs.")

@@ -18,6 +18,8 @@ import android.graphics.Paint
 import android.graphics.Shader
 import androidx.core.net.toUri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -25,7 +27,9 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
+import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 
 internal object LunaNotificationManager {
@@ -44,8 +48,10 @@ internal object LunaNotificationManager {
     const val KEY_QUICK_REPLY_TEXT = "luna_quick_reply_text"
 
     private const val MAX_STAGED_MESSAGES = 10
-    private const val SEGMENT_DELAY_MS = 1300L
     private const val AVATAR_SIZE_PX = 128
+
+    private val deliveryHandler = Handler(Looper.getMainLooper())
+    private val activeDeliveries = mutableMapOf<String, CompletableFuture<Unit>>()
 
     private val roleMessages =
         ConcurrentHashMap<String, MutableList<NotificationCompat.MessagingStyle.Message>>()
@@ -195,62 +201,81 @@ internal object LunaNotificationManager {
         )
     }
 
+    private data class TimedBubble(val text: String, val deliverAtMs: Long)
+
     /**
-     * Delivers segmented bubbles sequentially into the role's MessagingStyle card.
-     * Bubble 0 alerts with sound/vibration when [alertFirst] is true; follow-up bubbles
-     * sleep ~1.3s and update the same notification silently.
+     * The SQLite event and this notification share the same absolute times.
+     * Recheck UI ownership at each deadline, including after a return to Home.
      */
     fun deliverRoleBubbles(
         context: Context,
         cardId: String,
         displayName: String,
         avatarPath: String?,
-        bubbles: List<String>,
-        hasImage: Boolean = false,
-        alertFirst: Boolean = true
-    ) {
-        if (cardId.isBlank()) return
-        if (LunaForegroundState.isViewingRole(cardId)) return
-        if (!hasNotificationPermission(context)) return
-
-        val effectiveBubbles = bubbles
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty {
-                if (hasImage) listOf("[图片]") else emptyList()
-            }
-        if (effectiveBubbles.isEmpty()) return
-
-        val rolePerson = buildRolePerson(cardId, displayName, avatarPath)
-        for (index in effectiveBubbles.indices) {
-            if (index > 0) {
-                try {
-                    Thread.sleep(SEGMENT_DELAY_MS)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return
+        response: JSONObject,
+        shouldDeliver: () -> Boolean = { true }
+    ): CompletableFuture<Unit> {
+        val times = response.optJSONArray("delivery_timing")
+        if (times == null || times.length() == 0 || !hasNotificationPermission(context)) {
+            return CompletableFuture.completedFuture(Unit)
+        }
+        val texts = buildList {
+            addAll(LunaDetachedTaskCoordinator.extractStringArray(response.optJSONArray("bubbles")))
+            if (response.optText("generated_image_path").isNotBlank()) add("[图片]")
+            addAll(LunaDetachedTaskCoordinator.extractStringArray(response.optJSONArray("post_image_bubbles")))
+        }.iterator()
+        val catchUpCutoff = if (response.optBoolean("resumed")) System.currentTimeMillis() else 0L
+        val bubbles = buildList {
+            for (index in 0 until times.length()) {
+                val timing = times.getJSONObject(index)
+                // An AI draft that will be recalled should not survive in a
+                // system notification or Android notification history.
+                if (timing.isNull("recall_until_ms")) {
+                    val text = texts.next()
+                    val due = timing.getLong("deliver_at_ms")
+                    if (due > catchUpCutoff) add(TimedBubble(text, due))
                 }
             }
-            if (LunaForegroundState.isViewingRole(cardId)) {
-                clearRoleNotification(context, cardId)
-                return
-            }
-            val text = effectiveBubbles[index]
-            val msg = NotificationCompat.MessagingStyle.Message(
-                text,
-                System.currentTimeMillis(),
-                rolePerson
-            )
-            appendMessage(cardId, msg)
-            val silent = !(index == 0 && alertFirst)
-            postMessagingNotification(
-                context = context,
-                cardId = cardId,
-                displayName = displayName,
-                avatarPath = avatarPath,
-                silentUpdate = silent
-            )
         }
+        if (bubbles.isEmpty()) return CompletableFuture.completedFuture(Unit)
+        val eventId = response.getString("event_id")
+        val completed = CompletableFuture<Unit>()
+        deliveryHandler.post {
+            val existing = activeDeliveries[eventId]
+            if (existing != null) {
+                existing.whenComplete { _, error ->
+                    if (error == null) completed.complete(Unit)
+                    else completed.completeExceptionally(error)
+                }
+                return@post
+            }
+            activeDeliveries[eventId] = completed
+            val role = buildRolePerson(cardId, displayName, avatarPath)
+            var alerted = false
+            fun next(index: Int) {
+                if (index == bubbles.size || !shouldDeliver()) {
+                    activeDeliveries.remove(eventId)
+                    completed.complete(Unit)
+                    return
+                }
+                val bubble = bubbles[index]
+                val delay = bubble.deliverAtMs - System.currentTimeMillis()
+                if (delay > 0L) {
+                    deliveryHandler.postDelayed({ next(index) }, delay)
+                    return
+                }
+                if (!LunaForegroundState.isAppInForeground) {
+                    appendMessage(cardId, NotificationCompat.MessagingStyle.Message(
+                        bubble.text, bubble.deliverAtMs, role
+                    ))
+                    postMessagingNotification(context, cardId, displayName, avatarPath, alerted)
+                    alerted = true
+                }
+                next(index + 1)
+            }
+            next(0)
+        }
+        return completed
     }
 
     private fun appendMessage(

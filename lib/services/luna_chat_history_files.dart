@@ -3,6 +3,7 @@ part of 'luna_chat_storage.dart';
 const _historyVersion = 2;
 const _messagesPerBlock = 64;
 const _recalledKey = 'recalledByBlock';
+const _deferredKey = 'deferredByBlock';
 const _unfinishedAiKey = 'unfinishedAiByBlock';
 const _legacyIndex = _HistoryIndex('', {});
 final _historyDecoder = utf8.decoder.fuse(json.decoder);
@@ -13,6 +14,7 @@ typedef _BlockRef = ({
   int count,
   int integrity,
   List<int> unfinishedAi,
+  List<int>? deferred,
   List<int> recalled,
 });
 
@@ -83,6 +85,7 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
       _ => throw const FormatException('Invalid unfinished AI message index.'),
     };
     final recalledByBlock = map[_recalledKey] as Map?;
+    final deferredByBlock = map[_deferredKey] as Map?;
     final parsed = <String, List<_BlockRef>>{};
     for (final MapEntry(:key, :value) in blocks.entries) {
       if (key is! String || value is! List) {
@@ -101,6 +104,9 @@ _HistoryIndex _decodeIndex(Map<String, dynamic> map) {
             integrity: check,
             recalled: _decodeOffsets(recalledByBlock?[name], count),
             unfinishedAi: _decodeOffsets(unfinishedByBlock?[name], count),
+            deferred: deferredByBlock == null
+                ? null
+                : _decodeOffsets(deferredByBlock[name], count),
           ));
         } else {
           throw const FormatException('Invalid chat history block.');
@@ -157,15 +163,33 @@ _CommittedHistory? _readHistoryFile(File file) {
     final recoverOffsets =
         map[_unfinishedAiKey] == null || map[_recalledKey] == null;
     final messages = <String, List<LunaChatMessage>>{};
+    final validatedIds = map['uniqueMessageIds'] == true;
+    var maxSequence = (map['messageSeq'] as num?)?.toInt() ?? 0;
     for (final MapEntry(:key, :value) in index.blocks.entries) {
       final blocks = <Uint8List?>[];
+      final ids = <String>{};
+      var duplicate = false;
       for (final (position, entry) in value.indexed) {
         final bytes = _readBlock(directory, entry);
         blocks.add(bytes);
         // Earlier v2 manifests lack these offsets. Recover them here in the
         // reader isolate and let the next manifest commit persist them.
-        if (recoverOffsets) {
+        final recover =
+            recoverOffsets ||
+            (entry.deferred == null && entry.unfinishedAi.isNotEmpty);
+        if (!validatedIds || recover) {
           final rows = _decodeBlockEntries(bytes).cast<Map<Object?, Object?>>();
+          if (!validatedIds) {
+            for (final row in rows) {
+              final id = row['id'] as String;
+              if (!ids.add(id)) duplicate = true;
+              maxSequence = max(
+                maxSequence,
+                LunaChatStorage.messageSequence(id) ?? 0,
+              );
+            }
+          }
+          if (!recover) continue;
           value[position] = (
             name: entry.name,
             count: entry.count,
@@ -173,6 +197,13 @@ _CommittedHistory? _readHistoryFile(File file) {
             unfinishedAi: [
               for (final (i, row) in rows.indexed)
                 if (_storedAi(row) &&
+                    _storedReplyTurnId(row['replyTurnId']) != null)
+                  i,
+            ],
+            deferred: [
+              for (final (i, row) in rows.indexed)
+                if (_storedAi(row) &&
+                    row['replyDeferred'] == true &&
                     _storedReplyTurnId(row['replyTurnId']) != null)
                   i,
             ],
@@ -185,8 +216,9 @@ _CommittedHistory? _readHistoryFile(File file) {
           );
         }
       }
-      messages[key] = _StoredMessages(blocks, value);
+      messages[key] = _StoredMessages(blocks, value, uniqueIds: !duplicate);
     }
+    map['messageSeq'] = maxSequence;
     return _CommittedHistory(
       index,
       LunaChatStorage._decodeSnapshot(map, blocks: messages),
@@ -244,11 +276,16 @@ _CommittedHistory? _readHistory(String root) {
 }
 
 class _StoredMessages extends ListBase<LunaChatMessage> {
-  _StoredMessages(this._raw, List<_BlockRef> refs)
+  _StoredMessages(this._raw, List<_BlockRef> refs, {required this.uniqueIds})
     : length = refs.isEmpty
           ? 0
           : (refs.length - 1) * _messagesPerBlock + refs.last.count,
       _decoded = List.filled(_raw.length, null),
+      _deferred = [
+        for (final (block, ref) in refs.indexed)
+          for (final i in ref.deferred ?? const <int>[])
+            block * _messagesPerBlock + i,
+      ],
       _recalled = [
         for (final (block, ref) in refs.indexed)
           for (final i in ref.recalled) block * _messagesPerBlock + i,
@@ -263,6 +300,8 @@ class _StoredMessages extends ListBase<LunaChatMessage> {
   final List<List<LunaChatMessage>?> _decoded;
   final List<int> _unfinishedAi;
   final List<int> _recalled;
+  final List<int> _deferred;
+  final bool uniqueIds;
 
   @override
   final int length;
@@ -363,6 +402,7 @@ Map<String, Object?> _historyMetadata(LunaChatHistorySnapshot snapshot) => {
   'activeConversationId': snapshot.activeConversationId,
   'conversationSeq': snapshot.conversationSeq,
   'messageSeq': snapshot.messageSeq,
+  if (snapshot.messageIdsNormalized) 'uniqueMessageIds': true,
   if (snapshot.sentComposerDrafts.isNotEmpty)
     'sentComposerDrafts': snapshot.sentComposerDrafts,
   'conversations': snapshot.conversations,
@@ -375,6 +415,7 @@ bool _sameMetadata(
     first.activeConversationId == second.activeConversationId &&
     first.conversationSeq == second.conversationSeq &&
     first.messageSeq == second.messageSeq &&
+    first.messageIdsNormalized == second.messageIdsNormalized &&
     listEquals(first.conversations, second.conversations) &&
     mapEquals(first.sentComposerDrafts, second.sentComposerDrafts);
 
@@ -440,6 +481,7 @@ _BlockRef _planBlock(
     integrity: 0,
     unfinishedAi: const [],
     recalled: const [],
+    deferred: const [],
   );
 }
 
@@ -502,6 +544,10 @@ _HistoryIndex _commitHistory(_HistoryWrite plan, bool discardBackup) {
           for (final (i, m) in value.indexed)
             if (m.isRecalled) i,
         ],
+        deferred: [
+          for (final (i, message) in value.indexed)
+            if (message.replyDeferred) i,
+        ],
         unfinishedAi: [
           for (final (position, message) in value.indexed)
             // A pending user row is restored as failed without its turn ID.
@@ -524,6 +570,12 @@ _HistoryIndex _commitHistory(_HistoryWrite plan, bool discardBackup) {
           for (final entries in index.blocks.values)
             for (final entry in entries)
               if (entry.recalled.isNotEmpty) entry.name: entry.recalled,
+        },
+        _deferredKey: {
+          for (final entries in index.blocks.values)
+            for (final entry in entries)
+              if (entry.deferred case final offsets? when offsets.isNotEmpty)
+                entry.name: offsets,
         },
         _unfinishedAiKey: {
           for (final entries in index.blocks.values)

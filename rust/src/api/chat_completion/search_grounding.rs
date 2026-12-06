@@ -1413,6 +1413,7 @@ mod tests {
         photo.images.push(ChatImageInput {
             mime_type: "image/png".into(),
             base64_data: "YQ==".into(),
+            file_path: None,
         });
         let meme = turn("user", "冷崩冷崩一冷崩，我这窝囊的前半生");
         let ask = turn("user", "你跟不上时代了我看，你去搜一下这是什么梗");

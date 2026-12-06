@@ -88,6 +88,8 @@ class LunaChatListScreen extends StatefulWidget {
     required this.conversations,
     required this.messagesByConversation,
     required this.draftPreviewFor,
+    this.isTypingFor,
+    this.lastDeliveredReply,
     required this.onOpenRole,
     required this.onCreateRole,
     required this.onTogglePinRole,
@@ -98,6 +100,9 @@ class LunaChatListScreen extends StatefulWidget {
   final List<LunaConversationSummary> conversations;
   final Map<String, List<LunaChatMessage>> messagesByConversation;
   final String? Function(String cardId) draftPreviewFor;
+  final bool Function(String cardId)? isTypingFor;
+  final ({LunaChatMessage message, int atMs})? Function(String conversationId)?
+  lastDeliveredReply;
   final ValueChanged<String> onOpenRole;
   final VoidCallback onCreateRole;
   final ValueChanged<String> onTogglePinRole;
@@ -108,7 +113,8 @@ class LunaChatListScreen extends StatefulWidget {
   static const Key plusButtonKey = Key('luna_home_plus_button');
   static const Key plusMenuKey = Key('luna_home_plus_menu');
   static const Key roleMenuKey = Key('luna_role_context_menu');
-  static Key roleTileKey(String cardId) => ValueKey<String>('luna_role_tile_$cardId');
+  static Key roleTileKey(String cardId) =>
+      ValueKey<String>('luna_role_tile_$cardId');
 
   @override
   State<LunaChatListScreen> createState() => _LunaChatListScreenState();
@@ -148,9 +154,21 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
           break;
         }
       }
+      final delivered = conv == null
+          ? null
+          : widget.lastDeliveredReply?.call(conv.id);
+      if (delivered != null) {
+        if (lastTime == null || delivered.atMs > lastTime) {
+          lastMsg = delivered.message;
+          lastTime = delivered.atMs;
+        }
+      }
       final String? draft = widget.draftPreviewFor(card.id)?.trim();
-      final bool hasDraft = draft != null && draft.isNotEmpty;
-      final String preview = hasDraft
+      final typing = widget.isTypingFor?.call(card.id) == true;
+      final bool hasDraft = !typing && draft != null && draft.isNotEmpty;
+      final String preview = typing
+          ? '对方正在输入...'
+          : hasDraft
           ? draft.replaceAll('\n', ' ')
           : _previewForMessage(lastMsg, fallbackDescription: card.description);
       final int seq = conv == null
@@ -211,11 +229,14 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     if (message.isRecalled) {
       return '对方撤回了一条消息';
     }
-    final String cleanText = (message.isUser
-            ? message.text
-            : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(message.text))
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    final String cleanText =
+        (message.isUser
+                ? message.text
+                : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
+                    message.text,
+                  ))
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
     if (cleanText.isNotEmpty) return cleanText;
     if (message.hasPhotos) return '[图片]';
     return '轻触开始聊天';
@@ -384,7 +405,8 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                                       );
                                     },
                                     childCount: entries.length,
-                                    findChildIndexCallback: (key) => rowByKey[key],
+                                    findChildIndexCallback: (key) =>
+                                        rowByKey[key],
                                   ),
                                 ),
                               ),
@@ -479,7 +501,8 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
           ? box.size.height
           : _defaultRowExtent;
       final double deltaY = (oldWidget.index - widget.index) * rowH;
-      final bool disable = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      final bool disable =
+          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
       if (disable) {
         _slideY.jumpTo(0.0);
       } else {
@@ -512,10 +535,8 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
 
     return AnimatedBuilder(
       animation: _slideY,
-      builder: (context, child) => Transform.translate(
-        offset: Offset(0.0, _slideY.value),
-        child: child,
-      ),
+      builder: (context, child) =>
+          Transform.translate(offset: Offset(0.0, _slideY.value), child: child),
       child: LunaElasticPress(
         pressedScale: 0.988,
         child: AnimatedContainer(

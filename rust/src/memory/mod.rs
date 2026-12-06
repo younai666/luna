@@ -20,7 +20,7 @@ pub(crate) use commands::{asks_to_remember, ForgetTarget, RememberNote};
 pub(crate) use jobs::{observe, reflect, refresh};
 pub(crate) use recall::{dialogue_context, DialogueContext, RecallQuery};
 pub(crate) use search::MemorySearch;
-pub(crate) use store::{ProactiveMemorySummary, RoleProactiveContext, Store};
+pub(crate) use store::{DbResult, ProactiveMemorySummary, RoleProactiveContext, Store};
 pub(crate) use timeline::asks_about_chat;
 
 pub(crate) const CHECKIN_GUIDANCE: &str = "post_event_checkins 是对方近期刚结束的事。只在话题合适、结果还没聊过时，在最后一句顺口关心并附 [[CHECKIN]]；不合适就略过，告别时别另起话头。";

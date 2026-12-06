@@ -5,13 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/models/luna_chat_models.dart' show LunaTopPillStatus;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
 import 'package:luna/widgets/luna_typing_indicator.dart';
 
-/// Live activity state shown inside the top-center Liquid Glass pill.
-enum LunaTopPillStatus { idle, typing }
+export 'package:luna/models/luna_chat_models.dart' show LunaTopPillStatus;
 
 /// Top-center Dynamic Liquid Glass status capsule on Luna's chat canvas.
 ///

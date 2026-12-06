@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/chat/luna_role_chat_actions.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
@@ -14,20 +15,12 @@ import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 
+export 'package:luna/chat/luna_role_chat_actions.dart';
+
 Future<void> _open(BuildContext context, Widget page) {
   HapticFeedback.selectionClick();
   return Navigator.of(context)
       .push<void>(LunaGlassPageRoute<void>(builder: (_) => page));
-}
-
-/// Global handler hooks registered by the active chat session host so
-/// `RoleSettingsScreen` and `PersonaCollectionScreen` can clear or clean up a
-/// character's continuous chat stream cleanly from anywhere in the route stack.
-class LunaRoleChatActions {
-  LunaRoleChatActions._();
-
-  static Future<void> Function(String cardId)? clearRoleChat;
-  static Future<void> Function(String cardId)? deleteRoleChat;
 }
 
 class RoleSettingsScreen extends StatefulWidget {

@@ -14,7 +14,8 @@ use crate::memory::{now_ms, IMPRESSION_LIMIT};
 
 const CHECKIN_SCHEMA_VERSION: i64 = 7;
 const HISTORY_VISIBILITY_VERSION: i64 = CHECKIN_SCHEMA_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = HISTORY_VISIBILITY_VERSION + 1;
+const MEMORY_EVENT_VERSION: i64 = HISTORY_VISIBILITY_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = MEMORY_EVENT_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -84,10 +85,13 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     if version < HISTORY_VISIBILITY_VERSION {
         tx.execute_batch(include_str!("history_visibility.sql"))?;
     }
-    tx.execute_batch("ALTER TABLE memories ADD COLUMN event_on TEXT;
-        ALTER TABLE portrait_sources ADD COLUMN faded_at_reflection INTEGER NOT NULL DEFAULT 0;
-        CREATE INDEX memories_event_day ON memories(card_id,coalesce(event_on,expires_on))
-        WHERE expires_on IS NOT NULL AND retired=0 AND archived=0;")?;
+    if version < MEMORY_EVENT_VERSION {
+        tx.execute_batch("ALTER TABLE memories ADD COLUMN event_on TEXT;
+            ALTER TABLE portrait_sources ADD COLUMN faded_at_reflection INTEGER NOT NULL DEFAULT 0;
+            CREATE INDEX memories_event_day ON memories(card_id,coalesce(event_on,expires_on))
+            WHERE expires_on IS NOT NULL AND retired=0 AND archived=0;")?;
+    }
+    tx.execute("ALTER TABLE character_live_states ADD COLUMN context_json TEXT", [])?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())

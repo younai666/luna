@@ -241,6 +241,52 @@ void main() {
     },
   );
 
+  test(
+    'repairs duplicate IDs in one v2 conversation above its largest ID',
+    () async {
+      final snapshot = _snapshot(
+        '',
+        characterCardId: 'card',
+        messages: const [
+          LunaChatMessage(
+            id: 'msg_900',
+            sender: LunaMessageSender.user,
+            text: 'earlier',
+          ),
+          LunaChatMessage(
+            id: 'msg_900',
+            sender: LunaMessageSender.user,
+            text: 'later',
+          ),
+          LunaChatMessage(
+            id: 'msg_901',
+            sender: LunaMessageSender.ai,
+            text: 'quoted',
+            replyToMessageId: 'msg_900',
+          ),
+        ],
+      );
+      expect(await LunaChatStorage.save(snapshot), isTrue);
+      LunaChatStorage.resetForTest();
+      LunaChatStorage.storageDirOverride = storage.path;
+      final loaded = (await LunaChatStorage.load())!;
+      expect(loaded.messageSeq, 901);
+      final repaired = LunaChatStorage.consolidateByCharacterCard(
+        loaded,
+        defaultCardId: 'card',
+      );
+      final messages = repaired.snapshot.messagesByConversation['chat_1']!;
+      expect(repaired.changed, isTrue);
+      expect(messages.map((message) => message.id), [
+        'msg_900',
+        'msg_902',
+        'msg_901',
+      ]);
+      expect(messages.last.replyToMessageId, 'msg_902');
+      expect(repaired.snapshot.messageSeq, 902);
+    },
+  );
+
   test('invalid saved timestamps do not remove the message', () async {
     const message = LunaChatMessage(
       id: 'msg_1',

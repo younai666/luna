@@ -56,6 +56,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
     '级别  ${entry.event.warning ? '异常' : '信息'}',
     '事件  ${entry.event.label}',
     '代码  ${entry.event.name}',
+    if (entry.detail case final detail?) '原因  $detail',
     if (entry.statusCode case final code?) 'HTTP  $code',
     if (entry.latencyMs case final ms?) '耗时  $ms ms',
   ].join('\n');

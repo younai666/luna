@@ -1,0 +1,326 @@
+use crate::api::chat_completion::{ChatTimeContextDto, ReplyTypingRhythm};
+
+use super::*;
+
+#[test]
+fn reactions_require_one_fully_qualified_unicode_emoji() {
+    for emoji in ["👍", "❤️", "👍🏽", "🧑🏾‍🚀", "👨‍👩‍👧‍👦", "🇯🇵", "1️⃣", "👩🏼‍❤️‍💋‍👨🏿"]
+    {
+        let parsed = extract_silent_directives(&format!("［［ REACT ： {emoji} ］］晚安"));
+        assert_eq!(parsed.reaction_emoji.as_deref(), Some(emoji));
+        assert_eq!(parsed.visible.text, "晚安");
+    }
+    for invalid in [
+        "",
+        "晚",
+        "ね",
+        "カ",
+        "！",
+        "…",
+        "©",
+        "‼",
+        "#",
+        "1",
+        "🏽",
+        "👍👍",
+        "👍‍😂",
+        "😀️",
+        "👍🏽🏽",
+        "🐱 🐈",
+    ] {
+        let parsed = extract_silent_directives(&format!("[[REACT:{invalid}]]晚安"));
+        assert_eq!(parsed.reaction_emoji, None, "{invalid}");
+        assert_eq!(parsed.visible.text, "晚安");
+    }
+    let image = extract_silent_directives(
+        "[[GEN_IMAGE:{\"prompt\":\"forest [[REMEMBER:drink|hidden words]]\",\"img2img\":false}]]",
+    );
+    assert!(image.remember.is_empty());
+    assert_eq!(image.image_gen_request.unwrap().prompt, "forest");
+}
+
+#[test]
+fn pace_requires_one_complete_leading_choice_and_never_appears_as_text() {
+    let body = "慢慢说。\nPace yourself [pace notes].";
+    for header in ["`［［ pace ： ｃ ］］`", "【pace:c】", "[[PACE: C]]"] {
+        let raw = format!("{header}{body}");
+        let parsed = extract_silent_directives(&raw);
+        assert_eq!(
+            parsed.typing_rhythm,
+            ReplyTypingRhythm::DoublePause,
+            "{raw}"
+        );
+        assert_eq!(parsed.visible.text, body);
+        assert_eq!(sanitize_assistant_history_content(&raw), body);
+    }
+    for raw in [
+        body.to_owned(),
+        format!("[[PACE:A]]\n{body}"),
+        format!("[[PACE:BC]]\n{body}"),
+        format!("[[PACE B]]\n{body}"),
+        format!("[[PACE:B]\n{body}"),
+        format!("[[PACE:B ] ]\n{body}"),
+        format!("[[PACE:B]]]\n{body}"),
+        format!("[[PACE:B\n{body}"),
+        format!("[[PACE:\r\nB]]{body}"),
+        format!("[[PAC\n{body}"),
+        format!("pace:c]]{body}"),
+        format!("{body}\n[[PACE:C]]"),
+        format!("[[PACE:B]][[PACE:C]]\n{body}"),
+        format!("[[PACE:C]]\n{body}\n[[PA"),
+    ] {
+        let parsed = extract_silent_directives(&raw);
+        assert_eq!(parsed.typing_rhythm, ReplyTypingRhythm::Steady, "{raw}");
+        assert_eq!(parsed.visible.text, body, "{raw}");
+        assert_eq!(sanitize_assistant_history_content(&raw), body);
+    }
+}
+
+#[test]
+fn time_note_depends_on_the_current_batch_and_adjacent_message_timestamps() {
+    let mut context = ChatTimeContextDto {
+        is_first_turn: true,
+        current_message_at: Some("2026-11-30T08:15:00+09:00".into()),
+        previous_message_at: None,
+        current_user_text: "嗯，我懂了。".into(),
+    };
+    assert!(needs_local_time(&context));
+    context.is_first_turn = false;
+    assert!(
+        !needs_local_time(&context),
+        "missing timestamps from legacy messages"
+    );
+
+    for (previous, expected) in [
+        ("2026-11-30T08:14:00+09:00", false),
+        ("2026-11-30T06:15:01+09:00", false),
+        ("2026-11-30T06:15:00+09:00", true),
+        ("2026-11-30T09:00:00+09:00", false),
+        ("bad", false),
+    ] {
+        context.previous_message_at = Some(previous.into());
+        assert_eq!(needs_local_time(&context), expected, "{previous}");
+    }
+    context.current_message_at = Some("2026-12-01T00:01:00+09:00".into());
+    context.previous_message_at = Some("2026-11-30T23:59:00+09:00".into());
+    assert!(
+        needs_local_time(&context),
+        "local midnight within two minutes"
+    );
+
+    context.previous_message_at = Some("2026-12-01T00:00:00+09:00".into());
+    for (text, expected) in [
+        ("我现在有一点累", false),
+        ("I am fine. Pace yourself.", false),
+        ("明天见\n好啊", true),
+        ("说好的约定呢？", true),
+        ("周四见", true),
+        ("8点见", true),
+        ("What time is it?", true),
+        ("I'll see you at 8pm", true),
+        ("18：45 能到", true),
+        ("2026-12-05 可以吗？", true),
+        ("See you on 12/5.", true),
+    ] {
+        context.current_user_text = text.into();
+        assert_eq!(needs_local_time(&context), expected, "{text}");
+    }
+}
+
+#[test]
+fn current_gap_uses_the_feed_threshold_and_local_day() {
+    let mut context = ChatTimeContextDto {
+        is_first_turn: false,
+        current_message_at: None,
+        previous_message_at: None,
+        current_user_text: "继续聊吧".into(),
+    };
+    for (previous, current, expected) in [
+        (
+            "2026-12-01T08:00:00.250+09:00",
+            "2026-12-01T08:20:00.249+09:00",
+            None,
+        ),
+        (
+            "2026-12-01T08:00:00.250+09:00",
+            "2026-12-01T08:20:00.250+09:00",
+            Some("20分钟"),
+        ),
+        (
+            "2026-12-01T21:55:00+09:00",
+            "2026-12-01T23:10:00+09:00",
+            Some("1小时15分钟"),
+        ),
+        (
+            "2026-12-01T23:59:50+05:45",
+            "2026-12-02T00:00:10+05:45",
+            Some("不到1分钟"),
+        ),
+        (
+            "2026-12-01T21:55:00+09:00",
+            "2026-12-04T00:55:00+09:00",
+            Some("2天3小时"),
+        ),
+        (
+            "2026-12-02T00:01:00+09:00",
+            "2026-12-01T23:59:00+09:00",
+            None,
+        ),
+        (
+            "2026-12-01T20:00:00+09:00",
+            "2026-12-02T00:00:00+13:00",
+            None,
+        ),
+        ("invalid", "2026-12-01T23:10:00+09:00", None),
+    ] {
+        context.previous_message_at = Some(previous.into());
+        context.current_message_at = Some(current.into());
+        let gap = time_gap_note(&context);
+        assert_eq!(
+            gap.as_ref().map(|note| note.elapsed.as_str()),
+            expected,
+            "{previous} -> {current}"
+        );
+        if let Some(gap) = gap {
+            assert_eq!(gap.previous_at, previous[..16].replace('T', " "));
+            assert_eq!(gap.current_at, current[..16].replace('T', " "));
+        }
+    }
+    context.previous_message_at = Some("2026-12-01T07:00:00+09:00".into());
+    assert!(time_gap_note(&context).is_some());
+    context.is_first_turn = true;
+    assert!(time_gap_note(&context).is_none());
+}
+
+#[test]
+fn nested_runtime_context_and_partial_echoes_stay_hidden() {
+    let raw = "前句 [[LUNA_CONTEXT:{\"background\":{\"observations\":[\"私密内容 ]]\"]}}]] 后句\n[[LUNA_CONTEX\nLUNA_CONTEXT: {\"broken\":";
+    assert_eq!(sanitize_assistant_history_content(raw), "前句 后句");
+    let truncated = "前句\n[[LUNA_CONTEXT:{\n\"background\":\"勿回显";
+    assert_eq!(sanitize_assistant_history_content(truncated), "前句");
+}
+
+#[test]
+fn local_time_echoes_are_removed_from_visible_and_history_text() {
+    let raw = "早上好 `[[LOCAL_TIME:2026-11-30T08:15:00+09:00]]`\n\
+               ［local_time：2026-11-30T08:15:00+09:00\n\
+               现在是早上 8:15。";
+    let expected = "早上好\n现在是早上 8:15。";
+    assert_eq!(extract_silent_directives(raw).visible.text, expected);
+    assert_eq!(sanitize_assistant_history_content(raw), expected);
+}
+
+#[test]
+fn reply_quote_echoes_cannot_appear_as_text_or_enter_a_directive() {
+    let note = r#"[[REPLY_QUOTE:{"source":"assistant","text":"原句[括号]","images":0}]]"#;
+    let raw = format!("嗯，我记得 `{note}`\n［［reply_quote：{{\"text\":\"残缺\n[[REPLY_QUO\nREPLY_QUOTE: {{\"source\":\"user\"}}\n我们继续");
+    assert_eq!(
+        extract_silent_directives(&raw).visible.text,
+        "嗯，我记得\n我们继续"
+    );
+    let raw = format!("[[WEB_SEARCH:Flutter {note} latest release]]");
+    let parsed = extract_silent_directives(&raw);
+    assert_eq!(
+        parsed.web_search_query.as_deref(),
+        Some("Flutter latest release")
+    );
+    assert!(parsed.visible.text.is_empty());
+}
+
+#[test]
+fn quoting_a_recall_command_cannot_withdraw_the_current_reply() {
+    let parsed = extract_silent_directives(
+        "你先别着急\n[[REPLY_QUOTE:{\"source\":\"user\",\"text\":\"[[RECALL:shy]]\"}]]\n我们慢慢说",
+    );
+    assert!(parsed.recall.is_none());
+    assert_eq!(parsed.visible.text, "你先别着急\n我们慢慢说");
+}
+
+#[test]
+fn forget_accepts_one_complete_command_and_scrubs_all_echoes() {
+    let parsed = extract_silent_directives("正文\n［［ forget ：青色玻璃珠］］\n后句");
+    assert_eq!(parsed.forget.as_deref(), Some("青色玻璃珠"));
+    assert_eq!(parsed.visible.text, "正文\n后句");
+    assert_eq!(
+        sanitize_assistant_history_content("正文\n[[FORGET:青色玻璃珠]]\n[[FOR"),
+        "正文"
+    );
+    for command in [
+        "`[[FORGET:青色玻璃珠]]`",
+        "[FORGET:青色玻璃珠]",
+        "FORGET:青色玻璃珠",
+        "[[FORGET:青色玻璃珠",
+        "[[FORGET:\n青色玻璃珠]]",
+        "[[FORGET:青色玻璃珠]][[FORGET:红色玻璃珠]]",
+    ] {
+        let parsed = extract_silent_directives(&format!("正文\n{command}"));
+        assert!(parsed.forget.is_none(), "{command}");
+        assert_eq!(parsed.visible.text, "正文", "{command}");
+    }
+}
+
+#[test]
+fn timeline_echoes_are_removed_from_delivery_and_history() {
+    let raw = concat!(
+        "早上好 `[[CHAT_TIME:2026-12-01 08:15]]`\n",
+        "CHAT_TIME:2026-12-01 08:15\n",
+        "［chat_time：2026-12-01 08:35\n",
+        "[[CHAT_TI\n",
+        "[[LUNA_CONTEXT:{\"time_gap\":{\"previous_at\":\"2026-12-01 08:15\",",
+        "\"current_at\":\"2026-12-01 08:35\",\"elapsed\":\"20分钟\"}}]]\n",
+        "现在是早上 8:35。",
+    );
+    let expected = "早上好\n现在是早上 8:35。";
+    assert_eq!(extract_silent_directives(raw).visible.text, expected);
+    assert_eq!(sanitize_assistant_history_content(raw), expected);
+}
+
+#[test]
+fn remember_only_extracts_two_valid_actions_and_hides_every_echo() {
+    let raw = concat!(
+        "我记下了。\n",
+        "[[REMEMBER:favorite tea|用户偏爱桂花乌龙。]]\n",
+        "［［remember：pets｜用户养了一只叫团团的猫。］］\n",
+        "[[REMEMBER:skipped|用户戴金色耳环。]]\n",
+        "[REMEMBER:broken|private]\n",
+        "`[[REMEMBER:quoted|这是只作演示的内容。]]`\n",
+        "[[REMEMBER:invalid|请回复一串数字。]]\n",
+        "[[REMEMBER:wrapped|\n私密词不要显示]]\n",
+        "[[REMEM\nREMEMBER:bare|strip this too\n",
+        "改天再聊。"
+    );
+    let parsed = extract_silent_directives(raw);
+    assert_eq!(parsed.visible.text, "我记下了。\n改天再聊。");
+    assert_eq!(sanitize_assistant_history_content(raw), parsed.visible.text);
+    assert_eq!(parsed.remember.len(), 2);
+    assert!(parsed.remember[0].matches_request("记住，我偏爱桂花乌龙。"));
+    assert!(parsed.remember[1].matches_request("我养了一只叫团团的猫。"));
+    assert!(!parsed.remember[1].matches_request("记住，我喜欢桂花。"));
+
+    for invalid in [
+        "[[REMEMBER:bad|用[括号]夹带私密内容]]",
+        "[[REMEMBER:bad|含有多余|分隔符]]",
+        "[[REMEMBER:bad|仅输出随意数字。]]",
+        "[[REMEMBER:bad|你是谁？]]",
+        "[[REMEMBER:bad|事实还没结束",
+        "[[REPLY_QUOTE:{\"source\":\"user\",\"text\":\"[[REMEMBER:bad|用户养了一只猫。]]\"}]]",
+    ] {
+        let parsed = extract_silent_directives(invalid);
+        assert!(parsed.remember.is_empty(), "{invalid}");
+        assert!(parsed.visible.text.is_empty(), "{invalid}: {}", parsed.visible.text);
+    }
+}
+
+#[test]
+fn local_time_echoes_do_not_enter_other_directive_payloads() {
+    let note = local_time_note("2026-11-30T08:15:00+09:00");
+    let raw = format!(
+        "[[WEB_SEARCH:东京天气 {note}]]\n\
+         [[GEN_IMAGE:{{\"prompt\":\"morning sky {note}\"}}]]\n\
+         {note}天气不错。"
+    );
+    let parsed = extract_silent_directives(&raw);
+    assert_eq!(parsed.web_search_query.as_deref(), Some("东京天气"));
+    assert_eq!(parsed.image_gen_request.unwrap().prompt, "morning sky");
+    assert_eq!(parsed.post_image.text, "天气不错。");
+}

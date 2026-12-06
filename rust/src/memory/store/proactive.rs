@@ -72,6 +72,16 @@ impl EventCheckin {
         bubbles: &[String],
         flagged: bool,
     ) -> DbResult<Option<String>> {
+        if let Some(line) = self.delivery_line(bubbles, flagged) {
+            self.parked = self.store.write_with(|tx| self.stage_delivery(tx, line))?;
+            if self.parked {
+                return Ok(Some(line.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn delivery_line<'a>(&self, bubbles: &'a [String], flagged: bool) -> Option<&'a str> {
         let content = self.content.to_lowercase();
         let matched = bubbles.iter().rev().find(|line| {
             let text = line.to_lowercase();
@@ -79,19 +89,15 @@ impl EventCheckin {
                 group.iter().any(|w| content.contains(w)) && group.iter().any(|w| text.contains(w))
             }) || (!text.is_empty() && text.contains(content.trim()))
         });
-        if let Some(line) = matched.or_else(|| bubbles.last().filter(|_| flagged)) {
-            let line = line.trim();
-            if !line.is_empty() {
-                self.parked = self.store.write_with(|tx| Ok(tx.execute(
-                    "UPDATE memories SET checkin_delivery=?3 WHERE row_id=?1 AND checkin_lease_ms=?2",
-                    params![self.row, self.lease, line],
-                )? == 1))?;
-                if self.parked {
-                    return Ok(Some(line.to_owned()));
-                }
-            }
-        }
-        Ok(None)
+        matched.or_else(|| bubbles.last().filter(|_| flagged))
+            .map(|line| line.trim()).filter(|line| !line.is_empty())
+    }
+
+    pub(crate) fn stage_delivery(&self, conn: &rusqlite::Connection, line: &str) -> DbResult<bool> {
+        Ok(conn.execute(
+            "UPDATE memories SET checkin_delivery=?3 WHERE row_id=?1 AND checkin_lease_ms=?2",
+            params![self.row, self.lease, line],
+        )? == 1)
     }
 }
 

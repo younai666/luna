@@ -10,6 +10,7 @@ import 'api/image_generation.dart';
 import 'api/luna_core.dart';
 import 'api/proactive.dart';
 import 'api/provider_config.dart';
+import 'api/reply_delivery.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -225,6 +226,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ReplyDeliveryBubble> dco_decode_list_reply_delivery_bubble(dynamic raw);
+
+  @protected
+  List<ReplyDeliveryTiming> dco_decode_list_reply_delivery_timing(dynamic raw);
+
+  @protected
   List<ReplyQuoteInput> dco_decode_list_reply_quote_input(dynamic raw);
 
   @protected
@@ -325,6 +332,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ReplyDeliveryTiming>? dco_decode_opt_list_reply_delivery_timing(
+    dynamic raw,
+  );
+
+  @protected
   List<ReplyQuoteInput>? dco_decode_opt_list_reply_quote_input(dynamic raw);
 
   @protected
@@ -357,6 +369,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecentMemoryBackgroundDto dco_decode_recent_memory_background_dto(
     dynamic raw,
   );
+
+  @protected
+  ReplyAttention dco_decode_reply_attention(dynamic raw);
+
+  @protected
+  ReplyDeliveryBubble dco_decode_reply_delivery_bubble(dynamic raw);
+
+  @protected
+  ReplyDeliveryTiming dco_decode_reply_delivery_timing(dynamic raw);
 
   @protected
   ReplyQuoteInput dco_decode_reply_quote_input(dynamic raw);
@@ -644,6 +665,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ReplyDeliveryBubble> sse_decode_list_reply_delivery_bubble(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ReplyDeliveryTiming> sse_decode_list_reply_delivery_timing(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ReplyQuoteInput> sse_decode_list_reply_quote_input(
     SseDeserializer deserializer,
   );
@@ -768,6 +799,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ReplyDeliveryTiming>? sse_decode_opt_list_reply_delivery_timing(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ReplyQuoteInput>? sse_decode_opt_list_reply_quote_input(
     SseDeserializer deserializer,
   );
@@ -810,6 +846,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecentMemoryBackgroundDto sse_decode_recent_memory_background_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ReplyAttention sse_decode_reply_attention(SseDeserializer deserializer);
+
+  @protected
+  ReplyDeliveryBubble sse_decode_reply_delivery_bubble(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ReplyDeliveryTiming sse_decode_reply_delivery_timing(
     SseDeserializer deserializer,
   );
 
@@ -1170,6 +1219,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_reply_delivery_bubble(
+    List<ReplyDeliveryBubble> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_reply_delivery_timing(
+    List<ReplyDeliveryTiming> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_reply_quote_input(
     List<ReplyQuoteInput> self,
     SseSerializer serializer,
@@ -1326,6 +1387,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_reply_delivery_timing(
+    List<ReplyDeliveryTiming>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_reply_quote_input(
     List<ReplyQuoteInput>? self,
     SseSerializer serializer,
@@ -1382,6 +1449,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_recent_memory_background_dto(
     RecentMemoryBackgroundDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_attention(
+    ReplyAttention self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_delivery_bubble(
+    ReplyDeliveryBubble self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_reply_delivery_timing(
+    ReplyDeliveryTiming self,
     SseSerializer serializer,
   );
 

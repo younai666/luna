@@ -44,10 +44,6 @@ internal class LunaProactiveWorker(
                 val eventId = response.optText("event_id").takeIf { it.isNotBlank() }
                 val displayName = response.optText("display_name", "Luna").ifBlank { "Luna" }
                 val avatarPath = response.optText("avatar_path").takeIf { it.isNotBlank() }
-                val bubbles = LunaDetachedTaskCoordinator.extractStringArray(
-                    response.optJSONArray("bubbles")
-                )
-
                 LunaForegroundState.emitDetachedJobUpdated(
                     mapOf(
                         "jobId" to "proactive_${eventId ?: System.currentTimeMillis()}",
@@ -59,17 +55,9 @@ internal class LunaProactiveWorker(
                     )
                 )
 
-                if (!LunaForegroundState.isViewingRole(cardId) && bubbles.isNotEmpty()) {
-                    LunaNotificationManager.deliverRoleBubbles(
-                        context = applicationContext,
-                        cardId = cardId,
-                        displayName = displayName,
-                        avatarPath = avatarPath,
-                        bubbles = bubbles,
-                        hasImage = false,
-                        alertFirst = true
-                    )
-                }
+                LunaNotificationManager.deliverRoleBubbles(
+                    applicationContext, cardId, displayName, avatarPath, response
+                ).join()
             }
 
             val nextWake = response.optNullableLong("next_wake_epoch_ms")

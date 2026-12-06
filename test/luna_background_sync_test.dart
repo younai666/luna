@@ -2,10 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/main.dart';
+import 'package:luna/luna_chat_engine.dart';
+import 'package:luna/luna_chat_screen.dart';
+import 'package:luna/luna_home_page.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
@@ -17,6 +21,7 @@ import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/proactive.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/api/reply_delivery.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
@@ -27,11 +32,18 @@ import 'support/luna_test_io.dart';
 
 class _SyncMemoryMock extends RustLibApi {
   final List<String> syncedConvIds = <String>[];
+  final List<String> deletedConvIds = <String>[];
 
   @override
   Future<void> crateApiCharacterMemoryReconcileMemoryHistory({
     required List<String> conversationIds,
   }) async {}
+
+  @override
+  Future<void> crateApiCharacterMemoryDeleteConversationMemoryHistory({
+    required String conversationId,
+    required String cardId,
+  }) async => deletedConvIds.add(conversationId);
 
   @override
   Future<MemoryCheckpointDto> crateApiCharacterMemoryReadMemoryCheckpoint({
@@ -68,6 +80,16 @@ class _SyncMemoryMock extends RustLibApi {
 
   @override
   int crateApiLunaCoreStartLunaRequest() => 1;
+
+  @override
+  int crateApiReplyDeliveryReplyReadingMs({
+    required ReplyAttention attention,
+    required int characters,
+    required int photos,
+  }) => 1500;
+
+  @override
+  String crateApiLunaCoreLunaRequestProcessId() => 'widget-test-process';
 
   @override
   void crateApiLunaCoreCancelLunaRequest({required int id}) {}
@@ -416,8 +438,10 @@ void main() {
 
         messenger.setMockMethodCallHandler(bgChannel, (call) async {
           if (call.method == 'submitDetachedJob') {
-            final decoded =
-                jsonDecode(call.arguments as String) as Map<String, dynamic>;
+            final args = call.arguments as Map<Object?, Object?>;
+            final decoded = jsonDecode(
+              utf8.decode(args['payload'] as List<int>),
+            ) as Map<String, dynamic>;
             submittedPayloads.add(decoded);
             final jobId = decoded['job_id'] as String;
             activeJobs = [
@@ -563,6 +587,287 @@ void main() {
         final owner = saved!.messagesByConversation['chat_1']!.first;
         expect(owner.replyState, isNull);
         expect(owner.reactionEmoji, ending == 'reaction' ? '🌙' : isNull);
+      },
+    );
+  }
+
+  for (final kind in ['detached_reply', 'quick_reply', 'proactive']) {
+    testWidgets(
+      'resuming from the list splits $kind at its durable deadlines',
+      (tester) async {
+        final temp = Directory.systemTemp.createTempSync(
+          'luna_scheduled_inbox_',
+        );
+        LunaChatStorage.storageDirOverride = temp.path;
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final card = LunaRustBridge.activeCharacterCard.id;
+        final events = <BackgroundInboxEventDto>[];
+        LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+        LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+            events.removeWhere((e) => ids.contains(e.eventId));
+        await _mountAppWithStorage(tester);
+
+        await _lifecycle(tester, AppLifecycleState.paused);
+        final now = clock.now().millisecondsSinceEpoch;
+        final due = now + 4600;
+        events.add(
+          BackgroundInboxEventDto(
+            seq: 1,
+            eventId: 'scheduled_group',
+            kind: kind,
+            cardId: card,
+            conversationId: 'chat_1',
+            aiSegments: const ['第一条已到点', '第二条将到点'],
+            postImageSegments: const [],
+            segmentQuotes: const [],
+            deliveryTiming: [
+              ReplyDeliveryTiming(
+                typingAtMs: now - 1000,
+                deliverAtMs: now - 400,
+              ),
+              ReplyDeliveryTiming(typingAtMs: now + 1600, deliverAtMs: due),
+            ],
+            typingRhythm: ReplyTypingRhythm.steady,
+            generatedImageIsSpriteSheet: false,
+            createdAtMs: now - 2000,
+            localOffsetMinutes: 480,
+            ok: true,
+            errorMessage: '',
+          ),
+        );
+        await _lifecycle(tester, AppLifecycleState.resumed);
+        await pumpUntilIo(
+          tester,
+          () => find.text('第一条已到点').evaluate().isNotEmpty,
+        );
+        await _drainDiskIo(tester);
+        expect(events, hasLength(1));
+        final tile = find.byKey(LunaChatListScreen.roleTileKey(card));
+        expect(
+          find.descendant(of: tile, matching: find.byType(Badge)),
+          findsOneWidget,
+        );
+        expect(find.text('第一条已到点'), findsOneWidget);
+        expect(find.text('第二条将到点'), findsNothing);
+        final staged = (await tester.runAsync(LunaChatStorage.load))!
+            .messagesByConversation
+            .values
+            .single;
+        expect(staged.first.sentAtMs, now - 400);
+        expect(staged.last.sentAtMs, isNull);
+        expect(staged.last.deliveryTiming!.deliverAtMs, due);
+
+        await tester.pump(const Duration(milliseconds: 1600));
+        expect(find.text('对方正在输入...'), findsOneWidget);
+        await tester.tap(tile);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 550));
+        expect(find.text('第一条已到点'), findsOneWidget);
+        expect(find.text('第二条将到点'), findsNothing);
+        final remaining = due - clock.now().millisecondsSinceEpoch;
+        await tester.pump(Duration(milliseconds: remaining - 1));
+        expect(find.text('第二条将到点'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 1));
+        await tester.pumpAndSettle();
+        expect(find.text('第二条将到点'), findsOneWidget);
+        await pumpUntilIo(tester, () => events.isEmpty);
+        await _drainDiskIo(tester);
+        final merged = (await tester.runAsync(LunaChatStorage.load))!
+            .messagesByConversation
+            .values
+            .single;
+        expect(merged.map((m) => m.sentAtMs), [now - 400, due]);
+        expect(merged.every((m) => !m.replyDeferred), isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await readDurableDrafts(tester);
+      },
+    );
+  }
+
+  testWidgets(
+    'supersedes the unseen native turn and acks both stale outcomes',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync(
+        'luna_detached_replace_',
+      );
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() => temp.deleteSync(recursive: true));
+      LunaBackgroundBridge.isAndroidOverride = true;
+      final cardId = LunaRustBridge.activeCharacterCard.id;
+      final model = LunaRustBridge.textModelFor(cardId);
+      final original = model.value;
+      addTearDown(() => model.value = original);
+      model.value = const ProviderConfigDto(
+        protocol: ApiProtocol.openAiCompatible,
+        baseUrl: 'http://localhost:8080/v1',
+        primaryModel: 'test-model',
+        models: [],
+        hasApiKey: true,
+        apiKeyPreview: '',
+        contextLength: 128000,
+        contextThreshold: 100000,
+        reasoningEffort: ReasoningEffort.off,
+      );
+      final events = <BackgroundInboxEventDto>[];
+      final submitted = <Map<String, dynamic>>[];
+      final canceled = <String>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((event) => ids.contains(event.eventId));
+      messenger.setMockMethodCallHandler(bgChannel, (call) async {
+        if (call.method == 'submitDetachedJob') {
+          final args = call.arguments as Map;
+          final job = jsonDecode(
+            utf8.decode(args['payload'] as List<int>),
+          ) as Map<String, dynamic>;
+          submitted.add(job);
+          return {'jobId': args['jobId'], 'status': 'running'};
+        }
+        if (call.method == 'cancelDetachedJob') {
+          canceled.add(call.arguments as String);
+        }
+        return null;
+      });
+      await _mountAppWithStorage(tester);
+      await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
+      await tester.pumpAndSettle();
+      await waitForComposer(tester);
+      Future<void> send(String text) async {
+        await tester.enterText(find.byType(TextField), text);
+        await tester.pump();
+        await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+        await tester.pump(const Duration(milliseconds: 2300));
+      }
+
+      await send('先说第一句');
+      await pumpUntilIo(tester, () => submitted.length == 1);
+      await send('再补第二句');
+      await pumpUntilIo(tester, () => submitted.length == 2);
+      expect(canceled, [submitted.first['job_id']]);
+      expect(
+        (submitted.last['messages'] as List).last['content'],
+        '先说第一句\n再补第二句',
+      );
+
+      BackgroundInboxEventDto event(
+        int seq,
+        String turn,
+        bool ok,
+        String text,
+      ) => BackgroundInboxEventDto(
+        seq: seq,
+        eventId: 'event_$seq',
+        kind: 'detached_reply',
+        cardId: cardId,
+        conversationId: 'chat_1',
+        replyTurnId: turn,
+        userMessageId: turn,
+        aiSegments: ok ? [text] : [],
+        postImageSegments: const [],
+        segmentQuotes: const [],
+        typingRhythm: ReplyTypingRhythm.steady,
+        generatedImageIsSpriteSheet: false,
+        createdAtMs: clock.now().millisecondsSinceEpoch,
+        localOffsetMinutes: 0,
+        ok: ok,
+        errorMessage: ok ? '' : 'stale failure',
+      );
+      events.addAll([
+        event(1, 'msg_1', true, '被替换的幽灵回复'),
+        event(2, 'msg_1', false, ''),
+        event(3, 'msg_2', true, '只回应合并后的一轮'),
+      ]);
+      await _lifecycle(tester, AppLifecycleState.paused);
+      await _lifecycle(tester, AppLifecycleState.resumed);
+      await pumpUntilIo(tester, () => events.isEmpty);
+      await tester.pumpAndSettle();
+      expect(find.text('被替换的幽灵回复'), findsNothing);
+      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+      expect(find.text('只回应合并后的一轮'), findsOneWidget);
+      await _drainDiskIo(tester);
+      final saved = (await tester.runAsync(LunaChatStorage.load))!;
+      expect(saved.messagesByConversation['chat_1']!.map((m) => m.text), [
+        '先说第一句',
+        '再补第二句',
+        '只回应合并后的一轮',
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainDiskIo(tester);
+      await readDurableDrafts(tester);
+    },
+  );
+
+  for (final pinned in [false, true]) {
+    test(
+      'clearing ${pinned ? 'a pinned' : 'an ordinary'} chat starts a new memory history',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'luna_clear_memory_',
+        );
+        LunaChatStorage.storageDirOverride = directory.path;
+        final cardId = LunaRustBridge.activeCharacterCard.id;
+        const oldId = 'chat_10';
+        expect(
+          await LunaChatStorage.save(
+            LunaChatHistorySnapshot(
+              conversations: [
+                LunaConversationSummary(
+                  id: oldId,
+                  title: 'Previous',
+                  characterCardId: cardId,
+                  isPinned: pinned,
+                ),
+              ],
+              messagesByConversation: const {
+                oldId: [
+                  LunaChatMessage(
+                    id: 'msg_90',
+                    sender: LunaMessageSender.user,
+                    text: 'Previous history',
+                  ),
+                ],
+              },
+              activeConversationId: oldId,
+              conversationSeq: 10,
+              messageSeq: 90,
+            ),
+          ),
+          isTrue,
+        );
+        final memory = _SyncMemoryMock();
+        final restoreMemory = LunaRustBridge.useMockMemoryApi(memory);
+        final engine = LunaChatEngine();
+        addTearDown(() async {
+          engine.dispose();
+          restoreMemory();
+          await LunaChatStorage.flushPending();
+          await directory.delete(recursive: true);
+        });
+        await engine.clearRoleChat(cardId);
+        expect(memory.deletedConvIds, [oldId]);
+        final replacement = engine.conversationForCard(cardId);
+        expect(replacement?.id, pinned ? 'chat_11' : null);
+        expect(
+          engine.sendMessage(
+            cardId: cardId,
+            scope: engine.composerScopeForCard(cardId),
+            message: const LunaOutgoingMessage(text: 'New synthetic history'),
+            photos: [],
+            quoteId: null,
+          ),
+          isTrue,
+        );
+        final limit = DateTime.now().add(const Duration(seconds: 8));
+        while (!memory.syncedConvIds.contains('chat_11') &&
+            DateTime.now().isBefore(limit)) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(cardId);
+        expect(memory.syncedConvIds, contains('chat_11'));
+        expect(engine.conversationForCard(cardId)!.isPinned, pinned);
+        final saved = (await LunaChatStorage.load())!;
+        expect(saved.messagesByConversation.containsKey(oldId), isFalse);
+        expect(saved.messagesByConversation['chat_11']!.first.id, 'msg_91');
       },
     );
   }

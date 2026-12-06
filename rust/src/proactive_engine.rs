@@ -1,21 +1,20 @@
+use crate::api::reply_delivery::ReplyDeliveryTiming;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::api::provider_config::{
-    display_name_for_card,
-    strip_thinking_blocks, CharacterCardDto,
-};
+use crate::api::provider_config::{display_name_for_card, CharacterCardDto};
 use crate::background_inbox::{insert_proactive_inbox_event, pending_turns_for_card};
 use crate::living_timeline::{
-    ensure_daily_plan_and_live_state, format_live_timeline_tail, resolve_local_clock, DailyPlan,
-    LiveCharacterState,
+    advance_live_state_0token, ensure_daily_plan_and_live_state, format_live_timeline_tail,
+    load_daily_plan, resolve_local_clock, DailyPlan, LiveCharacterState,
 };
-use crate::memory::{RoleProactiveContext, Store};
+use crate::memory::{DbResult, RoleProactiveContext, Store};
 
 static ROLE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(Mutex::default);
@@ -90,6 +89,7 @@ pub(crate) enum SkipReason {
     TooSoonAfterLast,
     NotYetDue,
     ValueGateSkip,
+    UserActive,
 }
 
 impl SkipReason {
@@ -101,6 +101,7 @@ impl SkipReason {
             Self::TooSoonAfterLast => "too_soon",
             Self::NotYetDue => "not_yet_due",
             Self::ValueGateSkip => "value_gate_skip",
+            Self::UserActive => "user_active",
         }
     }
 }
@@ -219,81 +220,115 @@ pub(crate) fn load_proactive_state(
     card_id: &str,
 ) -> Result<ProactiveRoleState, String> {
     store
-        .read_with(|conn| {
-            let row = conn
-                .prepare_cached(
-                    "SELECT enabled, daily_cap, unread_backoff_limit, consecutive_unread,
-                            sent_today_date, sent_today_count, last_proactive_at_ms,
-                            last_user_msg_at_ms, last_assistant_msg_at_ms, next_wake_at_ms,
-                            pending_followup, last_slot_triggered
-                     FROM proactive_role_state WHERE card_id=?1",
-                )?
-                .query_row([card_id], |r| {
-                    Ok(ProactiveRoleState {
-                        card_id: card_id.to_owned(),
-                        enabled: r.get::<_, i64>(0)? != 0,
-                        daily_cap: r.get::<_, i64>(1)?.max(1) as u32,
-                        unread_backoff_limit: r.get::<_, i64>(2)?.max(1) as u32,
-                        consecutive_unread: r.get::<_, i64>(3)?.max(0) as u32,
-                        sent_today_date: r.get(4)?,
-                        sent_today_count: r.get::<_, i64>(5)?.max(0) as u32,
-                        last_proactive_at_ms: r.get(6)?,
-                        last_user_msg_at_ms: r.get(7)?,
-                        last_assistant_msg_at_ms: r.get(8)?,
-                        next_wake_at_ms: r.get(9)?,
-                        pending_followup: r.get::<_, i64>(10)? != 0,
-                        last_slot_triggered: r.get(11)?,
-                    })
-                })
-                .optional()?;
-            Ok(row.unwrap_or_else(|| ProactiveRoleState::default_for(card_id)))
-        })
+        .read_with(|conn| read_proactive_state(conn, card_id))
         .map_err(|e| e.to_string())
 }
 
+fn read_proactive_state(conn: &Connection, card_id: &str) -> DbResult<ProactiveRoleState> {
+    let row = conn
+        .prepare_cached(
+            "SELECT enabled, daily_cap, unread_backoff_limit, consecutive_unread,
+                    sent_today_date, sent_today_count, last_proactive_at_ms,
+                    last_user_msg_at_ms, last_assistant_msg_at_ms, next_wake_at_ms,
+                    pending_followup, last_slot_triggered
+             FROM proactive_role_state WHERE card_id=?1",
+        )?
+        .query_row([card_id], |r| {
+            Ok(ProactiveRoleState {
+                card_id: card_id.to_owned(),
+                enabled: r.get::<_, i64>(0)? != 0,
+                daily_cap: r.get::<_, i64>(1)?.max(1) as u32,
+                unread_backoff_limit: r.get::<_, i64>(2)?.max(1) as u32,
+                consecutive_unread: r.get::<_, i64>(3)?.max(0) as u32,
+                sent_today_date: r.get(4)?,
+                sent_today_count: r.get::<_, i64>(5)?.max(0) as u32,
+                last_proactive_at_ms: r.get(6)?,
+                last_user_msg_at_ms: r.get(7)?,
+                last_assistant_msg_at_ms: r.get(8)?,
+                next_wake_at_ms: r.get(9)?,
+                pending_followup: r.get::<_, i64>(10)? != 0,
+                last_slot_triggered: r.get(11)?,
+            })
+        })
+        .optional()?;
+    Ok(row.unwrap_or_else(|| ProactiveRoleState::default_for(card_id)))
+}
+
+#[cfg(test)]
 pub(crate) fn save_proactive_state(
     store: &Store,
     state: &ProactiveRoleState,
 ) -> Result<(), String> {
     store
+        .write_with(|tx| write_proactive_state(tx, state))
+        .map_err(|e| e.to_string())
+}
+
+fn write_proactive_state(conn: &Connection, state: &ProactiveRoleState) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO proactive_role_state(
+            card_id, enabled, daily_cap, unread_backoff_limit, consecutive_unread,
+            sent_today_date, sent_today_count, last_proactive_at_ms,
+            last_user_msg_at_ms, last_assistant_msg_at_ms, next_wake_at_ms,
+            pending_followup, last_slot_triggered
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+         ON CONFLICT(card_id) DO UPDATE SET
+           enabled=excluded.enabled,
+           daily_cap=excluded.daily_cap,
+           unread_backoff_limit=excluded.unread_backoff_limit,
+           consecutive_unread=excluded.consecutive_unread,
+           sent_today_date=excluded.sent_today_date,
+           sent_today_count=excluded.sent_today_count,
+           last_proactive_at_ms=excluded.last_proactive_at_ms,
+           last_user_msg_at_ms=excluded.last_user_msg_at_ms,
+           last_assistant_msg_at_ms=excluded.last_assistant_msg_at_ms,
+           next_wake_at_ms=excluded.next_wake_at_ms,
+           pending_followup=excluded.pending_followup,
+           last_slot_triggered=excluded.last_slot_triggered",
+        params![
+            state.card_id,
+            if state.enabled { 1 } else { 0 },
+            i64::from(state.daily_cap),
+            i64::from(state.unread_backoff_limit),
+            i64::from(state.consecutive_unread),
+            state.sent_today_date,
+            i64::from(state.sent_today_count),
+            state.last_proactive_at_ms,
+            state.last_user_msg_at_ms,
+            state.last_assistant_msg_at_ms,
+            state.next_wake_at_ms,
+            if state.pending_followup { 1 } else { 0 },
+            state.last_slot_triggered,
+        ],
+    )?;
+    Ok(())
+}
+
+pub(crate) enum TickCommit<T> {
+    Committed(T),
+    Skipped(SkipReason, Option<i64>),
+}
+
+// Both the activity check and the inbox write hold the same SQLite write lock.
+pub(crate) fn commit_tick<T>(
+    store: &Store,
+    state: &ProactiveRoleState,
+    write: impl FnOnce(&Transaction<'_>) -> DbResult<T>,
+) -> Result<TickCommit<T>, String> {
+    store
         .write_with(|tx| {
-            tx.execute(
-                "INSERT INTO proactive_role_state(
-                    card_id, enabled, daily_cap, unread_backoff_limit, consecutive_unread,
-                    sent_today_date, sent_today_count, last_proactive_at_ms,
-                    last_user_msg_at_ms, last_assistant_msg_at_ms, next_wake_at_ms,
-                    pending_followup, last_slot_triggered
-                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-                 ON CONFLICT(card_id) DO UPDATE SET
-                   enabled=excluded.enabled,
-                   daily_cap=excluded.daily_cap,
-                   unread_backoff_limit=excluded.unread_backoff_limit,
-                   consecutive_unread=excluded.consecutive_unread,
-                   sent_today_date=excluded.sent_today_date,
-                   sent_today_count=excluded.sent_today_count,
-                   last_proactive_at_ms=excluded.last_proactive_at_ms,
-                   last_user_msg_at_ms=excluded.last_user_msg_at_ms,
-                   last_assistant_msg_at_ms=excluded.last_assistant_msg_at_ms,
-                   next_wake_at_ms=excluded.next_wake_at_ms,
-                   pending_followup=excluded.pending_followup,
-                   last_slot_triggered=excluded.last_slot_triggered",
-                params![
-                    state.card_id,
-                    if state.enabled { 1 } else { 0 },
-                    i64::from(state.daily_cap),
-                    i64::from(state.unread_backoff_limit),
-                    i64::from(state.consecutive_unread),
-                    state.sent_today_date,
-                    i64::from(state.sent_today_count),
-                    state.last_proactive_at_ms,
-                    state.last_user_msg_at_ms,
-                    state.last_assistant_msg_at_ms,
-                    state.next_wake_at_ms,
-                    if state.pending_followup { 1 } else { 0 },
-                    state.last_slot_triggered,
-                ],
-            )?;
-            Ok(())
+            let current = read_proactive_state(tx, &state.card_id)?;
+            if current.last_user_msg_at_ms > state.last_user_msg_at_ms {
+                return Ok(TickCommit::Skipped(
+                    SkipReason::UserActive,
+                    current.next_wake_at_ms,
+                ));
+            }
+            if !current.enabled {
+                return Ok(TickCommit::Skipped(SkipReason::Disabled, None));
+            }
+            write_proactive_state(tx, state)?;
+            Ok(TickCommit::Committed(write(tx)?))
         })
         .map_err(|e| e.to_string())
 }
@@ -306,35 +341,39 @@ pub(crate) fn set_role_proactive_enabled_internal(
     offset_minutes: i32,
     rng_roll: u64,
 ) -> Result<ProactiveRoleState, String> {
-    let mut state = load_proactive_state(store, card_id)?;
-    state.enabled = enabled;
-    let clock = resolve_local_clock(now_ms, offset_minutes);
-    if enabled {
-        let plan = crate::living_timeline::load_daily_plan(store, card_id, &clock.local_date)?;
-        let role_ctx = store
-            .role_context_for_proactive(card_id, &clock.local_date, now_ms, 2)
-            .map_err(|e| e.to_string())?;
-        let has_due = has_due_commitment(&role_ctx, &clock.local_date);
-        if state.next_wake_at_ms.is_none() {
-            state.next_wake_at_ms = compute_next_wake_at_ms(
-                &state,
-                plan.as_ref(),
-                has_due,
-                now_ms,
-                offset_minutes,
-                rng_roll,
-            );
-        }
+    let plan = if enabled {
+        load_daily_plan(store, card_id, now_ms, offset_minutes)?
     } else {
-        state.next_wake_at_ms = None;
-        state.pending_followup = false;
-    }
-    save_proactive_state(store, &state)?;
-    Ok(state)
+        None
+    };
+    let has_due = enabled && due_for_role(store, card_id, now_ms, offset_minutes)?;
+    store
+        .write_with(|tx| {
+            let mut state = read_proactive_state(tx, card_id)?;
+            state.enabled = enabled;
+            if enabled {
+                if state.next_wake_at_ms.is_none() {
+                    state.next_wake_at_ms = compute_next_wake_at_ms(
+                        &state,
+                        plan.as_ref(),
+                        has_due,
+                        now_ms,
+                        offset_minutes,
+                        rng_roll,
+                    );
+                }
+            } else {
+                state.next_wake_at_ms = None;
+                state.pending_followup = false;
+            }
+            write_proactive_state(tx, &state)?;
+            Ok(state)
+        })
+        .map_err(|e| e.to_string())
 }
 
-/// Resets `consecutive_unread = 0`, marks recent user chat activity, and schedules
-/// optional low-probability post-chat follow-up if enabled.
+/// Marks a user send immediately and resets unread backoff.
+/// Only the newest send can change the clock, including when a job retries.
 pub(crate) fn record_user_activity_internal(
     store: &Store,
     card_id: &str,
@@ -342,34 +381,67 @@ pub(crate) fn record_user_activity_internal(
     offset_minutes: i32,
     rng_roll: u64,
 ) -> Result<Option<i64>, String> {
-    let mut state = load_proactive_state(store, card_id)?;
-    state.consecutive_unread = 0;
-    state.last_user_msg_at_ms = now_ms;
-    if state.enabled {
-        state.pending_followup = true;
-        let clock = resolve_local_clock(now_ms, offset_minutes);
-        let plan = crate::living_timeline::load_daily_plan(store, card_id, &clock.local_date)?;
-        let role_ctx = store
-            .role_context_for_proactive(card_id, &clock.local_date, now_ms, 2)
-            .map_err(|e| e.to_string())?;
-        let has_due = has_due_commitment(&role_ctx, &clock.local_date);
-        state.next_wake_at_ms = compute_next_wake_at_ms(
-            &state,
-            plan.as_ref(),
-            has_due,
-            now_ms,
-            offset_minutes,
-            rng_roll,
-        );
+    let (state, is_new) = store
+        .write_with(|tx| {
+            let mut state = read_proactive_state(tx, card_id)?;
+            if now_ms <= state.last_user_msg_at_ms {
+                return Ok((state, false));
+            }
+            state.consecutive_unread = 0;
+            state.last_user_msg_at_ms = now_ms;
+            if state.enabled {
+                state.pending_followup = true;
+                state.next_wake_at_ms =
+                    compute_next_wake_at_ms(&state, None, false, now_ms, offset_minutes, rng_roll);
+            }
+            write_proactive_state(tx, &state)?;
+            Ok((state, true))
+        })
+        .map_err(|e| e.to_string())?;
+    if !is_new || !state.enabled {
+        return Ok(state.next_wake_at_ms);
     }
-    save_proactive_state(store, &state)?;
-    Ok(state.next_wake_at_ms)
+    let plan = load_daily_plan(store, card_id, now_ms, offset_minutes)?;
+    let has_due = due_for_role(store, card_id, now_ms, offset_minutes)?;
+    let next = compute_next_wake_at_ms(
+        &state,
+        plan.as_ref(),
+        has_due,
+        now_ms,
+        offset_minutes,
+        rng_roll,
+    );
+    store
+        .write_with(|tx| {
+            let current = read_proactive_state(tx, card_id)?;
+            if current != state {
+                return Ok(current.next_wake_at_ms);
+            }
+            tx.execute(
+                "UPDATE proactive_role_state SET next_wake_at_ms=?2 WHERE card_id=?1",
+                params![card_id, next],
+            )?;
+            Ok(next)
+        })
+        .map_err(|e| e.to_string())
+}
+
+fn due_for_role(
+    store: &Store,
+    card_id: &str,
+    now_ms: i64,
+    offset_minutes: i32,
+) -> Result<bool, String> {
+    let clock = resolve_local_clock(now_ms, offset_minutes);
+    let ctx = store
+        .role_context_for_proactive(card_id, &clock.local_date, now_ms, 2)
+        .map_err(|e| e.to_string())?;
+    Ok(has_due_commitment(&ctx, &clock.local_date))
 }
 
 pub(crate) fn has_due_commitment(role_ctx: &RoleProactiveContext, today: &str) -> bool {
     role_ctx.memories.iter().any(|m| {
-        m.expires_on.as_deref() == Some(today)
-            || (m.kind == 1 && m.content.contains(today))
+        m.expires_on.as_deref() == Some(today) || (m.kind == 1 && m.content.contains(today))
     })
 }
 
@@ -390,6 +462,7 @@ pub(crate) struct ProactiveTickOutcome {
     pub display_name: String,
     pub avatar_path: String,
     pub bubbles: Vec<String>,
+    pub delivery_timing: Vec<ReplyDeliveryTiming>,
     pub next_wake_epoch_ms: Option<i64>,
     pub error_message: String,
 }
@@ -438,41 +511,38 @@ where
 {
     let lock = role_flight_lock(&card.id);
     let _guard = lock.lock().await;
-
-    let display_name = display_name_for_card(card);
+    let started = Instant::now();
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    let state_and_memory = load_proactive_state(store, &card.id).and_then(|state| {
-        let context = store.role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
-            .map_err(|e| e.to_string())?;
-        Ok((state, context))
-    });
-    let (mut state, role_ctx) = match state_and_memory {
-        Ok(pair) => pair,
-        Err(e) => {
-            return ProactiveTickOutcome {
-                action: ProactiveTickAction::Error,
-                skip_reason: String::new(),
-                event_id: String::new(),
-                card_id: card.id.clone(),
-                conversation_id: String::new(),
-                display_name,
-                avatar_path: card.avatar_path.clone(),
-                bubbles: Vec::new(),
-                next_wake_epoch_ms: None,
-                error_message: e,
-            }
-        }
+    let mut outcome = ProactiveTickOutcome {
+        action: ProactiveTickAction::Skip,
+        skip_reason: String::new(),
+        event_id: String::new(),
+        card_id: card.id.clone(),
+        conversation_id: format!("chat_proactive_{}", card.id),
+        display_name: display_name_for_card(card),
+        avatar_path: card.avatar_path.clone(),
+        bubbles: Vec::new(),
+        delivery_timing: Vec::new(),
+        next_wake_epoch_ms: None,
+        error_message: String::new(),
     };
 
-    let has_due = has_due_commitment(&role_ctx, &clock.local_date);
-
-    // Stage 1: 0-Token gate
-    match evaluate_stage1_gate(&state, has_due, now_ms, &clock.local_date) {
-        Stage1Decision::Skip(reason) => {
-            let plan = crate::living_timeline::load_daily_plan(store, &card.id, &clock.local_date)
-                .ok()
-                .flatten();
+    let result: Result<(), String> = async {
+        let mut state = load_proactive_state(store, &card.id)?;
+        outcome.next_wake_epoch_ms = state.next_wake_at_ms;
+        let role_ctx = store
+            .role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
+            .map_err(|e| e.to_string())?;
+        if let Some(conversation_id) = &role_ctx.conversation_id {
+            outcome.conversation_id.clone_from(conversation_id);
+        }
+        let has_due = has_due_commitment(&role_ctx, &clock.local_date);
+        if let Stage1Decision::Skip(reason) =
+            evaluate_stage1_gate(&state, has_due, now_ms, &clock.local_date)
+        {
+            outcome.skip_reason = reason.as_str().to_owned();
             if state.enabled && reason != SkipReason::NotYetDue {
+                let plan = load_daily_plan(store, &card.id, now_ms, offset_minutes)?;
                 state.pending_followup = false;
                 state.next_wake_at_ms = compute_next_wake_at_ms(
                     &state,
@@ -482,238 +552,152 @@ where
                     offset_minutes,
                     rng_roll,
                 );
-                let _ = save_proactive_state(store, &state);
+                outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
             }
-            return ProactiveTickOutcome {
-                action: ProactiveTickAction::Skip,
-                skip_reason: reason.as_str().to_string(),
-                event_id: String::new(),
-                card_id: card.id.clone(),
-                conversation_id: role_ctx
-                    .conversation_id
-                    .unwrap_or_else(|| format!("chat_proactive_{}", card.id)),
-                display_name,
-                avatar_path: card.avatar_path.clone(),
-                bubbles: Vec::new(),
-                next_wake_epoch_ms: state.next_wake_at_ms,
-                error_message: String::new(),
-            };
+            return Ok(());
         }
-        Stage1Decision::Eligible { .. } => {}
-    }
 
-    // Ensure lazy L2 timeline + live state (0-Token if already generated today).
-    let (plan, live) =
-        match ensure_daily_plan_and_live_state(store, card, now_ms, offset_minutes).await {
-            Ok(v) => v,
-            Err(e) => {
-                return ProactiveTickOutcome {
-                    action: ProactiveTickAction::Error,
-                    skip_reason: String::new(),
-                    event_id: String::new(),
-                    card_id: card.id.clone(),
-                    conversation_id: role_ctx
-                        .conversation_id
-                        .unwrap_or_else(|| format!("chat_proactive_{}", card.id)),
-                    display_name,
-                    avatar_path: card.avatar_path.clone(),
-                    bubbles: Vec::new(),
-                    next_wake_epoch_ms: state.next_wake_at_ms,
-                    error_message: e,
+        let (plan, live) =
+            ensure_daily_plan_and_live_state(store, card, now_ms, offset_minutes).await?;
+        let pending_turns = pending_turns_for_card(store, &card.id)?;
+        let (system, mut user) = build_stage2_prompt(
+            card,
+            &role_ctx,
+            &state,
+            &pending_turns,
+            &plan,
+            &live,
+            now_ms,
+            offset_minutes,
+        );
+        let checkin = store
+            .reserve_event_checkin(&card.id, &clock.local_date, now_ms)
+            .map_err(|e| e.to_string())?;
+        if let Some(event) = &checkin {
+            user.push_str(&format!(
+                "\npost_event_checkins: {}\n{}",
+                serde_json::json!([{"date":event.date,"event":event.content}]),
+                crate::memory::CHECKIN_GUIDANCE,
+            ));
+        }
+
+        let response = stage2_runner(system, user).await.map(|raw| {
+            let (body, checked, rhythm) = crate::api::chat_completion::proactive_reply_body(&raw);
+            let trimmed = body.trim();
+            let bubbles = if trimmed.eq_ignore_ascii_case("SKIP")
+                || trimmed.eq_ignore_ascii_case("[[SKIP]]")
+            {
+                Vec::new()
+            } else {
+                crate::api::chat_completion::segmentation::local_bubbles(trimmed)
+            };
+            (bubbles, checked, rhythm)
+        });
+        let finished_at_ms = now_ms + started.elapsed().as_millis() as i64;
+        state.pending_followup = false;
+        let (bubbles, checked, hint) = match response {
+            Ok((bubbles, checked, hint)) if !bubbles.is_empty() => (bubbles, checked, hint),
+            response => {
+                state.next_wake_at_ms = compute_next_wake_at_ms(
+                    &state,
+                    Some(&plan),
+                    false,
+                    finished_at_ms,
+                    offset_minutes,
+                    rng_roll,
+                );
+                outcome.skip_reason = SkipReason::ValueGateSkip.as_str().to_owned();
+                if outcome
+                    .accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?)
+                    .is_some()
+                {
+                    response?;
                 }
+                return Ok(());
             }
         };
 
-    let conv_id = role_ctx
-        .conversation_id
-        .clone()
-        .unwrap_or_else(|| format!("chat_proactive_{}", card.id));
-    let pending_turns = pending_turns_for_card(store, &card.id).unwrap_or_default();
-    let (system, mut user) = build_stage2_prompt(
-        card,
-        &role_ctx,
-        &pending_turns,
-        &plan,
-        &live,
-        now_ms,
-        offset_minutes,
-    );
-
-    let mut checkin = store.reserve_event_checkin(&card.id, &clock.local_date, now_ms).unwrap_or(None);
-    if let Some(event) = &checkin {
-        user.push_str(&format!("\npost_event_checkins: {}\n{}", serde_json::json!([{"date":event.date,"event":event.content}]), crate::memory::CHECKIN_GUIDANCE));
-    }
-    let raw_reply = match stage2_runner(system, user).await {
-        Ok(r) => r,
-        Err(e) => {
-            state.pending_followup = false;
-            state.next_wake_at_ms = compute_next_wake_at_ms(
-                &state,
-                Some(&plan),
-                false,
-                now_ms,
-                offset_minutes,
-                rng_roll,
-            );
-            let _ = save_proactive_state(store, &state);
-            return ProactiveTickOutcome {
-                action: ProactiveTickAction::Error,
-                skip_reason: String::new(),
-                event_id: String::new(),
-                card_id: card.id.clone(),
-                conversation_id: conv_id,
-                display_name,
-                avatar_path: card.avatar_path.clone(),
-                bubbles: Vec::new(),
-                next_wake_epoch_ms: state.next_wake_at_ms,
-                error_message: e,
-            };
+        let (plan, live) =
+            advance_live_state_0token(store, &card.id, finished_at_ms, offset_minutes)?
+                .unwrap_or((plan, live));
+        let attention = live.attention_at(finished_at_ms);
+        let rhythm = attention.proactive_rhythm(hint, &bubbles);
+        let sent_day = resolve_local_clock(finished_at_ms, offset_minutes).local_date;
+        if state.sent_today_date != sent_day {
+            state.sent_today_date = sent_day;
+            state.sent_today_count = 0;
         }
-    };
-
-    let cleaned = strip_thinking_blocks(&raw_reply);
-    let (body, checked) = crate::api::chat_completion::proactive_reply_body(&cleaned);
-    let trimmed = body.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("SKIP")
-        || trimmed.eq_ignore_ascii_case("[[SKIP]]")
-    {
-        state.pending_followup = false;
+        state.sent_today_count += 1;
+        state.consecutive_unread += 1;
+        state.last_proactive_at_ms = finished_at_ms;
+        state.last_assistant_msg_at_ms = finished_at_ms;
+        state.last_slot_triggered = format!("{}:{}", live.local_date, live.slot_index);
         state.next_wake_at_ms = compute_next_wake_at_ms(
             &state,
             Some(&plan),
             false,
-            now_ms,
+            finished_at_ms,
             offset_minutes,
             rng_roll,
         );
-        let _ = save_proactive_state(store, &state);
-        return ProactiveTickOutcome {
-            action: ProactiveTickAction::Skip,
-            skip_reason: SkipReason::ValueGateSkip.as_str().to_string(),
-            event_id: String::new(),
-            card_id: card.id.clone(),
-            conversation_id: conv_id,
-            display_name,
-            avatar_path: card.avatar_path.clone(),
-            bubbles: Vec::new(),
-            next_wake_epoch_ms: state.next_wake_at_ms,
-            error_message: String::new(),
-        };
-    }
 
-    let bubbles = crate::api::chat_completion::segmentation::local_bubbles(trimmed);
-    if bubbles.is_empty() {
-        state.pending_followup = false;
-        state.next_wake_at_ms = compute_next_wake_at_ms(
+        let commit = insert_proactive_inbox_event(
+            store,
             &state,
-            Some(&plan),
-            false,
+            &outcome.conversation_id,
+            &bubbles,
+            attention,
+            rhythm,
             now_ms,
+            finished_at_ms,
             offset_minutes,
-            rng_roll,
-        );
-        let _ = save_proactive_state(store, &state);
-        return ProactiveTickOutcome {
-            action: ProactiveTickAction::Skip,
-            skip_reason: SkipReason::ValueGateSkip.as_str().to_string(),
-            event_id: String::new(),
-            card_id: card.id.clone(),
-            conversation_id: conv_id,
-            display_name,
-            avatar_path: card.avatar_path.clone(),
-            bubbles: Vec::new(),
-            next_wake_epoch_ms: state.next_wake_at_ms,
-            error_message: String::new(),
-        };
-    }
-
-    if let Some(event) = &mut checkin {
-        if let Err(error) = event.prepare_delivery(&bubbles, checked) {
-            return ProactiveTickOutcome {
-                action: ProactiveTickAction::Error, error_message: error.to_string(), card_id: card.id.clone(),
-                conversation_id: conv_id, display_name, avatar_path: card.avatar_path.clone(),
-                bubbles: Vec::new(), event_id: String::new(), skip_reason: String::new(), next_wake_epoch_ms: state.next_wake_at_ms,
-            };
+            |tx| {
+                if let Some(event) = &checkin {
+                    if let Some(line) = event.delivery_line(&bubbles, checked) {
+                        event.stage_delivery(tx, line)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if let Some((event_id, delivery_timing)) = outcome.accept_commit(&state, commit) {
+            outcome.action = ProactiveTickAction::Sent;
+            outcome.event_id = event_id;
+            outcome.delivery_timing = delivery_timing;
+            outcome.bubbles = bubbles;
         }
+        Ok(())
     }
+    .await;
 
-    // Update counters and persist into shared background_inbox atomically.
-    if state.sent_today_date != clock.local_date {
-        state.sent_today_date = clock.local_date.clone();
-        state.sent_today_count = 0;
+    if let Err(error) = result {
+        outcome.action = ProactiveTickAction::Error;
+        outcome.skip_reason.clear();
+        outcome.error_message = error;
     }
-    state.sent_today_count += 1;
-    state.consecutive_unread += 1;
-    state.last_proactive_at_ms = now_ms;
-    state.last_assistant_msg_at_ms = now_ms;
-    state.pending_followup = false;
-    state.last_slot_triggered = format!("{}:{}", clock.local_date, live.slot_index);
-    state.next_wake_at_ms = compute_next_wake_at_ms(
-        &state,
-        Some(&plan),
-        false,
-        now_ms,
-        offset_minutes,
-        rng_roll,
-    );
-    if let Err(e) = save_proactive_state(store, &state) {
-        return ProactiveTickOutcome {
-            action: ProactiveTickAction::Error,
-            skip_reason: String::new(),
-            event_id: String::new(),
-            card_id: card.id.clone(),
-            conversation_id: conv_id,
-            display_name,
-            avatar_path: card.avatar_path.clone(),
-            bubbles: Vec::new(),
-            next_wake_epoch_ms: state.next_wake_at_ms,
-            error_message: e,
-        };
-    }
+    outcome
+}
 
-    let event_id = match insert_proactive_inbox_event(
-        store,
-        &card.id,
-        &conv_id,
-        &bubbles,
-        now_ms,
-        offset_minutes,
-    ) {
-        Ok(id) => id,
-        Err(e) => {
-            return ProactiveTickOutcome {
-                action: ProactiveTickAction::Error,
-                skip_reason: String::new(),
-                event_id: String::new(),
-                card_id: card.id.clone(),
-                conversation_id: conv_id,
-                display_name,
-                avatar_path: card.avatar_path.clone(),
-                bubbles: Vec::new(),
-                next_wake_epoch_ms: state.next_wake_at_ms,
-                error_message: e,
+impl ProactiveTickOutcome {
+    fn accept_commit<T>(&mut self, state: &ProactiveRoleState, commit: TickCommit<T>) -> Option<T> {
+        match commit {
+            TickCommit::Committed(value) => {
+                self.next_wake_epoch_ms = state.next_wake_at_ms;
+                Some(value)
+            }
+            TickCommit::Skipped(reason, wake) => {
+                self.skip_reason = reason.as_str().to_owned();
+                self.next_wake_epoch_ms = wake;
+                None
             }
         }
-    };
-
-    ProactiveTickOutcome {
-        action: ProactiveTickAction::Sent,
-        skip_reason: String::new(),
-        event_id,
-        card_id: card.id.clone(),
-        conversation_id: conv_id,
-        display_name,
-        avatar_path: card.avatar_path.clone(),
-        bubbles,
-        next_wake_epoch_ms: state.next_wake_at_ms,
-        error_message: String::new(),
     }
 }
 
 fn build_stage2_prompt(
     card: &CharacterCardDto,
     role_ctx: &RoleProactiveContext,
+    state: &ProactiveRoleState,
     pending_turns: &[(bool, String, i64)],
     plan: &DailyPlan,
     live: &LiveCharacterState,
@@ -731,10 +715,7 @@ fn build_stage2_prompt(
         system.push_str(&format!("[核心人设]\n{}\n", card.character_setting.trim()));
     }
     if !card.scene.trim().is_empty() {
-        system.push_str(&format!(
-            "[生活场景与日常作息]\n{}\n",
-            card.scene.trim()
-        ));
+        system.push_str(&format!("[生活场景与日常作息]\n{}\n", card.scene.trim()));
     }
     if !card.chat_style.trim().is_empty() {
         system.push_str(&format!("[对话风格]\n{}\n", card.chat_style.trim()));
@@ -744,11 +725,34 @@ fn build_stage2_prompt(
 1. 结合你的当前生活时间线、实时情绪、今天天气/周末、最近聊过的话题、以及今天到期的约定或重要记忆，判断是否真的有自然、真挚、不打扰的小事或关心想主动发给对方。\n\
 2. 允许偶尔分享小确幸、日常切片（刚喝到的咖啡、路边看到的猫、刚忙完喘口气等）或轻声惦记约定。\n\
 3. 如果当前时段角色正在深睡/极其忙碌，或者此刻没有真正自然想说的话，请严格只输出：SKIP\n\
-4. 若决定发送：用角色口吻写 1~2 条简短自然的口语气泡（换行分隔即可，每条简短像真人发微信，禁用星号/括号动作描写，不要系统标签）。",
+4. 若决定发送：用角色口吻写 1~2 条简短自然的口语气泡（换行分隔即可，每条简短像真人发微信，禁用星号/括号动作描写）。\n\
+5. 刚聊完不久，只在确实漏了一句或碰巧想分享时才接着说。已有未读就默认 SKIP，有具体由头才轻轻补一句，不催、不重开话题。隔了很久也从具体小事自然开口。\n\
+6. 真在斟酌或中途停一下时，可以在第一行写 [[PACE:B]]。只有明显分两次停顿才用 [[PACE:C]]。",
     );
 
     let timeline_tail = format_live_timeline_tail(now_ms, offset_minutes, None, plan, live);
-    let mut user_sections = vec![format!("[实时生活脉搏]\n{timeline_tail}")];
+    let last_user_at = role_ctx.recent_turns.iter().filter(|turn| turn.is_user)
+        .map(|turn| turn.sent_at_ms)
+        .chain(pending_turns.iter().filter(|(user, _, _)| *user).map(|(_, _, at)| *at))
+        .fold(state.last_user_msg_at_ms, i64::max);
+    let since_user = if last_user_at > 0 {
+        let seconds = (now_ms - last_user_at).max(0) / 1000;
+        format!(
+            "{} 小时 {} 分 {} 秒",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        "尚未记录用户发言".into()
+    };
+    let mut user_sections = vec![
+        format!("[实时生活脉搏]\n{timeline_tail}"),
+        format!(
+            "[联系分寸]\n连续未读的主动消息：{} 条。距用户上次发言：{since_user}。",
+            state.consecutive_unread
+        ),
+    ];
 
     if !role_ctx.impression.trim().is_empty() {
         user_sections.push(format!("[长期印象]\n{}", role_ctx.impression.trim()));
@@ -782,6 +786,7 @@ fn build_stage2_prompt(
         user_sections.push(format!("[最近对话]\n{}", history_lines.join("\n")));
     }
 
-    user_sections.push("请判断此刻是否主动发消息。不发请只回复 SKIP；发送请直接写消息内容。".into());
+    user_sections
+        .push("请判断此刻是否主动发消息。不发请只回复 SKIP；发送请直接写消息内容。".into());
     (system, user_sections.join("\n\n"))
 }

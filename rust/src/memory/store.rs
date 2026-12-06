@@ -27,7 +27,7 @@ use super::lifecycle::{Event, State};
 pub(super) use history::{background, history, recent_states, visible_threads};
 pub(super) use records::{impression, Memory, ROW_FIELDS};
 
-pub(super) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -162,7 +162,7 @@ impl Store {
         })
     }
 
-    pub(super) fn write<T>(
+    pub(crate) fn write<T>(
         &self,
         request: Option<u32>,
         write: impl FnOnce(&Transaction<'_>) -> DbResult<T>,

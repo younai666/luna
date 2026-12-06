@@ -1,4 +1,23 @@
-part of 'main.dart';
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/role_settings_screen.dart';
+import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_photo_picker.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_input_bar.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_top_status_pill.dart';
+
+import 'luna_chat_engine.dart';
 
 class LunaChatScreen extends StatefulWidget {
   const LunaChatScreen({super.key, required this.cardId, required this.engine});
@@ -71,9 +90,9 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     final wasCovered = _routeCurrent == false;
     _routeCurrent = current;
     if (current == false) {
-      widget.engine._chatRouteCovered(widget.cardId);
+      widget.engine.chatRouteCovered(widget.cardId);
     } else if (wasCovered && current == true && !_leftChat) {
-      widget.engine._chatRouteUncovered(widget.cardId);
+      widget.engine.chatRouteUncovered(widget.cardId);
     }
   }
 
@@ -169,7 +188,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
   void _handleComposerTextChanged(String text) {
     if (_composerScope == null) _editedBeforeRestore = true;
     _updateComposer(_composerDraft?.quoteId, _composerPhotos);
-    widget.engine.updateMergeTyping(text);
+    widget.engine.updateMergeTyping(text, cardId: widget.cardId);
   }
 
   void _handleInputBarHeightChanged(double height) {
@@ -220,7 +239,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     }
     _composerController.clear();
     setState(() => _updateComposer(null, const []));
-    widget.engine.updateMergeTyping('');
+    widget.engine.updateMergeTyping('', cardId: widget.cardId);
     unawaited(_composerDrafts.flush());
   }
 

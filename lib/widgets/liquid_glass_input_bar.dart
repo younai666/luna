@@ -16,24 +16,10 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
+export 'package:luna/models/luna_chat_models.dart' show LunaOutgoingMessage;
+
 class _InputRepaintNotifier extends ChangeNotifier {
   void tick() => notifyListeners();
-}
-
-/// Payload emitted when the user taps the Sakura Pink send button.
-@immutable
-class LunaOutgoingMessage {
-  const LunaOutgoingMessage({
-    required this.text,
-    this.photos = const <LunaPickedPhoto>[],
-    this.replyToMessageId,
-  });
-
-  final String text;
-  final List<LunaPickedPhoto> photos;
-  final String? replyToMessageId;
-
-  LunaPickedPhoto? get photo => photos.isNotEmpty ? photos.first : null;
 }
 
 class _AttachedPhotoEntry {
@@ -236,9 +222,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     if (_rippleController case final controller? when controller.isAnimating) {
       controller.value = 0.0;
     }
-    if (_ghostSendController case final controller?
-        when controller.isAnimating) {
-      controller.value = 0.0;
+    if (_ghostSendText != null) {
+      _ghostSendController!.value = 0.0;
       _ghostSendText = null;
     }
   }

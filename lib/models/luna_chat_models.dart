@@ -1,11 +1,31 @@
 import 'package:flutter/foundation.dart';
 
 import 'package:luna/services/luna_photo_picker.dart';
+import 'package:luna/src/rust/api/reply_delivery.dart';
 
 /// Identifies who authored a message in Luna's conversation feed.
 enum LunaMessageSender { user, ai }
 
 enum LunaReplyState { pending, failed }
+
+/// Live reply activity for the open conversation.
+enum LunaTopPillStatus { idle, typing }
+
+/// Payload submitted through the chat composer.
+@immutable
+class LunaOutgoingMessage {
+  const LunaOutgoingMessage({
+    required this.text,
+    this.photos = const <LunaPickedPhoto>[],
+    this.replyToMessageId,
+  });
+
+  final String text;
+  final List<LunaPickedPhoto> photos;
+  final String? replyToMessageId;
+
+  LunaPickedPhoto? get photo => photos.isNotEmpty ? photos.first : null;
+}
 
 /// Lightweight immutable in-memory message entry for Luna's conversation feed.
 @immutable
@@ -26,6 +46,7 @@ class LunaChatMessage {
     this.replyTurnId,
     this.replyState,
     this.replyDeferred = false,
+    this.deliveryTiming,
   });
 
   final String id;
@@ -57,6 +78,7 @@ class LunaChatMessage {
   final String? replyTurnId;
   final LunaReplyState? replyState;
   final bool replyDeferred;
+  final ReplyDeliveryTiming? deliveryTiming;
 
   bool get isUser => sender == LunaMessageSender.user;
   bool get hasText => text.trim().isNotEmpty;
@@ -83,10 +105,12 @@ class LunaChatMessage {
     bool clearReaction = false,
     int? sentAtMs,
     int? sentAtOffsetMinutes,
+    String? localDate,
     String? replyGroupId,
     String? replyTurnId,
     LunaReplyState? replyState,
     bool? replyDeferred,
+    ReplyDeliveryTiming? deliveryTiming,
     bool completeReply = false,
   }) {
     final nextReplyState =
@@ -98,7 +122,7 @@ class LunaChatMessage {
       photos: photos ?? this.photos,
       sentAtMs: sentAtMs ?? this.sentAtMs,
       sentAtOffsetMinutes: sentAtOffsetMinutes ?? this.sentAtOffsetMinutes,
-      localDate: localDate,
+      localDate: localDate ?? this.localDate,
       replyToMessageId: replyToMessageId,
       replyGroupId: replyGroupId ?? this.replyGroupId,
       interjectedDuringReplyId: nextReplyState == null
@@ -109,6 +133,9 @@ class LunaChatMessage {
       replyDeferred: completeReply
           ? false
           : replyDeferred ?? this.replyDeferred,
+      deliveryTiming: completeReply
+          ? null
+          : deliveryTiming ?? this.deliveryTiming,
       recall: recall ?? this.recall,
       reactionEmoji: clearReaction
           ? null

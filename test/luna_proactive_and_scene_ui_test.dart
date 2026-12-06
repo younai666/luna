@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/main.dart';
+import 'package:luna/luna_chat_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/settings_screen.dart';

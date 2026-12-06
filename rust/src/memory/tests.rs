@@ -1356,15 +1356,41 @@ fn withdrawn_message_cannot_return_after_history_reset_reconcile_or_archival() {
         .unwrap()
         .dialogue_quotes
         .is_some_and(|quotes| !serde_json::to_string(&quotes).unwrap().contains("麒麟座")));
+    let stale = request(&store, CHAT, CARD, exchange(2, "过期的写入", TODAY));
     store.reconcile_conversations(&[]).unwrap();
     assert_eq!(store.checkpoint(CHAT, CARD).unwrap().indexed_count, 0);
-    assert!(store
+    assert!(store.sync_history(stale, 10_300).unwrap().is_none());
+    let recovered = store
         .sync_history(
             request(&store, CHAT, CARD, exchange(1, "新的开头", TODAY)),
             10_300
         )
         .unwrap()
-        .is_none());
+        .unwrap();
+    assert_eq!(recovered.indexed_count, 2);
+    assert!(store.vault(CARD, "月亮", TODAY).unwrap().entries.iter().all(|note| !note.active));
+}
+
+#[test]
+fn history_recovers_a_tombstone_and_rebinds_a_migrated_conversation() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let stale_at_zero = request(&store, CHAT, CARD, exchange(1, "过期的空起点", TODAY));
+    append(&store, CHAT, CARD, exchange(1, "以前的历史", TODAY), 10_100);
+    store.delete_conversation(CHAT, CARD).unwrap();
+    assert!(store.sync_history(stale_at_zero, 10_200).unwrap().is_none());
+    let empty = store.checkpoint(CHAT, CARD).unwrap();
+    append(&store, CHAT, CARD, exchange(1, "清空后的历史", TODAY), 10_300);
+    let restored = store.checkpoint(CHAT, CARD).unwrap();
+    assert!(restored.history_version > empty.history_version);
+    let queued = request(&store, CHAT, CARD, exchange(2, "旧角色的并发写入", TODAY));
+    append(&store, CHAT, "migrated", exchange(1, "迁移后的历史", TODAY), 10_400);
+    let rebound = store.checkpoint(CHAT, "migrated").unwrap();
+    assert_eq!(rebound.indexed_count, 2);
+    assert!(rebound.history_version > restored.history_version);
+    assert!(store.sync_history(queued, 10_500).unwrap().is_none());
+    assert_eq!(store.checkpoint(CHAT, CARD).unwrap().indexed_count, 0);
+    assert_eq!(store.checkpoint(CHAT, "migrated").unwrap(), rebound);
 }
 
 #[test]

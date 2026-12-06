@@ -1,0 +1,355 @@
+use crate::atomic_file;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use super::appearance::migrate_appearance_swatches;
+use super::character::{
+    active_card_ref, ensure_character_cards_locked, sync_legacy_persona_locked,
+};
+use super::models::{load_provider_config, normalize_catalog_entries, sanitize_model_id};
+use super::{
+    default_character_card_id, ApiProtocol, AppSettingsDto, AppearanceConfigDto, CharacterCardDto,
+    ImageApiProtocol, ImageQuality, ModelCatalogEntry, PersonaConfigDto, ProviderConfigDto,
+    ReasoningEffort,
+};
+
+pub(super) const STATE_FILE_NAME: &str = "luna_state_v1.json";
+
+pub(super) const CONFIG_SUBDIR: &str = "luna_config";
+
+const DEFAULT_CONTEXT_LENGTH: u32 = 262_144; // 256K
+
+pub(super) const MIN_CONTEXT_LENGTH: u32 = 4_096;
+
+pub(super) const MAX_CONTEXT_LENGTH: u32 = 4_194_304; // 4M
+
+fn default_context_length() -> u32 {
+    DEFAULT_CONTEXT_LENGTH
+}
+
+pub(super) fn default_threshold_for(context_length: u32) -> u32 {
+    ((u64::from(context_length) * 80) / 100) as u32
+}
+
+fn default_context_threshold() -> u32 {
+    default_threshold_for(DEFAULT_CONTEXT_LENGTH)
+}
+
+pub(super) static STATE_WRITES: Mutex<()> = Mutex::new(());
+
+pub(super) static STORAGE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+static PERSISTED_STATE: OnceLock<Mutex<PersistedState>> = OnceLock::new();
+
+pub(super) fn state_mutex() -> &'static Mutex<PersistedState> {
+    PERSISTED_STATE.get_or_init(|| Mutex::new(PersistedState::default()))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct PersistedImageProvider {
+    #[serde(default)]
+    pub(super) protocol: ImageApiProtocol,
+    #[serde(default = "default_openai_url")]
+    pub(super) base_url: String,
+    #[serde(default)]
+    pub(super) primary_model: String,
+    #[serde(default)]
+    pub(super) models: Vec<ModelCatalogEntry>,
+    #[serde(default)]
+    pub(super) quality: ImageQuality,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+impl Default for PersistedImageProvider {
+    fn default() -> Self {
+        Self {
+            protocol: ImageApiProtocol::OpenAiImages,
+            base_url: default_openai_url(),
+            primary_model: String::new(),
+            models: Vec::new(),
+            quality: ImageQuality::Auto,
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct CardModels {
+    #[serde(default)]
+    pub(super) protocol: ApiProtocol,
+    #[serde(default = "default_openai_url")]
+    pub(super) base_url: String,
+    #[serde(default)]
+    pub(super) primary_model: String,
+    #[serde(default)]
+    pub(super) models: Vec<ModelCatalogEntry>,
+    #[serde(default = "default_context_length")]
+    pub(super) context_length: u32,
+    #[serde(default = "default_context_threshold")]
+    pub(super) context_threshold: u32,
+    #[serde(default)]
+    pub(super) reasoning_effort: ReasoningEffort,
+    #[serde(default)]
+    pub(super) image_provider: PersistedImageProvider,
+    // Missing fields read the legacy vault selection. An empty binding is explicit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) text_key_slot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) image_key_slot: Option<String>,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct PersistedState {
+    // Keep the default card's configuration readable by previous versions.
+    #[serde(flatten)]
+    pub(super) default_models: CardModels,
+    #[serde(default)]
+    pub(super) models_by_card: BTreeMap<String, CardModels>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pending_memory_deletions: Vec<String>,
+    #[serde(default)]
+    pub(super) settings: AppSettingsDto,
+    #[serde(default)]
+    pub(super) persona: PersonaConfigDto,
+    #[serde(default = "default_character_card_id")]
+    pub(super) active_character_id: String,
+    #[serde(default)]
+    pub(super) character_cards: Vec<CharacterCardDto>,
+    // Round-trip retired settings, including any user-authored prompt, for older versions.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub(super) immersive_by_card: serde_json::Value,
+    #[serde(default)]
+    pub(super) appearance: AppearanceConfigDto,
+}
+
+fn default_openai_url() -> String {
+    ApiProtocol::OpenAiCompatible.default_base_url().to_string()
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+impl Default for CardModels {
+    fn default() -> Self {
+        Self {
+            protocol: ApiProtocol::OpenAiCompatible,
+            base_url: default_openai_url(),
+            primary_model: String::new(),
+            models: Vec::new(),
+            context_length: DEFAULT_CONTEXT_LENGTH,
+            context_threshold: default_context_threshold(),
+            reasoning_effort: ReasoningEffort::Off,
+            image_provider: PersistedImageProvider::default(),
+            text_key_slot: None,
+            image_key_slot: None,
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+impl CardModels {
+    pub(super) fn binding(&self, image: bool) -> &Option<String> {
+        if image {
+            &self.image_key_slot
+        } else {
+            &self.text_key_slot
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+impl PersistedState {
+    pub(super) fn models_for(&self, card_id: Option<&str>) -> Option<&CardModels> {
+        let card = match card_id {
+            Some(id) => self.character_cards.iter().find(|card| card.id == id)?,
+            None => active_card_ref(self),
+        };
+        if card.is_default {
+            Some(&self.default_models)
+        } else {
+            self.models_by_card.get(&card.id)
+        }
+    }
+
+    pub(super) fn models_for_mut(
+        &mut self,
+        card_id: Option<&str>,
+    ) -> Result<&mut CardModels, String> {
+        let id = card_id.unwrap_or(&self.active_character_id);
+        let card = self
+            .character_cards
+            .iter()
+            .find(|card| card.id == id)
+            .ok_or("未找到对应的角色卡")?;
+        if card.is_default {
+            Ok(&mut self.default_models)
+        } else {
+            self.models_by_card
+                .get_mut(id)
+                .ok_or_else(|| "未找到角色模型配置".into())
+        }
+    }
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+impl Default for PersistedState {
+    fn default() -> Self {
+        let default_card = CharacterCardDto::default();
+        let default_id = default_card.id.clone();
+        Self {
+            default_models: CardModels::default(),
+            models_by_card: BTreeMap::new(),
+            pending_memory_deletions: Vec::new(),
+            settings: AppSettingsDto::default(),
+            persona: PersonaConfigDto::default(),
+            active_character_id: default_id,
+            character_cards: vec![default_card],
+            immersive_by_card: serde_json::Value::Null,
+            appearance: AppearanceConfigDto::default(),
+        }
+    }
+}
+
+pub(super) fn init_storage(data_dir: String) -> Result<ProviderConfigDto, String> {
+    let trimmed = data_dir.trim();
+    if trimmed.is_empty() {
+        return Err("Storage directory path cannot be empty.".to_string());
+    }
+    let config_dir = PathBuf::from(trimmed).join(CONFIG_SUBDIR);
+    let _writer = STATE_WRITES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Failed to prepare config directory: {e}"))?;
+    let state_path = config_dir.join(STATE_FILE_NAME);
+    let mut state = match fs::read(&state_path) {
+        Ok(raw) => serde_json::from_slice::<PersistedState>(&raw)
+            .map_err(|error| format!("无法读取配置：{error}"))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => PersistedState::default(),
+        Err(error) => return Err(format!("无法读取配置：{error}")),
+    };
+    sanitize_persisted_state(&mut state);
+    *STORAGE_DIR
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(config_dir);
+    *state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = state;
+
+    Ok(load_provider_config(None))
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn ensure_headless_storage(data_dir: &str) -> Result<(), String> {
+    let trimmed = data_dir.trim();
+    if trimmed.is_empty() {
+        return Err("Storage directory path cannot be empty.".to_string());
+    }
+    let config_dir = PathBuf::from(trimmed).join(CONFIG_SUBDIR);
+    let _writer = STATE_WRITES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Failed to prepare config directory: {e}"))?;
+    let state_path = config_dir.join(STATE_FILE_NAME);
+    let mut state = match fs::read(&state_path) {
+        Ok(raw) => serde_json::from_slice::<PersistedState>(&raw)
+            .map_err(|error| format!("无法读取配置：{error}"))?,
+        Err(error) if error.kind() == ErrorKind::NotFound => PersistedState::default(),
+        Err(error) => return Err(format!("无法读取配置：{error}")),
+    };
+    sanitize_persisted_state(&mut state);
+    *STORAGE_DIR
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(config_dir);
+    *state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = state;
+    Ok(())
+}
+
+#[flutter_rust_bridge::frb(ignore)]
+pub(crate) fn storage_dir_clone() -> Option<PathBuf> {
+    STORAGE_DIR
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+pub(super) fn sanitize_persisted_state(state: &mut PersistedState) {
+    migrate_appearance_swatches(&mut state.appearance);
+    ensure_character_cards_locked(state);
+    sync_legacy_persona_locked(state);
+    sanitize_card_models(&mut state.default_models);
+    state.models_by_card.retain(|id, _| {
+        state
+            .character_cards
+            .iter()
+            .any(|card| !card.is_default && &card.id == id)
+    });
+    for card in state.character_cards.iter().filter(|card| !card.is_default) {
+        let models = state
+            .models_by_card
+            .entry(card.id.clone())
+            .or_insert_with(|| state.default_models.clone());
+        sanitize_card_models(models);
+    }
+}
+
+fn sanitize_card_models(state: &mut CardModels) {
+    if state.base_url.trim().is_empty() {
+        state.base_url = state.protocol.default_base_url().to_string();
+    }
+    state.primary_model = sanitize_model_id(&state.primary_model);
+    state.models = normalize_catalog_entries(std::mem::take(&mut state.models));
+    state.context_length = state
+        .context_length
+        .clamp(MIN_CONTEXT_LENGTH, MAX_CONTEXT_LENGTH);
+    state.context_threshold = if state.context_threshold == 0 {
+        default_threshold_for(state.context_length)
+    } else {
+        state.context_threshold.clamp(1_024, state.context_length)
+    };
+    if state.image_provider.base_url.trim().is_empty() {
+        state.image_provider.base_url =
+            state.image_provider.protocol.default_base_url().to_string();
+    }
+    state.image_provider.primary_model = sanitize_model_id(&state.image_provider.primary_model);
+    state.image_provider.models =
+        normalize_catalog_entries(std::mem::take(&mut state.image_provider.models));
+}
+
+pub(super) fn update_state<T>(
+    edit: impl FnOnce(&mut PersistedState) -> Result<T, String>,
+) -> Result<T, String> {
+    let _writer = STATE_WRITES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut draft = state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let result = edit(&mut draft)?;
+    commit_state(draft)?;
+    Ok(result)
+}
+
+pub(super) fn commit_state(draft: PersistedState) -> Result<(), String> {
+    if let Some(dir) = storage_dir_clone() {
+        let bytes =
+            serde_json::to_vec_pretty(&draft).map_err(|error| format!("无法编码配置：{error}"))?;
+        atomic_file::replace(&dir.join(STATE_FILE_NAME), &bytes)
+            .map_err(|error| format!("无法保存配置：{error}"))?;
+    }
+    *state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = draft;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) static STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
