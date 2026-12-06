@@ -196,13 +196,31 @@ fn select_release(
     }
 }
 
+fn github_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent("Luna-Android-Updater")
+        .redirect(reqwest::redirect::Policy::none())
+}
+
+fn update_check_client() -> Result<&'static reqwest::Client, &'static str> {
+    static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            github_client()
+                .connect_timeout(Duration::from_secs(8))
+                .read_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(15))
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| "network")
+}
+
 fn client() -> Result<&'static reqwest::Client, &'static str> {
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent("Luna-Android-Updater")
-                .redirect(reqwest::redirect::Policy::none())
+            github_client()
                 .connect_timeout(Duration::from_secs(6))
                 .read_timeout(Duration::from_secs(7))
                 .timeout(Duration::from_secs(180))
@@ -281,7 +299,6 @@ fn refresh_releases(
     let (status, etag, retry_headers, body) = block_on_http(async move {
         let mut request = http
             .get(&url)
-            .timeout(Duration::from_secs(10))
             .header(reqwest::header::ACCEPT, "application/vnd.github+json");
         if let Some(etag) = validator.as_deref() {
             request = request.header(reqwest::header::IF_NONE_MATCH, etag);
@@ -399,9 +416,6 @@ async fn send_asset_request_async(
         let mut request = http
             .request(method.clone(), url.as_str())
             .header(reqwest::header::ACCEPT_ENCODING, "identity");
-        if method == reqwest::Method::HEAD {
-            request = request.timeout(Duration::from_secs(10));
-        }
         if offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
         }
@@ -476,7 +490,6 @@ fn discover_latest_via_web(
     let (status, location) = block_on_http(async move {
         let response = http
             .head(&latest_url)
-            .timeout(Duration::from_secs(10))
             .send()
             .await
             .map_err(|_| "network")?;
@@ -595,7 +608,7 @@ pub fn check_luna_update(
             AUTO_FRESHNESS
         };
         check_with_fallback(
-            client()?,
+            update_check_client()?,
             API,
             REPO,
             &cache_path,

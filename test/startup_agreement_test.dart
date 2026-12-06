@@ -152,6 +152,33 @@ void main() {
     expect(store.writes, isEmpty);
   });
 
+  testWidgets('foreground return invokes the callback after accepting', (
+    tester,
+  ) async {
+    var resumes = 0;
+    final app = LunaApp(onResume: () => resumes++);
+
+    Future<void> lifecycle(AppLifecycleState state) async {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+
+    await tester.pumpWidget(app);
+    await lifecycle(AppLifecycleState.paused);
+    await lifecycle(AppLifecycleState.resumed);
+    expect(resumes, 0);
+
+    store.version = LunaStartupAgreement.version;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(app);
+    await tester.pumpAndSettle();
+    expect(_home, findsOneWidget);
+    await lifecycle(AppLifecycleState.paused);
+    expect(resumes, 0);
+    await lifecycle(AppLifecycleState.resumed);
+    expect(resumes, 1);
+  });
+
   testWidgets('declining exits immediately and leaves the agreement due', (
     tester,
   ) async {

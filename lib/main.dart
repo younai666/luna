@@ -17,6 +17,7 @@ import 'luna_chat_engine.dart';
 import 'luna_home_page.dart';
 
 final _appNavigator = GlobalKey<NavigatorState>();
+Timer? _pendingUpdateCheck;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,7 +27,12 @@ void main() {
     LiquidGlassShaderCache.preloadAll(),
     LunaEvent.backgroundFailed,
   );
-  runApp(const LunaApp(onEnter: _scheduleLunaUpdateCheck));
+  runApp(
+    const LunaApp(
+      onEnter: _scheduleLunaUpdateCheck,
+      onResume: _scheduleLunaUpdateCheck,
+    ),
+  );
   WidgetsBinding.instance.addPostFrameCallback((_) {
     if (kDebugMode) {
       debugPrint(
@@ -43,7 +49,12 @@ void main() {
 }
 
 void _scheduleLunaUpdateCheck() {
-  Timer(const Duration(seconds: 1), () {
+  _pendingUpdateCheck?.cancel();
+  _pendingUpdateCheck = Timer(const Duration(seconds: 1), () {
+    _pendingUpdateCheck = null;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
     final context = _appNavigator.currentState?.overlay?.context;
     if (context != null) {
       runLunaDetached(
@@ -55,9 +66,10 @@ void _scheduleLunaUpdateCheck() {
 }
 
 class LunaApp extends StatelessWidget {
-  const LunaApp({super.key, this.onEnter, this.chatCompletion});
+  const LunaApp({super.key, this.onEnter, this.onResume, this.chatCompletion});
 
   final VoidCallback? onEnter;
+  final VoidCallback? onResume;
   @visibleForTesting
   final LunaChatCompletion? chatCompletion;
 
@@ -78,7 +90,10 @@ class LunaApp extends StatelessWidget {
           home: LunaStartupAgreement(
             onEnter: onEnter,
             child: LunaRootRouteParallaxHost(
-              child: LunaHomePage(chatCompletion: chatCompletion),
+              child: LunaHomePage(
+                chatCompletion: chatCompletion,
+                onResume: onResume,
+              ),
             ),
           ),
         );

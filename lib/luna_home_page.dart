@@ -24,10 +24,11 @@ import 'luna_chat_screen.dart';
 /// - Tab 2 (`我`): Global settings & management hub
 /// Floating above all tabs is [LunaFloatingNavigationDock].
 class LunaHomePage extends StatefulWidget {
-  const LunaHomePage({super.key, this.chatCompletion});
+  const LunaHomePage({super.key, this.chatCompletion, this.onResume});
 
   @visibleForTesting
   final LunaChatCompletion? chatCompletion;
+  final VoidCallback? onResume;
 
   static const Key tabLunaKey = Key('luna_tab_luna');
   static const Key tabMomentsKey = Key('luna_tab_moments');
@@ -137,6 +138,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _engine.handleLifecycleState(state);
+    if (state == AppLifecycleState.resumed) widget.onResume?.call();
   }
 
   void _selectTab(int nextIndex) {
