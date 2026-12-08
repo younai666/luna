@@ -2,14 +2,15 @@
 
 ## Current development checkpoint
 
-December 8, 2026 (JST). Resume from `main` in `luna-app/`. **luna Alpha 0.1.4** now uses `v1.0.6` (Android `1.0.6+4016`, SQLite v17). It includes the S1/S2, G1–G5b and W1 closeout and the follow-up changes to group replies, glass menus, persona drafting and the user profile. The previous Alpha 0.1.4 build (`v1.0.5`, Android `1.0.5+4015`) is the direct upgrade baseline. [Development summary](DEV_SUMMARY.md#alpha-014-build-4016) · [Release notes](releases/v1.0.6.md)
+December 9, 2026 (JST). Resume from `main` in `luna-app/`. **luna Alpha 0.1.5** uses `v1.0.7` (Android `1.0.7+4017`). Alpha 0.1.4 build 4016 is the direct public upgrade baseline. [Development summary](DEV_SUMMARY.md#alpha-015-build-4017) · [Release notes](releases/v1.0.7.md)
 
-- **Group reply pacing.** `group.rs` and `segmentation/layout.rs` pack or split authored beats within the reply budget while retaining text, sticker and quote order. The clause finder preserves mention ranges. The director honors `react_only` with valid reactions for `@所有人`. Group dispatch uses the same nullable cancellation handle as private chat.
-- **Glass overlays.** `LunaActionCapsule` uses the clear lens in `shaders/liquid_glass.frag` for editable text, chat selection and photo actions. It samples sharp backdrop strokes and tapers refraction at the edge. The mention list and writing dialogs use the frosted overlay treatment. Group reaction badges use theme-aware translucent fills.
-- **Profile and persona.** Nickname and optional gender load together through `LunaUserProfile`. Old persisted configurations default to an empty gender. Rust's shared `append_user_identity` supplies the same fields to private, group and proactive prompts in a fixed position. Core persona and scene writing share the preview, cancellation, alternate-draft and apply flow in `persona_screen.dart`. The provider APIs reuse the card's text model or the existing new-card fallback.
-- **SQLite v17.** The upgrade installs the independent `sticker_history_media` and `sticker_history_labels` tables when missing and keeps any rows already present. The v10 upgrade test reopens the database and checks the legacy chat and memory indexes, the photo count, the pinned note and its evidence. Group schedules and waves retain the v16 format. Use a coherent pre-upgrade app-data snapshot for rollback.
-- **Group recovery and media.** A group route checks SQLite for a pending trigger before occupying a foreground turn, so an idle route can display the native wave's typing status. Check the turn epoch after the Rust read. Android accepts archived group attachments under the same canonical app-private directory check used for private chat media. Keep first-frame previews and original sticker files in chat-owned storage when either catalogue entry is deleted.
-- **Local release artifacts.** `luna-review/alpha-0.1.4-4016/signed/` beside the checkout holds the three signed packages and `SHA256SUMS.txt`. The original build 4015 artifacts are in `luna-review/alpha-0.1.4/signed/`. Glass and live provider captures are in `luna-review/group-rhythm-glass-qa/`.
+- **Private chat database.** `rust/src/api/private_chat.rs` owns `luna_core/private_chat.sqlite3` at schema v1. `legacy.rs` imports V1 snapshots and V2 manifests with their blocks, then archives the legacy source after commit. `LunaPrivateChatStorage` reads catalog summaries and loads message pages on demand. `luna_chat_history.dart` commits changed rows and acknowledges a sent draft in the same transaction as its user message. The v17 memory store still owns memory indexes and group data, and group snapshots remain in `luna_core/group_history/`.
+- **Group replies and images.** `execution.rs` keeps separate prepared drafts for independent first-wave speakers and commits in plan order. A dependent draft reads its predecessor's committed messages. Keep `turnEpoch`, `request_id`, and the endpoint-and-key provider queue aligned through preparation, image generation, timed reactions, and delivery. `images.rs` allocates the shared image slot or one slot per individually addressed request. Keep media boundaries in the bubble order and archive images via `LunaGroupBridge`.
+- **Group feed.** The viewport survives changes to the soft-edge composition. Read `ScrollPosition` dimensions before evaluating its edge distance. Regression coverage exercises an open keyboard and repeated `@所有人` sends. The late reply and observer reaction timers belong to the current turn.
+- **Card transfer and persona.** The Me page opens `luna_character_card_transfer.dart` and the Android system picker through `LunaMediaBridge`. Rust handles CCv2 export and PNG/JSON/ZIP imports in `character_transfer.rs`. Confirmed imports allocate new card IDs. Persona-only drafting uses the saved scene as reference and keeps the original point of view when polishing or regenerating.
+- **Display text and overlays.** Rust's `chat_completion/directives/` supplies assistant display text for private chat, group chat and the background inbox. User-authored text retains its own handling. `LiquidGlassOverlayStyle.frosted` is the shared surface for confirmation and editing dialogs.
+- **Sticker selection.** Vision tagging can move to another configured vision card. The collection's compact label summary belongs to the dynamic `LUNA_CONTEXT` tail. Preserve the sticker history, delivery cooldown and style exclusions when changing retrieval.
+- **Local validation.** `luna-review/private-chat-sqlite-qa/` holds the upgrade fixture, Mobile MCP evidence and SQLite row checks. `a1-everyone/`, `a1-group-image/`, `group-social-qa/` and `role-transfer-qa/` hold the earlier feature checks. The signed distribution assets for this checkpoint live in `luna-review/alpha-0.1.5-4017/signed/` beside the checkout.
 
 - **Code layout.** `main.dart` wires startup. `luna_home_page.dart` and `luna_chat_screen.dart` call `LunaChatEngine` through explicit interfaces. Queueing, reply delivery, dispatch, background sync, media, history, and memory maintenance live under `lib/chat/`. Chat feed components live under `lib/widgets/chat_feed/`. The `LunaRustBridge` facade delegates to modules under `lib/services/rust_bridge/`. Rust configuration and directives are directory modules under `rust/src/api/`. Keep the public `provider_config` DTOs and entry points in `provider_config/mod.rs` for FRB generation.
 - **Reply delivery.** `rust/src/api/reply_delivery.rs` provides the reading and per-bubble timing model. Each card owns its reply session across route changes. Foreground inbox sync merges due bubbles with their scheduled timestamps and keeps future bubbles deferred. Native notifications follow the same schedule in the system background. Keep the legacy inbox defaults and quote-source aliases. Flutter's `_visibleReply` in `lib/chat/luna_chat_dispatch.dart` maps text, quote targets and recall boundaries.
@@ -47,7 +48,7 @@ December 8, 2026 (JST). Resume from `main` in `luna-app/`. **luna Alpha 0.1.4** 
 ## Batch G3 群聊投递
 
 - `LunaChatEngine` 持有群会话调度。每群用自己的 `turnEpoch` 合并约 2.2 秒内的用户消息。发新消息、清空或删群时，取消旧回合的 Dart 计时器和 Rust 请求。离开群页只改变已读状态，仍然投递并更新首页预览。[应用级调度](../lib/chat/luna_group_dispatch.dart)
-- Rust 先生成草稿，Dart 按阅读与分段节奏逐条请求落盘。后发角色从 SQLite 读取已经投递的群友消息。晚回只在前台进程启动，跟随同一回合的取消规则。表情回应与对应消息一起持久化，引用使用原消息 ID。[群回复执行](../rust/src/api/group_chat/execution.rs)
+- Rust 为独立首波角色并发预生成草稿，Dart 按阅读和分段节奏有序落盘。接话角色以已送达的群友消息为上下文。晚回只在前台进程启动，12–35 秒窗口沿用当前回合的取消规则。围观反应在合适的 AI 气泡送达后计时，引用使用原消息 ID。[群回复执行](../rust/src/api/group_chat/execution.rs)
 - 群表情检索排除最近五轮使用的表情，热聊偶尔允许跟图。发出后的表情才会进入偷图流程。按角色偏好和用图倾向更新口袋，用户表情按哈希去重归入 AI 库。[表情检索与口袋](../rust/src/stickers/selection.rs)
 
 ## Batch G4 跨聊记忆
@@ -77,8 +78,9 @@ For changes to this path, check an empty focused composer, typing during preload
 
 ## Upgrade and rollback
 
-- Install the matching signed APK over the existing app. The Alpha 0.1 migration consolidates ordinary and archived chats per character, keeps existing image paths, and remaps colliding message IDs and quote links. Draft scopes are staged before the durable history commit. The composer restores the newest eligible draft, and older drafts remain in the local manifest under the merged conversation ID.
-- The integrated build reads v1 chat snapshots and writes a v2 manifest on the next history commit. Back up `luna_core/chat_history.json`, `luna_core/chat_history.json.bak` when present, and `luna_core/chat_history_parts/` together. Both manifests can reference the same message blocks. Keep the conversation media, composer draft data, `luna_state_v1.json`, and Android Keystore bindings in the same recovery scope.
+- Install the matching signed APK over the existing app. The single-chat upgrade validates v1 snapshots or v2 manifests and their blocks, then imports the private conversations, messages and drafts into `luna_core/private_chat.sqlite3` in one transaction. It renames the legacy history to a `.migrated` archive after commit and retains its referenced blocks. The SQLite marker makes recovery safe if the app stops between commit and rename.
+- Earlier histories can contain multiple chats for one character. Consolidation keeps their message order and media paths, remaps repeated IDs and quotes, and stages the associated drafts under the merged chat before committing the replacement. Take a coherent pre-upgrade app-data backup for rollback, including the legacy manifest, its recovery copy and blocks, composer data, media, configuration and Android Keystore bindings. A rollback to a pre-SQLite build uses that backup.
+- Include `private_chat.sqlite3` and its WAL when backing up the new build. Private history and drafts use that database. Group metadata continues in `memory.sqlite3` and group snapshots and composer state keep their existing file paths.
 - Alpha 0.1.1 introduced SQLite v6 for role timelines, proactive state, the background inbox and detached jobs. The Alpha 0.1.3 migration advances older databases to v10 in one transaction, adding a nullable `context_json` column to `character_live_states` while preserving pinned notes, manual impressions and indexed history. Legacy inbox, job and chat records retain their read paths. Take a coherent pre-upgrade snapshot of the app data, including `memory.sqlite3` and its WAL sidecar when present. Restore that snapshot when testing rollback to a build that expects older schemas.
 - `CharacterCardDto.scene` uses `#[serde(default)]` for seamless legacy `luna_state_v1.json` upgrades; all per-role proactive toggles and enhanced keepalive default to OFF. Keep `android/app/proguard-rules.pro` rules for `com.luna.luna.LunaNativeBridge`, `androidx.room.RoomDatabase`/`WorkDatabase_Impl`, `androidx.work.ListenableWorker`, and `androidx.startup.Initializer` intact whenever R8 `isMinifyEnabled = true` is enabled.
 
@@ -93,12 +95,11 @@ Run from `luna-app/`. On Windows, run Cargo with x64 MSVC headers/libs in enviro
 flutter pub get --enforce-lockfile
 flutter analyze --no-pub
 flutter test --no-pub
-flutter test --no-pub tool/benchmark_chat_storage_test.dart
 cargo test --locked --manifest-path rust/Cargo.toml
 cargo clippy --all-targets --locked --manifest-path rust/Cargo.toml -- -D warnings
 ```
 
-The integration regenerated `rust/src/frb_generated.rs` and `lib/src/rust/**` via `flutter_rust_bridge_codegen generate` (adding `api/proactive.dart`, `CharacterCardDto.scene`, and `generate_character_scene_draft`). To rerun the opt-in memory evaluation, set `LUNA_MEMORY_EVAL_BASE_URL`, `LUNA_MEMORY_EVAL_API_KEY`, and `LUNA_MEMORY_EVAL_MODEL` for the synthetic fixture and run this case by itself.
+The integration regenerated `rust/src/frb_generated.rs` and `lib/src/rust/**` via `flutter_rust_bridge_codegen generate` for the private-chat, group-reply, image and card-transfer APIs. To rerun the opt-in memory evaluation, set `LUNA_MEMORY_EVAL_BASE_URL`, `LUNA_MEMORY_EVAL_API_KEY`, and `LUNA_MEMORY_EVAL_MODEL` for the synthetic fixture and run this case by itself.
 
 ```sh
 cargo test --locked --manifest-path rust/Cargo.toml live_memory_api_evaluation -- --ignored --nocapture
@@ -121,6 +122,8 @@ Use Mobile MCP on a validation emulator to check these flows.
 3. Edit a persona's `场景`, try `AI 帮写场景` with a test provider, and reopen the page to verify persistence.
 4. Send a synthetic message and immediately go Home or swipe the app away from Recents. Verify the background reply, native notification, inline quick reply, and merge into the target role on notification tap.
 5. Reopen the existing chat and memory pages. An empty role shows `暂无新记忆可整理` after a refresh.
+6. Upgrade a legacy history fixture, then reopen the conversation list, a quoted message and a media bubble after killing the process. Check the archived manifest and stable SQLite row count.
+7. Keep the keyboard open through repeated `@所有人` sends. Verify the overlapping typing capsule, interruption, and the order of text around an image. Export a PNG and ZIP from Me and reimport both through the system picker.
 
 See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
@@ -128,9 +131,9 @@ See the [privacy guide](PRIVACY.md) before sharing diagnostics.
 
 Keep the package ID and signing fingerprint in `android/github-release.properties`. Bump the app version and Android version code together, and build all three ABIs from the same tag on `main` with the same version code.
 
-The current Alpha 0.1.4 release uses `v1.0.6`, package `com.luna.luna.beta`, and Android `1.0.6+4016`. The updater compares the tag's version against the installed Android `versionName`. Use a higher tag and version code when issuing another build under the same release title. The assets are the `arm64-v8a`, `armeabi-v7a`, and `x86_64` APKs and `SHA256SUMS.txt`. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.6)
+Alpha 0.1.5 uses `v1.0.7`, package `com.luna.luna.beta`, and Android `1.0.7+4017`. The updater compares the tag's version against the installed Android `versionName`. Use a higher tag and version code when issuing another build under the same release title. The assets are the `arm64-v8a`, `armeabi-v7a`, and `x86_64` APKs and `SHA256SUMS.txt`. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.7)
 
-The first Alpha 0.1.4 build used `1.0.5+4015`. Alpha 0.1.3 used `1.0.4+4014`, Alpha 0.1.2 used `1.0.3+4013`, Alpha 0.1.1 used `1.0.2+4012`, Alpha 0.1 used `1.0.1+4011`, and Beta 7 used `1.0.1-beta.7+4010`. Keep the public package ID and original signing certificate to preserve the upgrade path. [Build 4015 release notes](releases/v1.0.5.md)
+The Alpha 0.1.4 builds used `1.0.5+4015` and `1.0.6+4016`. Alpha 0.1.3 used `1.0.4+4014`, Alpha 0.1.2 used `1.0.3+4013`, Alpha 0.1.1 used `1.0.2+4012`, Alpha 0.1 used `1.0.1+4011`, and Beta 7 used `1.0.1-beta.7+4010`. Keep the public package ID and original signing certificate to preserve the upgrade path. [Build 4016 release notes](releases/v1.0.6.md)
 
 Use the [release workflow](../.github/workflows/release.yml) or build locally with Python 3.11+, `ANDROID_HOME`, `LUNA_PUBLIC_BETA=true`, and `LUNA_COMPACT_APK=true` using the original keystore (`android/key.properties` or `LUNA_KEYSTORE_*` env vars). Set `RELEASE_TAG` to the new release tag.
 

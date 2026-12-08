@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
+
+import 'private_chat_fixture.dart';
 
 Future<void> pumpUntilIo(WidgetTester tester, bool Function() ready) async {
   for (var i = 0; i < 200 && !ready(); i++) {
@@ -24,10 +27,40 @@ Future<void> waitForComposer(WidgetTester tester) {
   );
 }
 
+Future<LunaChatHistorySnapshot?> readWidgetPrivateHistory(
+  WidgetTester tester,
+) async {
+  LunaChatHistorySnapshot? history;
+  var complete = false;
+  unawaited(
+    readPrivateHistory().then((value) {
+      history = value;
+      complete = true;
+    }),
+  );
+  await pumpUntilIo(tester, () => complete);
+  return history;
+}
+
+Future<void> waitForFileImages(WidgetTester tester) async {
+  final elements = find.byType(Image).evaluate().toList();
+  var complete = false;
+  unawaited(
+    Future.wait([
+      for (final element in elements)
+        if ((element.widget as Image).image case final image
+            when image is FileImage ||
+                image is ResizeImage && image.imageProvider is FileImage)
+          precacheImage(image, element),
+    ]).then((_) => complete = true),
+  );
+  await pumpUntilIo(tester, () => complete);
+}
+
 Future<LunaComposerDrafts> readDurableDrafts(WidgetTester tester) async {
   LunaComposerDrafts? restored;
   unawaited(
-    LunaChatStorage.load().then((history) async {
+    readPrivateHistory().then((history) async {
       final drafts = LunaComposerDrafts();
       await drafts.restore(history);
       restored = drafts;

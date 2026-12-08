@@ -1,7 +1,7 @@
 use zeroize::Zeroizing;
 
 use super::http::truncate_chars;
-use super::storage::{commit_state, state_mutex, update_state, PersistedState, STATE_WRITES};
+use super::storage::{commit_state, state_mutex, update_state, CardModels, PersistedState, STATE_WRITES};
 use super::vault::key_pool;
 use super::{
     default_character_card_id, default_persona_name, CharacterCardDto, PersonaConfigDto,
@@ -68,10 +68,7 @@ pub(super) fn save_character_card(
         ensure_character_cards_locked(guard);
 
         if clean.id.is_empty() {
-            let mut bytes = [0u8; 16];
-            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
-                .map_err(|_| "无法生成角色卡 ID".to_string())?;
-            clean.id = format!("card_{:032x}", u128::from_be_bytes(bytes));
+            clean.id = new_card_id()?;
         }
         if guard.pending_memory_deletions.contains(&clean.id) {
             return Err("此角色卡正在清理".into());
@@ -84,19 +81,7 @@ pub(super) fn save_character_card(
             Some(previous)
         } else {
             clean.is_default = false;
-            let mut template = guard
-                .models_for(None)
-                .unwrap_or(&guard.default_models)
-                .clone();
-            // Freeze the legacy vault selection as part of the new card's template.
-            if template.text_key_slot.is_none() {
-                let pool = key_pool(false).lock().unwrap_or_else(|e| e.into_inner());
-                template.text_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
-            }
-            if template.image_key_slot.is_none() {
-                let pool = key_pool(true).lock().unwrap_or_else(|e| e.into_inner());
-                template.image_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
-            }
+            let template = new_card_models(guard);
             guard.models_by_card.insert(clean.id.clone(), template);
             guard.character_cards.push(clean.clone());
             None
@@ -114,6 +99,27 @@ pub(super) fn save_character_card(
     })?;
     crate::api::group_chat::refresh_character_persona(&clean.id, previous.as_deref())?;
     Ok(library)
+}
+
+pub(super) fn new_card_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .map_err(|_| "无法生成角色卡 ID".to_string())?;
+    Ok(format!("card_{:032x}", u128::from_be_bytes(bytes)))
+}
+
+pub(super) fn new_card_models(state: &PersistedState) -> CardModels {
+    let mut template = state.models_for(None).unwrap_or(&state.default_models).clone();
+    // Freeze the legacy vault selection as part of the new card's template.
+    if template.text_key_slot.is_none() {
+        let pool = key_pool(false).lock().unwrap_or_else(|e| e.into_inner());
+        template.text_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
+    }
+    if template.image_key_slot.is_none() {
+        let pool = key_pool(true).lock().unwrap_or_else(|e| e.into_inner());
+        template.image_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
+    }
+    template
 }
 
 pub(super) fn select_active_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
@@ -245,7 +251,7 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
     out.trim().to_string()
 }
 
-fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDto {
+pub(super) fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDto {
     let clean_name = truncate_chars(card.name.trim(), 48);
     CharacterCardDto {
         id: truncate_chars(card.id.trim(), 64),
@@ -305,35 +311,47 @@ pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String
     sections.join("\n\n")
 }
 
-pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "根据角色资料写一份可以直接保存的核心人设。用连贯的角色设定正文，把身份背景、性格底色、与用户的关系、说话习惯和自然的小动作融在一起。用具体细节表现性格，不堆砌形容词。\
-沿用填写的角色名称。有底稿时沿用其人称，保留原有设定、关系与边界，自然扩写润色。底稿中角色用“我”自述时，全文继续用“我”自述；底稿用第三人称描述角色时，全文仍用第三人称。只有底稿为空时才自行选择自然的角色设定口吻。\
+pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可以直接保存的核心人设。沿用填写的角色名称，用连贯正文写清身份背景、性格底色、与用户的关系、说话口吻和行为边界。用具体言行表现性格。\
+有底稿时，以用户底稿为主干，逐条保留原有核心设定、关系与边界，并沿用底稿对用户的称呼。先理顺底稿的文字，再充实贴合原设定的角色细节。底稿用第二人称“你”描述角色时，全文继续用“你”描述角色。底稿用第一人称“我”自述时，全文继续用“我”自述。底稿用第三人称时，全文仍用第三人称。只有底稿为空时才自行选择叙述人称。\
+场景已单独保存在角色卡里，仅供核对设定、避免冲突。核心人设不要复述或扩写场景中的居住环境、地点细节或作息安排。\
 仅输出核心人设正文，省略标题、说明、列表和 Markdown 标记。";
 
 pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> String {
-    let mut sections = Vec::new();
+    let draft = request.current_persona.trim();
+    let previous = request
+        .previous_persona
+        .as_deref()
+        .map(str::trim)
+        .filter(|preview| !preview.is_empty());
+    let task = match (draft, previous) {
+        ("", None) => "从零构思一份完整的核心人设。".to_owned(),
+        ("", Some(previous)) => format!(
+            "从零构思一份完整的核心人设，换一个切入点，避开上一版的构思和行文。\n\n上一版人设\n{previous}"
+        ),
+        (draft, None) => format!(
+            "以核心人设底稿为主干，逐条保留原有核心设定、关系与边界，全文沿用底稿人称，打磨语言并充实细节。\n\n核心人设底稿\n{draft}"
+        ),
+        (draft, Some(previous)) => {
+            let previous_opening = truncate_chars(previous, 64);
+            format!(
+                "以核心人设底稿为主干，逐条保留原有核心设定、关系与边界，全文沿用底稿人称，用不同于上一版的开头、行文顺序和句式来润色原稿。\n\n核心人设底稿\n{draft}\n\n上一版开头（仅供对照行文）\n{previous_opening}"
+            )
+        }
+    };
+    let mut sections = vec![task];
     for (label, value) in [
         ("角色名称", &request.name),
         ("角色简介", &request.description),
-        ("场景", &request.scene),
         ("对话风格", &request.chat_style),
+        ("用户补充要求", &request.user_hint),
     ] {
         if !value.trim().is_empty() {
             sections.push(format!("{label}：{}", value.trim()));
         }
     }
-    let draft = request.current_persona.trim();
-    if draft.is_empty() {
-        sections.push("从零构思一份完整的核心人设。".to_owned());
-    } else {
-        sections.push(format!("沿用底稿的叙述视角与自称，保留并自然扩写润色这份核心人设底稿：\n{draft}"));
-    }
-    if let Some(previous) = request.previous_persona.as_deref() {
-        sections.push(format!(
-            "换一个切入点重新构思。有底稿时仍以底稿的人称与设定为准。下面是上一版，仅用于避开相同的结构和行文，不作底稿：\n{previous}"
-        ));
-    }
-    if !request.user_hint.trim().is_empty() {
-        sections.push(format!("用户补充要求：{}", request.user_hint.trim()));
+    let scene = request.scene.trim();
+    if !scene.is_empty() {
+        sections.push(format!("角色卡场景（仅供核对设定，避免冲突）\n{scene}"));
     }
     sections.join("\n\n")
 }

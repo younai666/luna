@@ -125,7 +125,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
           elevation: 0,
           child: LiquidGlassCard(
             borderRadius: 24,
-            fillOpacity: .88,
+            overlayStyle: LiquidGlassOverlayStyle.frosted,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,

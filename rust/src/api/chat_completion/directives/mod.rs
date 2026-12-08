@@ -12,8 +12,8 @@ use context::strip_context;
 use media::{find_json_object_end, parse_image_directive_json};
 use syntax::{
     consume_closing_brackets, is_valid_reaction_emoji, leading_typing_rhythm,
-    match_directive_header, memory_header, memory_payload, web_search_header, DirectiveKind,
-    MEM_SEARCH_TAG,
+    match_directive_header, memory_header, memory_payload, partial_media_header, web_search_header,
+    DirectiveKind, MEM_SEARCH_TAG,
 };
 use syntax::{copy_quote_anchors, QuoteAnchor};
 
@@ -185,6 +185,17 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
             .or_else(|| web_search_header(after_open, open_count).map(|len| (DirectiveKind::WebSearch, len)))
             .or_else(|| match_directive_header(after_open));
         let Some((kind, header_len)) = matched else {
+            if let Some(header_len) = partial_media_header(after_open, open_count) {
+                let end = open_pos - usize::from(raw[cursor..open_pos].ends_with('`'));
+                body.append(raw, cursor..end, &mut quotes);
+                let payload_start = open_pos + open_len + header_len;
+                let (value, closing) = memory_payload(&raw[payload_start..]);
+                cursor = payload_start + value.len() + closing.len();
+                if raw[cursor..].starts_with('`') {
+                    cursor += 1;
+                }
+                continue;
+            }
             body.append(raw, cursor..open_pos + open_len, &mut quotes);
             cursor = open_pos + open_len;
             continue;
@@ -207,7 +218,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                     let after_json = &json_candidate[json_end..];
                     let close_len = consume_closing_brackets(after_json, 2);
                     (payload, payload_start + trim_ws + json_end + close_len)
-                } else if let Some(rel_close) = after_header.find([']', '】']) {
+                } else if let Some(rel_close) = after_header.find([']', '】', '］']) {
                     let payload = &after_header[..rel_close];
                     let close_len = consume_closing_brackets(&after_header[rel_close..], 2);
                     (payload, payload_start + rel_close + close_len)

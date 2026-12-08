@@ -249,6 +249,7 @@ void main() {
         const GroupReplyResultDto(
           status: GroupReplyStatus.superseded,
           messages: [],
+          observerReactions: [],
         ),
       );
       expect((await reply).status, GroupReplyStatus.superseded);

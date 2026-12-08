@@ -1053,7 +1053,6 @@ class LiquidGlassCard extends StatefulWidget {
     this.rimSpread = 0.0,
     this.accentTint = 0.0,
     this.focus = 0.05,
-    this.fillOpacity = 0.0,
     this.overlayStyle = LiquidGlassOverlayStyle.none,
     this.padding = EdgeInsets.zero,
     this.interactive = false,
@@ -1069,9 +1068,6 @@ class LiquidGlassCard extends StatefulWidget {
   final double rimSpread;
   final double accentTint;
   final double focus;
-
-  /// Tints the interior of an overlay that sits above other readable content.
-  final double fillOpacity;
 
   /// Controls how a floating surface transmits the backdrop beneath its labels.
   final LiquidGlassOverlayStyle overlayStyle;
@@ -1185,27 +1181,6 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
   Widget build(BuildContext context) {
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final bool isInteractive = widget.interactive || widget.onTap != null;
-    Widget body = Padding(padding: widget.padding, child: widget.child);
-    if (widget.fillOpacity > 0) {
-      final backdrop =
-          LunaBackdropStyle.solidColorOf(context) ??
-          LunaColors.defaultBackground;
-      final ink = LunaBackdropStyle.glassForegroundOf(context);
-      final fill = Color.alphaBlend(ink.withValues(alpha: .09), backdrop);
-      body = Padding(
-        padding: const EdgeInsets.all(1),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(
-              math.max(0.0, widget.borderRadius - 1),
-            ),
-            color: fill.withValues(alpha: widget.fillOpacity),
-          ),
-          child: body,
-        ),
-      );
-    }
-
     Widget content = LiquidGlassBackdrop(
       shader: glassShader,
       dpr: dpr,
@@ -1213,7 +1188,7 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
       repaint: _motionListenable,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(widget.borderRadius),
-        child: body,
+        child: Padding(padding: widget.padding, child: widget.child),
       ),
     );
 

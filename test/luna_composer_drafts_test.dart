@@ -17,6 +17,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 
 import 'support/luna_test_io.dart';
+import 'support/private_chat_fixture.dart';
 
 const _chats = [
   LunaConversationSummary(
@@ -127,10 +128,6 @@ void main() {
   late File manifest;
   late File pickedFile;
 
-  Map<String, dynamic> onDisk() => manifest.existsSync()
-      ? jsonDecode(manifest.readAsStringSync()) as Map<String, dynamic>
-      : {};
-
   setUp(() {
     storage = Directory.systemTemp.createTempSync('luna_composer_');
     LunaChatStorage.storageDirOverride = storage.path;
@@ -138,7 +135,7 @@ void main() {
     pickedFile = File('${storage.path}/picked.png')
       ..writeAsBytesSync(
         base64Decode(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6OPqA0AAAAASUVORK5CYII=',
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4lxLyHwAG0AK2KKWOEgAAAABJRU5ErkJggg==',
         ),
       );
     final persona = LunaRustBridge.personaLibrary.value;
@@ -157,7 +154,7 @@ void main() {
     'isolates role and chat drafts and flushes on background and page exit',
     (tester) async {
       await tester.runAsync(
-        () => LunaChatStorage.save(
+        () => seedPrivateHistory(
           _history(
             conversations: [_chats.first],
             messages: const {
@@ -213,7 +210,7 @@ void main() {
       );
       late LunaPickedPhoto photo;
       await tester.runAsync(() async {
-        expect(await LunaChatStorage.save(history), isTrue);
+        expect(await seedPrivateHistory(history), isTrue);
         final drafts = LunaComposerDrafts();
         await drafts.restore(history);
         photo = await stage(drafts, 'picked.png');
@@ -312,6 +309,9 @@ void main() {
       await _mount(tester, cardId: 'first');
       expect(_text(tester), isEmpty);
       expect(strip, findsNothing);
+      await waitForFileImages(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await readDurableDrafts(tester);
     },
   );
 
@@ -385,8 +385,9 @@ void main() {
     expect(restored[_otherChat]?.text, 'Keep this draft too');
     expect(restored[_otherChat]?.quoteId, isNull);
     expect(restored[_role]?.text, 'Unrelated role draft');
-    expect(onDisk()[_chat]?['photos'], hasLength(1));
-    expect(onDisk()[_chat]?.containsKey('quoteId'), isFalse);
+    final stored = privateChatFixture(storage.path).composer[_chat]!;
+    expect(stored.photos, hasLength(1));
+    expect(stored.quoteId, isNull);
   });
 
   test('history acknowledges a send across restart and cleanup keeps adopted photos', () async {
@@ -416,7 +417,7 @@ void main() {
       photos: [sentPhoto],
     );
     expect(
-      await LunaChatStorage.save(
+      await seedPrivateHistory(
         _history(
           messages: {
             'chat_1': [sentMessage],
@@ -429,8 +430,11 @@ void main() {
     await removal;
 
     final afterCommit = LunaComposerDrafts();
-    await afterCommit.restore(await LunaChatStorage.load());
-    expect(onDisk().containsKey(_role), isTrue);
+    await afterCommit.restore(await readPrivateHistory());
+    expect(
+      privateChatFixture(storage.path).composer.containsKey(_role),
+      isTrue,
+    );
     expect(afterCommit[_role], isNull);
     expect(File(sentPhoto.path).existsSync(), isTrue);
     expect(File(removedPhoto.path).existsSync(), isFalse);
@@ -444,7 +448,7 @@ void main() {
     );
     await drafts.confirmSent(_role, revision);
     final nextStart = LunaComposerDrafts();
-    await nextStart.restore(await LunaChatStorage.load());
+    await nextStart.restore(await readPrivateHistory());
     expect(nextStart[_role]?.text, 'New typing');
     expect(nextStart[_role]?.photos, [nextPhoto]);
 

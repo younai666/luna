@@ -88,7 +88,7 @@ class LunaGlassDialog extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 340),
       insetPadding: const EdgeInsets.symmetric(horizontal: 26, vertical: 18),
       child: LiquidGlassCard(
-        fillOpacity: .88,
+        overlayStyle: LiquidGlassOverlayStyle.frosted,
         borderRadius: 26,
         frostStrength: .44,
         padding: const EdgeInsets.fromLTRB(20, 17, 20, 14),

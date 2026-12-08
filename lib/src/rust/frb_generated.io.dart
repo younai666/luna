@@ -9,6 +9,7 @@ import 'api/chat_completion.dart';
 import 'api/group_chat.dart';
 import 'api/image_generation.dart';
 import 'api/luna_core.dart';
+import 'api/private_chat.dart';
 import 'api/proactive.dart';
 import 'api/provider_config.dart';
 import 'api/reply_delivery.dart';
@@ -29,6 +30,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     required super.generalizedFrbRustBinding,
     required super.portManager,
   });
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_PrivateChatDatabasePtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabasePtr;
+
+  @protected
+  PrivateChatDatabase
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatDatabase
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatDatabase
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    dynamic raw,
+  );
 
   @protected
   String dco_decode_String(dynamic raw);
@@ -77,6 +100,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GeneratedImageResultDto dco_decode_box_autoadd_generated_image_result_dto(
+    dynamic raw,
+  );
+
+  @protected
   GroupMemberInput dco_decode_box_autoadd_group_member_input(dynamic raw);
 
   @protected
@@ -84,6 +112,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupReactionDto dco_decode_box_autoadd_group_reaction_dto(dynamic raw);
+
+  @protected
+  GroupReplyImageDto dco_decode_box_autoadd_group_reply_image_dto(dynamic raw);
 
   @protected
   GroupSpeakerPlanDto dco_decode_box_autoadd_group_speaker_plan_dto(
@@ -97,6 +128,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupUserMessageInput dco_decode_box_autoadd_group_user_message_input(
     dynamic raw,
   );
+
+  @protected
+  int dco_decode_box_autoadd_i_32(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -128,6 +162,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PrivateChatBatchDto dco_decode_box_autoadd_private_chat_batch_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatMessageDto dco_decode_box_autoadd_private_chat_message_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatRecallDto dco_decode_box_autoadd_private_chat_recall_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatReplyState dco_decode_box_autoadd_private_chat_reply_state(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatStateDto dco_decode_box_autoadd_private_chat_state_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatStickerDto dco_decode_box_autoadd_private_chat_sticker_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatTimingDto dco_decode_box_autoadd_private_chat_timing_dto(
+    dynamic raw,
+  );
+
+  @protected
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
 
   @protected
@@ -146,6 +215,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CharacterCardDto dco_decode_character_card_dto(dynamic raw);
+
+  @protected
+  CharacterCardExportDto dco_decode_character_card_export_dto(dynamic raw);
+
+  @protected
+  CharacterCardExportSourceDto dco_decode_character_card_export_source_dto(
+    dynamic raw,
+  );
+
+  @protected
+  CharacterCardImportDto dco_decode_character_card_import_dto(dynamic raw);
 
   @protected
   CharacterMemoryVaultDto dco_decode_character_memory_vault_dto(dynamic raw);
@@ -210,6 +290,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupReactionDto dco_decode_group_reaction_dto(dynamic raw);
 
   @protected
+  GroupReplyImageDto dco_decode_group_reply_image_dto(dynamic raw);
+
+  @protected
   GroupReplyResultDto dco_decode_group_reply_result_dto(dynamic raw);
 
   @protected
@@ -269,6 +352,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CharacterCardDto> dco_decode_list_character_card_dto(dynamic raw);
 
   @protected
+  List<CharacterCardExportSourceDto>
+  dco_decode_list_character_card_export_source_dto(dynamic raw);
+
+  @protected
+  List<CharacterCardImportDto> dco_decode_list_character_card_import_dto(
+    dynamic raw,
+  );
+
+  @protected
   List<ChatImageInput> dco_decode_list_chat_image_input(dynamic raw);
 
   @protected
@@ -324,6 +416,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<PrivateChatComposerDraftDto>
+  dco_decode_list_private_chat_composer_draft_dto(dynamic raw);
+
+  @protected
+  List<PrivateChatConversationDto>
+  dco_decode_list_private_chat_conversation_dto(dynamic raw);
+
+  @protected
+  List<PrivateChatDraftDto> dco_decode_list_private_chat_draft_dto(dynamic raw);
+
+  @protected
+  List<PrivateChatEditDto> dco_decode_list_private_chat_edit_dto(dynamic raw);
+
+  @protected
+  List<PrivateChatHeadDto> dco_decode_list_private_chat_head_dto(dynamic raw);
+
+  @protected
+  List<PrivateChatInsertionDto> dco_decode_list_private_chat_insertion_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<PrivateChatMessageDto> dco_decode_list_private_chat_message_dto(
+    dynamic raw,
+  );
+
+  @protected
+  List<PrivateChatPhotoDto> dco_decode_list_private_chat_photo_dto(dynamic raw);
 
   @protected
   List<ProactiveGroupConfigDto> dco_decode_list_proactive_group_config_dto(
@@ -416,10 +538,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GeneratedImageResultDto?
+  dco_decode_opt_box_autoadd_generated_image_result_dto(dynamic raw);
+
+  @protected
   GroupMessageDto? dco_decode_opt_box_autoadd_group_message_dto(dynamic raw);
 
   @protected
   GroupReactionDto? dco_decode_opt_box_autoadd_group_reaction_dto(dynamic raw);
+
+  @protected
+  GroupReplyImageDto? dco_decode_opt_box_autoadd_group_reply_image_dto(
+    dynamic raw,
+  );
 
   @protected
   GroupSpeakerPlanDto? dco_decode_opt_box_autoadd_group_speaker_plan_dto(
@@ -428,6 +559,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupTurnPlanDto? dco_decode_opt_box_autoadd_group_turn_plan_dto(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -447,6 +581,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryCheckpointDto? dco_decode_opt_box_autoadd_memory_checkpoint_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatMessageDto? dco_decode_opt_box_autoadd_private_chat_message_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatRecallDto? dco_decode_opt_box_autoadd_private_chat_recall_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatReplyState? dco_decode_opt_box_autoadd_private_chat_reply_state(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatStateDto? dco_decode_opt_box_autoadd_private_chat_state_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatStickerDto? dco_decode_opt_box_autoadd_private_chat_sticker_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatTimingDto? dco_decode_opt_box_autoadd_private_chat_timing_dto(
     dynamic raw,
   );
 
@@ -505,6 +669,61 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PersonaLibraryDto dco_decode_persona_library_dto(dynamic raw);
+
+  @protected
+  PrivateChatBatchDto dco_decode_private_chat_batch_dto(dynamic raw);
+
+  @protected
+  PrivateChatCatalogDto dco_decode_private_chat_catalog_dto(dynamic raw);
+
+  @protected
+  PrivateChatComposerDraftDto dco_decode_private_chat_composer_draft_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatConversationDto dco_decode_private_chat_conversation_dto(
+    dynamic raw,
+  );
+
+  @protected
+  PrivateChatDraftDto dco_decode_private_chat_draft_dto(dynamic raw);
+
+  @protected
+  PrivateChatEditDto dco_decode_private_chat_edit_dto(dynamic raw);
+
+  @protected
+  PrivateChatHeadDto dco_decode_private_chat_head_dto(dynamic raw);
+
+  @protected
+  PrivateChatInsertionDto dco_decode_private_chat_insertion_dto(dynamic raw);
+
+  @protected
+  PrivateChatMessageDto dco_decode_private_chat_message_dto(dynamic raw);
+
+  @protected
+  PrivateChatPageDto dco_decode_private_chat_page_dto(dynamic raw);
+
+  @protected
+  PrivateChatPhotoDto dco_decode_private_chat_photo_dto(dynamic raw);
+
+  @protected
+  PrivateChatRecallDto dco_decode_private_chat_recall_dto(dynamic raw);
+
+  @protected
+  PrivateChatReplyState dco_decode_private_chat_reply_state(dynamic raw);
+
+  @protected
+  PrivateChatSender dco_decode_private_chat_sender(dynamic raw);
+
+  @protected
+  PrivateChatStateDto dco_decode_private_chat_state_dto(dynamic raw);
+
+  @protected
+  PrivateChatStickerDto dco_decode_private_chat_sticker_dto(dynamic raw);
+
+  @protected
+  PrivateChatTimingDto dco_decode_private_chat_timing_dto(dynamic raw);
 
   @protected
   ProactiveGroupConfigDto dco_decode_proactive_group_config_dto(dynamic raw);
@@ -584,6 +803,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  PrivateChatDatabase
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatDatabase
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatDatabase
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -644,6 +884,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GeneratedImageResultDto sse_decode_box_autoadd_generated_image_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupMemberInput sse_decode_box_autoadd_group_member_input(
     SseDeserializer deserializer,
   );
@@ -655,6 +900,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupReactionDto sse_decode_box_autoadd_group_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupReplyImageDto sse_decode_box_autoadd_group_reply_image_dto(
     SseDeserializer deserializer,
   );
 
@@ -672,6 +922,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupUserMessageInput sse_decode_box_autoadd_group_user_message_input(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
@@ -705,6 +958,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PrivateChatBatchDto sse_decode_box_autoadd_private_chat_batch_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatMessageDto sse_decode_box_autoadd_private_chat_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatRecallDto sse_decode_box_autoadd_private_chat_recall_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatReplyState sse_decode_box_autoadd_private_chat_reply_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatStateDto sse_decode_box_autoadd_private_chat_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatStickerDto sse_decode_box_autoadd_private_chat_sticker_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatTimingDto sse_decode_box_autoadd_private_chat_timing_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RecallDirectiveDto sse_decode_box_autoadd_recall_directive_dto(
     SseDeserializer deserializer,
   );
@@ -729,6 +1017,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CharacterCardDto sse_decode_character_card_dto(SseDeserializer deserializer);
+
+  @protected
+  CharacterCardExportDto sse_decode_character_card_export_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CharacterCardExportSourceDto sse_decode_character_card_export_source_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CharacterCardImportDto sse_decode_character_card_import_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CharacterMemoryVaultDto sse_decode_character_memory_vault_dto(
@@ -813,6 +1116,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupReactionDto sse_decode_group_reaction_dto(SseDeserializer deserializer);
 
   @protected
+  GroupReplyImageDto sse_decode_group_reply_image_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupReplyResultDto sse_decode_group_reply_result_dto(
     SseDeserializer deserializer,
   );
@@ -882,6 +1190,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CharacterCardDto> sse_decode_list_character_card_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CharacterCardExportSourceDto>
+  sse_decode_list_character_card_export_source_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CharacterCardImportDto> sse_decode_list_character_card_import_dto(
     SseDeserializer deserializer,
   );
 
@@ -963,6 +1282,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<PrivateChatComposerDraftDto>
+  sse_decode_list_private_chat_composer_draft_dto(SseDeserializer deserializer);
+
+  @protected
+  List<PrivateChatConversationDto>
+  sse_decode_list_private_chat_conversation_dto(SseDeserializer deserializer);
+
+  @protected
+  List<PrivateChatDraftDto> sse_decode_list_private_chat_draft_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PrivateChatEditDto> sse_decode_list_private_chat_edit_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PrivateChatHeadDto> sse_decode_list_private_chat_head_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PrivateChatInsertionDto> sse_decode_list_private_chat_insertion_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PrivateChatMessageDto> sse_decode_list_private_chat_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PrivateChatPhotoDto> sse_decode_list_private_chat_photo_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ProactiveGroupConfigDto> sse_decode_list_proactive_group_config_dto(
@@ -1081,12 +1438,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GeneratedImageResultDto?
+  sse_decode_opt_box_autoadd_generated_image_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupMessageDto? sse_decode_opt_box_autoadd_group_message_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   GroupReactionDto? sse_decode_opt_box_autoadd_group_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupReplyImageDto? sse_decode_opt_box_autoadd_group_reply_image_dto(
     SseDeserializer deserializer,
   );
 
@@ -1099,6 +1467,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupTurnPlanDto? sse_decode_opt_box_autoadd_group_turn_plan_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
@@ -1120,6 +1491,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryCheckpointDto? sse_decode_opt_box_autoadd_memory_checkpoint_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatMessageDto? sse_decode_opt_box_autoadd_private_chat_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatRecallDto? sse_decode_opt_box_autoadd_private_chat_recall_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatReplyState? sse_decode_opt_box_autoadd_private_chat_reply_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatStateDto? sse_decode_opt_box_autoadd_private_chat_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatStickerDto? sse_decode_opt_box_autoadd_private_chat_sticker_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatTimingDto? sse_decode_opt_box_autoadd_private_chat_timing_dto(
     SseDeserializer deserializer,
   );
 
@@ -1194,6 +1595,91 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PersonaLibraryDto sse_decode_persona_library_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatBatchDto sse_decode_private_chat_batch_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatCatalogDto sse_decode_private_chat_catalog_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatComposerDraftDto sse_decode_private_chat_composer_draft_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatConversationDto sse_decode_private_chat_conversation_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatDraftDto sse_decode_private_chat_draft_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatEditDto sse_decode_private_chat_edit_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatHeadDto sse_decode_private_chat_head_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatInsertionDto sse_decode_private_chat_insertion_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatMessageDto sse_decode_private_chat_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatPageDto sse_decode_private_chat_page_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatPhotoDto sse_decode_private_chat_photo_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatRecallDto sse_decode_private_chat_recall_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatReplyState sse_decode_private_chat_reply_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatSender sse_decode_private_chat_sender(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatStateDto sse_decode_private_chat_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatStickerDto sse_decode_private_chat_sticker_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatTimingDto sse_decode_private_chat_timing_dto(
     SseDeserializer deserializer,
   );
 
@@ -1299,6 +1785,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  BigInt sse_decode_usize(SseDeserializer deserializer);
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    PrivateChatDatabase self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    PrivateChatDatabase self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    PrivateChatDatabase self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -1371,6 +1881,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_generated_image_result_dto(
+    GeneratedImageResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_group_member_input(
     GroupMemberInput self,
     SseSerializer serializer,
@@ -1385,6 +1901,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_group_reaction_dto(
     GroupReactionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_reply_image_dto(
+    GroupReplyImageDto self,
     SseSerializer serializer,
   );
 
@@ -1405,6 +1927,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     GroupUserMessageInput self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_i_64(
@@ -1449,6 +1974,48 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_private_chat_batch_dto(
+    PrivateChatBatchDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_private_chat_message_dto(
+    PrivateChatMessageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_private_chat_recall_dto(
+    PrivateChatRecallDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_private_chat_reply_state(
+    PrivateChatReplyState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_private_chat_state_dto(
+    PrivateChatStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_private_chat_sticker_dto(
+    PrivateChatStickerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_private_chat_timing_dto(
+    PrivateChatTimingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_recall_directive_dto(
     RecallDirectiveDto self,
     SseSerializer serializer,
@@ -1478,6 +2045,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_character_card_dto(
     CharacterCardDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_character_card_export_dto(
+    CharacterCardExportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_character_card_export_source_dto(
+    CharacterCardExportSourceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_character_card_import_dto(
+    CharacterCardImportDto self,
     SseSerializer serializer,
   );
 
@@ -1599,6 +2184,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_group_reply_image_dto(
+    GroupReplyImageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_group_reply_result_dto(
     GroupReplyResultDto self,
     SseSerializer serializer,
@@ -1698,6 +2289,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_character_card_export_source_dto(
+    List<CharacterCardExportSourceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_character_card_import_dto(
+    List<CharacterCardImportDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_chat_image_input(
     List<ChatImageInput> self,
     SseSerializer serializer,
@@ -1793,6 +2396,54 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_composer_draft_dto(
+    List<PrivateChatComposerDraftDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_conversation_dto(
+    List<PrivateChatConversationDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_draft_dto(
+    List<PrivateChatDraftDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_edit_dto(
+    List<PrivateChatEditDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_head_dto(
+    List<PrivateChatHeadDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_insertion_dto(
+    List<PrivateChatInsertionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_message_dto(
+    List<PrivateChatMessageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_photo_dto(
+    List<PrivateChatPhotoDto> self,
     SseSerializer serializer,
   );
 
@@ -1944,6 +2595,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_generated_image_result_dto(
+    GeneratedImageResultDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_group_message_dto(
     GroupMessageDto? self,
     SseSerializer serializer,
@@ -1952,6 +2609,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_group_reaction_dto(
     GroupReactionDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_reply_image_dto(
+    GroupReplyImageDto? self,
     SseSerializer serializer,
   );
 
@@ -1966,6 +2629,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     GroupTurnPlanDto? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_i_64(
@@ -1994,6 +2660,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_memory_checkpoint_dto(
     MemoryCheckpointDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_private_chat_message_dto(
+    PrivateChatMessageDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_private_chat_recall_dto(
+    PrivateChatRecallDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_private_chat_reply_state(
+    PrivateChatReplyState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_private_chat_state_dto(
+    PrivateChatStateDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_private_chat_sticker_dto(
+    PrivateChatStickerDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_private_chat_timing_dto(
+    PrivateChatTimingDto? self,
     SseSerializer serializer,
   );
 
@@ -2084,6 +2786,108 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_persona_library_dto(
     PersonaLibraryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_batch_dto(
+    PrivateChatBatchDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_catalog_dto(
+    PrivateChatCatalogDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_composer_draft_dto(
+    PrivateChatComposerDraftDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_conversation_dto(
+    PrivateChatConversationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_draft_dto(
+    PrivateChatDraftDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_edit_dto(
+    PrivateChatEditDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_head_dto(
+    PrivateChatHeadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_insertion_dto(
+    PrivateChatInsertionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_message_dto(
+    PrivateChatMessageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_page_dto(
+    PrivateChatPageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_photo_dto(
+    PrivateChatPhotoDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_recall_dto(
+    PrivateChatRecallDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_reply_state(
+    PrivateChatReplyState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_sender(
+    PrivateChatSender self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_state_dto(
+    PrivateChatStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_sticker_dto(
+    PrivateChatStickerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_timing_dto(
+    PrivateChatTimingDto self,
     SseSerializer serializer,
   );
 
@@ -2221,6 +3025,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usize(BigInt self, SseSerializer serializer);
 }
 
 // Section: wire_class
@@ -2236,4 +3043,38 @@ class RustLibWire implements BaseWire {
   /// The symbols are looked up in [dynamicLibrary].
   RustLibWire(ffi.DynamicLibrary dynamicLibrary)
     : _lookup = dynamicLibrary.lookup;
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabasePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_luna_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabasePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabasePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_luna_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabase =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPrivateChatDatabasePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 }

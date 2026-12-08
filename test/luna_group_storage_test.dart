@@ -170,27 +170,13 @@ void main() {
       merged.snapshot.messagesByConversation['chat_3'],
       same(_groupMessages),
     );
-    expect(await LunaChatStorage.save(merged.snapshot), isTrue);
-
-    final manifest = jsonDecode(await privateHistory.readAsString()) as Map;
-    final groupRow = (manifest['conversations'] as List).last as Map;
-    expect(groupRow['groupId'], _groupId);
-    expect(groupRow.containsKey('title'), isFalse);
-    expect(groupRow.containsKey('characterCardId'), isFalse);
-    LunaChatStorage.resetForTest();
-    LunaChatStorage.storageDirOverride = root.path;
-    final restored = (await LunaChatStorage.load())!;
-    expect(restored.conversations.last.isGroup, isTrue);
-    expect(restored.conversations.last.characterCardId, isNull);
-    expect(restored.messageSeq, 2);
-    expect(restored.messagesByConversation['chat_3']!.last.id, 'msg_81');
-    expect(
-      restored.messagesByConversation['chat_3']!.last.replyGroupId,
-      isNull,
-    );
+    await LunaChatStorage.saveGroupMessages(_groupId, _groupMessages);
+    final restored = await LunaChatStorage.loadGroupMessages(_groupId);
+    expect(restored.last.id, 'msg_81');
+    expect(restored.last.replyGroupId, isNull);
     expect(
       LunaChatStorage.consolidateByCharacterCard(
-        restored,
+        merged.snapshot,
         defaultCardId: _defaultCard,
       ).changed,
       isFalse,
@@ -269,12 +255,6 @@ void main() {
       expect(await librarySticker.readAsBytes(), [1]);
       expect(await privateSticker.readAsBytes(), [2]);
       expect(jsonDecode(await privateHistory.readAsString()), legacyPrivate);
-      final private = (await LunaChatStorage.load())!
-          .messagesByConversation['chat_1']!
-          .single;
-      expect(private.text, '你好');
-      expect(private.senderCardId, isNull);
-      expect(private.groupReactions, isEmpty);
     },
   );
 

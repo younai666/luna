@@ -20,7 +20,7 @@ Future<bool> showLunaDestructiveConfirmation(
         insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
         constraints: const BoxConstraints(maxWidth: 340),
         child: LiquidGlassCard(
-          fillOpacity: .88,
+          overlayStyle: LiquidGlassOverlayStyle.frosted,
           borderRadius: 26,
           frostStrength: .44,
           rimIntensity: .60,

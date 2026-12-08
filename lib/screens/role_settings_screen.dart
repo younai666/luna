@@ -306,10 +306,10 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
     }
   });
 
-  Future<void> _delete(CharacterCardDto card) async {
+  Future<void> _delete(BuildContext anchor, CharacterCardDto card) async {
     final name = card.displayName;
     final confirmed = await showLunaDestructiveConfirmation(
-      context,
+      anchor,
       title: '删除「$name」？',
       message: '将永久删除该角色卡、聊天记录、模型配置与记忆。',
       confirmLabel: '删除',
@@ -373,7 +373,7 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
                         tooltip: '删除角色卡',
                         padding: EdgeInsets.zero,
                         visualDensity: VisualDensity.compact,
-                        onPressed: _busy ? null : () => _delete(card),
+                        onPressed: _busy ? null : () => _delete(context, card),
                         icon: LunaGlyph.trash(
                           size: 17,
                           color: ink.withValues(alpha: .72),

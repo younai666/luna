@@ -112,7 +112,14 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
 
   Future<void> _open() async {
     try {
-      await _groups.open(_id);
+      await _groups.open(
+        _id,
+        onImageFailure: (message) {
+          if (mounted && _visible) {
+            showLunaToast(context, message, isError: true);
+          }
+        },
+      );
       if (!mounted) return;
       if (_loadingFailed) setState(() => _loadingFailed = false);
     } catch (_) {

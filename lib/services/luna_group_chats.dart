@@ -5,7 +5,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
-    show PlatformInt64Util;
+    show PlatformInt64, PlatformInt64Util;
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
@@ -60,6 +60,7 @@ class LunaGroupChats extends ChangeNotifier {
   var _rosterCards = LunaRustBridge.personaLibrary.value.cards;
   Future<void>? _preferencesLoad;
   String? _openGroup;
+  ValueChanged<String>? _onImageFailure;
   String? _visibleGroup;
   String? _readableGroup;
   String? _entryUnreadMessage;
@@ -167,8 +168,9 @@ class LunaGroupChats extends ChangeNotifier {
     _emit();
   }
 
-  Future<void> open(String id) async {
+  Future<void> open(String id, {ValueChanged<String>? onImageFailure}) async {
     _openGroup = id;
+    _onImageFailure = onImageFailure;
     setVisible(id, true);
     if (_resetting.contains(id)) return;
     final epoch = _dispatch.epochFor(id);
@@ -216,6 +218,7 @@ class LunaGroupChats extends ChangeNotifier {
   void close(String id) {
     if (_openGroup == id) {
       _openGroup = null;
+      _onImageFailure = null;
       _entryUnreadMessage = null;
     }
     if (_readableGroup == id) _readableGroup = null;

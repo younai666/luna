@@ -185,7 +185,7 @@ fn cap_is_transactional_and_independent_for_each_library() {
 }
 
 #[test]
-fn retrieval_enforces_relevance_role_taste_group_exclusions_and_delivery_cooldown() {
+fn retrieval_prioritizes_relevance_and_respects_taste_exclusions_and_delivery_cooldown() {
     with_store(|store| {
         let card = CharacterCardDto {
             description: "高冷寡言，偏好极简表情".into(),
@@ -206,7 +206,7 @@ fn retrieval_enforces_relevance_role_taste_group_exclusions_and_delivery_cooldow
                 };
                 assert_eq!(ranked("偷笑", &[]), ["simple", "film"]);
                 assert_eq!(ranked("偷笑", &["simple".into()]), ["film"]);
-                assert!(ranked("静静看海", &[]).is_empty());
+                assert_eq!(ranked("静静看海", &[]), ["simple", "film"]);
                 selection::record_delivery(tx, &card.id, "simple", 40_000)?;
                 selection::record_delivery(tx, &card.id, "simple", 40_000)?;
                 assert_eq!(
@@ -218,6 +218,92 @@ fn retrieval_enforces_relevance_role_taste_group_exclusions_and_delivery_cooldow
                     1
                 );
                 assert_eq!(ranked("偷笑", &[]), ["film"]);
+                assert!(ranked("偷笑", &["film".into()]).is_empty());
+                assert!(ranked("静静看海", &["film".into()]).is_empty());
+                Ok(())
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn sticker_keywords_cover_short_chinese_phrases_and_prefer_emotion_neighbors() {
+    with_store(|store| {
+        let card = CharacterCardDto::default();
+        store
+            .write_with(|tx| {
+                add(
+                    tx,
+                    StickerLibraryScope::Ai,
+                    vec![item("blue", 1), item("mad", 2), item("shy", 3)],
+                )?;
+                for (id, emotion, tag, description) in [
+                    ("blue", "委屈", "想哭", "小动物捂脸，轻轻叹气"),
+                    ("mad", "生气", "气鼓鼓", "卡通熊皱着眉头"),
+                    ("shy", "脸红", "不好意思", "小人低头"),
+                ] {
+                    tag_ai(
+                        tx,
+                        id,
+                        &Labels {
+                            vibe: "其他".into(),
+                            emotion: emotion.into(),
+                            description: description.into(),
+                            tags: vec![tag.into()],
+                        },
+                    )?;
+                }
+                let rank = |word| selection::ranked_ids(tx, &card, word, &[], 60_000);
+                assert_eq!(rank("叹气"), ["blue"]);
+                assert_eq!(rank("气鼓鼓"), ["mad"]);
+                assert_eq!(rank("不好意思"), ["shy"]);
+                assert_eq!(rank("特别鼓鼓"), ["mad"]);
+                assert_eq!(rank("伤心"), ["blue"]);
+                Ok(())
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn imported_sticker_is_usable_before_tagging_and_summary_stays_small_and_scoped() {
+    with_store(|store| {
+        let card = CharacterCardDto::default();
+        store
+            .write_with(|tx| {
+                add(tx, StickerLibraryScope::User, vec![item("private", 1)])?;
+                tag_user(tx, &item("private", 1).sha256, &labels("二次元", "小猫"))?;
+                assert!(!ready(tx)?);
+                assert!(label_summary(tx)?.is_empty());
+
+                add(tx, StickerLibraryScope::Ai, vec![item("pending", 2)])?;
+                assert!(ready(tx)?);
+                assert!(label_summary(tx)?.is_empty());
+                assert_eq!(
+                    selection::ranked_ids(tx, &card, "脸红", &[], 60_000),
+                    ["pending"]
+                );
+                let mut label = labels("二次元", "小猫");
+                label.tags = [
+                    "偷笑",
+                    "看热闹",
+                    "挠头",
+                    "恭喜",
+                    "拍手",
+                    "开心",
+                    "兴奋",
+                    "搞怪",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+                tag_ai(tx, "pending", &label)?;
+                let summary = label_summary(tx)?;
+                assert_eq!(summary.len(), 8);
+                assert!(summary.contains(&"开心".into()) && summary.contains(&"偷笑".into()));
+                assert!(!summary.contains(&"笑死".into()) && !summary.contains(&"小猫".into()));
+                delete(tx, StickerLibraryScope::Ai, vec!["pending".into()])?;
+                assert!(label_summary(tx)?.is_empty());
                 Ok(())
             })
             .unwrap();

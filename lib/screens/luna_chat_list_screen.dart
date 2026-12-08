@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/models/luna_chat_models.dart';
-import 'package:luna/services/luna_directive_sanitizer.dart';
+import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
@@ -106,7 +106,7 @@ class LunaChatListScreen extends StatefulWidget {
   const LunaChatListScreen({
     super.key,
     required this.conversations,
-    required this.messagesByConversation,
+    required this.conversationPreview,
     required this.draftPreviewFor,
     this.isTypingFor,
     this.lastDeliveredReply,
@@ -124,7 +124,7 @@ class LunaChatListScreen extends StatefulWidget {
   });
 
   final List<LunaConversationSummary> conversations;
-  final Map<String, List<LunaChatMessage>> messagesByConversation;
+  final LunaChatPreview Function(String conversationId) conversationPreview;
   final String? Function(String cardId) draftPreviewFor;
   final bool Function(String cardId)? isTypingFor;
   final ({LunaChatMessage message, int atMs})? Function(String conversationId)?
@@ -176,19 +176,11 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     for (int i = 0; i < library.cards.length; i++) {
       final CharacterCardDto card = library.cards[i];
       final LunaConversationSummary? conv = convByCard[card.id];
-      final messages =
-          widget.messagesByConversation[conv?.id] ?? const <LunaChatMessage>[];
-      LunaChatMessage? lastMsg;
-      int? lastTime;
-      for (final message in messages.reversed) {
-        if (message.replyDeferred) continue;
-        lastMsg ??= message;
-        final sentAt = message.sentAtMs;
-        if (sentAt != null && sentAt > 0) {
-          lastTime = sentAt;
-          break;
-        }
-      }
+      final savedPreview = conv == null
+          ? null
+          : widget.conversationPreview(conv.id);
+      var lastMsg = savedPreview?.message;
+      var lastTime = savedPreview?.lastAtMs;
       final delivered = conv == null
           ? null
           : widget.lastDeliveredReply?.call(conv.id);
@@ -264,14 +256,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     if (message.isRecalled) {
       return '对方撤回了一条消息';
     }
-    final String cleanText =
-        (message.isUser
-                ? message.text
-                : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
-                    message.text,
-                  ))
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
+    final cleanText = message.text.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (cleanText.isNotEmpty) return cleanText;
     if (message.hasSticker) return '[表情包]';
     if (message.hasPhotos) return '[图片]';

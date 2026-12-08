@@ -73,7 +73,6 @@ void main() {
     final sceneGlass = tester.widget<LiquidGlassCard>(
       find.descendant(of: sceneDialog, matching: find.byType(LiquidGlassCard)),
     );
-    expect(sceneGlass.fillOpacity, 0);
     expect(sceneGlass.overlayStyle, LiquidGlassOverlayStyle.frosted);
     expect(sceneGlass.child, isA<SingleChildScrollView>());
     await tester.tap(find.text('取消'));
@@ -87,7 +86,6 @@ void main() {
         matching: find.byType(LiquidGlassCard),
       ),
     );
-    expect(personaGlass.fillOpacity, sceneGlass.fillOpacity);
     expect(personaGlass.frostStrength, sceneGlass.frostStrength);
     expect(personaGlass.rimIntensity, sceneGlass.rimIntensity);
     expect(personaGlass.overlayStyle, sceneGlass.overlayStyle);

@@ -194,6 +194,19 @@ extension _LunaBackgroundSync on LunaChatEngine {
     final activeJobs = await _fetchActiveDetachedJobs();
     final events = await LunaRustBridge.listPendingBackgroundInboxEvents();
     if (_disposed) return;
+    final relevantCards = {
+      for (final event in events)
+        if (event.kind != 'group_proactive' && event.kind != 'short_followup')
+          event.cardId,
+      for (final job in activeJobs)
+        if (job.isRunning) ?job.cardId,
+    };
+    for (final card in relevantCards) {
+      if (conversationForCard(card) case final chat?) {
+        await _ensureConversationHistory(chat.id);
+        if (_disposed) return;
+      }
+    }
     final runningTurnIds = {
       for (final job in activeJobs)
         if (job.isRunning && job.replyTurnId != null) job.replyTurnId!,
@@ -233,7 +246,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
         historyChanged;
     if (historyChanged) _emit();
     if (historyChanged || ackIds.isNotEmpty) {
-      await _ackInboxAfterSave(ackIds, _persistChatHistory());
+      await _ackInboxAfterSave(ackIds, _persistChatChanges());
     }
     for (final MapEntry(key: groupId, value: events) in groupEvents.entries) {
       final pending = events.values
@@ -328,7 +341,8 @@ extension _LunaBackgroundSync on LunaChatEngine {
     if (runningTurnIds.isEmpty) return changed;
     for (final conv in _conversations) {
       if (conv.isGroup) continue;
-      final messages = _messagesByConversation[conv.id]!;
+      final messages = _messagesByConversation[conv.id];
+      if (messages == null) continue;
       final recovered = messages
           .where(
             (m) =>
@@ -338,7 +352,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           )
           .toSet();
       if (recovered.isEmpty) continue;
-      _messagesByConversation[conv.id] = List.unmodifiable([
+      _stageChatMessages(conv.id, [
         for (final m in messages)
           if (recovered.contains(m))
             m.copyWith(
@@ -357,7 +371,8 @@ extension _LunaBackgroundSync on LunaChatEngine {
     final now = LunaChatEngine._epochMs();
     for (final conv in _conversations) {
       if (conv.isGroup) continue;
-      final messages = _messagesByConversation[conv.id]!;
+      final messages = _messagesByConversation[conv.id];
+      if (messages == null) continue;
       final deferred = LunaChatStorage.deferredReplyMessages(messages);
       if (deferred.isEmpty) continue;
       final session = _replySession(
@@ -374,7 +389,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           .toSet()
           .difference(queued);
       if (recovered.isEmpty) continue;
-      _messagesByConversation[conv.id] = List.unmodifiable([
+      _stageChatMessages(conv.id, [
         for (final m in messages)
           if (m.replyDeferred && m.deliveryTiming == null)
             m.copyWith(
@@ -406,6 +421,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
       }
       _drainInboxQueue(session);
     }
+    if (_pendingHistoryEdits.isNotEmpty) unawaited(_persistChatChanges());
   }
 
   void _rememberMergedEventId(String eventId) {
@@ -536,7 +552,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
             current[i] = message.markReplyFailed();
           }
         }
-        _messagesByConversation[convId] = List.unmodifiable(current);
+        _stageChatMessages(convId, current);
       }
       if (localTurn != null) {
         localTurn.stagedFromInbox = true;
@@ -657,7 +673,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
     } else {
       current.addAll(bubbles);
     }
-    _messagesByConversation[convId] = List.unmodifiable(current);
+    _stageChatMessages(convId, current);
     if (localTurn != null) {
       _signalDetachedResult(localTurn.detachedJobId!);
     } else {

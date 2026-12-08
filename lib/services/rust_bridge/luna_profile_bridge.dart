@@ -157,6 +157,12 @@ abstract final class _LunaProfileBridge {
     return _publishFallbackPersona(nextLib);
   });
 
+  static Future<void> importCharacterCardEntries(
+    List<CharacterCardImportDto> cards,
+  ) => _writeRole(() async {
+    personaLibrary.value = await importCharacterCards(cards: cards);
+  });
+
   /// Switches active roleplay character card.
   static Future<PersonaLibraryDto> selectCharacterCard(String cardId) =>
       _writeRole(() async {

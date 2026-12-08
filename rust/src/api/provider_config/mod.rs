@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 mod appearance;
 mod character;
+mod character_transfer;
 mod http;
 mod image;
 mod models;
@@ -438,6 +439,25 @@ pub struct PersonaDraftResultDto {
     pub used_model: String,
 }
 
+/// PNG or ZIP ready for the system document saver.
+pub struct CharacterCardExportDto {
+    pub name: String,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Android decodes the picked avatar or rasterizes the system-font initial.
+pub struct CharacterCardExportSourceDto {
+    pub card: CharacterCardDto,
+    pub artwork: Vec<u8>,
+}
+
+/// Parsed settings and sanitized avatar, held in memory until confirmation.
+pub struct CharacterCardImportDto {
+    pub card: CharacterCardDto,
+    pub avatar_png: Vec<u8>,
+}
+
 /// Complete collection of roleplay character cards and active card pointer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaLibraryDto {
@@ -714,6 +734,25 @@ pub fn save_character_card(
     set_active: bool,
 ) -> Result<PersonaLibraryDto, String> {
     character::save_character_card(card, set_active)
+}
+
+pub fn export_character_cards(
+    cards: Vec<CharacterCardExportSourceDto>,
+    archive: bool,
+) -> Result<CharacterCardExportDto, String> {
+    character_transfer::export(cards, archive)
+}
+
+pub fn preview_character_card_import(
+    path: String,
+) -> Result<Vec<CharacterCardImportDto>, String> {
+    character_transfer::preview(&path)
+}
+
+pub fn import_character_cards(
+    cards: Vec<CharacterCardImportDto>,
+) -> Result<PersonaLibraryDto, String> {
+    character_transfer::import(cards)
 }
 
 /// Switches the active roleplay character card.

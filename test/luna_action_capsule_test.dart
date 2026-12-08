@@ -277,7 +277,7 @@ void _expectRefractiveCapsule(WidgetTester tester) {
   );
   final optics = tester.widget<LiquidGlassBackdrop>(renderer);
   final geometry = optics.geometryBuilder(tester.getSize(renderer));
-  expect(card.fillOpacity, 0);
+  expect(card.overlayStyle, LiquidGlassOverlayStyle.clear);
   expect(geometry.overlayStyle, LiquidGlassOverlayStyle.clear);
   expect(geometry.frostStrength, 0);
 }

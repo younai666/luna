@@ -148,7 +148,10 @@ pub(super) fn scrub_leaked_directives(
             continue;
         }
         let quote = pending.take().flatten();
-        if super::sticker::bare_command(trimmed) || super::syntax::bare_web_search_command(trimmed) {
+        if super::sticker::bare_command(trimmed)
+            || super::syntax::bare_web_search_command(trimmed)
+            || super::syntax::bare_media_command(trimmed)
+        {
             continue;
         }
         // Drop lines that are purely a fake image placeholder (e.g. `[用户发送了一张图片]`).
@@ -161,9 +164,12 @@ pub(super) fn scrub_leaked_directives(
         }
         // Drop standalone leaked JSON image payloads if brackets were completely stripped/omitted.
         if trimmed
+            .strip_prefix('{')
+            .map(str::trim_start)
+            .unwrap_or_default()
             .as_bytes()
-            .get(..9)
-            .is_some_and(|head| head.eq_ignore_ascii_case(b"{\"prompt\""))
+            .get(..8)
+            .is_some_and(|head| head.eq_ignore_ascii_case(b"\"prompt\""))
             && (contains_ascii_ignore_case(trimmed, b"\"img2img\"") || trimmed.ends_with('}'))
         {
             continue;

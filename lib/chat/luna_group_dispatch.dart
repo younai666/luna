@@ -174,9 +174,6 @@ class _LunaGroupDispatch {
       final late = plan.speakers
           .where((speaker) => speaker.cardId == lateId)
           .firstOrNull;
-      final lateAt = late == null
-          ? null
-          : _now() + 30000 + _random.nextInt(60001);
       if (normal.isNotEmpty) await _runWave(turn, plan, normal);
       if (!current(turn) || late == null || turn.attempted.contains(lateId)) {
         return;
@@ -185,7 +182,10 @@ class _LunaGroupDispatch {
       _chats._observeMemory(id, flush: _chats._openGroup != id);
       await _saveSnapshot(turn);
       if (!current(turn)) return;
-      turn.lateDue = max(lateAt!, late.notBeforeMs.toInt());
+      turn.lateDue = max(
+        _now() + 12000 + _random.nextInt(23001),
+        late.notBeforeMs.toInt(),
+      );
       final gate = turn.lateGate = Completer<void>();
       _armLate(turn);
       await gate.future;
@@ -226,28 +226,65 @@ class _LunaGroupDispatch {
       (count, user) => count + user.visualAttachmentCount,
     );
     final upcoming = [...speakers];
-    while (upcoming.isNotEmpty && current(turn)) {
-      final speaker = upcoming.removeAt(0);
-      if (!turn.attempted.add(speaker.cardId)) continue;
-      await _reply(
+    final running = <String, Future<String>>{};
+    void start(GroupSpeakerPlanDto speaker) {
+      final card = speaker.cardId;
+      upcoming.remove(speaker);
+      turn.attempted.add(card);
+      final follower = upcoming
+          .where((slot) => slot.afterCardId == card)
+          .firstOrNull;
+      running[card] = _reply(
         turn,
         plan,
         speaker,
-        upcoming.firstOrNull,
+        follower,
         photos,
         characters,
         attachments,
         softStart,
-      );
-      if (!current(turn)) return;
-      if (!turn.mentionSources.remove(speaker.cardId)) continue;
+      ).then((_) => card);
+    }
+
+    for (final speaker in speakers) {
+      if (speaker.wave == GroupReplyWave.first && speaker.afterCardId == null) {
+        start(speaker);
+      }
+    }
+    String? following;
+    while (current(turn) && (upcoming.isNotEmpty || running.isNotEmpty)) {
+      if (following == null) {
+        final ready = upcoming.where((speaker) {
+          if (speaker.wave == GroupReplyWave.later) {
+            return running.isEmpty && identical(upcoming.first, speaker);
+          }
+          // A peer can answer as soon as their own cue has landed, even
+          // while an unrelated first-wave role is generating a photo.
+          final after = speaker.afterCardId;
+          return !running.containsKey(after) &&
+              !upcoming.any((slot) => slot.cardId == after);
+        }).firstOrNull;
+        if (ready != null) {
+          following = ready.cardId;
+          start(ready);
+        }
+      }
+      final speaker = await Future.any(running.values);
+      running.remove(speaker);
+      if (following == speaker) following = null;
+      if (!current(turn)) break;
+      if (!turn.mentionSources.remove(speaker)) continue;
       try {
-        final next = await LunaGroupBridge.nextMentionSpeaker(
-          turn.groupId,
-          plan.turnId,
-          speaker.cardId,
+        final next = await _request(
+          turn,
+          (request) => LunaGroupBridge.nextMentionSpeaker(
+            turn.groupId,
+            plan.turnId,
+            speaker,
+            requestId: request,
+          ),
         );
-        if (!current(turn)) return;
+        if (!current(turn)) break;
         if (next != null && !turn.attempted.contains(next.cardId)) {
           upcoming.removeWhere((slot) => slot.cardId == next.cardId);
           upcoming.insert(0, next);
@@ -256,6 +293,7 @@ class _LunaGroupDispatch {
         if (current(turn)) LunaDiagnostics.record(LunaEvent.chatFailed);
       }
     }
+    await Future.wait(running.values);
   }
 
   Future<List<ChatImageInput>> _encodePhotos(_GroupTurn turn) async {
@@ -370,9 +408,34 @@ class _LunaGroupDispatch {
         creditRequestTime: true,
       );
 
-      for (final (i, timing) in timings.indexed) {
-        final row = messages[startIndex + i];
+      var imageDelay = 0;
+      for (final (i, planned) in timings.indexed) {
+        final index = startIndex + i;
+        final row = messages[index];
+        final timing = imageDelay == 0
+            ? planned
+            : _shiftTiming(planned, imageDelay);
         final deliverAt = timing.deliverAtMs.toInt();
+        final image = prepared.image;
+        if (image != null && image.messageIndex == index) {
+          typing.stop();
+          final photo = await _generateImage(turn, row, card, image, photos);
+          if (!current(turn)) return;
+          await _waitUntil(turn, deliverAt);
+          if (!current(turn)) return;
+          final delivered = await _deliver(
+            turn,
+            plan.turnId,
+            card,
+            index,
+            image: photo == null
+                ? null
+                : (messageId: row.messageId, photo: photo),
+          );
+          if (!delivered) return;
+          imageDelay = max(0, _now() - deliverAt);
+          continue;
+        }
         if (row.content.isEmpty && !row.recalled) {
           typing.stop();
           // A standalone sticker has no typing indicator of its own.
@@ -380,6 +443,7 @@ class _LunaGroupDispatch {
         } else {
           if (next != null &&
               !next.brief &&
+              next.afterCardId == card &&
               next.wave == GroupReplyWave.first &&
               i == timings.length - 1) {
             final start = max(_now() + 120, timing.typingAtMs.toInt() + 160);
@@ -390,7 +454,7 @@ class _LunaGroupDispatch {
           await typing.waitForDelivery(timing);
         }
         if (!current(turn)) return;
-        if (!await _deliver(turn, plan.turnId, card, startIndex + i)) return;
+        if (!await _deliver(turn, plan.turnId, card, index)) return;
         if (!current(turn)) return;
       }
       if (prepared.pendingReaction case final reaction?) {
@@ -401,6 +465,123 @@ class _LunaGroupDispatch {
     } finally {
       typing.stop();
     }
+  }
+
+  ReplyDeliveryTiming _shiftTiming(ReplyDeliveryTiming timing, int delta) {
+    PlatformInt64 shift(PlatformInt64 value) =>
+        PlatformInt64Util.from(value.toInt() + delta);
+    PlatformInt64? shiftOptional(PlatformInt64? value) =>
+        value == null ? null : shift(value);
+    return ReplyDeliveryTiming(
+      typingAtMs: shift(timing.typingAtMs),
+      deliverAtMs: shift(timing.deliverAtMs),
+      pauseAtMs: shiftOptional(timing.pauseAtMs),
+      resumeAtMs: shiftOptional(timing.resumeAtMs),
+      recallUntilMs: shiftOptional(timing.recallUntilMs),
+    );
+  }
+
+  Future<LunaPickedPhoto?> _generateImage(
+    _GroupTurn turn,
+    GroupMessageDto row,
+    String card,
+    GroupReplyImageDto image,
+    List<ChatImageInput> currentPhotos,
+  ) async {
+    final reference = image.directive.useImg2Img
+        ? await _imageReference(turn, row, card, currentPhotos)
+        : null;
+    if (!current(turn)) return null;
+    if (image.directive.useImg2Img && reference == null) {
+      LunaDiagnostics.record(LunaEvent.imageFailed);
+      _showImageFailure(turn, '找不到用于改图的参考图片');
+      return null;
+    }
+    final result = await _request(
+      turn,
+      (request) => LunaGroupBridge.generateImage(
+        cardId: card,
+        image: image,
+        referenceImage: reference,
+        requestId: request,
+      ),
+    );
+    if (!current(turn) || result == null) return null;
+    if (!result.ok) {
+      LunaDiagnostics.record(
+        LunaEvent.imageFailed,
+        statusCode: result.statusCode,
+        latencyMs: result.latencyMs,
+      );
+      _showImageFailure(turn, '生成图片失败');
+      return null;
+    }
+    final saved = await LunaPhotoPicker.saveGeneratedMedia(
+      base64Data: result.base64Data,
+      mimeType: result.mimeType,
+      isSpriteSheetForGif: result.isSpriteSheetForGif,
+    );
+    if (current(turn)) {
+      if (saved == null) {
+        LunaDiagnostics.record(LunaEvent.imageFailed);
+        _showImageFailure(turn, '无法处理生成的图片');
+      } else {
+        LunaDiagnostics.record(LunaEvent.imageReady);
+      }
+    }
+    return saved;
+  }
+
+  void _showImageFailure(_GroupTurn turn, String message) {
+    if (_chats._visibleGroup == turn.groupId) {
+      _chats._onImageFailure?.call(message);
+    }
+  }
+
+  Future<ChatImageInput?> _imageReference(
+    _GroupTurn turn,
+    GroupMessageDto row,
+    String card,
+    List<ChatImageInput> currentPhotos,
+  ) async {
+    final history = _chats.messagesFor(turn.groupId);
+    final quoteIds = [
+      for (final message in turn.batch.reversed) ?message.replyToMessageId,
+      ?row.replyToMessageId,
+    ];
+    final quoted = quoteIds
+        .map((id) => history.where((message) => message.id == id).firstOrNull)
+        .whereType<LunaChatMessage>()
+        .where((message) => !message.isRecalled && message.hasPhotos)
+        .firstOrNull;
+    if (quoted == null) {
+      final currentImage = currentPhotos
+          .where((image) => image.isSticker != true)
+          .lastOrNull;
+      if (currentImage != null) return currentImage;
+    }
+    final recent = history.reversed
+        .take(8)
+        .where((message) => !message.isRecalled && message.hasPhotos)
+        .firstOrNull;
+    final avatar = LunaRustBridge.characterCard(card)?.avatarPath;
+    final photo =
+        (quoted ?? recent)?.photos.last ??
+        switch (avatar) {
+          final path? when path.isNotEmpty => LunaPickedPhoto(
+            path: path,
+            name: 'reference',
+          ),
+          _ => null,
+        };
+    if (photo == null) return null;
+    final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
+    return encoded == null
+        ? null
+        : ChatImageInput(
+            mimeType: encoded.mimeType,
+            base64Data: encoded.base64Data,
+          );
   }
 
   int _staggerMs(ReplyAttention attention) {
@@ -429,9 +610,33 @@ class _LunaGroupDispatch {
     _GroupTurn turn,
     String turnId,
     String card,
-    int index,
-  ) async {
-    final delivered = await _writeRequest(
+    int index, {
+    ({String messageId, LunaPickedPhoto photo})? image,
+  }) async {
+    final queued = turn.delivery;
+    final released = Completer<void>();
+    turn.delivery = released.future;
+    try {
+      await queued;
+      if (!current(turn)) return false;
+      if (turn.lastLandedAt case final last? when turn.lastLandedCard != card) {
+        await _waitUntil(turn, last + 1200);
+      }
+      if (!current(turn)) return false;
+      return await _commitBubble(turn, turnId, card, index, image: image);
+    } finally {
+      released.complete();
+    }
+  }
+
+  Future<bool> _commitBubble(
+    _GroupTurn turn,
+    String turnId,
+    String card,
+    int index, {
+    ({String messageId, LunaPickedPhoto photo})? image,
+  }) async {
+    final result = await _writeRequest(
       turn,
       (request) => LunaGroupBridge.deliverReply(
         groupId: turn.groupId,
@@ -439,19 +644,32 @@ class _LunaGroupDispatch {
         cardId: card,
         messageIndex: index,
         requestId: request,
+        image: image,
       ),
       (delivered) {
-        if (delivered.reactionMessage case final row?) _publish(turn, row);
-        for (final row in delivered.messages) {
+        if (delivered.reply.reactionMessage case final row?) {
           _publish(turn, row);
-          if (row.mentionedCardIds.isNotEmpty && !row.recalled) {
+        }
+        for (final row in delivered.reply.messages) {
+          _publish(turn, row, photos: delivered.photos);
+          if (row.content.isNotEmpty && !row.recalled) {
             turn.mentionSources.add(card);
           }
           turn.lastLandedAt = _now();
+          turn.lastLandedCard = card;
+        }
+        for (final reaction in delivered.reply.observerReactions) {
+          _scheduleReaction(turn, turnId, reaction, observing: true);
         }
       },
     );
     if (!current(turn)) return false;
+    if (result.archiveFailed) {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      _showImageFailure(turn, '无法保存到群聊');
+      return false;
+    }
+    final delivered = result.reply;
     if (delivered.status == GroupReplyStatus.superseded) return false;
     if (delivered.status == GroupReplyStatus.failed ||
         delivered.status == GroupReplyStatus.waiting) {
@@ -464,18 +682,15 @@ class _LunaGroupDispatch {
   void _scheduleReaction(
     _GroupTurn turn,
     String turnId,
-    GroupReactionDto reaction,
-  ) {
+    GroupReactionDto reaction, {
+    bool observing = false,
+  }) {
     if (!current(turn)) return;
-    final gate = Completer<void>();
-    final timer = Timer(
-      Duration(milliseconds: 2000 + _random.nextInt(4001)),
-      gate.complete,
-    );
-    turn.reactionTimers[timer] = gate;
     turn.reactions.add(() async {
-      await gate.future;
-      turn.reactionTimers.remove(timer);
+      final delay = observing
+          ? 3000 + _random.nextInt(5001)
+          : 2000 + _random.nextInt(4001);
+      await _waitUntil(turn, _now() + delay);
       if (!current(turn)) return;
       try {
         await _writeRequest(
@@ -496,14 +711,18 @@ class _LunaGroupDispatch {
     }());
   }
 
-  void _publish(_GroupTurn turn, GroupMessageDto row) {
+  void _publish(
+    _GroupTurn turn,
+    GroupMessageDto row, {
+    List<LunaPickedPhoto> photos = const [],
+  }) {
     final existing = _chats
         .messagesFor(turn.groupId)
         .where((message) => message.id == row.messageId)
         .firstOrNull;
     final next = LunaGroupBridge.toChatMessage(
       row,
-      localPhotos: existing?.photos ?? const [],
+      localPhotos: existing?.photos ?? photos,
     );
     // Multiple staggered reactions on the same bubble can return out of order.
     final reactions = existing?.groupReactions ?? const <String, String>{};
@@ -553,14 +772,11 @@ class _LunaGroupDispatch {
   Future<void> _waitUntil(_GroupTurn turn, int at) async {
     final remaining = at - _now();
     if (remaining <= 0) return;
-    final gate = turn.deliveryGate = Completer<void>();
-    turn.deliveryTimer = Timer(
-      Duration(milliseconds: remaining),
-      gate.complete,
-    );
+    final gate = Completer<void>();
+    final timer = Timer(Duration(milliseconds: remaining), gate.complete);
+    turn.timers[timer] = gate;
     await gate.future;
-    turn.deliveryGate = null;
-    turn.deliveryTimer = null;
+    turn.timers.remove(timer);
   }
 
   void setForeground(bool foreground) {
@@ -653,17 +869,17 @@ class _GroupTurn {
   bool reconcile;
   bool started = false;
   int? lastLandedAt;
+  String? lastLandedCard;
+  Future<void> delivery = Future<void>.value();
   final requests = <int>{};
   int writesInFlight = 0;
   final attempted = <String>{};
   final mentionSources = <String>{};
-  final reactionTimers = <Timer, Completer<void>>{};
+  final timers = <Timer, Completer<void>>{};
   final reactions = <Future<void>>[];
   final typing = <String, LunaTypingRhythm>{};
   Timer? mergeTimer;
   int mergeDue = 0;
-  Timer? deliveryTimer;
-  Completer<void>? deliveryGate;
   Timer? lateTimer;
   Completer<void>? lateGate;
   int lateDue = 0;
@@ -672,16 +888,13 @@ class _GroupTurn {
     for (final id in requests) {
       LunaRustBridge.cancelRequest(id);
     }
-    for (final MapEntry(key: timer, value: gate) in reactionTimers.entries) {
+    for (final MapEntry(key: timer, value: gate) in timers.entries) {
       timer.cancel();
       if (!gate.isCompleted) gate.complete();
     }
-    reactionTimers.clear();
+    timers.clear();
     mergeTimer?.cancel();
-    deliveryTimer?.cancel();
     lateTimer?.cancel();
-    final delivery = deliveryGate;
-    if (delivery != null && !delivery.isCompleted) delivery.complete();
     lateGate?.complete();
     lateGate = null;
     for (final rhythm in typing.values) {

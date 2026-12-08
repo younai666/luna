@@ -153,11 +153,27 @@ fn set_order(conn: &Connection, rows: impl Iterator<Item = StickerDto>) -> DbRes
 }
 
 pub(crate) fn ready(conn: &Connection) -> DbResult<bool> {
-    Ok(
-        conn.query_row("SELECT EXISTS(SELECT 1 FROM ai_stickers_fts)", [], |row| {
-            row.get(0)
-        })?,
-    )
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stickers WHERE library_scope='ai')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn label_summary(conn: &Connection) -> DbResult<Vec<String>> {
+    let mut query = conn.prepare_cached(
+        "WITH catalog AS (
+            SELECT emotion,tags FROM stickers
+            WHERE library_scope='ai' AND tagged_at_ms IS NOT NULL
+         ), labels(word,emotion) AS (
+            SELECT emotion,1 FROM catalog UNION ALL
+            SELECT tag.value,0 FROM catalog, json_each(catalog.tags) tag
+         )
+         SELECT word FROM labels WHERE length(word) BETWEEN 2 AND 12
+         GROUP BY word ORDER BY count(*) DESC,max(emotion) DESC,word LIMIT 8",
+    )?;
+    let rows = query.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 #[derive(Clone, Debug, Deserialize)]

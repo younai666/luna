@@ -12,7 +12,6 @@ import 'package:luna/chat/luna_role_chat_actions.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
-import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
@@ -20,6 +19,7 @@ import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/api/private_chat.dart';
 import 'package:luna/src/rust/api/proactive.dart' as rust_proactive;
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
@@ -97,11 +97,18 @@ class LunaChatEngine extends ChangeNotifier {
       <LunaConversationSummary>[];
   final Map<String, List<LunaChatMessage>> _messagesByConversation =
       <String, List<LunaChatMessage>>{};
+  final _loadingHistories = <String, Future<List<LunaChatMessage>>>{};
+  final _historyRevisions = <String, int>{};
+  final _pendingHistoryEdits = <PrivateChatEditDto>[];
+  Map<String, LunaConversationSummary> _queuedHistoryConversations = const {};
+  Map<String, int> _queuedHistoryDrafts = const {};
+  (String?, int, int) _queuedHistoryState = (null, 0, 0);
+  Map<String, LunaChatPreview> _historyPreviews = const {};
   final LunaComposerDrafts _composerDrafts = LunaComposerDrafts();
   late final LunaGroupChats groupChats = LunaGroupChats(_composerDrafts);
   final Map<String, bool> _queuedMaintenance = {};
   final Set<String> _maintaining = {};
-  final _memoryIndexing = <String, Future<List<LunaChatMessage>?>>{};
+  final _memoryIndexing = <String, Future<int?>>{};
   final Map<String, Timer> _reflectionTimers = {};
   int _composerPickToken = 0;
   final Map<String, int> _composerPickTokenByScope = <String, int>{};
@@ -182,8 +189,19 @@ class LunaChatEngine extends ChangeNotifier {
   LunaComposerDrafts get composerDrafts => _composerDrafts;
   List<LunaConversationSummary> get conversations =>
       List<LunaConversationSummary>.unmodifiable(_conversations);
-  Map<String, List<LunaChatMessage>> get messagesByConversation =>
-      Map<String, List<LunaChatMessage>>.unmodifiable(_messagesByConversation);
+  bool isRoleHistoryReady(String cardId) {
+    final conversation = conversationForCard(cardId);
+    return _historyHydrated &&
+        !_historyLoadFailed &&
+        (conversation == null ||
+            _messagesByConversation.containsKey(conversation.id));
+  }
+
+  LunaChatPreview conversationPreview(String id) {
+    final messages = _messagesByConversation[id];
+    if (messages != null) return LunaChatStorage.previewForMessages(messages);
+    return _historyPreviews[id] ?? (message: null, lastAtMs: null);
+  }
 
   void _emit() {
     if (!_disposed) notifyListeners();
@@ -317,6 +335,19 @@ class LunaChatEngine extends ChangeNotifier {
     if (_disposed || _historyLoadFailed || _openCardId != cardId) return;
     final previousConvId = _activeConversationId;
     final nextConvId = conversationForCard(cardId)?.id;
+    if (nextConvId != null &&
+        !_messagesByConversation.containsKey(nextConvId)) {
+      try {
+        await _ensureConversationHistory(nextConvId);
+      } on String catch (error) {
+        _reportHistoryLoadFailure(error);
+        return;
+      }
+      if (_disposed || _openCardId != cardId) return;
+      if (conversationForCard(cardId)?.id != nextConvId) {
+        return enterRoleChat(cardId);
+      }
+    }
     if (previousConvId != null && previousConvId != nextConvId) {
       _scheduleMaintenance(previousConvId, flushTail: true);
     }
@@ -328,9 +359,10 @@ class LunaChatEngine extends ChangeNotifier {
       unawaited(LunaRustBridge.selectCharacterCard(cardId));
     }
     if (nextConvId != null) {
-      if (_setUnread(nextConvId, false)) unawaited(_persistChatHistory());
+      _setUnread(nextConvId, false);
       _scheduleMaintenance(nextConvId);
     }
+    unawaited(_persistChatChanges());
     if (_foreground) {
       unawaited(LunaBackgroundBridge.setActiveForegroundRole(cardId));
     }
@@ -449,21 +481,23 @@ class LunaChatEngine extends ChangeNotifier {
       _messagesByConversation[id] = const <LunaChatMessage>[];
     }
     _emit();
-    _persistChatHistory();
+    await _persistChatChanges();
   }
 
   Future<void> clearRoleChat(String cardId) async {
     await _historyReady;
-    if (_disposed || _historyLoadFailed) return;
+    if (_disposed) return;
+    if (_historyLoadFailed) throw '无法读取单聊记录';
     final conv = conversationForCard(cardId);
     if (conv == null) {
       await _composerDrafts.forgetRole(cardId);
+      await _persistChatChanges();
       _emit();
       return;
     }
     final String convId = conv.id;
-    final List<LunaChatMessage> oldMessages =
-        _messagesByConversation[convId] ?? const <LunaChatMessage>[];
+    final oldMessages = await _ensureConversationHistory(convId);
+    if (_disposed || _conversation(convId) == null) return;
     if (_openCardId == cardId) _endFollowupChain();
     final session = _replySessions[cardId];
     final discardedEvents = <String>{
@@ -484,6 +518,7 @@ class LunaChatEngine extends ChangeNotifier {
     _evictCachedPhotos(oldMessages);
 
     _messagesByConversation.remove(convId);
+    _historyRevisions.remove(convId);
     if (conv.isPinned) {
       final replacementId = 'chat_${++_conversationSeq}';
       _conversations[_conversations.indexOf(conv)] = LunaConversationSummary(
@@ -505,13 +540,17 @@ class LunaChatEngine extends ChangeNotifier {
     _conversationEntryMessageId = null;
     _emit();
 
-    final bool saved = await _persistChatHistory(discardBackup: true);
+    final bool saved = await _persistChatChanges();
+    if (!saved && LunaChatStorage.isPersistenceAvailable) {
+      throw '无法清空单聊记录';
+    }
     if (saved) {
       if (discardedEvents.isNotEmpty) {
         await LunaRustBridge.ackBackgroundInboxEvents(discardedEvents.toList());
       }
       await _composerDrafts.forgetConversation(convId);
       await _composerDrafts.forgetRole(cardId);
+      await _persistChatChanges();
       try {
         await _memoryReconciliation;
         await LunaRustBridge.deleteMemoryHistory(convId, cardId);
@@ -528,11 +567,13 @@ class LunaChatEngine extends ChangeNotifier {
 
   Future<void> deleteRoleChat(String cardId) async {
     await _historyReady;
-    if (_disposed || _historyLoadFailed) return;
+    if (_disposed) return;
+    if (_historyLoadFailed) throw '无法读取单聊记录';
     final conv = conversationForCard(cardId);
-    final List<LunaChatMessage> oldMessages = conv == null
+    final oldMessages = conv == null
         ? const <LunaChatMessage>[]
-        : (_messagesByConversation[conv.id] ?? const <LunaChatMessage>[]);
+        : await _ensureConversationHistory(conv.id);
+    if (_disposed || (conv != null && _conversation(conv.id) == null)) return;
     if (_openCardId == cardId) _endFollowupChain();
     _cancelPendingReply(cardId);
     if (conv != null) {
@@ -543,6 +584,7 @@ class LunaChatEngine extends ChangeNotifier {
       _lastDeliveredByConversation.remove(conv.id);
       _conversations.remove(conv);
       _messagesByConversation.remove(conv.id);
+      _historyRevisions.remove(conv.id);
     }
     if (_activeCardId == cardId) {
       _activeCardId = null;
@@ -551,7 +593,10 @@ class LunaChatEngine extends ChangeNotifier {
     _evictCachedPhotos(oldMessages);
     _emit();
 
-    final bool saved = await _persistChatHistory(discardBackup: true);
+    final bool saved = await _persistChatChanges();
+    if (!saved && LunaChatStorage.isPersistenceAvailable) {
+      throw '无法删除单聊记录';
+    }
     if (saved) {
       if (conv != null) {
         await _composerDrafts.forgetConversation(conv.id);
@@ -561,6 +606,7 @@ class LunaChatEngine extends ChangeNotifier {
         );
       }
       await _composerDrafts.forgetRole(cardId);
+      await _persistChatChanges();
     }
   }
 
@@ -719,7 +765,7 @@ class LunaChatEngine extends ChangeNotifier {
     final conv = conversationForCard(card);
     if (conv != null && _setUnread(conv.id, false)) {
       _emit();
-      unawaited(_persistChatHistory());
+      unawaited(_persistChatChanges());
     }
     _refreshTopPillForCurrentRole();
     if (_foreground) {
@@ -808,7 +854,7 @@ class LunaChatEngine extends ChangeNotifier {
     LunaStickerAttachment? sticker,
     String? reservedConversationId,
   }) {
-    if (!_historyHydrated || _historyLoadFailed) return false;
+    if (!isRoleHistoryReady(cardId)) return false;
     final String trimmedText = text.trim();
     if (trimmedText.isEmpty && photos.isEmpty && sticker == null) return false;
 
@@ -908,21 +954,20 @@ class LunaChatEngine extends ChangeNotifier {
       }
     }
 
-    _messagesByConversation[targetConversationId] =
-        List<LunaChatMessage>.unmodifiable(<LunaChatMessage>[
-          for (final previous in current)
-            if (!replaced.contains(previous.replyTurnId))
-              previous
-            else if (!previous.isUser && !previous.replyDeferred)
-              previous.copyWith(completeReply: true)
-            else if (previous.isUser)
-              previous.copyWith(
-                replyTurnId: turn.id,
-                replyState: LunaReplyState.pending,
-                clearReaction: true,
-              ),
-          userMessage,
-        ]);
+    _stageChatMessages(targetConversationId, [
+      for (final previous in current)
+        if (!replaced.contains(previous.replyTurnId))
+          previous
+        else if (!previous.isUser && !previous.replyDeferred)
+          previous.copyWith(completeReply: true)
+        else if (previous.isUser)
+          previous.copyWith(
+            replyTurnId: turn.id,
+            replyState: LunaReplyState.pending,
+            clearReaction: true,
+          ),
+      userMessage,
+    ]);
     if (LunaRustBridge.hasMemoryStorage) {
       runLunaDetached(
         _recordUserActivityAndSyncSchedule(
@@ -935,7 +980,7 @@ class LunaChatEngine extends ChangeNotifier {
     }
     _emit();
 
-    final saved = _persistChatHistory();
+    final saved = _persistChatChanges();
     unawaited(_composerDrafts.flush());
     if (sentRevision != null) {
       runLunaDetached(

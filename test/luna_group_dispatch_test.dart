@@ -1,32 +1,41 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64, PlatformInt64Util;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/luna_chat_engine.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
+import 'package:luna/screens/luna_group_chat_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_group_chats.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/proactive.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_group_mention_picker.dart';
 
 import 'support/luna_test_io.dart';
 
 const _oak = 'group_oak';
 const _pine = 'group_pine';
 const _names = {'lin': '林晚', 'yun': '云', 'yu': '雨', 'xia': '夏'};
+const _png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf5YAAAAASUVORK5CYII=';
 
 int get _now => clock.now().millisecondsSinceEpoch;
 PlatformInt64 _int64(int value) => PlatformInt64Util.from(value);
@@ -40,6 +49,8 @@ GroupMessageDto _row(
   bool mentionsUser = false,
   List<String> mentions = const [],
   List<GroupReactionDto> reactions = const [],
+  int photos = 0,
+  String? quote,
 }) => GroupMessageDto(
   position: _int64(position),
   messageId: id,
@@ -51,7 +62,8 @@ GroupMessageDto _row(
   isSystemEvent: system,
   mentionsUser: mentionsUser,
   reactions: reactions,
-  photoCount: 0,
+  photoCount: photos,
+  replyToMessageId: quote,
   sentAtMs: _int64(_now),
   localDate: '2026-12-08',
   localOffsetMinutes: 540,
@@ -74,10 +86,18 @@ class _GroupApi extends RustLibApi {
   String? reactionTarget;
   String? lateCard;
   List<String> Function(String) speakers = (_) => ['lin', 'yun'];
+  final independent = <String>{};
+  final dependencies = <String, String>{};
   Future<void> Function(_Call)? beforePrepare;
   List<String> Function(String card)? mentions;
+  List<GroupReactionDto> Function(GroupMessageDto)? observers;
   GroupSpeakerPlanDto? promoted;
   String? proactiveTyping;
+  String? imageTurnText;
+  Future<void> Function()? beforeImage;
+  final imageRequests =
+      <({int request, String card, ChatImageInput? reference})>[];
+  final archivedAtCommit = <String, int>{};
   List<GroupMessageDto> history(String id) => rows.putIfAbsent(id, () => []);
 
   @override
@@ -183,7 +203,13 @@ class _GroupApi extends RustLibApi {
     required GroupUserMessageInput message,
   }) async {
     final feed = history(groupId);
-    final row = _row(message.messageId, feed.length + 1, message.content);
+    final row = _row(
+      message.messageId,
+      feed.length + 1,
+      message.content,
+      photos: message.photoCount,
+      quote: message.replyToMessageId,
+    );
     feed.add(row);
     return row;
   }
@@ -222,7 +248,9 @@ class _GroupApi extends RustLibApi {
           for (final (i, card) in ids.indexed)
             GroupSpeakerPlanDto(
               cardId: card,
-              afterCardId: i == 0 ? null : ids[i - 1],
+              afterCardId: i == 0 || independent.contains(card)
+                  ? null
+                  : dependencies[card] ?? ids[i - 1],
               wave: card == lateCard
                   ? GroupReplyWave.later
                   : GroupReplyWave.first,
@@ -256,6 +284,8 @@ class _GroupApi extends RustLibApi {
       previous.content,
       card: previous.senderCardId,
       reactions: [reaction],
+      photos: previous.photoCount,
+      quote: previous.replyToMessageId,
     );
   }
 
@@ -275,16 +305,87 @@ class _GroupApi extends RustLibApi {
     );
     prepared.add(call);
     await beforePrepare?.call(call);
+    final image = _hasImage(groupId, turnId, cardId);
     return GroupPreparedReplyDto(
       status: GroupReplyStatus.sent,
       messages: [
-        for (var index = 0; index < (cardId == 'lin' ? 2 : 1); index++)
-          _row('$turnId-$cardId-$index', 0, '接着说这一句', card: cardId),
+        for (
+          var index = 0;
+          index <
+              (image
+                  ? 3
+                  : cardId == 'lin'
+                  ? 2
+                  : 1);
+          index++
+        )
+          _replyRow(groupId, turnId, cardId, index, 0),
       ],
       nextMessageIndex: 0,
       completed: false,
       attention: ReplyAttention.engaged,
       rhythm: ReplyTypingRhythm.steady,
+      image: image
+          ? const GroupReplyImageDto(
+              messageIndex: 1,
+              directive: ImageGenDirectiveDto(
+                prompt: 'warm blue poster',
+                isGif: false,
+                useImg2Img: true,
+              ),
+            )
+          : null,
+    );
+  }
+
+  bool _hasImage(String group, String turn, String card) =>
+      card == 'lin' &&
+      history(group)
+          .any((row) => row.messageId == turn && row.content == imageTurnText);
+
+  GroupMessageDto _replyRow(
+    String group,
+    String turn,
+    String card,
+    int index,
+    int position,
+  ) {
+    final media = _hasImage(group, turn, card);
+    return _row(
+      '$turn-$card-$index',
+      position,
+      media ? ['先给你看', '', '改成蓝色啦'][index] : '接着说这一句',
+      card: card,
+      photos: media && index == 1 ? 1 : 0,
+      quote: media && index == 1 ? turn : null,
+      mentions: mentions?.call(card) ?? const [],
+    );
+  }
+
+  @override
+  Future<GeneratedImageResultDto?>
+  crateApiImageGenerationGenerateLunaImageCancellable({
+    required String prompt,
+    required bool isGif,
+    ChatImageInput? referenceImage,
+    required String cardId,
+    required int requestId,
+  }) async {
+    imageRequests.add((
+      request: requestId,
+      card: cardId,
+      reference: referenceImage,
+    ));
+    await beforeImage?.call();
+    return const GeneratedImageResultDto(
+      ok: true,
+      statusCode: 200,
+      latencyMs: 100,
+      mimeType: 'image/png',
+      base64Data: _png,
+      isSpriteSheetForGif: false,
+      errorMessage: '',
+      usedModel: 'fixture',
     );
   }
 
@@ -294,6 +395,7 @@ class _GroupApi extends RustLibApi {
     required String turnId,
     required String cardId,
     required int messageIndex,
+    required bool imageSaved,
     required int requestId,
   }) async {
     committed.add((
@@ -304,15 +406,32 @@ class _GroupApi extends RustLibApi {
       at: _now,
     ));
     final feed = history(groupId);
-    final row = _row(
-      '$turnId-$cardId-$messageIndex',
+    final row = _replyRow(
+      groupId,
+      turnId,
+      cardId,
+      messageIndex,
       feed.length + 1,
-      '接着说这一句',
-      card: cardId,
-      mentions: mentions?.call(cardId) ?? const [],
     );
+    if (row.photoCount != 0) {
+      if (!imageSaved) {
+        return const GroupReplyResultDto(
+          status: GroupReplyStatus.failed,
+          messages: [],
+          observerReactions: [],
+        );
+      }
+      archivedAtCommit[row.messageId] = (await LunaChatStorage.loadGroupPhotos(
+        groupId,
+        row.messageId,
+      )).length;
+    }
     feed.add(row);
-    return GroupReplyResultDto(status: GroupReplyStatus.sent, messages: [row]);
+    return GroupReplyResultDto(
+      status: GroupReplyStatus.sent,
+      messages: [row],
+      observerReactions: observers?.call(row) ?? [],
+    );
   }
 
   @override
@@ -320,6 +439,7 @@ class _GroupApi extends RustLibApi {
     required String groupId,
     required String turnId,
     required String cardId,
+    required int requestId,
   }) async => promoted;
 
   @override
@@ -388,12 +508,13 @@ Future<void> _send(
   WidgetTester tester,
   LunaGroupChats chats,
   String id,
-  String text,
-) async {
+  String text, {
+  List<LunaPickedPhoto> photos = const [],
+}) async {
   bool? submitted;
   unawaited(
     chats
-        .send(id, LunaOutgoingMessage(text: text))
+        .send(id, LunaOutgoingMessage(text: text, photos: photos))
         .then((sent) => submitted = sent),
   );
   await pumpUntilIo(tester, () => submitted != null);
@@ -437,9 +558,10 @@ Future<List<LunaChatMessage>> _snapshot(
 void main() {
   late LunaGroupChats chats;
   late _GroupApi api;
+  late Directory root;
 
   setUp(() {
-    final root = Directory.systemTemp.createTempSync('luna_g3_dispatch_');
+    root = Directory.systemTemp.createTempSync('luna_g3_dispatch_');
     LunaChatStorage.storageDirOverride = root.path;
     api = _GroupApi();
     chats = LunaGroupChats(LunaComposerDrafts());
@@ -451,6 +573,67 @@ void main() {
       await root.delete(recursive: true);
     });
   });
+
+  testWidgets(
+    'sending everyone mentions keeps one feed with the keyboard open',
+    (tester) async {
+      tester.view.physicalSize = const Size(411, 923);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      api.speakers = (_) => [];
+      await _open(tester, chats, _oak);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: LunaGroupChatScreen(
+            details: chats.detailsFor(_oak)!,
+            groups: chats,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final feed = find.byKey(LunaChatFeed.feedListKey);
+      final scrollable = find.descendant(
+        of: feed,
+        matching: find.byType(Scrollable),
+      );
+      final initial = tester.state<ScrollableState>(scrollable);
+      final controller = tester.widget<CustomScrollView>(feed).controller!;
+      final field = find.byType(TextField);
+      await tester.showKeyboard(field);
+
+      for (var i = 0; i < 4; i++) {
+        await tester.enterText(field, '@');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(LunaGroupMentionPicker.everyoneKey));
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+        for (var frame = 0; frame < 24; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tester.takeException(), isNull);
+          expect(find.byType(ErrorWidget), findsNothing);
+          expect(tester.state<ScrollableState>(scrollable), same(initial));
+          expect(controller.positions, hasLength(1));
+          expect(tester.testTextInput.isVisible, isTrue);
+        }
+        expect(api.history(_oak), hasLength(i + 1));
+        expect(api.history(_oak).last.content, '@所有人');
+        expect(
+          find.byKey(
+            LunaChatFeed.userBubbleKey(api.history(_oak).last.messageId),
+          ),
+          findsOneWidget,
+        );
+      }
+      await _advance(tester, () => api.scheduled.isNotEmpty);
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      await _snapshot(tester, _oak);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('the draft prefix uses the current accent on both surfaces', (
     tester,
@@ -476,7 +659,7 @@ void main() {
           theme: buildLunaTheme(),
           home: LunaChatListScreen(
             conversations: const [],
-            messagesByConversation: const {},
+            conversationPreview: (_) => (message: null, lastAtMs: null),
             draftPreviewFor: (_) => '未发出的草稿',
             onOpenRole: (_) {},
             onCreateRole: () {},
@@ -562,7 +745,7 @@ void main() {
           theme: buildLunaTheme(),
           home: LunaChatListScreen(
             conversations: const [],
-            messagesByConversation: const {},
+            conversationPreview: (_) => (message: null, lastAtMs: null),
             draftPreviewFor: (_) => null,
             onOpenRole: (_) {},
             onCreateRole: () {},
@@ -685,6 +868,150 @@ void main() {
       (group: _oak, flush: true, replies: 3),
     ]);
   });
+
+  void stubMedia(WidgetTester tester, File generated) {
+    const channel = MethodChannel('com.luna.luna/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'encodePhotoForVision' => {'mimeType': 'image/png', 'base64': _png},
+        'saveGeneratedMedia' => {
+          'path': generated.path,
+          'name': 'generated.png',
+        },
+        _ => null,
+      },
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  }
+
+  testWidgets(
+    'group image keeps its authored position and recovers from the per-message archive',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.imageTurnText = '把照片改成蓝色';
+      final generated = File('${root.path}/generated.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      final reference = File('${root.path}/reference.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      stubMedia(tester, generated);
+      final inFlight = Completer<void>();
+      api.beforeImage = () => inFlight.future;
+      await _send(
+        tester,
+        chats,
+        _oak,
+        api.imageTurnText!,
+        photos: [LunaPickedPhoto(path: reference.path, name: 'reference.png')],
+      );
+      await _advance(tester, () => api.imageRequests.isNotEmpty);
+      final imageRequest = api.imageRequests.single;
+      expect(imageRequest.card, 'lin');
+      expect(imageRequest.reference?.base64Data, _png);
+      expect(chats.messagesFor(_oak).last.text, '先给你看');
+      await tester.pump(const Duration(seconds: 8));
+      expect(api.committed.map((row) => row.index), [0]);
+      inFlight.complete();
+      await tester.pump(const Duration(seconds: 1));
+      await pumpUntilIo(tester, () => chats.messagesFor(_oak).length >= 3);
+      final picture = chats.messagesFor(_oak).last;
+      expect(api.archivedAtCommit[picture.id], 1);
+      expect(picture.replyToMessageId, chats.messagesFor(_oak).first.id);
+      expect(picture.photos.single.path, contains(picture.id));
+      final posted = api.committed.last.at;
+      await _advance(tester, () => api.committed.length == 4);
+      expect(api.committed[2].at - posted, greaterThan(0));
+      expect(chats.messagesFor(_oak).map((message) => message.text), [
+        '把照片改成蓝色',
+        '先给你看',
+        '',
+        '改成蓝色啦',
+        '接着说这一句',
+      ]);
+      await _snapshot(tester, _oak);
+      final restored = await tester.runAsync(() async {
+        await LunaChatStorage.clearGroupMessages(_oak);
+        return LunaGroupBridge.syncMessages(_oak);
+      });
+      final restoredPhoto = restored!.firstWhere(
+        (item) => item.id == picture.id,
+      );
+      expect(restoredPhoto.replyToMessageId, picture.replyToMessageId);
+      expect(restoredPhoto.photos, picture.photos);
+      expect(File(restoredPhoto.photos.single.path).existsSync(), isTrue);
+    },
+  );
+
+  testWidgets(
+    'a new group send cancels a pending image and its post-image bubble',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.imageTurnText = '把照片改成蓝色';
+      api.speakers = (text) => text == api.imageTurnText ? ['lin'] : ['yun'];
+      final reference = File('${root.path}/reference.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      stubMedia(tester, reference);
+      final inFlight = Completer<void>();
+      api.beforeImage = () => inFlight.future;
+      await _send(
+        tester,
+        chats,
+        _oak,
+        api.imageTurnText!,
+        photos: [LunaPickedPhoto(path: reference.path, name: 'reference.png')],
+      );
+      await _advance(tester, () => api.imageRequests.isNotEmpty);
+      final first = api.committed.single;
+      await _send(tester, chats, _oak, '先换个话题');
+      expect(api.canceled, contains(api.imageRequests.single.request));
+      inFlight.complete();
+      await _advance(tester, () => api.committed.length == 2);
+      expect(api.committed.where((row) => row.turn == first.turn), [first]);
+      expect(
+        chats.messagesFor(_oak).where((row) => !row.isUser && row.hasPhotos),
+        isEmpty,
+      );
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'a failed image reports its error and stops only the image speaker',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.imageTurnText = '把照片改成蓝色';
+      String? failure;
+      unawaited(
+        chats.open(_oak, onImageFailure: (message) => failure = message),
+      );
+      final reference = File('${root.path}/reference.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      stubMedia(tester, File('${root.path}/missing-generated.png'));
+      await _send(
+        tester,
+        chats,
+        _oak,
+        api.imageTurnText!,
+        photos: [LunaPickedPhoto(path: reference.path, name: 'reference.png')],
+      );
+      await _advance(tester, () => api.imageRequests.isNotEmpty);
+      await tester.pump(const Duration(seconds: 4));
+      await pumpUntilIo(tester, () => failure != null);
+      expect(failure, '无法保存到群聊');
+      await _advance(tester, () => api.committed.length == 3);
+      expect(api.committed.map((item) => (item.card, item.index)), [
+        ('lin', 0),
+        ('lin', 1),
+        ('yun', 0),
+      ]);
+      expect(
+        chats.messagesFor(_oak).where((row) => !row.isUser && row.hasPhotos),
+        isEmpty,
+      );
+      await _snapshot(tester, _oak);
+    },
+  );
 
   testWidgets(
     'interjection cancels a request and an undelivered segment, then skips a failed role',
@@ -809,6 +1136,129 @@ void main() {
         {'xia': '😂'},
       );
       expect(chats.messagesFor(_oak).last.groupReactions, isEmpty);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'independent speakers overlap and land while a dependent reads the full prior reply',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.speakers = (_) => ['lin', 'yun', 'yu'];
+      api.independent.add('yun');
+      api.dependencies['yu'] = 'lin';
+      final first = Completer<void>();
+      final peer = Completer<void>();
+      List<int>? preceding;
+      api.beforePrepare = (call) async {
+        switch (call.card) {
+          case 'lin':
+            await first.future;
+          case 'yun':
+            await peer.future;
+          case 'yu':
+            preceding = api.committed
+                .where((item) => item.card == 'lin')
+                .map((item) => item.index)
+                .toList();
+        }
+      };
+      await _send(tester, chats, _oak, '看看这个梗');
+      await _advance(tester, () => api.prepared.length == 2);
+      expect(api.prepared.map((call) => call.card), ['lin', 'yun']);
+      expect(chats.typingTextFor(_oak), '林晚等2人正在输入');
+      first.complete();
+      await _advance(tester, () => api.committed.length == 3);
+      expect(api.prepared.map((call) => call.card), ['lin', 'yun', 'yu']);
+      expect(preceding, [0, 1]);
+      peer.complete();
+      await _advance(tester, () => api.committed.length == 4);
+      expect(api.committed.map((item) => (item.card, item.index)), [
+        ('lin', 0),
+        ('lin', 1),
+        ('yu', 0),
+        ('yun', 0),
+      ]);
+      expect(chats.typingTextFor(_oak), isNull);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'new epoch cancels both independent requests and hides both typers',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.speakers = (text) => text == '热聊' ? ['lin', 'yun'] : ['yu'];
+      api.independent.add('yun');
+      final blocked = Completer<void>();
+      api.beforePrepare = (call) async {
+        if (call.card != 'yu') await blocked.future;
+      };
+      await _send(tester, chats, _oak, '热聊');
+      await _advance(tester, () => api.prepared.length == 2);
+      expect(chats.typingTextFor(_oak), '林晚等2人正在输入');
+      await _send(tester, chats, _oak, '等等');
+      expect(
+        api.canceled,
+        containsAll(api.prepared.map((call) => call.request)),
+      );
+      expect(chats.typingTextFor(_oak), isNull);
+      blocked.complete();
+      await _advance(tester, () => api.committed.isNotEmpty);
+      expect(api.committed.single.card, 'yu');
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'observer reaction waits after the AI bubble and cancels with its turn',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.speakers = (_) => ['yun'];
+      api.observers = (row) => [
+        GroupReactionDto(cardId: 'xia', emoji: '😂', messageId: row.messageId),
+      ];
+      await _send(tester, chats, _oak, '这一句好笑');
+      await _advance(tester, () => api.committed.length == 1);
+      final first = api.history(_oak).last.messageId;
+      await tester.pump(const Duration(milliseconds: 2900));
+      expect(api.reacted, isEmpty);
+      await _advance(tester, () => api.reacted.isNotEmpty, limit: 5300);
+      expect(api.reacted.single.target, first);
+      expect(
+        api.reacted.single.at - api.committed.single.at,
+        inInclusiveRange(3000, 8100),
+      );
+      expect(chats.messagesFor(_oak).last.groupReactions, {'xia': '😂'});
+
+      await _send(tester, chats, _oak, '还有一句');
+      await _advance(tester, () => api.committed.length == 2);
+      api.speakers = (_) => [];
+      await _send(tester, chats, _oak, '换个话题');
+      await tester.pump(const Duration(seconds: 9));
+      expect(api.reacted.map((event) => event.target), [first]);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'late lurker starts within 12 to 35 seconds of finishing the main wave',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.lateCard = 'yu';
+      api.speakers = (_) => ['yun', 'yu'];
+      int? lateStarted;
+      api.beforePrepare = (call) async {
+        if (call.card == 'yu') lateStarted = _now;
+      };
+      await _send(tester, chats, _oak, '隔一会儿再接梗');
+      await _advance(tester, () => api.committed.length == 1);
+      final lastWave = api.committed.single.at;
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      await _snapshot(tester, _oak);
+      await _advance(tester, () => lateStarted != null, limit: 36000);
+      expect(lateStarted! - lastWave, inInclusiveRange(12000, 35200));
+      await _advance(tester, () => api.committed.length == 2);
       await _snapshot(tester, _oak);
     },
   );

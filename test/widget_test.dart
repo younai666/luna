@@ -41,6 +41,7 @@ import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
+import 'support/private_chat_fixture.dart';
 
 Finder _findUserBubbles() => find.byWidgetPredicate((Widget w) {
   final Key? key = w.key;
@@ -602,25 +603,57 @@ void main() {
         LunaChatStorage.resetForTest();
         root.deleteSync(recursive: true);
       });
-      final core = Directory.fromUri(root.uri.resolve('luna_core/'))
-        ..createSync();
-      File.fromUri(core.uri.resolve('chat_history.json')).writeAsStringSync('''
-{
-  "version": 1, "activeConversationId": "chat_1", "conversationSeq": 3, "messageSeq": 3,
-  "conversations": [
-    {"id": "chat_1", "title": "旧版默认会话"},
-    {"id": "chat_2", "title": "旧置顶会话", "characterCardId": "other_role", "isPinned": true},
-    {"id": "chat_3", "title": "最近会话", "characterCardId": "other_role"}
-  ],
-  "messagesByConversation": {
-    "chat_1": [{"id": "msg_1", "sender": "user", "text": "默认对话内容", "sentAtMs": 100}],
-    "chat_2": [{"id": "msg_2", "sender": "user", "text": "置顶旧内容", "sentAtMs": 200}],
-    "chat_3": [{"id": "msg_3", "sender": "user", "text": "对方最新内容", "sentAtMs": 300}]
-  }
-}
-''');
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          const LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(id: "chat_1", title: "旧版默认会话"),
+              LunaConversationSummary(
+                id: "chat_2",
+                title: "旧置顶会话",
+                characterCardId: "other_role",
+                isPinned: true,
+              ),
+              LunaConversationSummary(
+                id: "chat_3",
+                title: "最近会话",
+                characterCardId: "other_role",
+              ),
+            ],
+            messagesByConversation: {
+              "chat_1": [
+                LunaChatMessage(
+                  id: "msg_1",
+                  sender: LunaMessageSender.user,
+                  text: "默认对话内容",
+                  sentAtMs: 100,
+                ),
+              ],
+              "chat_2": [
+                LunaChatMessage(
+                  id: "msg_2",
+                  sender: LunaMessageSender.user,
+                  text: "置顶旧内容",
+                  sentAtMs: 200,
+                ),
+              ],
+              "chat_3": [
+                LunaChatMessage(
+                  id: "msg_3",
+                  sender: LunaMessageSender.user,
+                  text: "对方最新内容",
+                  sentAtMs: 300,
+                ),
+              ],
+            },
+            activeConversationId: "chat_1",
+            conversationSeq: 3,
+            messageSeq: 3,
+          ),
+        ),
+      );
       await tester.runAsync(() async {
-        final loading = LunaChatStorage.load();
+        final loading = readPrivateHistory();
         await tester.pumpWidget(LunaApp(key: UniqueKey()));
         await loading;
       });
@@ -876,78 +909,93 @@ void main() {
       ),
       findsOneWidget,
     );
+    await waitForFileImages(tester);
     await tester.pumpWidget(const SizedBox.shrink());
     await readDurableDrafts(tester);
   });
 
-  testWidgets(
-    'Opening and reopening a long role chat lands on its latest message',
-    (tester) async {
-      final root = Directory.systemTemp.createTempSync('luna_chat_entry_');
-      LunaChatStorage.storageDirOverride = root.path;
-      addTearDown(() {
-        LunaChatStorage.resetForTest();
-        root.deleteSync(recursive: true);
-      });
-      const chatId = 'chat_1';
-      final messages = [
-        for (var i = 0; i < 120; i++)
-          LunaChatMessage(
-            id: 'msg_${i + 1}',
-            sender: i.isEven ? LunaMessageSender.user : LunaMessageSender.ai,
-            text: List.filled(i < 60 ? 1 : i % 8 + 2, '历史消息 $i').join('\n'),
-          ),
-        const LunaChatMessage(
-          id: 'msg_121',
-          sender: LunaMessageSender.ai,
-          text: '最新一条消息',
+  testWidgets('The list previews a long chat before paging it on first open', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('luna_chat_entry_');
+    LunaChatStorage.storageDirOverride = root.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      root.deleteSync(recursive: true);
+    });
+    const chatId = 'chat_1';
+    final messages = [
+      for (var i = 0; i < 540; i++)
+        LunaChatMessage(
+          id: 'msg_${i + 1}',
+          sender: i.isEven ? LunaMessageSender.user : LunaMessageSender.ai,
+          text: List.filled(i < 60 ? 1 : i % 8 + 2, '历史消息 $i').join('\n'),
         ),
-      ];
-      final saved = await tester.runAsync(
-        () => LunaChatStorage.save(
-          LunaChatHistorySnapshot(
-            conversations: const [
-              LunaConversationSummary(
-                id: chatId,
-                title: '会话入口测试',
-                characterCardId: 'luna_default',
-              ),
-            ],
-            messagesByConversation: {chatId: messages},
-            activeConversationId: null,
-            conversationSeq: 1,
-            messageSeq: messages.length,
-          ),
+      const LunaChatMessage(
+        id: 'msg_541',
+        sender: LunaMessageSender.ai,
+        text: '最新一条消息',
+      ),
+    ];
+    final saved = await tester.runAsync(
+      () => seedPrivateHistory(
+        LunaChatHistorySnapshot(
+          conversations: const [
+            LunaConversationSummary(
+              id: chatId,
+              title: '会话入口测试',
+              characterCardId: 'luna_default',
+            ),
+          ],
+          messagesByConversation: {chatId: messages},
+          activeConversationId: null,
+          conversationSeq: 1,
+          messageSeq: messages.length,
         ),
-      );
-      expect(saved, isTrue);
-      await tester.runAsync(() async {
-        final loading = LunaChatStorage.load();
-        await tester.pumpWidget(const LunaApp());
-        await loading;
-      });
-      await pumpUntilIo(
-        tester,
-        () => find.text('最新一条消息').evaluate().isNotEmpty,
-      );
-      await tester.pumpAndSettle();
+      ),
+    );
+    expect(saved, isTrue);
+    final db = privateChatFixture(root.path);
+    final openHistory = Completer<void>();
+    db.beforePage = (_) => openHistory.future;
+    await tester.pumpWidget(const LunaApp());
+    await pumpUntilIo(tester, () => find.text('最新一条消息').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    expect(db.pageReads, isEmpty);
+    await tester.tap(
+      find.byKey(LunaChatListScreen.roleTileKey('luna_default')),
+    );
+    await tester.pumpAndSettle();
+    await pumpUntilIo(
+      tester,
+      () =>
+          db.pageReads.isNotEmpty &&
+          find.byType(LiquidGlassInputBar).evaluate().isNotEmpty,
+    );
+    expect(db.pageReads, [chatId]);
+    final composer = tester.widget<LiquidGlassInputBar>(
+      find.byType(LiquidGlassInputBar),
+    );
+    expect(composer.onSubmit, isNull);
+    openHistory.complete();
+    await waitForComposer(tester);
+    await tester.pumpAndSettle();
+    expect(db.pageReads, [chatId, chatId]);
+    final latest = find.byKey(LunaChatFeed.aiBubbleKey('msg_541'));
+    expect(latest.hitTestable(), findsOneWidget);
+    expect(find.text('历史消息 0'), findsNothing);
 
-      final latest = find.byKey(LunaChatFeed.aiBubbleKey('msg_121'));
-      await _openRoleChat(tester, 'luna_default');
-      expect(latest.hitTestable(), findsOneWidget);
-      expect(find.text('历史消息 0'), findsNothing);
+    final feed = find.byKey(LunaChatFeed.feedListKey);
+    await tester.drag(feed, const Offset(0, 520));
+    await tester.pumpAndSettle();
+    expect(latest.hitTestable(), findsNothing);
+    await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+    await tester.pumpAndSettle();
 
-      final feed = find.byKey(LunaChatFeed.feedListKey);
-      await tester.drag(feed, const Offset(0, 520));
-      await tester.pumpAndSettle();
-      expect(latest.hitTestable(), findsNothing);
-      await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
-      await tester.pumpAndSettle();
-
-      await _openRoleChat(tester, 'luna_default');
-      expect(latest.hitTestable(), findsOneWidget);
-    },
-  );
+    await _openRoleChat(tester, 'luna_default');
+    expect(latest.hitTestable(), findsOneWidget);
+    expect(db.pageReads, [chatId, chatId]);
+  });
 
   testWidgets(
     'Chat feed orders messages top-down starting below top header and supports scrolling on long chats',
@@ -1351,7 +1399,18 @@ void main() {
       expect(find.text('沉浸模式'), findsNothing);
       expect(find.text('当前人设'), findsNothing);
       expect(find.text('外观'), findsOneWidget);
-      expect(find.text('关于 Luna'), findsOneWidget);
+      final transferCard = find.ancestor(
+        of: find.byKey(SettingsScreen.aboutRowKey),
+        matching: find.byType(LiquidGlassCard),
+      );
+      final actions = find.descendant(
+        of: transferCard,
+        matching: find.byType(LunaSettingsRow),
+      );
+      expect(
+        tester.widgetList<LunaSettingsRow>(actions).map((row) => row.title),
+        ['角色卡导出', '角色卡导入', '检查更新', '全局日志', '关于 Luna'],
+      );
 
       await tester.tap(find.byKey(SettingsScreen.personaEntryKey));
       await tester.pumpAndSettle();
@@ -1785,7 +1844,7 @@ void main() {
     expect(promoted.first.path, contains('luna_chat_media'));
     expect(File(promoted.first.path).existsSync(), isTrue);
 
-    await LunaChatStorage.save(
+    await seedPrivateHistory(
       LunaChatHistorySnapshot(
         conversations: const <LunaConversationSummary>[
           LunaConversationSummary(
@@ -1817,7 +1876,7 @@ void main() {
     );
     await LunaChatStorage.flushPending();
 
-    final LunaChatHistorySnapshot? loaded = await LunaChatStorage.load();
+    final LunaChatHistorySnapshot? loaded = await readPrivateHistory();
     expect(loaded, isNotNull);
     expect(loaded!.conversations.length, 1);
     expect(loaded.conversations.first.title, '永久保存的回忆');
@@ -1836,7 +1895,7 @@ void main() {
       deletedMessages: loaded.messagesByConversation['chat_1']!,
     );
     expect(File(promoted.first.path).existsSync(), isFalse);
-    await LunaChatStorage.save(
+    await seedPrivateHistory(
       const LunaChatHistorySnapshot(
         conversations: <LunaConversationSummary>[],
         messagesByConversation: <String, List<LunaChatMessage>>{},
@@ -1846,7 +1905,7 @@ void main() {
       ),
     );
     await LunaChatStorage.flushPending();
-    final LunaChatHistorySnapshot? afterDelete = await LunaChatStorage.load();
+    final LunaChatHistorySnapshot? afterDelete = await readPrivateHistory();
     expect(afterDelete, isNotNull);
     expect(afterDelete!.conversations, isEmpty);
     expect(afterDelete.messagesByConversation, isEmpty);
@@ -1867,33 +1926,42 @@ void main() {
       });
 
       // Pre-seed persisted chat history directly on disk (simulating previous session).
-      final Directory coreDir = Directory(
-        '${tempRoot.path}${Platform.pathSeparator}luna_core',
-      )..createSync(recursive: true);
-      File('${coreDir.path}${Platform.pathSeparator}chat_history.json')
-          .writeAsStringSync('''
-{
-  "version": 1,
-  "activeConversationId": "chat_1",
-  "conversationSeq": 1,
-  "messageSeq": 2,
-  "conversations": [
-    {"id": "chat_1", "title": "永久保存的回忆", "isPinned": true, "isArchived": false}
-  ],
-  "messagesByConversation": {
-    "chat_1": [
-      {"id": "msg_1", "sender": "user", "text": "退出后台也不能丢哦", "reactionEmoji": "❤️"},
-      {"id": "msg_2", "sender": "ai", "text": "放心啦，我都好好收着呢。"}
-    ]
-  },
-  "rollingSummaryByConversation": {},
-  "compactedTailStartByConversation": {}
-}
-''');
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          const LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: "chat_1",
+                title: "永久保存的回忆",
+                isPinned: true,
+                isArchived: false,
+              ),
+            ],
+            messagesByConversation: {
+              "chat_1": [
+                LunaChatMessage(
+                  id: "msg_1",
+                  sender: LunaMessageSender.user,
+                  text: "退出后台也不能丢哦",
+                  reactionEmoji: "❤️",
+                ),
+                LunaChatMessage(
+                  id: "msg_2",
+                  sender: LunaMessageSender.ai,
+                  text: "放心啦，我都好好收着呢。",
+                ),
+              ],
+            },
+            activeConversationId: "chat_1",
+            conversationSeq: 1,
+            messageSeq: 2,
+          ),
+        ),
+      );
 
       // 1. Cold-boot LunaApp and confirm full restoration!
       await tester.runAsync(() async {
-        final loading = LunaChatStorage.load();
+        final loading = readPrivateHistory();
         await tester.pumpWidget(LunaApp(key: UniqueKey()));
         await loading;
       });
@@ -1926,16 +1994,9 @@ void main() {
       await tester.tap(find.bySemanticsLabel('返回'));
       await tester.pumpAndSettle();
       expect(find.text('退出后台也不能丢哦'), findsNothing);
-      final String diskAfter = File(
-        '${coreDir.path}${Platform.pathSeparator}chat_history.json',
-      ).readAsStringSync();
-      expect(diskAfter, isNot(contains('永久保存的回忆')));
-      expect(diskAfter, isNot(contains('退出后台也不能丢哦')));
-      expect(
-        File('${coreDir.path}${Platform.pathSeparator}chat_history.json.bak')
-            .existsSync(),
-        isFalse,
-      );
+      final durable = (await readWidgetPrivateHistory(tester))!;
+      expect(durable.conversations.single.title, isNot('永久保存的回忆'));
+      expect(durable.messagesByConversation.values.single, isEmpty);
     },
   );
 }

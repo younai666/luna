@@ -154,6 +154,7 @@ extension _LunaChatDispatch on LunaChatEngine {
           }
         : null;
     int previousTextBytes = 0;
+    final latestUserMessages = <String>[];
     for (final (windowIndex, msg) in window.indexed) {
       if (msg.isUser && msg.isRecalled) continue;
       final String role = msg.isUser ? 'user' : 'assistant';
@@ -174,14 +175,21 @@ extension _LunaChatDispatch on LunaChatEngine {
       ];
       final bool previousTurnIsSameRole =
           turns.isNotEmpty && turns.last.role == role;
-      final String text = LunaDirectiveSanitizer.buildHistoryTurnBody(
-        isUser: msg.isUser,
-        rawText: msg.text,
-        recalledText: msg.recall?.text,
-        hasPhotos: msg.photos.isNotEmpty,
-        hasEncodedImages: images.isNotEmpty,
-        previousTurnIsSameRole: previousTurnIsSameRole,
-      );
+      final text = switch (msg) {
+        LunaChatMessage(isUser: true) when msg.text.trim().isNotEmpty =>
+          msg.text.trim(),
+        LunaChatMessage(isUser: true) when msg.hasPhotos && images.isEmpty =>
+          '（分享了一张图片）',
+        LunaChatMessage(isUser: true) => '',
+        LunaChatMessage(recall: final recalled?)
+            when LunaRustBridge.hasNativeEngine =>
+          assistantRecallHistoryText(raw: recalled.text),
+        LunaChatMessage(isRecalled: true) => '',
+        LunaChatMessage(:final text) when text.isNotEmpty => text,
+        LunaChatMessage(hasPhotos: true) when !previousTurnIsSameRole =>
+          '给你发过去啦',
+        _ => '',
+      };
       final body = [
         if (text.isNotEmpty) text,
         if (msg.sticker case final sticker? when !msg.isRecalled)
@@ -190,6 +198,8 @@ extension _LunaChatDispatch on LunaChatEngine {
       final isAssistantPhoto =
           previousTurnIsSameRole && !msg.isUser && msg.hasPhotos;
       if (body.isEmpty && images.isEmpty && !isAssistantPhoto) continue;
+      if (!previousTurnIsSameRole) latestUserMessages.clear();
+      if (msg.isUser) latestUserMessages.add(text);
       final previous = previousTurnIsSameRole ? turns.removeLast() : null;
       final String previousText = previous?.content ?? '';
       final String mergedText = previousText.isEmpty
@@ -265,7 +275,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     final String latestUserTurnText =
         timeContext?.currentUserText ??
         (turns.isNotEmpty && turns.last.role == 'user'
-            ? LunaDirectiveSanitizer.withoutStickerCaptions(turns.last.content)
+            ? latestUserMessages.join('\n')
             : allMessages.last.text);
 
     final interactionContext = _replyInteractionContext(
@@ -296,7 +306,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     final systemPromptOverride = turn.systemPromptOverride;
 
     if (jobId != null) {
-      final committed = await _persistChatHistory();
+      final committed = await _persistChatChanges();
       if (!_isCurrentReply(turn)) return;
       if (!committed && LunaChatStorage.isPersistenceAvailable) {
         throw const _LunaReplyFailure(LunaEvent.storageFailed);
@@ -482,20 +492,13 @@ _visibleReply(
   String? singleUserMessageId,
   String fallbackText = '',
 }) {
-  final cleanedPostImage = afterImage
-      .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
-      .toList(growable: false);
-  final rawSegments = beforeImage.isNotEmpty
+  final pre = beforeImage.isNotEmpty
       ? beforeImage
-      : (cleanedPostImage.every((text) => text.isEmpty) &&
-                fallbackText.trim().isNotEmpty
+      : (afterImage.every((text) => text.isEmpty) && fallbackText.isNotEmpty
             ? [fallbackText]
             : const <String>[]);
-  final cleanedSegments = rawSegments
-      .map(LunaDirectiveSanitizer.sanitizeAssistantVisibleText)
-      .toList(growable: false);
   final quoteIds = <int?, String>{};
-  final textSegmentCount = cleanedSegments.length + cleanedPostImage.length;
+  final textSegmentCount = pre.length + afterImage.length;
   if (segmentQuotes case final quotes?) {
     for (final quote in quotes) {
       final index = quote.segmentIndex;
@@ -506,43 +509,34 @@ _visibleReply(
     }
   } else if (legacyQuoteId case final legacyId?
       when legacyId != singleUserMessageId) {
-    final firstText = cleanedSegments.indexWhere((text) => text.isNotEmpty);
+    final firstText = pre.indexWhere((text) => text.isNotEmpty);
     if (firstText >= 0) {
       quoteIds[firstText] = legacyId;
     } else if (hasImage) {
       quoteIds[null] = legacyId;
     } else {
-      final firstPost = cleanedPostImage.indexWhere((text) => text.isNotEmpty);
+      final firstPost = afterImage.indexWhere((text) => text.isNotEmpty);
       if (firstPost >= 0) {
-        quoteIds[cleanedSegments.length + firstPost] = legacyId;
+        quoteIds[pre.length + firstPost] = legacyId;
       }
     }
   }
   final postImageSegments = [
-    for (final (index, text) in cleanedPostImage.indexed)
-      if (text.isNotEmpty)
-        (text: text, quoteId: quoteIds[cleanedSegments.length + index]),
+    for (final (index, text) in afterImage.indexed)
+      if (text.isNotEmpty) (text: text, quoteId: quoteIds[pre.length + index]),
   ];
   final segments = [
-    for (final (index, text) in cleanedSegments.indexed)
+    for (final (index, text) in pre.indexed)
       if (text.isNotEmpty) (text: text, quoteId: quoteIds[index]),
     if (!hasImage) ...postImageSegments,
   ];
   RecallDirectiveDto? recall;
   if (recallPlan case final plan? when !hasImage) {
-    final draft = LunaDirectiveSanitizer.sanitizeAssistantVisibleText(
-      plan.draft,
-    );
     final before = plan.precedingSegments;
-    if (draft.isNotEmpty &&
-        before < cleanedSegments.length &&
-        cleanedSegments.skip(before).any((s) => s.isNotEmpty)) {
+    if (plan.draft.isNotEmpty && pre.skip(before).any((s) => s.isNotEmpty)) {
       recall = RecallDirectiveDto(
-        draft: draft,
-        precedingSegments: cleanedSegments
-            .take(before)
-            .where((s) => s.isNotEmpty)
-            .length,
+        draft: plan.draft,
+        precedingSegments: pre.take(before).where((s) => s.isNotEmpty).length,
       );
     }
   }

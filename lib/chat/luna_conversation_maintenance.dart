@@ -16,13 +16,13 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     }
   }
 
-  Future<void> _backfillMemory(LunaChatHistorySnapshot saved) async {
+  Future<void> _backfillMemory(List<LunaConversationSummary> saved) async {
     await _memoryReconciliation;
     if (_disposed || !LunaRustBridge.hasMemoryStorage) return;
     if (_activeConversationId case final String activeId) {
       _scheduleMaintenance(activeId);
     }
-    for (final conversation in saved.conversations) {
+    for (final conversation in saved) {
       if (_disposed) break;
       if (conversation.isGroup) continue;
       final id = conversation.id;
@@ -70,7 +70,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
   Future<void> _drainMaintenance(String conversationId) async {
     try {
       await _memoryReconciliation;
-      ({String cardId, List<LunaChatMessage> history})? indexedForMore;
+      ({String cardId, int revision})? indexedForMore;
       while (!_disposed) {
         final flushTail = _queuedMaintenance.remove(conversationId);
         if (flushTail == null) break;
@@ -78,16 +78,13 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         indexedForMore = null;
         final cardId = _conversation(conversationId)?.characterCardId;
         if (cardId == null) continue;
-        final List<LunaChatMessage>? indexed;
-        // History updates replace the immutable list. Only reuse a successful
-        // index within the same observer continuation and role.
+        final int? indexed;
+        // Opening a stored conversation can replace the in-memory list while
+        // keeping its rows unchanged. Reuse the index for that same revision.
         if (previous != null &&
             previous.cardId == cardId &&
-            identical(
-              previous.history,
-              _messagesByConversation[conversationId],
-            )) {
-          indexed = previous.history;
+            previous.revision == (_historyRevisions[conversationId] ?? 0)) {
+          indexed = previous.revision;
         } else {
           if (!await LunaChatStorage.flushPending()) continue;
           try {
@@ -122,7 +119,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
             _scheduleReflection(cardId, doNow: result.reflectionDue);
           }
           if (result.hasMore) {
-            indexedForMore = (cardId: cardId, history: indexed);
+            indexedForMore = (cardId: cardId, revision: indexed);
             _queuedMaintenance.update(
               conversationId,
               (queued) => queued || flushTail,
@@ -141,15 +138,12 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     }
   }
 
-  Future<List<LunaChatMessage>?> _indexMemoryHistory(
-    String conversationId,
-    String cardId,
-  ) async {
+  Future<int?> _indexMemoryHistory(String conversationId, String cardId) async {
     final pending = _memoryIndexing[conversationId];
     if (pending != null) {
       final indexed = await pending;
       if (indexed == null ||
-          identical(indexed, _messagesByConversation[conversationId])) {
+          indexed == (_historyRevisions[conversationId] ?? 0)) {
         return indexed;
       }
     }
@@ -187,14 +181,17 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     }
   }
 
-  Future<List<LunaChatMessage>?> _writeMemoryIndex(
-    String conversationId,
-    String cardId,
-  ) async {
-    final history = _messagesByConversation[conversationId];
-    if (history == null || LunaRustBridge.characterCard(cardId) == null) {
+  Future<int?> _writeMemoryIndex(String conversationId, String cardId) async {
+    if (_conversation(conversationId) == null ||
+        LunaRustBridge.characterCard(cardId) == null) {
       return null;
     }
+    final cold = _messagesByConversation[conversationId] == null
+        ? await LunaPrivateChatStorage.loadMessages(conversationId)
+        : null;
+    if (_disposed || _conversation(conversationId) == null) return null;
+    final history = _messagesByConversation[conversationId] ?? cold!;
+    final revision = _historyRevisions[conversationId] ?? 0;
     final messages = LunaChatStorage.messagesForMemory(history);
     var checkpoint = await LunaRustBridge.conversationMemoryCheckpoint(
       conversationId: conversationId,
@@ -253,7 +250,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       start = next.indexedCount;
       reset = false;
     }
-    return history;
+    return revision;
   }
 
   MemoryHistoryMessageDto _memoryMessage(LunaChatMessage message) {
@@ -261,11 +258,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     return MemoryHistoryMessageDto(
       id: message.id,
       isUser: message.isUser,
-      content: message.isRecalled
-          ? ''
-          : message.isUser
-          ? message.text
-          : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(message.text),
+      content: message.isRecalled ? '' : message.text,
       images: message.visualAttachmentCount,
       recalled: message.isRecalled,
       sentAtMs: message.sentAtMs ?? 0,

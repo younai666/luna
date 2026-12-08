@@ -768,7 +768,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       constraints: const BoxConstraints(maxWidth: 460),
       child: LiquidGlassCard(
-        fillOpacity: .88,
+        overlayStyle: LiquidGlassOverlayStyle.frosted,
         frostStrength: 0.44,
         rimIntensity: 0.62,
         child: SingleChildScrollView(

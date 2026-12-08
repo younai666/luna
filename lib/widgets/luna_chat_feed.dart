@@ -158,6 +158,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   static const Duration _groupMotion = Duration(milliseconds: 160);
 
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _viewportKey = GlobalKey();
   final GlobalKey _sliverKey = GlobalKey();
   _FeedLayoutMeta? _feedMeta;
   late DateTime _localDay;
@@ -774,6 +775,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       groupMotion,
     );
     final Widget listView = FadeTransition(
+      // The edge effect can reparent the viewport without replacing it.
+      key: _viewportKey,
       opacity: _switchOpacity,
       child: NotificationListener<Notification>(
         onNotification: _handleScrollNotification,
@@ -807,16 +810,17 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         ),
       ),
     );
-    if (messages.isEmpty) return listView;
     return _withComposerGeometry(
       child: listView,
       builder: (context, geometry, child) => LayoutBuilder(
-        builder: (context, constraints) => _buildEdges(
-          viewportHeight: constraints.maxHeight,
-          geometry: geometry,
-          canvas: canvas,
-          child: child,
-        ),
+        builder: (context, constraints) => messages.isEmpty
+            ? child
+            : _buildEdges(
+                viewportHeight: constraints.maxHeight,
+                geometry: geometry,
+                canvas: canvas,
+                child: child,
+              ),
       ),
     );
   }
@@ -866,13 +870,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     if (!_jumpingToQuote &&
         canFollowGeometry &&
         keyboardInset > _lastKeyboardInset + 1.0) {
-      final bool wasNearBottom =
-          !_scrollController.hasClients ||
-          (_scrollController.position.maxScrollExtent -
-                  _scrollController.offset) <=
-              120.0;
+      final position = _scrollController.position;
       _followExpandingFeed = true;
-      if (wasNearBottom) {
+      if (!position.hasContentDimensions || position.extentAfter <= 120.0) {
         _pendingInstantKeyboardFollow = true;
       } else {
         _pendingScrollToBottom = true;

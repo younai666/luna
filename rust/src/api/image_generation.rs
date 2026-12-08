@@ -27,7 +27,7 @@ fn format_image_http_error((code, summary, detail): (u16, String, String)) -> (u
     (code, msg)
 }
 
-fn post_image_json_request(
+async fn post_image_json_request(
     client: &reqwest::Client,
     url: &str,
     protocol: ApiProtocol,
@@ -43,12 +43,12 @@ fn post_image_json_request(
         protocol,
         secret,
     );
-    match block_on_http(send_json_request(
+    match send_json_request(
         req,
         MAX_IMAGE_JSON_BYTES,
         secret,
         "生图响应体积超出 64MB 限制",
-    )) {
+    ).await {
         Ok((status, Ok(json))) => Ok((status, json)),
         Ok((status, Err(err))) => Err((status, err, String::new())),
         Err(err) => Err(err),
@@ -79,6 +79,40 @@ pub fn generate_luna_image(
     reference_image: Option<ChatImageInput>,
     api_key_override: Option<String>,
     card_id: Option<String>,
+) -> GeneratedImageResultDto {
+    block_on_http(generate_image(
+        prompt,
+        is_gif,
+        reference_image,
+        api_key_override,
+        card_id,
+        true,
+    ))
+}
+
+/// Shares the configured image transport with private chat and drops the HTTP
+/// operation when the foreground turn cancels its request.
+pub async fn generate_luna_image_cancellable(
+    prompt: String,
+    is_gif: bool,
+    reference_image: Option<ChatImageInput>,
+    card_id: String,
+    request_id: u32,
+) -> Option<GeneratedImageResultDto> {
+    crate::request_tasks::run(
+        Some(request_id),
+        generate_image(prompt, is_gif, reference_image, None, Some(card_id), false),
+    )
+    .await
+}
+
+async fn generate_image(
+    prompt: String,
+    is_gif: bool,
+    reference_image: Option<ChatImageInput>,
+    api_key_override: Option<String>,
+    card_id: Option<String>,
+    allow_unreferenced_fallback: bool,
 ) -> GeneratedImageResultDto {
     let Some((cfg, secret)) = image_request_config(card_id.as_deref(), api_key_override.map(zeroize::Zeroizing::new)) else {
         return err_img(0, 0, "该会话的角色卡已删除", String::new());
@@ -116,7 +150,8 @@ pub fn generate_luna_image(
             is_gif,
             cfg.quality,
             clean_reference.as_ref(),
-        ),
+            allow_unreferenced_fallback,
+        ).await,
         ImageApiProtocol::GeminiImage => {
             let effective_prompt = if is_gif {
                 wrap_gif_sprite_prompt(clean_prompt)
@@ -129,7 +164,7 @@ pub fn generate_luna_image(
                 &secret,
                 &effective_prompt,
                 clean_reference.as_ref(),
-            )
+            ).await
         }
         ImageApiProtocol::OpenAiChatImage => {
             let effective_prompt = if is_gif {
@@ -144,7 +179,7 @@ pub fn generate_luna_image(
                 &model,
                 &effective_prompt,
                 clean_reference.as_ref(),
-            )
+            ).await
         }
     };
 
@@ -203,8 +238,8 @@ fn wrap_gif_sprite_prompt(base_prompt: &str) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments, reason = "synchronous transport with explicit borrowed inputs")]
-fn call_openai_images(
+#[allow(clippy::too_many_arguments, reason = "image transport with explicit borrowed inputs")]
+async fn call_openai_images(
     client: &reqwest::Client,
     normalized_base: &str,
     secret: &str,
@@ -213,13 +248,14 @@ fn call_openai_images(
     is_gif: bool,
     quality: ImageQuality,
     reference_image: Option<&ChatImageInput>,
+    allow_unreferenced_fallback: bool,
 ) -> Result<(u16, String, String), (u16, String)> {
     let trimmed_base = normalized_base.trim_end_matches('/');
 
     // Silent img2img via `/images/edits` when a reference photo is supplied.
     if let Some(ref_img) = reference_image {
         let edits_url = format!("{trimmed_base}/images/edits");
-        if is_gif {
+        let edited = if is_gif {
             if let Ok((st, mime, b64)) = call_openai_images_edit(
                 client,
                 &edits_url,
@@ -229,7 +265,7 @@ fn call_openai_images(
                 true,
                 quality,
                 ref_img,
-            ) {
+            ).await {
                 if mime.eq_ignore_ascii_case("image/gif") {
                     return Ok((st, mime, b64));
                 }
@@ -237,7 +273,7 @@ fn call_openai_images(
             // Upstream didn't return native GIF; request a 2x2 sprite sheet edit so
             // Android doesn't slice a single static frame into a flickering GIF.
             let sprite_prompt = wrap_gif_sprite_prompt(clean_prompt);
-            if let Ok(ok) = call_openai_images_edit(
+            call_openai_images_edit(
                 client,
                 &edits_url,
                 secret,
@@ -246,20 +282,21 @@ fn call_openai_images(
                 false,
                 quality,
                 ref_img,
-            ) {
-                return Ok(ok);
-            }
-        } else if let Ok(ok) = call_openai_images_edit(
-            client,
-            &edits_url,
-            secret,
-            model,
-            clean_prompt,
-            false,
-            quality,
-            ref_img,
-        ) {
-            return Ok(ok);
+            ).await
+        } else {
+            call_openai_images_edit(
+                client,
+                &edits_url,
+                secret,
+                model,
+                clean_prompt,
+                false,
+                quality,
+                ref_img,
+            ).await
+        };
+        if edited.is_ok() || !allow_unreferenced_fallback {
+            return edited;
         }
         // Gracefully fall back to standard generation if upstream proxy doesn't implement /edits.
     }
@@ -302,9 +339,9 @@ fn call_openai_images(
                 ApiProtocol::OpenAiCompatible,
                 secret,
                 &payload,
-            ) {
+            ).await {
                 Ok((status, root)) => {
-                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root) {
+                    if let Ok((st, mime, b64)) = extract_openai_image_result(&gen_url, status, root).await {
                         if mime.eq_ignore_ascii_case("image/gif") {
                             return Ok((st, mime, b64));
                         }
@@ -318,7 +355,7 @@ fn call_openai_images(
                             return Err((code, format!("上游服务暂时异常 (HTTP {code})")));
                         }
                         gateway_retry_used = true;
-                        std::thread::sleep(Duration::from_millis(1200));
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
                         continue;
                     }
                     if !matches!(code, 400 | 422) || idx + 1 >= native_attempts.len() {
@@ -364,8 +401,8 @@ fn call_openai_images(
             ApiProtocol::OpenAiCompatible,
             secret,
             &payload,
-        ) {
-            Ok((status, root)) => return extract_openai_image_result(&gen_url, status, root),
+        ).await {
+            Ok((status, root)) => return extract_openai_image_result(&gen_url, status, root).await,
             Err(err) => {
                 let code = err.0;
                 last_err = format_image_http_error(err);
@@ -375,7 +412,7 @@ fn call_openai_images(
                     && idx + 1 < attempts.len()
                 {
                     gateway_retry_used = true;
-                    std::thread::sleep(Duration::from_millis(1200));
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
                     continue;
                 }
                 if !matches!(code, 400 | 422) || idx + 1 >= attempts.len() {
@@ -390,7 +427,7 @@ fn call_openai_images(
     if matches!(last_err.0, 404 | 405 | 501) {
         let chat_url = format!("{trimmed_base}/chat/completions");
         if let Ok(ok) =
-            call_openai_chat_image(client, &chat_url, secret, model, &prompt, reference_image)
+            call_openai_chat_image(client, &chat_url, secret, model, &prompt, reference_image).await
         {
             return Ok(ok);
         }
@@ -400,7 +437,7 @@ fn call_openai_images(
 }
 
 #[allow(clippy::too_many_arguments, reason = "same request inputs as the image generation transport")]
-fn call_openai_images_edit(
+async fn call_openai_images_edit(
     client: &reqwest::Client,
     edits_url: &str,
     secret: &str,
@@ -466,19 +503,19 @@ fn call_openai_images_edit(
         secret,
     );
 
-    match block_on_http(send_json_request(
+    match send_json_request(
         req,
         MAX_IMAGE_JSON_BYTES,
         secret,
         "生图响应体积超出 64MB 限制",
-    )) {
-        Ok((status, Ok(root))) => extract_openai_image_result(edits_url, status, root),
+    ).await {
+        Ok((status, Ok(root))) => extract_openai_image_result(edits_url, status, root).await,
         Ok((status, Err(err))) => Err((status, err)),
         Err(err) => Err(format_image_http_error(err)),
     }
 }
 
-fn extract_openai_image_result(
+async fn extract_openai_image_result(
     endpoint: &str,
     status: u16,
     mut root: Value,
@@ -497,13 +534,13 @@ fn extract_openai_image_result(
         }
     }
     if let Some(url) = first.get("url").and_then(Value::as_str) {
-        let (mime, b64) = download_image_as_base64(endpoint, url).map_err(|e| (status, e))?;
+        let (mime, b64) = download_image_as_base64(endpoint, url).await.map_err(|e| (status, e))?;
         return Ok((status, mime, b64));
     }
     Err((status, "未能从生图响应解析图片数据".to_string()))
 }
 
-fn call_gemini_image(
+async fn call_gemini_image(
     client: &reqwest::Client,
     url: &str,
     secret: &str,
@@ -533,7 +570,7 @@ fn call_gemini_image(
 
     let mut gateway_retry_used = false;
     loop {
-        match post_image_json_request(client, url, ApiProtocol::Gemini, secret, &payload) {
+        match post_image_json_request(client, url, ApiProtocol::Gemini, secret, &payload).await {
             Ok((status, mut root)) => {
                 let parts = root
                     .get_mut("candidates")
@@ -568,7 +605,7 @@ fn call_gemini_image(
             Err(err) => {
                 if matches!(err.0, 502..=504) && !gateway_retry_used {
                     gateway_retry_used = true;
-                    std::thread::sleep(Duration::from_millis(1200));
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
                     continue;
                 }
                 return Err(format_image_http_error(err));
@@ -577,7 +614,7 @@ fn call_gemini_image(
     }
 }
 
-fn call_openai_chat_image(
+async fn call_openai_chat_image(
     client: &reqwest::Client,
     url: &str,
     secret: &str,
@@ -601,13 +638,13 @@ fn call_openai_chat_image(
         "stream": false
     });
 
-    match post_image_json_request(client, url, ApiProtocol::OpenAiCompatible, secret, &payload) {
-        Ok((status, root)) => extract_chat_image_result(url, status, &root),
+    match post_image_json_request(client, url, ApiProtocol::OpenAiCompatible, secret, &payload).await {
+        Ok((status, root)) => extract_chat_image_result(url, status, &root).await,
         Err(err) => Err(format_image_http_error(err)),
     }
 }
 
-fn extract_chat_image_result(
+async fn extract_chat_image_result(
     endpoint: &str,
     status: u16,
     root: &Value,
@@ -628,7 +665,7 @@ fn extract_chat_image_result(
                 .and_then(Value::as_str)
                 .or_else(|| item.get("url").and_then(Value::as_str));
             if let Some((mime, b64)) =
-                extract_image_from_url(endpoint, url).map_err(|e| (status, e))?
+                extract_image_from_url(endpoint, url).await.map_err(|e| (status, e))?
             {
                 return Ok((status, mime, b64));
             }
@@ -643,12 +680,12 @@ fn extract_chat_image_result(
                 .and_then(|u| u.get("url"))
                 .and_then(Value::as_str);
             if let Some((mime, b64)) =
-                extract_image_from_url(endpoint, url).map_err(|e| (status, e))?
+                extract_image_from_url(endpoint, url).await.map_err(|e| (status, e))?
             {
                 return Ok((status, mime, b64));
             }
             if let Some(text) = part.get("text").and_then(Value::as_str) {
-                if let Some(found) = extract_image_from_text_payload(endpoint, text)
+                if let Some(found) = extract_image_from_text_payload(endpoint, text).await
                     .map_err(|e| (status, e))?
                 {
                     return Ok((status, found.0, found.1));
@@ -660,7 +697,7 @@ fn extract_chat_image_result(
     // 3. String `message.content` containing data URI or markdown image URL.
     if let Some(text) = msg.get("content").and_then(Value::as_str) {
         if let Some(found) =
-            extract_image_from_text_payload(endpoint, text).map_err(|e| (status, e))?
+            extract_image_from_text_payload(endpoint, text).await.map_err(|e| (status, e))?
         {
             return Ok((status, found.0, found.1));
         }
@@ -669,7 +706,7 @@ fn extract_chat_image_result(
     Err((status, "未能从 Chat 生图响应中提取图片".to_string()))
 }
 
-fn extract_image_from_url(
+async fn extract_image_from_url(
     endpoint: &str,
     url: Option<&str>,
 ) -> Result<Option<(String, String)>, String> {
@@ -680,12 +717,12 @@ fn extract_image_from_url(
         return Ok(Some(image));
     }
     if is_http_link(url) {
-        return download_image_as_base64(endpoint, url).map(Some);
+        return download_image_as_base64(endpoint, url).await.map(Some);
     }
     Ok(None)
 }
 
-fn extract_image_from_text_payload(
+async fn extract_image_from_text_payload(
     endpoint: &str,
     text: &str,
 ) -> Result<Option<(String, String)>, String> {
@@ -699,7 +736,7 @@ fn extract_image_from_text_payload(
         }
     }
     if let Some(url) = extract_image_link(text) {
-        let downloaded = download_image_as_base64(endpoint, &url)?;
+        let downloaded = download_image_as_base64(endpoint, &url).await?;
         return Ok(Some(downloaded));
     }
     Ok(None)
@@ -769,7 +806,7 @@ fn extract_image_link(text: &str) -> Option<String> {
     None
 }
 
-fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(String, String), String> {
+async fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(String, String), String> {
     let url = url::Url::parse(raw_url.trim())
         .map_err(|_| "生图返回的图片链接无效".to_string())?;
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none()
@@ -784,7 +821,7 @@ fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(String, St
     } else {
         return Err("局域网或 HTTP 图片链接需与生图端点同源".into());
     };
-    let (header_mime, bytes) = block_on_http(async move {
+    let (header_mime, bytes) = async move {
         let mut resp = client
             .get(url.as_str())
             .timeout(IMAGE_REQUEST_TIMEOUT)
@@ -825,7 +862,7 @@ fn download_image_as_base64(endpoint: &str, raw_url: &str) -> Result<(String, St
                 }
             })?;
         Ok((header_mime, bytes))
-    })?;
+    }.await?;
     let (sniffed_mime, encoded) =
         encode_downloaded_image(std::io::Cursor::new(bytes), MAX_DOWNLOAD_IMAGE_BYTES)?;
     let mime = if header_mime.starts_with("image/") {
@@ -976,8 +1013,56 @@ fn err_img(
 mod tests {
     use super::*;
 
-    #[test]
-    fn image_links_accept_same_origin_http_and_reject_cross_origin_private_urls() {
+    #[tokio::test]
+    async fn cancelling_an_image_edit_closes_the_active_request() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (seen, pending) = tokio::sync::oneshot::channel();
+        let upstream = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "POST /v1/images/edits HTTP/1.1\r\n");
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).await.unwrap();
+            assert!(body.windows(b"reference.png".len()).any(|part| part == b"reference.png"));
+            seen.send(()).unwrap();
+            assert_eq!(reader.read(&mut [0]).await.unwrap(), 0);
+        });
+        let request = crate::request_tasks::start();
+        let generation = tokio::spawn(async move {
+            let reference = ChatImageInput {
+                mime_type: "image/png".into(),
+                base64_data: "iVBORw0KGgo=".into(),
+                file_path: None,
+                is_sticker: None,
+            };
+            crate::request_tasks::run(Some(request), call_openai_images(
+                image_provider_http_client().unwrap(), &endpoint, "", "fixture-image",
+                "make it blue", false, ImageQuality::Auto, Some(&reference), false,
+            )).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), pending).await.unwrap().unwrap();
+        crate::request_tasks::cancel(request);
+        assert!(generation.await.unwrap().is_none());
+        tokio::time::timeout(Duration::from_secs(3), upstream).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn image_links_accept_same_origin_http_and_reject_cross_origin_private_urls() {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -990,10 +1075,10 @@ mod tests {
             let _ = socket.read(&mut buf).unwrap();
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\n\r\n\x89PNG\r\n\x1a\n").unwrap();
         });
-        assert_eq!(download_image_as_base64(&endpoint, &link).unwrap(), ("image/png".into(), "iVBORw0KGgo=".into()));
+        assert_eq!(download_image_as_base64(&endpoint, &link).await.unwrap(), ("image/png".into(), "iVBORw0KGgo=".into()));
         server.join().unwrap();
         for url in ["http://192.168.1.114/private", "https://[fc00::1]/a.png", "https://a:b@example.com/"] {
-            assert!(download_image_as_base64(&endpoint, url).is_err());
+            assert!(download_image_as_base64(&endpoint, url).await.is_err());
         }
     }
 

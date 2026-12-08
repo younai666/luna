@@ -20,7 +20,12 @@ pub(super) struct Prompt {
     pub quote_ids: Vec<String>,
 }
 
-pub(super) fn system(card: &CharacterCardDto, group: &GroupDetailsDto) -> String {
+const IMAGE_GUIDANCE: &str = r#"
+<image_gen>
+image_allowed 为 true 且对方要你发图、自拍、改图或制作动图时，用 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]，动图用 [[GEN_GIF:{"prompt":"英文连贯动作描述","img2img":false}]]。image_requested 为 true 代表这张图由你来发。画面贴合角色和请求，需要沿用群聊照片或你的参考图时设 img2img 为 true。指令放在图片应出现的位置，前后可各接一句。指令由应用处理，不出现在聊天正文。
+</image_gen>"#;
+
+fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -> String {
     let mut sections = character_card_sections(card);
     if !card.opening_statement.trim().is_empty() {
         sections.insert(
@@ -70,6 +75,9 @@ pub(super) fn system(card: &CharacterCardDto, group: &GroupDetailsDto) -> String
         json!(group.group.announcement),
         json!(own)
     );
+    if image_ready {
+        system.push_str(IMAGE_GUIDANCE);
+    }
     append_user_identity(&mut system);
     system
 }
@@ -219,10 +227,20 @@ pub(super) struct Current<'a> {
     pub live: Option<&'a LiveCharacterState>,
     pub condition: CharacterCondition,
     pub sticker_allowed: bool,
+    pub sticker_labels: &'a [String],
+    pub sticker_requested: bool,
+    pub image: Option<ImagePermission>,
     pub recall_allowed: bool,
     pub photos: Vec<ChatImageInput>,
     pub bubbles: usize,
     pub memory: SocialContext,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImagePermission {
+    Blocked,
+    Allowed,
+    Requested,
 }
 
 pub(super) fn format(
@@ -305,8 +323,26 @@ pub(super) fn format_with_proactive(
         "system_event": current.is_system_event,
         "quote_targets": quote_targets,
     });
+    if current.sticker_allowed && !current.sticker_labels.is_empty() {
+        context["sticker_labels"] = json!(current.sticker_labels);
+    }
+    if current.sticker_requested {
+        context["sticker_request"] = json!("对方想收一张表情集里的现成表情包。用 [[STICKER:关键词]] 选一张，可参考 sticker_labels，也可以只发这张表情。");
+    }
+    if proactive.is_none() && !current.is_system_event {
+        let guidance = if after.is_some() {
+            "顺手接群友刚说的原话，可以追问、补梗或打趣。顺口提到群友时直接用完整群昵称，特地叫人时再用 @。"
+        } else {
+            "顺口提到或打趣群友时直接用完整群昵称，特地叫人时再用 @。"
+        };
+        context["peer_exchange"] = json!(guidance);
+    }
     if !current.memory.is_empty() {
         context["group_memory"] = json!(current.memory);
+    }
+    if let Some(image) = current.image {
+        context["image_allowed"] = json!(image != ImagePermission::Blocked);
+        context["image_requested"] = json!(image == ImagePermission::Requested);
     }
     if let Some(scene) = proactive {
         let old_slot = current.quoted.and_then(|old| quote_ids.iter().position(|id| id == &old.message_id))
@@ -318,7 +354,7 @@ pub(super) fn format_with_proactive(
         });
     }
     Prompt {
-        system: system(card, group),
+        system: system(card, group, current.image.is_some()),
         turns,
         tail: format!("[[LUNA_CONTEXT:{context}]]"),
         quote_ids,

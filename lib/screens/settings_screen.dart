@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/screens/appearance_screen.dart';
+import 'package:luna/screens/luna_character_card_transfer.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
 import 'package:luna/screens/luna_sticker_library_screen.dart';
 import 'package:luna/screens/proactive_settings_screen.dart';
@@ -49,6 +50,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final Future<LunaAppInfo?> _appInfo = LunaUpdates.appInfo();
   bool _checking = false;
   bool _editingNickname = false;
+  bool _transferringCharacterCards = false;
+
+  Future<void> _transferCharacterCards(
+    Future<void> Function(BuildContext) transfer,
+  ) async {
+    if (_transferringCharacterCards) return;
+    _transferringCharacterCards = true;
+    try {
+      await transfer(context);
+    } finally {
+      _transferringCharacterCards = false;
+    }
+  }
 
   @override
   void initState() {
@@ -137,7 +151,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return Padding(
           padding: const EdgeInsets.fromLTRB(16.0, 0.0, 16.0, 16.0),
           child: LiquidGlassCard(
-            fillOpacity: 0.0,
             accentTint: 0.0,
             frostStrength: 0.64,
             borderRadius: 28.0,
@@ -371,6 +384,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                LunaSettingsRow(
+                  icon: (color) => LunaGlyph.upArrow(color: color, size: 20),
+                  title: '角色卡导出',
+                  onTap: () =>
+                      _transferCharacterCards(LunaCharacterCardTransfer.export),
+                ),
+                const LunaGlassCardDivider(),
+                LunaSettingsRow(
+                  icon: (color) => LunaGlyph.downArrow(color: color, size: 20),
+                  title: '角色卡导入',
+                  onTap: () =>
+                      _transferCharacterCards(LunaCharacterCardTransfer.import),
+                ),
+                const LunaGlassCardDivider(),
                 LunaSettingsRow(
                   rowKey: const Key('luna_settings_update'),
                   icon: (color) =>

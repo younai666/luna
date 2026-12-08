@@ -29,6 +29,7 @@ import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
+import 'support/private_chat_fixture.dart';
 
 class _SyncMemoryMock extends RustLibApi {
   final List<String> syncedConvIds = <String>[];
@@ -192,7 +193,7 @@ void main() {
 
       // Persist pre-existing snapshot with an in-flight user bubble `msg_1`.
       await tester.runAsync(() async {
-        await LunaChatStorage.save(
+        await seedPrivateHistory(
           LunaChatHistorySnapshot(
             conversations: [
               LunaConversationSummary(
@@ -332,7 +333,7 @@ void main() {
 
       // Verify persisted snapshot on disk contains all merged messages.
       await _drainDiskIo(tester);
-      final saved = await tester.runAsync(LunaChatStorage.load);
+      final saved = await readWidgetPrivateHistory(tester);
       expect(
         saved!.messagesByConversation['chat_1']!.where((m) => !m.isUser).length,
         4, // 2 pre + 1 image + 1 post
@@ -351,7 +352,7 @@ void main() {
   );
 
   testWidgets(
-    'Inbox events are NOT acked if chat_history.json persistence fails',
+    'Inbox events stay pending when the single-chat transaction fails',
     (tester) async {
       final tempDir = Directory.systemTemp.createTempSync('luna_ack_guard_');
       LunaChatStorage.storageDirOverride = tempDir.path;
@@ -360,9 +361,11 @@ void main() {
       });
 
       final defaultCard = LunaRustBridge.defaultCharacterCardId;
-      // Block chat_history.json write by creating a directory at `.tmp` path.
-      Directory('${tempDir.path}/luna_core/chat_history.json.tmp')
-          .createSync(recursive: true);
+      var attempted = false;
+      privateChatFixture(tempDir.path).beforeCommit = (_) async {
+        attempted = true;
+        throw '单聊写入失败';
+      };
 
       final ackedIds = <String>[];
       LunaRustBridge.listInboxEventsOverrideForTest = () async => [
@@ -391,6 +394,7 @@ void main() {
       await tester.pumpWidget(const LunaApp());
       await tester.pumpAndSettle();
 
+      await pumpUntilIo(tester, () => attempted);
       expect(ackedIds, isEmpty);
     },
   );
@@ -583,7 +587,7 @@ void main() {
         expect(settledPill.effectiveStatus, LunaTopPillStatus.idle);
         await tester.pumpWidget(const SizedBox.shrink());
         await _drainDiskIo(tester);
-        final saved = await tester.runAsync(LunaChatStorage.load);
+        final saved = await readWidgetPrivateHistory(tester);
         final owner = saved!.messagesByConversation['chat_1']!.first;
         expect(owner.replyState, isNull);
         expect(owner.reactionEmoji, ending == 'reaction' ? '🌙' : isNull);
@@ -649,7 +653,7 @@ void main() {
         );
         expect(find.text('第一条已到点'), findsOneWidget);
         expect(find.text('第二条将到点'), findsNothing);
-        final staged = (await tester.runAsync(LunaChatStorage.load))!
+        final staged = (await readWidgetPrivateHistory(tester))!
             .messagesByConversation
             .values
             .single;
@@ -672,7 +676,7 @@ void main() {
         expect(find.text('第二条将到点'), findsOneWidget);
         await pumpUntilIo(tester, () => events.isEmpty);
         await _drainDiskIo(tester);
-        final merged = (await tester.runAsync(LunaChatStorage.load))!
+        final merged = (await readWidgetPrivateHistory(tester))!
             .messagesByConversation
             .values
             .single;
@@ -785,7 +789,7 @@ void main() {
       expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
       expect(find.text('只回应合并后的一轮'), findsOneWidget);
       await _drainDiskIo(tester);
-      final saved = (await tester.runAsync(LunaChatStorage.load))!;
+      final saved = (await readWidgetPrivateHistory(tester))!;
       expect(saved.messagesByConversation['chat_1']!.map((m) => m.text), [
         '先说第一句',
         '再补第二句',
@@ -808,7 +812,7 @@ void main() {
         final cardId = LunaRustBridge.activeCharacterCard.id;
         const oldId = 'chat_10';
         expect(
-          await LunaChatStorage.save(
+          await seedPrivateHistory(
             LunaChatHistorySnapshot(
               conversations: [
                 LunaConversationSummary(
@@ -865,7 +869,7 @@ void main() {
         await LunaRustBridge.syncHistoryBeforeMemoryRefresh!(cardId);
         expect(memory.syncedConvIds, contains('chat_11'));
         expect(engine.conversationForCard(cardId)!.isPinned, pinned);
-        final saved = (await LunaChatStorage.load())!;
+        final saved = (await readPrivateHistory())!;
         expect(saved.messagesByConversation.containsKey(oldId), isFalse);
         expect(saved.messagesByConversation['chat_11']!.first.id, 'msg_91');
       },

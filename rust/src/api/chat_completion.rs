@@ -31,7 +31,7 @@ mod search_grounding;
 pub(crate) mod segmentation;
 mod group;
 pub(crate) use group::{
-    group_directive_draft, group_reaction_emoji, pace_group_bubbles, GroupProvider,
+    group_directive_draft, group_reaction_emoji, pace_group_bubbles, GroupPieceKind, GroupProvider,
 };
 #[cfg(test)]
 pub(crate) use group::group_wire_prefix;
@@ -42,6 +42,29 @@ pub(crate) use search_grounding::query_for_live_test;
 pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
     directives::sanitize_assistant_history_content(raw)
 }
+
+/// Cleans AI text read from a pre-existing local conversation snapshot.
+#[flutter_rust_bridge::frb(sync)]
+pub fn assistant_display_text(raw: String) -> String {
+    clean_assistant_display(&raw)
+}
+
+pub(crate) fn clean_assistant_display(raw: &str) -> String {
+    let parsed = parse_model_reply(raw);
+    parsed.visible.transcript(parsed.post_image)
+}
+
+/// Formats a previously retracted assistant bubble for the model's history.
+#[flutter_rust_bridge::frb(sync)]
+pub fn assistant_recall_history_text(raw: String) -> String {
+    let clean = clean_assistant_display(&raw);
+    if clean.is_empty() {
+        clean
+    } else {
+        format!("{}{}", recall::HISTORY_NOTE, clean.replace('\n', " "))
+    }
+}
+
 use ai_reply_quote::ReplyTargets;
 #[cfg(test)]
 use directives::extract_silent_directives;
@@ -419,11 +442,12 @@ async fn complete_chat(
         .is_some_and(|turn| turn.role == "user" && turn.images.is_empty())
         && interaction_roll.is_some_and(|roll| recall::window_open(&interaction_context, roll));
 
-    let sticker_ready = tokio::task::spawn_blocking(|| {
+    let (sticker_ready, sticker_labels) = tokio::task::spawn_blocking(|| {
         Store::read_current_with_deadline(
-            Instant::now() + MEMORY_READ_BUDGET, crate::stickers::ready,
-        ).unwrap_or(false)
-    }).await.unwrap_or(false);
+            Instant::now() + MEMORY_READ_BUDGET,
+            |db| Ok((crate::stickers::ready(db)?, crate::stickers::label_summary(db)?)),
+        ).unwrap_or_default()
+    }).await.unwrap_or_default();
     let mut system_persona = card_prompt;
     super::provider_config::append_user_identity(&mut system_persona);
     let full_system = chat_system_with_stickers(
@@ -571,6 +595,13 @@ async fn complete_chat(
             context.insert("sticker_exchange".into(), exchange.into());
         }))
     } else { current_note };
+    let current_note = if sticker_labels.is_empty() {
+        current_note
+    } else {
+        Some(update_runtime_context(current_note.as_deref(), |context| {
+            context.insert("sticker_labels".into(), serde_json::json!(sticker_labels));
+        }))
+    };
 
     let memory_instruction = if let Some(target) = &forget_request {
         Some(serde_json::json!({

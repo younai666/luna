@@ -11,7 +11,11 @@ import android.graphics.Bitmap
 import androidx.core.graphics.scale
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -27,6 +31,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -43,6 +48,10 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         private const val REQ_CAPTURE_PHOTO = 4106
         private const val REQ_IMPORT_STICKERS = 4107
         private const val REQ_MEDIA_PERMISSION = 4108
+        private const val REQ_IMPORT_CHARACTER_CARDS = 4109
+        private const val REQ_EXPORT_CHARACTER_CARDS = 4110
+        private const val MAX_CHARACTER_FILE_BYTES = 96 * 1024 * 1024
+        private const val CHARACTER_INITIAL_SIZE = 128
         private const val PICKED_PHOTOS_DIR = "picked_photos"
         private const val CAMERA_DIR = "luna_camera"
         private const val BACKGROUNDS_DIR = "luna_backgrounds"
@@ -84,6 +93,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
     private var pendingCapture: Pair<File, Uri>? = null
     private var pendingPhotoSave: Pair<String, MethodChannel.Result>? = null
     private var pendingLogExport: Pair<ByteArray, MethodChannel.Result>? = null
+    private var pendingCharacterImport: MethodChannel.Result? = null
+    private var pendingCharacterExport: Pair<ByteArray, MethodChannel.Result>? = null
 
     private val fileSequence = AtomicInteger(0)
     private val stickerFiles = LunaStickerFiles(activity, MAX_PHOTO_BYTES)
@@ -216,6 +227,28 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                         exportDiagnostics(text.toByteArray(StandardCharsets.UTF_8), result)
                     }
                 }
+                "pickCharacterCardFile" -> pickCharacterCardFile(result)
+                "saveCharacterCardFile" -> saveCharacterCardFile(
+                    requireNotNull(call.argument<String>("name")),
+                    requireNotNull(call.argument<String>("mimeType")),
+                    requireNotNull(call.argument<ByteArray>("bytes")),
+                    result,
+                )
+                "prepareCharacterCardArtwork" -> {
+                    val path = requireNotNull(call.argument<String>("path"))
+                    val initial = requireNotNull(call.argument<String>("initial"))
+                    tasks.executeIo(tasks.mediaExecutor) {
+                        try {
+                            tasks.postSuccess(result, prepareCharacterCardArtwork(path, initial))
+                        } catch (_: IOException) {
+                            tasks.postError(result, "CARD_AVATAR", "无法读取角色头像")
+                        } catch (_: IllegalArgumentException) {
+                            tasks.postError(result, "CARD_AVATAR", "角色头像文件无效")
+                        } catch (_: SecurityException) {
+                            tasks.postError(result, "CARD_AVATAR", "无法访问角色头像")
+                        }
+                    }
+                }
                 "saveGeneratedMedia" -> {
                     val b64 = call.argument<String>("base64")
                     val mime = call.argument<String>("mimeType") ?: "image/png"
@@ -254,6 +287,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             request.result.success(null)
         }
         releaseCapture()?.delete()
+        pendingCharacterImport?.success(null)
+        pendingCharacterImport = null
     }
 
     fun interruptExports() {
@@ -265,6 +300,8 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             pendingLogExport = null
             callback.error("EXPORT_LOG", "Export request was interrupted.", null)
         }
+        pendingCharacterExport?.second?.success(null)
+        pendingCharacterExport = null
     }
 
     fun persistBackgroundImage(sourcePath: String, slot: String): String =
@@ -490,13 +527,20 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
     }
 
-    private fun resolveAllowedMediaFile(rawPath: String, cacheOnly: Boolean = false): File {
+    private fun resolveAllowedMediaFile(
+        rawPath: String,
+        cacheOnly: Boolean = false,
+        allowAvatar: Boolean = false
+    ): File {
         val file = File(rawPath).canonicalFile
         val picked = File(activity.cacheDir.canonicalFile, PICKED_PHOTOS_DIR)
         val inAllowedRoot = file.path.startsWith(picked.path + File.separator) ||
             (!cacheOnly && listOf("luna_chat_media", "luna_group_media").any { directory ->
                 file.path.startsWith(File(activity.filesDir, directory).canonicalPath + File.separator)
-            })
+            }) ||
+            (allowAvatar && file.path.startsWith(
+                File(activity.filesDir, "luna_avatars").canonicalPath + File.separator
+            ))
         require(file.isFile && inAllowedRoot) {
             "Access denied for photo path."
         }
@@ -551,6 +595,102 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
     }
 
+    private fun pickCharacterCardFile(result: MethodChannel.Result) {
+        check(pendingCharacterImport == null)
+        pendingCharacterImport = result
+        try {
+            activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }, REQ_IMPORT_CHARACTER_CARDS)
+        } catch (_: ActivityNotFoundException) {
+            pendingCharacterImport = null
+            result.error("CARD_PICK", "设备没有可用的文件选择器", null)
+        }
+    }
+
+    private fun saveCharacterCardFile(
+        name: String, mimeType: String, bytes: ByteArray, result: MethodChannel.Result,
+    ) {
+        check(pendingCharacterExport == null)
+        pendingCharacterExport = bytes to result
+        try {
+            activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mimeType
+                putExtra(Intent.EXTRA_TITLE, name)
+            }, REQ_EXPORT_CHARACTER_CARDS)
+        } catch (_: ActivityNotFoundException) {
+            pendingCharacterExport = null
+            result.error("CARD_SAVE", "设备没有可用的文件保存面板", null)
+        }
+    }
+
+    private fun copyCharacterCardToCache(uri: Uri): File {
+        val resolver = activity.contentResolver
+        var complete = false
+        val file = File.createTempFile("luna_card_", ".import", activity.cacheDir)
+        try {
+            val input = resolver.openInputStream(uri) ?: throw IOException()
+            input.use { source ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    var total = 0
+                    while (true) {
+                        val size = source.read(buffer)
+                        if (size == -1) break
+                        total += size
+                        require(total <= MAX_CHARACTER_FILE_BYTES)
+                        output.write(buffer, 0, size)
+                    }
+                }
+            }
+            complete = true
+            return file
+        } finally {
+            if (!complete) file.delete()
+        }
+    }
+
+    private fun prepareCharacterCardArtwork(path: String, initial: String): ByteArray {
+        if (path.isEmpty()) {
+            val size = CHARACTER_INITIAL_SIZE
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            try {
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textAlign = Paint.Align.CENTER
+                    textSize = 62f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                }
+                Canvas(bitmap).drawText(initial, size / 2f, (size - paint.ascent() - paint.descent()) / 2f, paint)
+                val pixels = IntArray(size * size)
+                bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+                return ByteArray(pixels.size) { Color.alpha(pixels[it]).toByte() }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+
+        val root = File(activity.filesDir, "luna_avatars").canonicalFile
+        val file = File(path).canonicalFile
+        require(file.parentFile == root && file.isFile)
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        require(options.outWidth > 0 && options.outHeight > 0)
+        val longest = maxOf(options.outWidth, options.outHeight)
+        options.inJustDecodeBounds = false
+        options.inSampleSize = if (longest <= 4096) 1 else 2 * Integer.highestOneBit((longest - 1) / 4096)
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.absolutePath, options))
+        try {
+            val output = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException()
+            return output.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     private fun writeSharedFile(
         collection: Uri, filename: String, mime: String, directory: String,
         write: (OutputStream) -> Unit
@@ -581,6 +721,48 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
 
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_IMPORT_CHARACTER_CARDS) {
+            val callback = pendingCharacterImport ?: return
+            pendingCharacterImport = null
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                callback.success(null)
+            } else {
+                tasks.executeIo(tasks.mediaExecutor) {
+                    try {
+                        tasks.postSuccess(callback, copyCharacterCardToCache(uri).absolutePath)
+                    } catch (_: IllegalArgumentException) {
+                        tasks.postError(callback, "CARD_PICK", "角色卡文件超过 96 MiB")
+                    } catch (_: SecurityException) {
+                        tasks.postError(callback, "CARD_PICK", "无法访问所选角色卡文件")
+                    } catch (_: IOException) {
+                        tasks.postError(callback, "CARD_PICK", "无法读取所选角色卡文件")
+                    }
+                }
+            }
+            return
+        }
+        if (requestCode == REQ_EXPORT_CHARACTER_CARDS) {
+            val (bytes, callback) = pendingCharacterExport ?: return
+            pendingCharacterExport = null
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                callback.success(null)
+            } else {
+                tasks.executeIo(tasks.mediaExecutor) {
+                    try {
+                        val output = activity.contentResolver.openOutputStream(uri) ?: throw IOException()
+                        output.use { it.write(bytes) }
+                        tasks.postSuccess(callback, true)
+                    } catch (_: SecurityException) {
+                        tasks.postError(callback, "CARD_SAVE", "无法访问角色卡保存位置")
+                    } catch (_: IOException) {
+                        tasks.postError(callback, "CARD_SAVE", "无法写入角色卡文件")
+                    }
+                }
+            }
+            return
+        }
         if (requestCode == REQ_EXPORT_LOG) {
             val (bytes, callback) = pendingLogExport ?: return
             pendingLogExport = null
@@ -786,7 +968,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
     }
 
     private fun resolveVisionPhoto(rawPath: String): File {
-        val file = resolveAllowedMediaFile(rawPath)
+        val file = resolveAllowedMediaFile(rawPath, allowAvatar = true)
         val length = file.length()
         if (length <= 0L || length > MAX_PHOTO_BYTES) {
             throw IllegalArgumentException("Photo size out of allowed range.")

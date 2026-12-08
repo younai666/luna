@@ -441,7 +441,7 @@ class _LunaHomePageState extends State<LunaHomePage>
             listenable: Listenable.merge([_engine, _groups]),
             builder: (context, _) => LunaChatListScreen(
               conversations: _engine.conversations,
-              messagesByConversation: _engine.messagesByConversation,
+              conversationPreview: _engine.conversationPreview,
               draftPreviewFor: _engine.draftPreviewForCard,
               isTypingFor: _engine.isTypingForCard,
               lastDeliveredReply: _engine.lastDeliveredReply,
@@ -449,13 +449,24 @@ class _LunaHomePageState extends State<LunaHomePage>
               onCreateRole: _createRole,
               onTogglePinRole: _engine.togglePinRole,
               onClearRoleChat: (cardId) async {
-                await _engine.clearRoleChat(cardId);
-                if (context.mounted) {
-                  showLunaToast(
-                    context,
-                    '已清空聊天记录',
-                    anchor: LunaToastAnchor.floating,
-                  );
+                try {
+                  await _engine.clearRoleChat(cardId);
+                  if (context.mounted) {
+                    showLunaToast(
+                      context,
+                      '已清空聊天记录',
+                      anchor: LunaToastAnchor.floating,
+                    );
+                  }
+                } on String catch (error) {
+                  if (context.mounted) {
+                    showLunaToast(
+                      context,
+                      error,
+                      isError: true,
+                      anchor: LunaToastAnchor.floating,
+                    );
+                  }
                 }
               },
               onDeleteRole: _deleteRole,

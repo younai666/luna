@@ -107,7 +107,6 @@ void main() {
       final roster = tester.widget<LiquidGlassCard>(
         find.byKey(const Key('luna_group_reaction_roster')),
       );
-      expect(roster.fillOpacity, 0);
       expect(roster.overlayStyle, LiquidGlassOverlayStyle.frosted);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();

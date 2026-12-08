@@ -2,13 +2,14 @@
 mod director;
 mod execution;
 mod formatter;
+mod images;
 pub(crate) mod proactive;
 mod social;
 mod storage;
 
 use serde::{Deserialize, Serialize};
 
-use super::chat_completion::{ChatImageInput, ReplyTypingRhythm};
+use super::chat_completion::{ChatImageInput, ImageGenDirectiveDto, ReplyTypingRhythm};
 use super::reply_delivery::ReplyAttention;
 use super::stickers::StickerMediaDto;
 use crate::memory::Store;
@@ -146,6 +147,10 @@ pub struct GroupTurnPlanDto {
     /// Previous user messages in the same short composer batch.
     #[serde(default)]
     pub merged_user_message_ids: Option<Vec<String>>,
+    /// Roles that reserved image generation in this turn, including attempts
+    /// interrupted before an image landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_attempts: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,6 +175,7 @@ pub struct GroupReplyResultDto {
     pub status: GroupReplyStatus,
     pub messages: Vec<GroupMessageDto>,
     pub reaction_message: Option<GroupMessageDto>,
+    pub observer_reactions: Vec<GroupReactionDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,6 +187,13 @@ pub struct GroupPreparedReplyDto {
     pub attention: ReplyAttention,
     pub rhythm: ReplyTypingRhythm,
     pub pending_reaction: Option<GroupReactionDto>,
+    pub image: Option<GroupReplyImageDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupReplyImageDto {
+    pub message_index: u32,
+    pub directive: ImageGenDirectiveDto,
 }
 
 fn store() -> Result<Store, String> {
@@ -386,9 +399,10 @@ pub fn apply_group_reaction(
 }
 
 pub fn next_group_mention_speaker(
-    group_id: String, turn_id: String, card_id: String,
+    group_id: String, turn_id: String, card_id: String, request_id: u32,
 ) -> Result<Option<GroupSpeakerPlanDto>, String> {
-    execution::prioritize_mention(&store()?, &group_id, &turn_id, &card_id).map_err(|e| e.to_string())
+    execution::prioritize_mention(&store()?, &group_id, &turn_id, &card_id, request_id)
+        .map_err(|e| e.to_string())
 }
 
 /// Commits the user bubble locally before a caller starts scheduling replies.
@@ -456,11 +470,13 @@ pub async fn prepare_group_reply(
 }
 
 /// Publishes one due bubble, or commits a reaction-only draft at index zero.
+/// An image is publishable after its file and manifest have been archived.
 pub async fn deliver_group_reply(
     group_id: String,
     turn_id: String,
     card_id: String,
     message_index: u32,
+    image_saved: bool,
     request_id: u32,
 ) -> Result<GroupReplyResultDto, String> {
     execution::deliver(
@@ -469,6 +485,7 @@ pub async fn deliver_group_reply(
         turn_id,
         card_id,
         message_index as usize,
+        image_saved,
         Some(request_id),
     )
     .await

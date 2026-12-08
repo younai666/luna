@@ -229,7 +229,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
             backgroundColor: Colors.transparent,
             insetPadding: const EdgeInsets.symmetric(horizontal: 28.0),
             child: LiquidGlassCard(
-              fillOpacity: .88,
+              overlayStyle: LiquidGlassOverlayStyle.frosted,
               borderRadius: 26.0,
               rimIntensity: 0.62,
               frostStrength: 0.42,

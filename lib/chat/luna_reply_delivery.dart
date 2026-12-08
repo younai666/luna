@@ -183,7 +183,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
     String conversationId,
     List<LunaChatMessage> messages,
   ) {
-    _messagesByConversation[conversationId] = List.unmodifiable(messages);
+    _stageChatMessages(conversationId, messages);
     final cardId = _activeCardId;
     if (cardId != null && conversationId == _activeConversationId) {
       final scope = composerScopeForCard(cardId);
@@ -199,7 +199,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
       }
     }
     _emit();
-    return _persistChatHistory();
+    return _persistChatChanges();
   }
 
   Future<void> _deliverReplySegments(_LunaReplyTurn turn) async {

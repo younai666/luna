@@ -47,6 +47,7 @@ pub(super) struct Eligible<'a> {
     pub configured: bool,
     pub social_weight: i32,
     pub awake: bool,
+    pub requested_image: bool,
 }
 
 #[derive(Clone)]
@@ -57,6 +58,7 @@ struct Candidate<'a> {
     related: bool,
     score: i32,
     awake: bool,
+    requested_image: bool,
 }
 
 impl Candidate<'_> {
@@ -159,7 +161,38 @@ pub(super) fn hot_text(text: &str) -> bool {
     .any(|word| text.contains(word))
 }
 
-fn hash(value: impl Hash) -> u64 {
+pub(super) fn observer_emoji(user: &str, previous: &str, row: &GroupMessageDto) -> Option<&'static str> {
+    if row.recalled || row.is_system_event || row.sender_card_id.is_none() {
+        return None;
+    }
+    let caption = row.sticker_desc.as_deref().unwrap_or_default();
+    let context = [user, previous, &row.content, caption];
+    if context.iter().any(|text| {
+        let text = text.to_lowercase();
+        [
+            "认真", "严肃", "不好笑", "别笑", "不许笑", "苦笑", "难受", "难过", "伤心", "崩溃",
+            "委屈", "低落", "抑郁", "焦虑", "绝望", "安慰", "心烦", "哭了", "去世", "葬礼", "生病", "住院", "受伤", "事故",
+            "失恋", "道歉", "对不起", "😭", "😢", "not funny", "serious", "grief", "passed away",
+            "depress", "heartbroken", "hospital", "accident",
+        ].iter().any(|cue| text.contains(cue))
+    }) {
+        return None;
+    }
+    if [&row.content[..], caption].iter().any(|text| {
+        ["笑死", "笑不活", "笑到", "笑喷", "哈哈哈", "爆笑", "😂", "🤣"]
+            .iter().any(|cue| text.contains(cue))
+            || text.split(|ch: char| !ch.is_ascii_alphabetic())
+                .any(|word| word.eq_ignore_ascii_case("lmao") || word.eq_ignore_ascii_case("lol"))
+    }) {
+        return Some("😂");
+    }
+    if row.photo_count > 0 {
+        return Some("👀");
+    }
+    (row.sticker.is_some() || row.sticker_id.is_some()).then_some("👍")
+}
+
+pub(super) fn hash(value: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
@@ -233,12 +266,13 @@ impl<'a> Preselection<'a> {
                     related,
                     score,
                     awake: entry.awake,
+                    requested_image: entry.requested_image && (required || entry.condition.availability != Availability::Busy),
                 }
             })
             .collect::<Vec<_>>();
         candidates.sort_unstable_by(|a, b| {
-            (b.required, b.score)
-                .cmp(&(a.required, a.score))
+            (b.required, b.requested_image, b.score)
+                .cmp(&(a.required, a.requested_image, a.score))
                 .then_with(|| a.member.card_id.cmp(&b.member.card_id))
         });
         let topic = if user.is_mention_all {
@@ -300,6 +334,7 @@ impl<'a> Preselection<'a> {
         json!({
             "topic": self.topic.as_str(), "night": self.night, "recent_count": self.context.density,
             "current": super::storage::bounded(&formatter::body(self.context.user), 500),
+            "rhythm": "开头可以有两个人各自切入；有梗时给后位留一个 after，接具体话头。",
             "candidates": candidates, "history": history,
         })
         .to_string()
@@ -372,9 +407,14 @@ impl<'a> Preselection<'a> {
             (topic, _) => topic,
         };
         let mut choices = Vec::<Choice>::new();
+        let image_lead = self.candidates.iter().position(|candidate| candidate.requested_image);
+        if let Some(index) = image_lead.filter(|_| topic != Topic::Named) {
+            add(&mut choices, index, false);
+        }
         let visible = proposal.filter(|plan| plan.mode == GroupTurnMode::Respond);
         let reaction_choices = self.reaction_choices(proposal);
-        let react_only = proposal.is_some_and(|plan| plan.mode == GroupTurnMode::ReactOnly)
+        let react_only = image_lead.is_none()
+            && proposal.is_some_and(|plan| plan.mode == GroupTurnMode::ReactOnly)
             && !reaction_choices.is_empty();
         let online = |index: usize| self.candidates.get(index).is_some_and(Candidate::online);
         let proposed = visible
@@ -513,15 +553,25 @@ impl<'a> Preselection<'a> {
             }
         }
 
-        // A requested lurker trails the regular waves, including any other
-        // brief @everyone replies. It must not block an earlier slot.
-        let late_lurker = late.and_then(|index| {
-            let position = choices
-                .iter()
-                .position(|choice| choice.index == index && choice.brief)?;
+        // A hot @everyone turn can let one already scheduled brief speaker
+        // hang back even when the director leaves the late slot open.
+        let late_position = late.and_then(|index| {
+            choices.iter().position(|choice| choice.index == index && choice.brief)
+        }).or_else(|| {
+            if topic != Topic::Everyone || !self.hot || self.night {
+                return None;
+            }
+            choices.iter().rposition(|choice| {
+                let candidate = &self.candidates[choice.index];
+                choice.brief && candidate.awake && candidate.online()
+            })
+        });
+        // The lurker comes after the other brief replies as well.
+        let late_lurker = late_position.map(|position| {
             let choice = choices.remove(position);
+            let index = choice.index;
             choices.push(choice);
-            Some(index)
+            index
         });
         let mut reactions = Vec::new();
         if !(closing && (self.night || !choices.is_empty())) {
@@ -546,14 +596,17 @@ impl<'a> Preselection<'a> {
         let mut speakers: Vec<GroupSpeakerPlanDto> = Vec::new();
         let mut hops = 0;
         let mut delay: i64 = 0;
+        let separate_leads = topic == Topic::Everyone || visual(self.context.user)
+            || topic == Topic::Hot && choices.iter().filter(|choice| !choice.brief).count() >= 3;
         for (i, choice) in choices.iter().enumerate() {
             let candidate = &self.candidates[choice.index];
+            let peer_exchange = (self.hot || topic == Topic::Hot) && !candidate.required;
             let late = late_lurker == Some(choice.index)
                 || choice.brief
                     && (topic == Topic::Everyone
                         || (topic == Topic::Named && candidate.required && i >= 4)
                         || (topic == Topic::Hot && late == Some(choice.index)));
-            let mut after = visible
+            let mut after = visible.filter(|_| !separate_leads || i >= 2)
                 .and_then(|proposal| {
                     proposal
                         .speakers
@@ -564,9 +617,9 @@ impl<'a> Preselection<'a> {
                 .and_then(candidate_index);
             if after.is_none()
                 && i > 0
+                && (!separate_leads || i >= 2)
                 && !late
-                && (choice.brief
-                    || topic == Topic::Hot && i <= 2 && !(self.draw.wrapping_add(i as u64)).is_multiple_of(3))
+                && (choice.brief || peer_exchange)
             {
                 after = Some(choices[i - 1].index);
             }
@@ -592,7 +645,7 @@ impl<'a> Preselection<'a> {
             } else if choice.brief {
                 "只顺口回应一句，或者只用表情。"
             } else if dependency.is_some() {
-                "接住刚才群友的话，给一个新的反应。"
+                "接上一位群友刚说的具体话头，可以顺口追问、补梗或打趣，像在同一桌聊天。"
             } else if topic == Topic::Hot {
                 "用自己的角度接当前的热梗。"
             } else {
@@ -632,6 +685,7 @@ impl<'a> Preselection<'a> {
                 + u32::from(duel)
                 + u32::from(duel && (self.hot || topic == Topic::Hot) && self.draw.is_multiple_of(17)),
             merged_user_message_ids: None,
+            image_attempts: None,
         }
     }
 
@@ -682,6 +736,7 @@ impl<'a> Preselection<'a> {
             late_lurker: None,
             ai_sticker_budget: 1,
             merged_user_message_ids: None,
+            image_attempts: None,
         }
     }
 }

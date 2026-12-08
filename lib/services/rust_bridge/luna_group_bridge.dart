@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64, PlatformInt64Util;
 import 'package:luna/models/luna_chat_models.dart';
@@ -6,6 +8,7 @@ import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/chat_completion.dart' show ChatImageInput;
 import 'package:luna/src/rust/api/group_chat.dart' as rust;
+import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/proactive.dart' as proactive;
 
 export 'package:luna/src/rust/api/group_chat.dart'
@@ -17,6 +20,7 @@ export 'package:luna/src/rust/api/group_chat.dart'
         GroupMutationDto,
         GroupPreparedReplyDto,
         GroupReactionDto,
+        GroupReplyImageDto,
         GroupReplyResultDto,
         GroupReplyStatus,
         GroupReplyWave,
@@ -309,21 +313,89 @@ abstract final class LunaGroupBridge {
     ),
   );
 
-  static Future<rust.GroupReplyResultDto> deliverReply({
+  static Future<GeneratedImageResultDto?> generateImage({
+    required String cardId,
+    required rust.GroupReplyImageDto image,
+    required ChatImageInput? referenceImage,
+    required int requestId,
+  }) => _withRust(
+    () => generateLunaImageCancellable(
+      cardId: cardId,
+      prompt: image.directive.prompt,
+      isGif: image.directive.isGif,
+      referenceImage: referenceImage,
+      requestId: requestId,
+    ),
+  );
+
+  static Future<
+    ({
+      rust.GroupReplyResultDto reply,
+      List<LunaPickedPhoto> photos,
+      bool archiveFailed,
+    })
+  >
+  deliverReply({
     required String groupId,
     required String turnId,
     required String cardId,
     required int messageIndex,
     required int requestId,
-  }) => _withRust(
-    () => rust.deliverGroupReply(
-      groupId: groupId,
-      turnId: turnId,
-      cardId: cardId,
-      messageIndex: messageIndex,
-      requestId: requestId,
-    ),
-  );
+    ({String messageId, LunaPickedPhoto photo})? image,
+  }) {
+    Future<rust.GroupReplyResultDto> deliver({required bool imageSaved}) =>
+        rust.deliverGroupReply(
+          groupId: groupId,
+          turnId: turnId,
+          cardId: cardId,
+          messageIndex: messageIndex,
+          imageSaved: imageSaved,
+          requestId: requestId,
+        );
+    if (image == null) {
+      return _withRust(
+        () async => (
+          reply: await deliver(imageSaved: false),
+          photos: const <LunaPickedPhoto>[],
+          archiveFailed: false,
+        ),
+      );
+    }
+    return _withSnapshot(
+      groupId,
+      () => _withRust(() async {
+        final List<LunaPickedPhoto> saved;
+        try {
+          saved = await LunaChatStorage.persistGroupPhotos(groupId, [
+            image.photo,
+          ], messageId: image.messageId);
+        } on FileSystemException {
+          await LunaChatStorage.discardGroupPhotos(groupId, image.messageId);
+          return (
+            reply: await deliver(imageSaved: false),
+            photos: const <LunaPickedPhoto>[],
+            archiveFailed: true,
+          );
+        }
+        var committed = false;
+        try {
+          final reply = await deliver(imageSaved: true);
+          committed = reply.messages.any(
+            (row) => row.messageId == image.messageId,
+          );
+          return (
+            reply: reply,
+            photos: committed ? saved : const <LunaPickedPhoto>[],
+            archiveFailed: false,
+          );
+        } finally {
+          if (!committed) {
+            await LunaChatStorage.discardGroupPhotos(groupId, image.messageId);
+          }
+        }
+      }),
+    );
+  }
 
   static Future<rust.GroupReplyResultDto> generateReply({
     required String groupId,
@@ -356,12 +428,14 @@ abstract final class LunaGroupBridge {
   static Future<rust.GroupSpeakerPlanDto?> nextMentionSpeaker(
     String groupId,
     String turnId,
-    String cardId,
-  ) => _withRust(
+    String cardId, {
+    required int requestId,
+  }) => _withRust(
     () => rust.nextGroupMentionSpeaker(
       groupId: groupId,
       turnId: turnId,
       cardId: cardId,
+      requestId: requestId,
     ),
   );
 

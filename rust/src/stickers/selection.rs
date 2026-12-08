@@ -11,7 +11,23 @@ use super::{decode_sticker, COLUMNS};
 
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 24 * 60 * MINUTE;
-const MIN_SCORE: f64 = 3.5;
+
+const EMOTION_NEIGHBORS: &[&[&str]] = &[
+    &[
+        "开心", "高兴", "快乐", "兴奋", "偷笑", "笑死", "哈哈", "大笑", "傻笑", "得意",
+    ],
+    &["难过", "伤心", "委屈", "哭哭", "流泪", "失落", "沮丧"],
+    &[
+        "喜欢", "爱心", "心动", "亲亲", "贴贴", "抱抱", "宠溺", "安慰",
+    ],
+    &["无语", "吐槽", "嫌弃", "尴尬", "黑线", "白眼", "汗颜"],
+    &["疑惑", "困惑", "不解", "迷茫", "问号", "懵了", "发懵"],
+    &["惊讶", "惊喜", "震惊", "吃惊", "吓到", "目瞪口呆"],
+    &["生气", "气愤", "愤怒", "气鼓鼓", "气炸", "暴躁", "发火"],
+    &["害羞", "脸红", "腼腆", "羞涩", "不好意思"],
+    &["疲惫", "困倦", "想睡", "困困", "没精神", "累了"],
+    &["赞同", "支持", "鼓掌", "棒棒", "点赞", "厉害", "好耶"],
+];
 
 const VIBES: &[(&str, &[&str])] = &[
     (
@@ -229,29 +245,29 @@ fn rank(
     now: i64,
     style: &BTreeMap<String, f64>,
 ) -> DbResult<Vec<(f64, StickerMediaDto)>> {
-    let tokens = terms::terms(keyword);
-    if tokens.is_empty() {
-        return Ok(Vec::new());
-    }
-    // terms() emits only alphanumerics. Quote each FTS term as a literal.
-    let expression = tokens
+    let keyword = keyword.trim().to_lowercase();
+    let tokens = terms::terms(&keyword);
+    let query_vibe = category(&keyword);
+    let neighbors: Vec<_> = EMOTION_NEIGHBORS
         .iter()
-        .map(|token| format!("\"{token}\""))
-        .collect::<Vec<_>>()
-        .join(" OR ");
+        .copied()
+        .filter(|cues| mentions(&keyword, cues))
+        .collect();
     let qualified = COLUMNS
         .split(',')
         .map(|column| format!("s.{}", column.trim()))
         .collect::<Vec<_>>()
         .join(",");
     let mut query = conn.prepare_cached(&format!(
-        "SELECT {qualified},s.vibe,ai_stickers_fts.terms,coalesce(p.affinity,0),
-            p.stolen_at_ms,p.last_sent_at_ms
-         FROM ai_stickers_fts JOIN stickers s ON s.rowid=ai_stickers_fts.rowid
-         LEFT JOIN role_sticker_pocket p ON p.sticker_id=s.sticker_id AND p.card_id=?2
-         WHERE ai_stickers_fts MATCH ?1 ORDER BY bm25(ai_stickers_fts),s.sticker_id",
+        "SELECT {qualified},coalesce(s.vibe,''),coalesce(s.emotion,''),s.tags,f.terms,
+            coalesce(p.affinity,0),p.stolen_at_ms,p.last_sent_at_ms
+         FROM stickers s LEFT JOIN ai_stickers_fts f ON f.rowid=s.rowid
+         LEFT JOIN role_sticker_pocket p ON p.sticker_id=s.sticker_id AND p.card_id=?1
+         WHERE s.library_scope='ai' AND (p.last_sent_at_ms IS NULL OR p.last_sent_at_ms<=?2)
+         ORDER BY s.sticker_id",
     ))?;
-    let mut rows = query.query(params![expression, card])?;
+    let mut rows = query.query(params![card, now - 45 * MINUTE])?;
+    let mut best_tier = 0;
     let mut scored = Vec::new();
     while let Some(row) = rows.next()? {
         let sticker = decode_sticker(row)?;
@@ -259,34 +275,81 @@ fn rank(
         if taste.avoid.contains(&vibe) || excluded.contains(&sticker.sticker_id) {
             continue;
         }
-        let sent: Option<i64> = row.get(15)?;
-        if sent.is_some_and(|at| now - at < 45 * MINUTE) {
-            continue;
-        }
-        let indexed: String = row.get(12)?;
+
+        let emotion: String = row.get(12)?;
+        let tags = row
+            .get::<_, Option<String>>(13)?
+            .map(|json| serde_json::from_str::<Vec<String>>(&json))
+            .transpose()?
+            .unwrap_or_default();
+        let fields = tags
+            .iter()
+            .map(String::as_str)
+            .chain([emotion.as_str(), vibe.as_str()]);
+        let exact_label = !keyword.is_empty()
+            && fields
+                .clone()
+                .any(|label| label.eq_ignore_ascii_case(&keyword));
+        let phrase_match = !keyword.is_empty()
+            && fields
+                .chain(sticker.description.as_deref())
+                .any(|label| label.to_lowercase().contains(&keyword));
+        let indexed: Option<String> = row.get(14)?;
         let matching = indexed
-            .split(' ')
+            .as_deref()
+            .into_iter()
+            .flat_map(str::split_whitespace)
             .filter(|term| tokens.contains(*term))
             .count();
-        let coverage = matching as f64 / tokens.len() as f64;
-        // Require semantic relevance even for a favorite or a freshly stolen image.
-        let lexical = 5.0 * coverage + 0.4 * matching.min(6) as f64;
-        if lexical < MIN_SCORE {
+        let coverage = matching as f64 / tokens.len().max(1) as f64;
+        let related_emotion = neighbors
+            .iter()
+            .any(|cues| mentions(&emotion, cues) || tags.iter().any(|tag| mentions(tag, cues)));
+        let related_style = query_vibe != "其他" && vibe == query_vibe;
+        // Raw label matching also covers old rows whose FTS terms omitted a
+        // short word. Keep partial matches and fallbacks below exact phrases.
+        let tier = if exact_label || phrase_match {
+            3
+        } else if coverage >= 0.5 {
+            2
+        } else if related_emotion || related_style || matching > 0 {
+            1
+        } else {
+            0
+        };
+        if tier < best_tier {
             continue;
         }
-        let affinity: f64 = row.get(13)?;
-        let stolen: Option<i64> = row.get(14)?;
+        if tier > best_tier {
+            best_tier = tier;
+            scored.clear();
+        }
+
+        let lexical = 5.0 * coverage
+            + 0.4 * matching.min(6) as f64
+            + 2.0 * f64::from(exact_label)
+            + f64::from(phrase_match)
+            + 1.5 * f64::from(related_emotion)
+            + f64::from(related_style);
+        let affinity: f64 = row.get(15)?;
+        let stolen: Option<i64> = row.get(16)?;
+        let sent: Option<i64> = row.get(17)?;
         let freshness = stolen.map_or(0.0, |at| {
             1.65 * (1.0 - (now - at).max(0) as f64 / (2 * DAY) as f64).max(0.0)
         });
         let cooldown = sent.map_or(0.0, |at| {
             (1.0 - (now - at) as f64 / (12 * 60 * MINUTE) as f64).max(0.0)
         });
-        let score = lexical + affinity + freshness + f64::from(taste.preferred.contains(&vibe))
-            + style.get(&vibe).copied().unwrap_or_default() - cooldown;
-        if score >= MIN_SCORE {
-            scored.push((score, sticker.media()));
-        }
+        // Keep weighted selection positive even for a loosely matched,
+        // previously disliked image that is still eligible.
+        let score = 3.0
+            + lexical
+            + affinity
+            + freshness
+            + f64::from(taste.preferred.contains(&vibe))
+            + style.get(&vibe).copied().unwrap_or_default()
+            - cooldown;
+        scored.push((score.max(0.25), sticker.media()));
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.truncate(3);

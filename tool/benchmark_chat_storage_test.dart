@@ -1,16 +1,20 @@
-// Run with: flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
+// Set LUNA_SQLITE_BENCH_LIB to the Cargo-built Luna shared library, then run:
+// flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
 // Synthetic workload. This reports metrics rather than enforcing timing limits.
 // This opt-in Flutter test lives outside the default test suite.
-// ignore_for_file: invalid_use_of_visible_for_testing_member
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show ExternalLibrary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/src/rust/api/private_chat.dart';
+import 'package:luna/src/rust/frb_generated.dart';
 
 Future<Map<String, double>> _measure(Future<void> Function() action) async {
   const int periodUs = 5000;
@@ -46,9 +50,17 @@ void main() {
       final folder = await Directory.systemTemp.createTemp(
         'luna_history_bench_',
       );
-      LunaChatStorage.storageDirOverride = folder.path;
+      final library = Platform.environment['LUNA_SQLITE_BENCH_LIB'];
+      if (library == null) {
+        throw StateError(
+          'Set LUNA_SQLITE_BENCH_LIB to the Luna shared library.',
+        );
+      }
+      await RustLib.init(externalLibrary: ExternalLibrary.open(library));
+      final db = await openPrivateChatDatabase(dataDir: folder.path);
       addTearDown(() async {
-        LunaChatStorage.resetForTest();
+        db.dispose();
+        RustLib.dispose();
         await folder.delete(recursive: true);
       });
 
@@ -71,16 +83,25 @@ void main() {
           growable: false,
         );
       }
-      final snapshot = LunaChatHistorySnapshot(
-        conversations: conversations,
-        messagesByConversation: messages,
-        activeConversationId: 'chat_40',
-        conversationSeq: conversationCount,
-        messageSeq: conversationCount * messagesPerConversation,
+      var seq = conversationCount * messagesPerConversation;
+      await db.commit(
+        batch: PrivateChatBatchDto(
+          conversations: conversations.reversed
+              .map(LunaPrivateChatStorage.conversationDto)
+              .toList(),
+          deletedIds: const [],
+          edits: [
+            for (final id in messages.keys)
+              LunaPrivateChatStorage.messageEdit(id, const [], messages[id]!)!,
+          ],
+          state: LunaPrivateChatStorage.stateDto(
+            'chat_40',
+            conversationCount,
+            seq,
+          ),
+          drafts: const [],
+        ),
       );
-      await LunaChatStorage.save(snapshot);
-      await LunaChatStorage.load();
-      await LunaChatStorage.save(snapshot);
       final files = Directory(
         [folder.path, 'luna_core'].join(Platform.pathSeparator),
       );
@@ -98,49 +119,48 @@ void main() {
       final reads = <Map<String, double>>[];
       final writes = <Map<String, double>>[];
       final writeBytes = <int>[];
-      var current = snapshot;
+      var last = messages['chat_40']!.last;
       for (int i = 0; i < 7; i++) {
         reads.add(
           await _measure(() async {
-            final result = await LunaChatStorage.load();
-            expect(result?.messagesByConversation.length, conversationCount);
+            final catalog = await db.catalog();
+            expect(catalog.conversations, hasLength(conversationCount));
+            final page = await db.page(conversationId: 'chat_40', limit: 64);
+            expect(page.messages.last.id, last.id);
           }),
         );
-        final before = committedFiles();
-        final seq = current.messageSeq + 1;
-        final updated = LunaChatHistorySnapshot(
-          conversations: current.conversations,
-          messagesByConversation: {
-            ...current.messagesByConversation,
-            'chat_40': [
-              ...current.messagesByConversation['chat_40']!,
-              LunaChatMessage(
-                id: 'msg_$seq',
-                sender: LunaMessageSender.user,
-                text: body,
-              ),
-            ],
-          },
-          activeConversationId: current.activeConversationId,
-          conversationSeq: current.conversationSeq,
-          messageSeq: seq,
+        final wal = File('${files.path}/private_chat.sqlite3-wal');
+        final before = await wal.length();
+        final next = LunaChatMessage(
+          id: 'msg_${++seq}',
+          sender: LunaMessageSender.user,
+          text: body,
         );
         writes.add(
           await _measure(() async {
-            expect(await LunaChatStorage.save(updated), isTrue);
-            expect(await LunaChatStorage.flushPending(), isTrue);
+            await db.commit(
+              batch: PrivateChatBatchDto(
+                conversations: const [],
+                deletedIds: const [],
+                edits: [
+                  LunaPrivateChatStorage.messageEdit(
+                    'chat_40',
+                    [last],
+                    [last, next],
+                  )!,
+                ],
+                state: LunaPrivateChatStorage.stateDto(
+                  'chat_40',
+                  conversationCount,
+                  seq,
+                ),
+                drafts: const [],
+              ),
+            );
           }),
         );
-        current = updated;
-        final after = committedFiles();
-        writeBytes.add(
-          after.entries.fold(
-            0,
-            (total, entry) => before[entry.key] == entry.value
-                ? total
-                : total + entry.value.bytes,
-          ),
-        );
+        last = next;
+        writeBytes.add(await wal.length() - before);
       }
       // The test runner includes print output in its report.
       // ignore: avoid_print
@@ -150,7 +170,7 @@ void main() {
             0,
             (total, file) => total + file.bytes,
           ),
-          'write_bytes': writeBytes,
+          'wal_growth_bytes': writeBytes,
           'reads': reads,
           'writes': writes,
         }),

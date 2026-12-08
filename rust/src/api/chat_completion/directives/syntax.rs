@@ -79,6 +79,27 @@ pub(super) fn match_directive_header(after_open: &str) -> Option<(DirectiveKind,
     None
 }
 
+pub(super) fn partial_media_header(after_open: &str, open_count: usize) -> Option<usize> {
+    let rest = trim_horizontal_start(after_open);
+    let label = rest
+        .split(|ch: char| !ch.is_ascii_alphabetic() && ch != '_')
+        .next()?;
+    let suffix = trim_horizontal_start(&rest[label.len()..]);
+    (label.len() >= 3
+        && ["GEN_IMAGE", "GEN_GIF", "STATUS"]
+            .into_iter()
+            .any(|name| is_partial_marker(label, suffix, open_count, name)))
+    .then_some(after_open.len() - suffix.len())
+}
+
+pub(super) fn bare_media_command(line: &str) -> bool {
+    let line = line.trim_start_matches('`').trim_start();
+    matches!(
+        match_directive_header(line),
+        Some((DirectiveKind::GenImage | DirectiveKind::GenGif | DirectiveKind::Status, _))
+    )
+}
+
 pub(super) fn web_search_header(after_open: &str, open_count: usize) -> Option<usize> {
     let rest = trim_horizontal_start(after_open);
     for name in [WEB_SEARCH_TAG, "WEB SEARCH"] {

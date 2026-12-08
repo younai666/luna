@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use super::{
     complete_routed, directives, parse_model_reply, sanitize_chat_turn, search_grounding,
-    segmentation, ChatTurnInput, SearchTarget,
+    segmentation, ChatTurnInput, ImageGenDirectiveDto, SearchTarget,
 };
 use crate::api::provider_config::{
     normalize_and_validate_endpoint, sanitize_model_id, text_request_config, ApiProtocol,
@@ -151,11 +151,27 @@ pub(crate) fn group_reaction_emoji(value: &str) -> bool {
 
 pub(crate) struct GroupDraft(directives::ParsedSilentDirectives);
 
+pub(crate) enum GroupPieceKind {
+    Text,
+    Sticker,
+    Image(ImageGenDirectiveDto),
+}
+
 pub(crate) struct GroupPiece {
     pub content: String,
     pub reply_to: Option<String>,
-    pub sticker: bool,
+    pub kind: GroupPieceKind,
     pub recalled: bool,
+}
+
+impl GroupPiece {
+    pub(crate) fn is_sticker(&self) -> bool {
+        matches!(self.kind, GroupPieceKind::Sticker)
+    }
+
+    pub(crate) fn is_text(&self) -> bool {
+        matches!(self.kind, GroupPieceKind::Text)
+    }
 }
 
 pub(crate) fn pace_group_bubbles(
@@ -164,19 +180,18 @@ pub(crate) fn pace_group_bubbles(
     mention_ranges: impl Fn(&str) -> Vec<Range<usize>>,
 ) {
     while pieces.len() > budget {
-        // Keep authored order and leave stickers and explicit quotes at their
+        // Keep authored order and leave media and explicit quotes at their
         // original boundaries. Coalesce the trailing beats first.
         let adjacent_text = pieces.windows(2).rposition(|pair| {
-            !pair[0].sticker
-                && !pair[1].sticker
+            pair[0].is_text()
+                && pair[1].is_text()
                 && !pair[0].recalled
                 && !pair[1].recalled
                 && pair[1].reply_to.is_none()
         });
         if let Some(index) = adjacent_text {
             let trailing = pieces.remove(index + 1);
-            pieces[index].content.push('\n');
-            pieces[index].content.push_str(&trailing.content);
+            join_group_text(&mut pieces[index].content, &trailing.content);
         } else if let Some(index) = pieces.iter().position(|piece| piece.recalled) {
             // A transient draft can yield its slot to the actual correction.
             pieces.remove(index);
@@ -189,7 +204,7 @@ pub(crate) fn pace_group_bubbles(
         let split = pieces
             .iter()
             .enumerate()
-            .filter(|(_, piece)| !piece.sticker && !piece.recalled)
+            .filter(|(_, piece)| piece.is_text() && !piece.recalled)
             .filter_map(|(index, piece)| {
                 let cut = segmentation::group_clause_cut(&piece.content, &mention_ranges)?;
                 Some((index, cut, piece.content.chars().count()))
@@ -204,11 +219,25 @@ pub(crate) fn pace_group_bubbles(
             GroupPiece {
                 content: tail.trim_start().to_owned(),
                 reply_to: None,
-                sticker: false,
+                kind: GroupPieceKind::Text,
                 recalled: false,
             },
         );
     }
+}
+
+fn join_group_text(head: &mut String, tail: &str) {
+    let cjk = |ch: char| ('\u{3400}'..='\u{9fff}').contains(&ch);
+    let before = head.chars().next_back().expect("nonempty text bubble");
+    let after = tail.chars().next().expect("nonempty text bubble");
+    if segmentation::preserves_layout(head) || segmentation::preserves_layout(tail) {
+        head.push('\n');
+    } else if !before.is_whitespace() && !after.is_whitespace()
+        && !"，、。？！…；：".contains(before) && !"，、。？！…；：,.!?;:".contains(after)
+    {
+        head.push(if cjk(before) && cjk(after) { '，' } else { ' ' });
+    }
+    head.push_str(tail);
 }
 
 pub(crate) fn group_directive_draft(raw: &str) -> GroupDraft {
@@ -233,15 +262,21 @@ impl GroupDraft {
     pub(crate) fn pieces(
         self,
         sticker: bool,
+        image_allowed: bool,
         quote_ids: &[String],
         recall_allowed: bool,
     ) -> Vec<GroupPiece> {
         let parsed = self.0;
+        let kind = if sticker {
+            Some(GroupPieceKind::Sticker)
+        } else {
+            parsed.image_gen_request.filter(|_| image_allowed).map(GroupPieceKind::Image)
+        };
         let result = segmentation::ReplyPlan::authored(
             parsed.visible,
             parsed.post_image,
             parsed.image_quote_slot,
-            sticker,
+            kind.is_some(),
             parsed.recall.filter(|_| recall_allowed),
         )
         .finish_with(|slot| quote_ids.get(slot.checked_sub(1)?).map(String::as_str));
@@ -252,6 +287,12 @@ impl GroupDraft {
                 .find(|quote| quote.segment_index.map(|index| index as usize) == index)
                 .map(|quote| quote.message_id.clone())
         };
+        let mut media = kind.map(|kind| GroupPiece {
+            content: String::new(),
+            reply_to: quote(None),
+            kind,
+            recalled: false,
+        });
         let count = result.segments.len();
         let mut pieces = Vec::new();
         for (index, content) in result
@@ -260,13 +301,8 @@ impl GroupDraft {
             .chain(result.post_image_segments)
             .enumerate()
         {
-            if sticker && index == count {
-                pieces.push(GroupPiece {
-                    content: String::new(),
-                    reply_to: quote(None),
-                    sticker: true,
-                    recalled: false,
-                });
+            if index == count {
+                pieces.extend(media.take());
             }
             if let Some(recall) = result
                 .recall_directive
@@ -276,34 +312,27 @@ impl GroupDraft {
                 pieces.push(GroupPiece {
                     content: recall.draft.clone(),
                     reply_to: None,
-                    sticker: false,
+                    kind: GroupPieceKind::Text,
                     recalled: true,
                 });
             }
             pieces.push(GroupPiece {
                 content,
                 reply_to: quote(Some(index)),
-                sticker: false,
+                kind: GroupPieceKind::Text,
                 recalled: false,
             });
         }
-        if sticker && pieces.iter().all(|piece| !piece.sticker) {
-            pieces.push(GroupPiece {
-                content: String::new(),
-                reply_to: quote(None),
-                sticker: true,
-                recalled: false,
-            });
-        }
+        pieces.extend(media);
         pieces
     }
 
     /// Scheduled background waves reserve one message per speaker.
     pub(crate) fn proactive_piece(self, sticker: bool, quote_ids: &[String]) -> Option<GroupPiece> {
         let mut piece = self
-            .pieces(sticker, quote_ids, false)
+            .pieces(sticker, false, quote_ids, false)
             .into_iter()
-            .find(|piece| piece.sticker == sticker)?;
+            .find(|piece| piece.is_sticker() == sticker)?;
         shorten_brief_reply(&mut piece.content);
         Some(piece)
     }

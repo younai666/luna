@@ -115,8 +115,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
   LunaChatMessage? get _replySource =>
       widget.engine.quoteSourceFor(widget.cardId, _composerDraft?.quoteId);
 
-  bool get _canSend =>
-      widget.engine.historyHydrated && !widget.engine.historyLoadFailed;
+  bool get _canSend => widget.engine.isRoleHistoryReady(widget.cardId);
 
   _ChatFeedView get _currentFeed => (
     conversationId: widget.engine.conversationForCard(widget.cardId)?.id,
@@ -231,9 +230,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
 
   bool _handleSend(LunaOutgoingMessage message) {
     final String? scope = _composerScope;
-    if (!widget.engine.historyHydrated ||
-        widget.engine.historyLoadFailed ||
-        scope == null) {
+    if (!_canSend || scope == null) {
       return false;
     }
     final photos = _composerPhotos;

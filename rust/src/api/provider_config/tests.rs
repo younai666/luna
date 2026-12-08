@@ -9,7 +9,11 @@ use super::storage::{CONFIG_SUBDIR, CardModels, PersistedState, STATE_FILE_NAME,
 use super::http::{MAX_RESPONSE_BYTES, apply_reqwest_auth_headers, block_on_http, provider_http_client, redact_secret, send_json_request, send_status_only, upstream_status_message};
 use super::models::{memory_context_threshold, merge_and_persist_fetched_models, parse_models_response, text_request_config};
 use super::vault::{image_secret_for, key_pool, mask_secret_preview_internal, text_probe_secret};
-use super::character::{SCENE_WRITER_SYSTEM_PROMPT, active_card_ref, active_character_card_snapshot, character_reply_context, compile_character_system_prompt, scene_writer_user_prompt};
+use super::character::{
+    PERSONA_WRITER_SYSTEM_PROMPT, SCENE_WRITER_SYSTEM_PROMPT, active_card_ref,
+    active_character_card_snapshot, character_reply_context, compile_character_system_prompt,
+    persona_writer_user_prompt, scene_writer_user_prompt,
+};
 use super::image::image_request_config;
 
 #[test]
@@ -282,40 +286,84 @@ fn persona_draft_request() -> PersonaDraftRequestDto {
 }
 
 #[test]
-fn persona_writer_keeps_original_relationship_and_voice_when_trying_an_alternative() {
-    use super::character::{persona_writer_user_prompt, PERSONA_WRITER_SYSTEM_PROMPT};
+fn persona_writer_places_a_long_scene_after_the_draft_as_reference() {
+    let mut request = persona_draft_request();
+    request.current_persona = "你叫闻溪，替旧友修复破损的海图。".into();
+    request.scene = "傍晚回到蓝窗阁楼，沿石阶走到东堤，听见六码头的汽笛后才吃晚饭。\n".repeat(36);
 
+    let prompt = persona_writer_user_prompt(&request);
+    let (primary, reference) = prompt
+        .split_once("\n\n角色卡场景（仅供核对设定，避免冲突）\n")
+        .unwrap();
+    assert!(primary.starts_with("以核心人设底稿为主干"));
+    assert!(primary.contains(&request.current_persona));
+    assert!(!primary.contains("蓝窗阁楼"));
+    assert_eq!(reference, request.scene.trim());
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("场景已单独保存在角色卡里"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("不要复述或扩写场景中的居住环境、地点细节或作息安排"));
+}
+
+#[test]
+fn persona_writer_polishes_the_second_person_draft_in_its_original_voice() {
+    let mut request = persona_draft_request();
+    request.current_persona = "你叫闻溪，是用户的旧友。只有对方先开口，你才会过问私事。".into();
+
+    let prompt = persona_writer_user_prompt(&request);
+    assert!(prompt.contains(&format!("核心人设底稿\n{}", request.current_persona)));
+    assert!(prompt.contains("逐条保留原有核心设定、关系与边界，全文沿用底稿人称"));
+    assert!(prompt.contains("打磨语言并充实细节"));
+    assert!(!prompt.contains("从零构思"));
+    for voice in ["全文继续用“你”描述角色", "全文继续用“我”自述", "全文仍用第三人称"] {
+        assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains(voice));
+    }
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用填写的角色名称"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用底稿对用户的称呼"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("仅输出核心人设正文"));
+}
+
+#[test]
+fn persona_writer_alternative_with_a_draft_only_changes_the_expression() {
+    let mut request = persona_draft_request();
+    request.current_persona = "你叫闻溪，是用户的旧友。只有对方先开口，你才会过问私事。".into();
+    let previous_opening = "我是闻溪，对用户的事总想问个明白。";
+    let previous_body = "我在故事里还有一只银铃。".repeat(16);
+    request.previous_persona = Some(format!("{previous_opening}{previous_body}"));
+
+    let alternative = persona_writer_user_prompt(&request);
+    assert!(alternative.starts_with("以核心人设底稿为主干"));
+    assert!(alternative.contains("逐条保留原有核心设定、关系与边界，全文沿用底稿人称"));
+    assert!(alternative.contains("用不同于上一版的开头、行文顺序和句式来润色原稿"));
+    assert!(alternative.contains(&format!(
+        "核心人设底稿\n{}\n\n上一版开头（仅供对照行文）\n{previous_opening}",
+        request.current_persona
+    )));
+    assert!(!alternative.contains(&previous_body));
+    assert!(alternative.contains(&request.user_hint));
+    for conflicting in ["从零构思", "换一个切入点", "重新构思"] {
+        assert!(!alternative.contains(conflicting));
+    }
+}
+
+#[test]
+fn persona_writer_starts_from_scratch_without_a_draft() {
     let mut request = persona_draft_request();
     let fresh = persona_writer_user_prompt(&request);
+    assert!(fresh.starts_with("从零构思一份完整的核心人设。"));
     for section in [
         "角色名称：闻溪",
         "角色简介：海图修复师",
-        "场景：住在旧船坞旁",
+        "角色卡场景（仅供核对设定，避免冲突）\n住在旧船坞旁",
         "对话风格：说话很轻，喜欢把话说完",
         "用户补充要求：加上修图时的习惯",
-        "从零构思",
     ] {
         assert!(fresh.contains(section));
     }
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用其人称"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用填写的角色名称"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("全文继续用“我”自述"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("保留原有设定、关系与边界"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("仅输出核心人设正文"));
-
-    request.current_persona = "我是你的旧友，只在你开口时过问私事。".into();
-    let draft = persona_writer_user_prompt(&request);
-    assert!(draft.contains("核心人设底稿"));
-    assert!(draft.contains(&request.current_persona));
-    assert!(!draft.contains("从零构思"));
-
-    request.previous_persona = Some("上一版先从我的职业讲起。".into());
+    assert!(!fresh.contains("上一版人设"));
+    request.previous_persona = Some("闻溪的上一版以职业开篇。".into());
     let alternative = persona_writer_user_prompt(&request);
-    assert!(alternative.contains(&request.current_persona));
-    assert!(alternative.contains(&request.user_hint));
-    assert!(alternative.contains("仍以底稿的人称与设定为准"));
-    assert!(alternative.contains("避开相同的结构和行文，不作底稿：\n上一版"));
-    assert!(!alternative.contains("从零构思"));
+    assert!(alternative.starts_with("从零构思一份完整的核心人设，换一个切入点"));
+    assert!(alternative.contains("上一版人设\n闻溪的上一版以职业开篇。"));
+    assert!(!alternative.contains("核心人设底稿"));
 }
 
 #[tokio::test]

@@ -12,7 +12,7 @@ use crate::api::group_chat::{
     execution, formatter, social, GroupDetailsDto, GroupMessageDto, GroupReactionDto,
     GroupReplyWave, GroupSpeakerPlanDto,
 };
-use crate::api::provider_config::CharacterCardDto;
+use crate::api::provider_config::{is_image_provider_ready_internal, CharacterCardDto};
 use crate::api::web_search::quick_city_weather;
 use crate::background_inbox::{unique_id, write_group_inbox_event, GroupInbox};
 use crate::living_timeline::{
@@ -473,7 +473,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         starter.weather.clone()
     };
     let seed = wave.payload.seed;
-    let (mut history, mut excluded, old, stickers_ready) = store.read_with(|db| {
+    let (mut history, mut excluded, old, stickers_ready, sticker_labels) = store.read_with(|db| {
         let history = storage::page(db, group_id, None, formatter::HISTORY_LIMIT)?;
         let (_, excluded) = storage::sticker_context(db, group_id, &wave.id, 1)?;
         let old = if (seed >> 37) % 100 < 24 {
@@ -481,7 +481,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         } else {
             None
         };
-        Ok((history, excluded, old, crate::stickers::ready(db)?))
+        Ok((history, excluded, old, crate::stickers::ready(db)?, crate::stickers::label_summary(db)?))
     })?;
     for id in history
         .iter()
@@ -520,6 +520,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
                 scene_exchange,
                 mention_user: mention_user && !has_ping,
                 allow_sticker: stickers_ready && !has_sticker,
+                sticker_labels: &sticker_labels,
                 can_react: let_react && !first,
             },
             &excluded,
@@ -595,6 +596,7 @@ struct Scene<'a> {
     scene_exchange: bool,
     mention_user: bool,
     allow_sticker: bool,
+    sticker_labels: &'a [String],
     can_react: bool,
 }
 
@@ -667,6 +669,9 @@ async fn draft(
             live: Some(&candidate.live),
             condition: candidate.live.condition_at(scene.at),
             sticker_allowed: scene.allow_sticker,
+            sticker_labels: scene.sticker_labels,
+            sticker_requested: false,
+            image: is_image_provider_ready_internal(&card.id).then_some(formatter::ImagePermission::Blocked),
             recall_allowed: false,
             photos: Vec::new(),
             bubbles: 1,
@@ -729,7 +734,7 @@ async fn draft(
             if !scene.mention_user {
                 strip_user_pings(&mut text, &card.id, group);
             }
-            let sticker = media.as_ref().filter(|_| piece.sticker).cloned();
+            let sticker = media.as_ref().filter(|_| piece.is_sticker()).cloned();
             if text.is_empty() && sticker.is_none() {
                 return None;
             }

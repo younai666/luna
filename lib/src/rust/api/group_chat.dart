@@ -12,7 +12,7 @@ import 'reply_delivery.dart';
 import 'stickers.dart';
 
 // These functions are ignored because they are not marked as `pub`: `character_persona_hash`, `refresh_character_persona`, `remove_card_memberships`, `store`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<String> getUserNickname() =>
     RustLib.instance.api.crateApiGroupChatGetUserNickname();
@@ -221,10 +221,12 @@ Future<GroupSpeakerPlanDto?> nextGroupMentionSpeaker({
   required String groupId,
   required String turnId,
   required String cardId,
+  required int requestId,
 }) => RustLib.instance.api.crateApiGroupChatNextGroupMentionSpeaker(
   groupId: groupId,
   turnId: turnId,
   cardId: cardId,
+  requestId: requestId,
 );
 
 /// Commits the user bubble locally before a caller starts scheduling replies.
@@ -289,17 +291,20 @@ Future<GroupPreparedReplyDto> prepareGroupReply({
 );
 
 /// Publishes one due bubble, or commits a reaction-only draft at index zero.
+/// An image is publishable after its file and manifest have been archived.
 Future<GroupReplyResultDto> deliverGroupReply({
   required String groupId,
   required String turnId,
   required String cardId,
   required int messageIndex,
+  required bool imageSaved,
   required int requestId,
 }) => RustLib.instance.api.crateApiGroupChatDeliverGroupReply(
   groupId: groupId,
   turnId: turnId,
   cardId: cardId,
   messageIndex: messageIndex,
+  imageSaved: imageSaved,
   requestId: requestId,
 );
 
@@ -546,6 +551,7 @@ class GroupPreparedReplyDto {
   final ReplyAttention attention;
   final ReplyTypingRhythm rhythm;
   final GroupReactionDto? pendingReaction;
+  final GroupReplyImageDto? image;
 
   const GroupPreparedReplyDto({
     required this.status,
@@ -555,6 +561,7 @@ class GroupPreparedReplyDto {
     required this.attention,
     required this.rhythm,
     this.pendingReaction,
+    this.image,
   });
 
   @override
@@ -565,7 +572,8 @@ class GroupPreparedReplyDto {
       completed.hashCode ^
       attention.hashCode ^
       rhythm.hashCode ^
-      pendingReaction.hashCode;
+      pendingReaction.hashCode ^
+      image.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -578,7 +586,8 @@ class GroupPreparedReplyDto {
           completed == other.completed &&
           attention == other.attention &&
           rhythm == other.rhythm &&
-          pendingReaction == other.pendingReaction;
+          pendingReaction == other.pendingReaction &&
+          image == other.image;
 }
 
 class GroupReactionDto {
@@ -605,20 +614,46 @@ class GroupReactionDto {
           messageId == other.messageId;
 }
 
+class GroupReplyImageDto {
+  final int messageIndex;
+  final ImageGenDirectiveDto directive;
+
+  const GroupReplyImageDto({
+    required this.messageIndex,
+    required this.directive,
+  });
+
+  @override
+  int get hashCode => messageIndex.hashCode ^ directive.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupReplyImageDto &&
+          runtimeType == other.runtimeType &&
+          messageIndex == other.messageIndex &&
+          directive == other.directive;
+}
+
 class GroupReplyResultDto {
   final GroupReplyStatus status;
   final List<GroupMessageDto> messages;
   final GroupMessageDto? reactionMessage;
+  final List<GroupReactionDto> observerReactions;
 
   const GroupReplyResultDto({
     required this.status,
     required this.messages,
     this.reactionMessage,
+    required this.observerReactions,
   });
 
   @override
   int get hashCode =>
-      status.hashCode ^ messages.hashCode ^ reactionMessage.hashCode;
+      status.hashCode ^
+      messages.hashCode ^
+      reactionMessage.hashCode ^
+      observerReactions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -627,7 +662,8 @@ class GroupReplyResultDto {
           runtimeType == other.runtimeType &&
           status == other.status &&
           messages == other.messages &&
-          reactionMessage == other.reactionMessage;
+          reactionMessage == other.reactionMessage &&
+          observerReactions == other.observerReactions;
 }
 
 enum GroupReplyStatus {
@@ -758,6 +794,10 @@ class GroupTurnPlanDto {
   /// Previous user messages in the same short composer batch.
   final List<String>? mergedUserMessageIds;
 
+  /// Roles that reserved image generation in this turn, including attempts
+  /// interrupted before an image landed.
+  final List<String>? imageAttempts;
+
   const GroupTurnPlanDto({
     required this.turnId,
     required this.userMessageId,
@@ -767,6 +807,7 @@ class GroupTurnPlanDto {
     this.lateLurker,
     required this.aiStickerBudget,
     this.mergedUserMessageIds,
+    this.imageAttempts,
   });
 
   @override
@@ -778,7 +819,8 @@ class GroupTurnPlanDto {
       reactions.hashCode ^
       lateLurker.hashCode ^
       aiStickerBudget.hashCode ^
-      mergedUserMessageIds.hashCode;
+      mergedUserMessageIds.hashCode ^
+      imageAttempts.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -792,7 +834,8 @@ class GroupTurnPlanDto {
           reactions == other.reactions &&
           lateLurker == other.lateLurker &&
           aiStickerBudget == other.aiStickerBudget &&
-          mergedUserMessageIds == other.mergedUserMessageIds;
+          mergedUserMessageIds == other.mergedUserMessageIds &&
+          imageAttempts == other.imageAttempts;
 }
 
 class GroupUnreadDto {

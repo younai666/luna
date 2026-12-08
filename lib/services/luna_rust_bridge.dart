@@ -223,6 +223,8 @@ class LunaRustBridge {
   static const characterCard = _LunaProfileBridge.characterCard;
   static const saveCharacterCardEntry =
       _LunaProfileBridge.saveCharacterCardEntry;
+  static const importCharacterCardEntries =
+      _LunaProfileBridge.importCharacterCardEntries;
   static const selectCharacterCard = _LunaProfileBridge.selectCharacterCard;
   static const createCharacterCardEntry =
       _LunaProfileBridge.createCharacterCardEntry;

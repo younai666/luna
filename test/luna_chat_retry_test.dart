@@ -14,12 +14,12 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
-import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
+import 'package:luna/src/rust/api/private_chat.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/src/rust/frb_generated.dart';
@@ -29,6 +29,7 @@ import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
+import 'support/private_chat_fixture.dart';
 
 class _ChatFixture {
   final calls =
@@ -66,35 +67,10 @@ class _ChatFixture {
   }
 }
 
-Iterable<Map> _persistedMessages(
-  File manifest, [
-  String? conversationId,
-]) sync* {
-  final saved = jsonDecode(manifest.readAsStringSync()) as Map;
-  if (saved['version'] == 1) {
-    for (final MapEntry(:key, :value)
-        in (saved['messagesByConversation'] as Map).entries) {
-      if (conversationId == null || key == conversationId) {
-        yield* (value as List).cast<Map>();
-      }
-    }
-  } else {
-    for (final MapEntry(:key, :value) in (saved['blocks'] as Map).entries) {
-      if (conversationId != null && key != conversationId) continue;
-      for (final block in (value as List).cast<List>()) {
-        final contents = File.fromUri(
-          manifest.uri.resolve('chat_history_parts/${block.first}'),
-        );
-        yield* (jsonDecode(contents.readAsStringSync()) as List).cast<Map>();
-      }
-    }
-  }
-}
-
 class _MemoryFixture implements RustLibApi {
-  _MemoryFixture(this.historyFile, {this.restoredPendingUsers = false});
+  _MemoryFixture(this.storageRoot, {this.restoredPendingUsers = false});
 
-  final File historyFile;
+  final String storageRoot;
   final bool restoredPendingUsers;
   final observers = <Completer<MemoryMaintenanceDto>>[];
   final observerCalls =
@@ -140,13 +116,12 @@ class _MemoryFixture implements RustLibApi {
     required MemoryHistorySyncDto history,
   }) async {
     final available = {
-      for (final message in _persistedMessages(
-        historyFile,
-        history.conversationId,
-      ))
-        if (message['replyTurnId'] == null ||
-            (restoredPendingUsers && message['sender'] == 'user'))
-          message['id'],
+      for (final message in privateChatFixture(
+        storageRoot,
+      ).messages[history.conversationId]!)
+        if (message.replyTurnId == null ||
+            (restoredPendingUsers && message.sender == PrivateChatSender.user))
+          message.id,
     };
     expect(
       available,
@@ -338,7 +313,7 @@ Future<void> _mount(
   String? cardId,
 }) async {
   await tester.runAsync(() async {
-    final loading = LunaChatStorage.load();
+    final loading = readPrivateHistory();
     await tester.pumpWidget(
       MaterialApp(
         theme: buildLunaTheme(),
@@ -487,7 +462,7 @@ void main() {
     await _finishMotion(tester);
     expect(engine.visibleMessagesForCard(card).last.text, '收到表情包');
     await _flush(tester);
-    final restored = await tester.runAsync(LunaChatStorage.load);
+    final restored = await readWidgetPrivateHistory(tester);
     final restoredSticker =
         restored!.messagesByConversation.values.single.first.sticker!;
     expect(File(restoredSticker.filePath).existsSync(), isTrue);
@@ -499,30 +474,6 @@ void main() {
     expect(File(restoredSticker.filePath).existsSync(), isFalse);
     expect(libraryMarker.existsSync(), isTrue);
   });
-  test('followup directives never appear in assistant bubbles', () {
-    for (final marker in [
-      '[[FOLLOWUP:3]]',
-      '`【【FOLLOWUP：8：sustain】】`',
-      '［［FOL',
-      '[[FOLLOWUP:4:sust',
-      '[[F',
-      '`【【STATE：码头｜登船｜困倦】】`',
-      '［［STA',
-      '[[STATE:未闭合',
-      '【【SILENT】】',
-      '[[SILEN',
-      '[[CHECKIN]]',
-      '[[STICKER:猫咪]]',
-      '［［STI',
-      '`【【STICKER：捂脸】】`',
-    ]) {
-      expect(
-        LunaDirectiveSanitizer.sanitizeAssistantVisibleText('好$marker'),
-        '好',
-      );
-    }
-  });
-
   for (final sustain in [false, true]) {
     testWidgets(
       'short followup budget, user reset and wrap up sustain=$sustain',
@@ -761,7 +712,7 @@ void main() {
           ),
       ];
       expect(
-        await LunaChatStorage.save(
+        await seedPrivateHistory(
           LunaChatHistorySnapshot(
             conversations: [
               LunaConversationSummary(
@@ -780,10 +731,7 @@ void main() {
       );
       LunaChatStorage.resetForTest();
       LunaChatStorage.storageDirOverride = storage.path;
-      final memory = _MemoryFixture(
-        File('${storage.path}/luna_core/chat_history.json'),
-        restoredPendingUsers: true,
-      );
+      final memory = _MemoryFixture(storage.path, restoredPendingUsers: true);
       memory.indexed.addAll([
         for (final message in savedMessages)
           if (message.isUser || message.replyTurnId == null)
@@ -803,7 +751,7 @@ void main() {
       await memory.firstCheckpointRead.future;
       await Future<void>.delayed(Duration.zero);
       expect(chat.historyHydrated, isTrue);
-      expect(LunaChatStorage.decodedMessageBlocksForTest, 1);
+      expect(privateChatFixture(storage.path).pageReads, ['chat_1']);
       expect(memory.syncs, isEmpty);
       expect(memory.indexed, hasLength(317));
       expect(memory.indexed.last.id, 'msg_319');
@@ -817,7 +765,7 @@ void main() {
       expect(increment.localMinutes, hasLength(2));
       expect(increment.localMinutes, everyElement(isNotNull));
       expect(increment.messages.map((message) => message.id), ['msg_319']);
-      expect(LunaChatStorage.decodedMessageBlocksForTest, 2);
+      expect(privateChatFixture(storage.path).pageReads, ['chat_1', 'chat_1']);
 
       memory.indexed.removeLast();
       memory.indexed.add(memory.indexed.first);
@@ -855,7 +803,7 @@ void main() {
           sentAtMs: 2,
         ),
       ];
-      await LunaChatStorage.save(
+      await seedPrivateHistory(
         LunaChatHistorySnapshot(
           conversations: [
             LunaConversationSummary(
@@ -872,9 +820,7 @@ void main() {
       );
       LunaChatStorage.resetForTest();
       LunaChatStorage.storageDirOverride = storage.path;
-      final api = _MemoryFixture(
-        File('${storage.path}/luna_core/chat_history.json'),
-      );
+      final api = _MemoryFixture(storage.path);
       for (final m in history) {
         api.indexed.add(
           MemoryHistoryMessageDto(
@@ -927,7 +873,7 @@ void main() {
       addTearDown(() => LunaRustBridge.providerConfig.value = original);
       _withTwoRoles('other_role', '另一个角色');
       final saved = await tester.runAsync(
-        () => LunaChatStorage.save(
+        () => seedPrivateHistory(
           const LunaChatHistorySnapshot(
             conversations: [
               LunaConversationSummary(
@@ -964,9 +910,7 @@ void main() {
         ),
       );
       expect(saved, isTrue);
-      final memory = _MemoryFixture(
-        File('${storage.path}/luna_core/chat_history.json'),
-      );
+      final memory = _MemoryFixture(storage.path);
       addTearDown(LunaRustBridge.useMockMemoryApi(memory));
       await _mount(tester, _ChatFixture(), cardId: 'luna_default');
       await pumpUntilIo(tester, () => memory.observers.length == 1);
@@ -1008,7 +952,7 @@ void main() {
       });
       const conversationId = 'conv_1';
       final saved = await tester.runAsync(
-        () => LunaChatStorage.save(
+        () => seedPrivateHistory(
           const LunaChatHistorySnapshot(
             conversations: [
               LunaConversationSummary(
@@ -1046,9 +990,7 @@ void main() {
         reasoningEffort: ReasoningEffort.off,
       );
       addTearDown(() => LunaRustBridge.providerConfig.value = original);
-      final memory = _MemoryFixture(
-        File('${storage.path}/luna_core/chat_history.json'),
-      );
+      final memory = _MemoryFixture(storage.path);
       addTearDown(LunaRustBridge.useMockMemoryApi(memory));
       final chat = _ChatFixture();
       await _mount(tester, chat);
@@ -1095,7 +1037,7 @@ void main() {
     },
   );
 
-  testWidgets('timeline echoes never enter the feed or saved conversation', (
+  testWidgets('stores the visible reply delivered by the Rust contract', (
     tester,
   ) async {
     final storage = Directory.systemTemp.createTempSync('luna_timeline_echo_');
@@ -1108,23 +1050,16 @@ void main() {
     await _mount(tester, fixture);
     await _send(tester, '聊点别的吧');
     await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
-    fixture.calls.single.result.complete(
-      _reply([
-        '[[CHAT_TIME:2026-12-01 08:15]]那说说近况吧',
-        '[[LUNA_CONTEXT:{"time_gap":{"previous_at":"2026-12-01 08:15",'
-            '"current_at":"2026-12-01 08:35","elapsed":"20分钟"}}]]',
-      ]),
-    );
+    fixture.calls.single.result.complete(_reply(['那说说近况吧']));
     await _finishMotion(tester);
     expect(_feedMessages(tester).map((message) => message.text), [
       '聊点别的吧',
       '那说说近况吧',
     ]);
     await _flush(tester);
-    final history = jsonEncode(
-      _persistedMessages(File('${storage.path}/luna_core/chat_history.json'))
-          .toList(),
-    );
+    final history = privateChatFixture(storage.path).messages.values.single
+        .map((message) => message.text)
+        .join('\n');
     expect(history, isNot(contains('CHAT_TIME')));
     expect(history, isNot(contains('time_gap')));
     expect(history, contains('那说说近况吧'));
@@ -1333,7 +1268,7 @@ void main() {
       );
       await tester.pump();
       await _flush(tester);
-      final staged = (await tester.runAsync(LunaChatStorage.load))!
+      final staged = (await readWidgetPrivateHistory(tester))!
           .messagesByConversation
           .values
           .single;
@@ -1536,9 +1471,7 @@ void main() {
       await _send(tester, '你想说什么');
       const text = '很想认真和你说';
       fixture.calls.single.result.complete(
-        _reply([
-          '[[REACT:🌙]][[PACE:B]][[QREF:1]]$text',
-        ], typingRhythm: ReplyTypingRhythm.singlePause),
+        _reply([text], typingRhythm: ReplyTypingRhythm.singlePause),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 3500));
@@ -1599,6 +1532,7 @@ void main() {
     expect(_retry('msg_1'), findsNothing);
     expect(find.text('切后台之前的消息'), findsOneWidget);
     expect(find.text('接上了'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('a reply keeps running on the list and marks the chat unread', (
@@ -1636,7 +1570,7 @@ void main() {
     expect(find.text('返回列表后收到的回复'), findsOneWidget);
     await _flush(tester);
     final unreadHistory = await tester.runAsync<LunaChatHistorySnapshot?>(
-      LunaChatStorage.load,
+      readPrivateHistory,
     );
     expect(unreadHistory?.conversations.single.hasUnread, isTrue);
 
@@ -1649,7 +1583,7 @@ void main() {
     expect(unread, findsNothing);
     await _flush(tester);
     final readHistory = await tester.runAsync<LunaChatHistorySnapshot?>(
-      LunaChatStorage.load,
+      readPrivateHistory,
     );
     expect(readHistory?.conversations.single.hasUnread, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1793,36 +1727,39 @@ void main() {
                 incoming.copyWith(hasUnread: hasUnread),
                 read,
               ],
-              messagesByConversation: const {
-                'chat_2': [
-                  LunaChatMessage(
-                    id: 'earlier',
-                    text: '早先的消息',
-                    sender: LunaMessageSender.ai,
-                    sentAtMs: 1000,
-                  ),
-                  LunaChatMessage(
-                    id: 'visible',
-                    text: '最后一条可见消息',
-                    sender: LunaMessageSender.ai,
-                  ),
-                  LunaChatMessage(
-                    id: 'queued',
-                    text: '尚未投递的消息',
-                    sender: LunaMessageSender.ai,
-                    sentAtMs: 3000,
-                    replyDeferred: true,
-                  ),
-                ],
-                'chat_3': [
-                  LunaChatMessage(
-                    id: 'read',
-                    text: '另一条已读消息',
-                    sender: LunaMessageSender.ai,
-                    sentAtMs: 2000,
-                  ),
-                ],
-              },
+              conversationPreview: (id) => LunaChatStorage.previewForMessages(
+                const {
+                      'chat_2': [
+                        LunaChatMessage(
+                          id: 'earlier',
+                          text: '早先的消息',
+                          sender: LunaMessageSender.ai,
+                          sentAtMs: 1000,
+                        ),
+                        LunaChatMessage(
+                          id: 'visible',
+                          text: '最后一条可见消息',
+                          sender: LunaMessageSender.ai,
+                        ),
+                        LunaChatMessage(
+                          id: 'queued',
+                          text: '尚未投递的消息',
+                          sender: LunaMessageSender.ai,
+                          sentAtMs: 3000,
+                          replyDeferred: true,
+                        ),
+                      ],
+                      'chat_3': [
+                        LunaChatMessage(
+                          id: 'read',
+                          text: '另一条已读消息',
+                          sender: LunaMessageSender.ai,
+                          sentAtMs: 2000,
+                        ),
+                      ],
+                    }[id] ??
+                    const [],
+              ),
               draftPreviewFor: (_) => null,
               onOpenRole: (_) => update(() => hasUnread = false),
               onCreateRole: () {},
@@ -1918,7 +1855,7 @@ void main() {
   );
 
   testWidgets(
-    'segment quotes survive cleaning and return with persisted assistant history',
+    'segment quotes use Rust delivery indices and return with persisted history',
     (tester) async {
       final storage = Directory.systemTemp.createTempSync(
         'luna_segment_quotes_',
@@ -1938,12 +1875,11 @@ void main() {
       expect(sources, hasLength(2));
       fixture.calls.single.result.complete(
         _reply(
-          ['我在呢', '[[QREF:99]]', '晚上给你留一份', '那就先出门看海'],
+          ['我在呢', '晚上给你留一份', '那就先出门看海'],
           replyToMessageId: sources.first.id,
           segmentQuotes: [
             ReplySegmentQuoteDto(segmentIndex: 1, messageId: sources.last.id),
-            ReplySegmentQuoteDto(segmentIndex: 2, messageId: sources.last.id),
-            ReplySegmentQuoteDto(segmentIndex: 3, messageId: sources.first.id),
+            ReplySegmentQuoteDto(segmentIndex: 2, messageId: sources.first.id),
           ],
         ),
       );
@@ -2162,9 +2098,10 @@ void main() {
     expect(prefixKey, findsOneWidget);
     expect(find.text('已验证且尚未投递的后缀'), findsNothing);
 
+    await _lifecycle(tester, AppLifecycleState.paused);
     await _lifecycle(tester, AppLifecycleState.detached);
     await _flush(tester);
-    final partial = (await tester.runAsync(LunaChatStorage.load))!;
+    final partial = (await readWidgetPrivateHistory(tester))!;
     final suffix = partial.messagesByConversation.values.single.last;
     final due = suffix.deliveryTiming!.deliverAtMs.toInt();
     expect(suffix.replyDeferred, isTrue);
@@ -2189,7 +2126,7 @@ void main() {
     expect(visible().last, '已验证且尚未投递的后缀');
     expect(fixture.calls, hasLength(1));
     await _flush(tester);
-    final reload = (await tester.runAsync(LunaChatStorage.load))!;
+    final reload = (await readWidgetPrivateHistory(tester))!;
     final segments = reload.messagesByConversation.values.single.where(
       (m) => !m.isUser,
     );

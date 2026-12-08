@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/Release-Alpha%200.1.4-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.4"></a>
+  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/Release-Alpha%200.1.5-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.5"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/Stack-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%C2%B7%20BYOK-EC4899?style=flat-square" alt="Local-First BYOK">
@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/latest"><strong>Download luna Alpha 0.1.4</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/latest"><strong>Download luna Alpha 0.1.5</strong></a> ·
   <a href="#qq-group">QQ Group</a> ·
   <a href="#why-luna-feels-different">Features</a> ·
   <a href="#whats-new-in-alpha-014">What's New</a> ·
@@ -109,29 +109,27 @@ Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endp
 
 ---
 
-## What's New in Alpha 0.1.4
+## What's New in Alpha 0.1.5
 
-- **Cleaner replies and glass in build 4016.** Group replies use short bubbles, and groups can answer `@everyone` with reactions alone. Selection menus keep the text beneath the glass visible.
-- **AI-assisted persona writing and a more complete profile.** Draft or polish a core persona with the same preview-and-apply flow as scenes. An optional gender field sits next to your nickname.
-- **Ten-character group chats.** Invite 2–10 roles. They take turns around their schedules, pick up each other's jokes, quote specific messages, and add emoji reactions you can tap to see who reacted.
-- **Animated stickers and a new composer.** Switch between the keyboard, stickers, and the full-width attachment tray. Share a GIF or animated WebP into Luna, or send a sticker without clearing your draft. Your collection and the AI collection are managed independently.
-- **Nicknames and shared memories.** Set a global or group nickname. Characters can bring a shared group joke into private chat and carry everyday facts into groups. Private memories are kept out of group recall.
-- **Quieter background activity.** Opt in to proactive group messages per group. On Android, a wave folds into one notification that opens the group. Mentions and the first unread message are easy to spot.
-- **Better quiet search.** Luna can look up recent memes and niche references or read a public HTTPS link. It checks source quality and filters ads and repeated results before adding evidence to the conversation.
+- **More natural group turns.** Several characters can start typing together. Others pick up the conversation, react to images or jokes, or chime in after a pause. Sending `@everyone` with the keyboard open no longer flashes the chat feed gray.
+- **Group image generation.** Characters with an image model can send still images and GIFs or use a quoted photo as a reference. Ordinary requests share one image slot per turn. Individually addressed requests can get separate images.
+- **Character-card transfer.** Export individual SillyTavern-compatible PNGs or a ZIP of all cards. Preview imported PNG, JSON, and ZIP cards before adding them to Luna.
+- **Incremental private chat history.** Older chats migrate to local SQLite automatically. Long histories load on demand, and only affected rows are written when chats change.
+- **Frosted overlays and better persona edits.** Dialogs share the frosted-glass treatment. AI edits preserve the draft's voice and character details.
 
-See the full [Alpha 0.1.4 release notes](docs/releases/v1.0.6.md).
+See the full [Alpha 0.1.5 release notes](docs/releases/v1.0.7.md).
 
 ---
 
 ## Install on Android
 
-Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your device from the [Alpha 0.1.4 release](https://github.com/younai666/luna/releases/tag/v1.0.6).
+Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your device from the [Alpha 0.1.5 release](https://github.com/younai666/luna/releases/tag/v1.0.7).
 
 | APK | Best for |
 | --- | --- |
-| [Luna-1.0.6-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-arm64-v8a.apk) | Most modern Android phones and tablets *(recommended)* |
-| [Luna-1.0.6-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-armeabi-v7a.apk) | Older 32-bit ARM Android devices |
-| [Luna-1.0.6-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-x86_64.apk) | x86_64 Android emulators |
+| [Luna-1.0.7-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.7/Luna-1.0.7-arm64-v8a.apk) | Most modern Android phones and tablets *(recommended)* |
+| [Luna-1.0.7-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.7/Luna-1.0.7-armeabi-v7a.apk) | Older 32-bit ARM Android devices |
+| [Luna-1.0.7-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.7/Luna-1.0.7-x86_64.apk) | x86_64 Android emulators |
 
 1. **Install or upgrade.** Open the new APK over your existing official Luna installation to keep your local data.
 2. **Connect your model.** Open a character's chat and tap its settings button. Choose **模型 → 文本模型** *(Models → Text model)*, enter the provider URL and API key, and select a model. Set up **生图模型** *(Image model)* in the same menu for image generation.
@@ -143,8 +141,8 @@ Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your de
 
 | Layer | Responsibility |
 | --- | --- |
-| **Flutter / Dart** | UI, Liquid Glass animations, drafts, retry flows, and conversation state |
-| **Rust** | Model protocols, directive sanitization, free search, SQLite/FTS5 memory, and updater |
+| **Flutter / Dart** | UI, Liquid Glass animations, draft editing, retry flows, and conversation state |
+| **Rust** | Model protocols, directive cleanup, private chat storage, card transfer, SQLite/FTS5 memory, search, and updater |
 | **Kotlin** | Android Keystore v3 slot-bound encryption, VPN DNS observer, gallery, and installer |
 | **GLSL** | Real-time Liquid Glass refraction and soft scroll-edge shaders |
 

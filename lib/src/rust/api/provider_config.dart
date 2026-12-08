@@ -187,6 +187,26 @@ Future<PersonaLibraryDto> saveCharacterCard({
   setActive: setActive,
 );
 
+Future<CharacterCardExportDto> exportCharacterCards({
+  required List<CharacterCardExportSourceDto> cards,
+  required bool archive,
+}) => RustLib.instance.api.crateApiProviderConfigExportCharacterCards(
+  cards: cards,
+  archive: archive,
+);
+
+Future<List<CharacterCardImportDto>> previewCharacterCardImport({
+  required String path,
+}) => RustLib.instance.api.crateApiProviderConfigPreviewCharacterCardImport(
+  path: path,
+);
+
+Future<PersonaLibraryDto> importCharacterCards({
+  required List<CharacterCardImportDto> cards,
+}) => RustLib.instance.api.crateApiProviderConfigImportCharacterCards(
+  cards: cards,
+);
+
 /// Switches the active roleplay character card.
 Future<PersonaLibraryDto> selectActiveCharacterCard({required String cardId}) =>
     RustLib.instance.api.crateApiProviderConfigSelectActiveCharacterCard(
@@ -451,6 +471,72 @@ class CharacterCardDto {
           avatarPath == other.avatarPath &&
           isDefault == other.isDefault &&
           scene == other.scene;
+}
+
+/// PNG or ZIP ready for the system document saver.
+class CharacterCardExportDto {
+  final String name;
+  final String mimeType;
+  final Uint8List bytes;
+
+  const CharacterCardExportDto({
+    required this.name,
+    required this.mimeType,
+    required this.bytes,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ mimeType.hashCode ^ bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CharacterCardExportDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          mimeType == other.mimeType &&
+          bytes == other.bytes;
+}
+
+/// Android decodes the picked avatar or rasterizes the system-font initial.
+class CharacterCardExportSourceDto {
+  final CharacterCardDto card;
+  final Uint8List artwork;
+
+  const CharacterCardExportSourceDto({
+    required this.card,
+    required this.artwork,
+  });
+
+  @override
+  int get hashCode => card.hashCode ^ artwork.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CharacterCardExportSourceDto &&
+          runtimeType == other.runtimeType &&
+          card == other.card &&
+          artwork == other.artwork;
+}
+
+/// Parsed settings and sanitized avatar, held in memory until confirmation.
+class CharacterCardImportDto {
+  final CharacterCardDto card;
+  final Uint8List avatarPng;
+
+  const CharacterCardImportDto({required this.card, required this.avatarPng});
+
+  @override
+  int get hashCode => card.hashCode ^ avatarPng.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CharacterCardImportDto &&
+          runtimeType == other.runtimeType &&
+          card == other.card &&
+          avatarPng == other.avatarPng;
 }
 
 /// Result of running a live connectivity & auth probe against the upstream API.

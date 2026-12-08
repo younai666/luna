@@ -1,0 +1,205 @@
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show PlatformInt64, PlatformInt64Util;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/src/rust/api/private_chat.dart';
+
+final _fixtures = <String, PrivateChatFixture>{};
+PrivateChatFixture privateChatFixture(String root) =>
+    _fixtures.putIfAbsent(root, PrivateChatFixture.new);
+void resetPrivateChatFixtures() => _fixtures.clear();
+
+/// Widget tests exercise the real Dart write queue and DTO mappings with this
+/// test double. Migration, constraints and I/O are covered by Rust and Android.
+class PrivateChatFixture extends Fake implements PrivateChatDatabase {
+  final conversations = <String, PrivateChatConversationDto>{};
+  final messages = <String, List<PrivateChatMessageDto>>{};
+  final drafts = <String, PrivateChatDraftDto>{};
+  final composer = <String, PrivateChatComposerDraftDto>{};
+  final commits = <PrivateChatBatchDto>[];
+  final pageReads = <String>[];
+  PrivateChatStateDto state = LunaPrivateChatStorage.stateDto(null, 0, 0);
+  String? readError;
+  Future<void> Function(PrivateChatBatchDto)? beforeCommit;
+  Future<void> Function(String)? beforePage;
+
+  @override
+  Future<PrivateChatCatalogDto> catalog() async {
+    if (readError case final error?) throw error;
+    return PrivateChatCatalogDto(
+      conversations: [
+        for (final chat in conversations.values)
+          PrivateChatHeadDto(
+            conversation: chat,
+            latest: messages[chat.id]?.lastWhereOrNull((m) => !m.replyDeferred),
+            lastAtMs: messages[chat.id]
+                ?.lastWhereOrNull(
+                  (m) => !m.replyDeferred && (m.sentAtMs?.toInt() ?? 0) > 0,
+                )
+                ?.sentAtMs,
+            hasDeferredReply:
+                messages[chat.id]?.any((m) => m.replyDeferred) ?? false,
+          ),
+      ],
+      state: state,
+      sentDrafts: drafts.values.toList(),
+    );
+  }
+
+  @override
+  Future<PrivateChatPageDto> page({
+    required String conversationId,
+    PlatformInt64? before,
+    required int limit,
+  }) async {
+    pageReads.add(conversationId);
+    if (beforePage case final load?) await load(conversationId);
+    final rows = messages[conversationId] ?? const [];
+    final end = before?.toInt() ?? rows.length;
+    final start = (end - limit).clamp(0, end);
+    return PrivateChatPageDto(
+      messages: rows.sublist(start, end),
+      nextBefore: start > 0 ? PlatformInt64Util.from(start) : null,
+    );
+  }
+
+  @override
+  Future<bool> hasQuote({
+    required String conversationId,
+    required String id,
+  }) async =>
+      messages[conversationId]?.any(
+        (row) => row.id == id && row.recall == null && !row.replyDeferred,
+      ) ??
+      false;
+
+  @override
+  Future<List<PrivateChatComposerDraftDto>> composerDrafts() async =>
+      composer.values.toList();
+
+  @override
+  Future<void> saveComposerDrafts({
+    required List<PrivateChatComposerDraftDto> drafts,
+    required List<String> deletedScopes,
+  }) async {
+    for (final scope in deletedScopes) {
+      composer.remove(scope);
+    }
+    for (final row in drafts) {
+      composer[row.scope] = row;
+    }
+  }
+
+  @override
+  Future<void> commit({required PrivateChatBatchDto batch}) async {
+    if (beforeCommit case final check?) await check(batch);
+    for (final id in batch.deletedIds) {
+      conversations.remove(id);
+      messages.remove(id);
+    }
+    for (final chat in batch.conversations) {
+      if (conversations.containsKey(chat.id)) {
+        conversations[chat.id] = chat;
+      } else {
+        final previous = Map.of(conversations);
+        conversations
+          ..clear()
+          ..[chat.id] = chat
+          ..addAll(previous);
+      }
+    }
+    for (final edit in batch.edits) {
+      final rows = messages.putIfAbsent(edit.conversationId, () => []);
+      for (final id in edit.removedIds) {
+        rows.removeWhere((row) => row.id == id);
+      }
+      for (final row in edit.updates) {
+        rows[rows.indexWhere((old) => old.id == row.id)] = row;
+      }
+      for (final run in edit.insertions) {
+        final previous = run.afterId == null
+            ? -1
+            : rows.indexWhere((row) => row.id == run.afterId);
+        rows.insertAll(previous + 1, run.messages);
+      }
+    }
+    if (batch.state case final next?) state = next;
+    for (final draft in batch.drafts) {
+      if (draft.revision == null) {
+        drafts.remove(draft.scope);
+      } else {
+        drafts[draft.scope] = draft;
+      }
+    }
+    commits.add(batch);
+  }
+}
+
+extension on List<PrivateChatMessageDto> {
+  PrivateChatMessageDto? lastWhereOrNull(
+    bool Function(PrivateChatMessageDto) test,
+  ) {
+    for (final row in reversed) {
+      if (test(row)) return row;
+    }
+    return null;
+  }
+}
+
+Future<LunaChatHistorySnapshot?> readPrivateHistory() async {
+  await LunaChatStorage.flushPending();
+  final catalog = await LunaPrivateChatStorage.loadCatalog();
+  if (catalog == null) return null;
+  final history = catalog.history;
+  return LunaChatHistorySnapshot(
+    conversations: history.conversations,
+    messagesByConversation: {
+      for (final chat in history.conversations)
+        chat.id: await LunaPrivateChatStorage.loadMessages(chat.id),
+    },
+    activeConversationId: history.activeConversationId,
+    conversationSeq: history.conversationSeq,
+    messageSeq: history.messageSeq,
+    messageIdsNormalized: true,
+    sentComposerDrafts: history.sentComposerDrafts,
+  );
+}
+
+Future<bool> seedPrivateHistory(LunaChatHistorySnapshot history) async {
+  final current = await readPrivateHistory();
+  final ids = {for (final chat in history.conversations) chat.id};
+  return LunaPrivateChatStorage.commit(
+    PrivateChatBatchDto(
+      conversations: [
+        for (final chat in history.conversations.reversed)
+          if (!chat.isGroup) LunaPrivateChatStorage.conversationDto(chat),
+      ],
+      deletedIds: [
+        for (final chat in current?.conversations ?? const [])
+          if (!ids.contains(chat.id)) chat.id,
+      ],
+      edits: [
+        for (final MapEntry(:key, :value)
+            in history.messagesByConversation.entries)
+          ?LunaPrivateChatStorage.messageEdit(
+            key,
+            current?.messagesByConversation[key] ?? const [],
+            value,
+          ),
+      ],
+      state: LunaPrivateChatStorage.stateDto(
+        history.activeConversationId,
+        history.conversationSeq,
+        history.messageSeq,
+      ),
+      drafts: [
+        for (final MapEntry(key: scope, value: revision)
+            in history.sentComposerDrafts.entries)
+          PrivateChatDraftDto(
+            scope: scope,
+            revision: PlatformInt64Util.from(revision),
+          ),
+      ],
+    ),
+  );
+}

@@ -132,6 +132,53 @@ pub(super) fn mentioned_cards(tags: &[GroupMentionDto]) -> Vec<String> {
     tags.iter().filter_map(|tag| tag.card_id.as_ref()).filter(|id| seen.insert(*id)).cloned().collect()
 }
 
+pub(super) fn casual_mentions<'a>(
+    content: &str,
+    actor: &str,
+    group: &'a GroupDetailsDto,
+) -> Vec<&'a str> {
+    let mut hits = group.members.iter()
+        .filter(|member| member.nickname.chars().count() >= 2)
+        .flat_map(|member| {
+            content.match_indices(&member.nickname)
+                .map(move |(start, name)| (start, start + name.len(), member))
+        })
+        .collect::<Vec<_>>();
+    hits.sort_unstable_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
+    let mut through = 0;
+    let mut seen = BTreeSet::new();
+    let mut targets = Vec::new();
+    for (start, end, member) in hits {
+        if start < through {
+            continue;
+        }
+        through = end;
+        let name = &member.nickname;
+        if member.card_id == actor || name == &group.effective_user_name
+            || group.members.iter().filter(|peer| peer.nickname == *name).count() != 1
+        {
+            continue;
+        }
+        let (before, after) = (&content[..start], &content[end..]);
+        if before.ends_with(['@', '＠']) {
+            continue;
+        }
+        let touches_word = before.chars().next_back().is_some_and(ascii_identifier)
+            || after.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+        let edge = |c: char| !c.is_alphanumeric() && c != '_';
+        let starts_name = before.chars().next_back().is_none_or(edge)
+            || ["问", "找", "听", "让", "和", "跟", "给", "像", "是", "谢谢", "连"]
+                .iter().any(|cue| before.ends_with(cue));
+        let ends_name = after.chars().next().is_none_or(edge)
+            || ["你", "说", "刚", "这", "也", "又", "可", "都", "的", "在", "来", "别", "呢", "呀", "啊", "吧"]
+                .iter().any(|cue| after.starts_with(cue));
+        if !touches_word && starts_name && ends_name && seen.insert(member.card_id.as_str()) {
+            targets.push(member.card_id.as_str());
+        }
+    }
+    targets
+}
+
 pub(crate) fn persona_hash(card: &CharacterCardDto) -> String {
     let parts = [
         &card.name, &card.remark_name, &card.description, &card.character_setting,

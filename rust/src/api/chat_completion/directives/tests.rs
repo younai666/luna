@@ -3,6 +3,65 @@ use crate::api::chat_completion::{ChatTimeContextDto, ReplyTypingRhythm};
 use super::*;
 
 #[test]
+fn display_text_hides_legacy_protocol_echoes_and_preserves_prose() {
+    use crate::api::chat_completion::assistant_display_text;
+
+    for (raw, expected) in [
+        (
+            "前一句［［RECALL：shy］］\n`RECALL:typo`RECALL:slip\n【角色已撤回｜仅供续聊】草稿\n[[RECA\n[[R\n[[RECALL:unknown]\n后一句",
+            "前一句\n后一句",
+        ),
+        (
+            "收到`[[REMEMBER:饮品偏好|用户爱喝桂花乌龙]]`。\n\
+             ［［remember：宠物｜用户养猫。］］\n[REMEMBER:broken|私密文字]\n\
+             REMEMBER:bare|也隐藏\n[[REMEM\n[[REMEMBER:wrapped|\n私密内容继续]]\n\
+             [[REPLY_QUOTE:{\"source\":\"user\",\"text\":\"[[REMEMBER:a|秘密]]\"}]]\n\
+             下次聊。\n[[REMEMBER:bad|未结束",
+            "收到。\n下次聊。",
+        ),
+        (
+            "等我一下呀 [微笑]\n[STATUS: 翻相册挑自拍中\n马上就好\n[[GEN_IMAGE: {\"prompt\":\"truncated json",
+            "等我一下呀 [微笑]\n马上就好",
+        ),
+        (
+            "前句\n［［GEN_I\n[[STA\n[[STATUS]]\n{ \"prompt\": \"不要显示\" }\n[用户发送了一张图片]\n后句",
+            "前句\n后句",
+        ),
+        (
+            "那句吗 `［u：2p1］`\n[[QR\nqref:2]]是这个 [QR code]\nU: 我平时这么写",
+            "那句吗\n是这个 [QR code]\nU: 我平时这么写",
+        ),
+        (
+            "早上好 `[[LOCAL_TIME:2026-11-30T08:15:00+09:00]]`\n\
+             ［local_time：2026-11-30T08:15:00+09:00\n现在是早上 8:15。",
+            "早上好\n现在是早上 8:15。",
+        ),
+        ("Remember: we should head home soon.", "Remember: we should head home soon."),
+        ("Pace yourself [pace notes].", "Pace yourself [pace notes]."),
+        ("前［［GEN_IMAGE：不完整］］后", "前\n后"),
+    ] {
+        assert_eq!(assistant_display_text(raw.to_owned()), expected, "{raw}");
+    }
+}
+
+#[test]
+fn display_and_history_route_retraction_notes_to_their_own_consumers() {
+    use crate::api::chat_completion::{assistant_display_text, assistant_recall_history_text};
+
+    let history = assistant_recall_history_text("差点说漏嘴 [[REACT:🌙]]\n先别告诉别人".into());
+    assert_eq!(history, "【角色已撤回｜仅供续聊】差点说漏嘴 先别告诉别人");
+    assert_eq!(sanitize_assistant_history_content(&history), history);
+    assert!(assistant_display_text(history).is_empty());
+
+    for body in [
+        "示例：\n```python\nif True:\n    print(1)\n\n    print(2)\n```",
+        "- 第一项\n  - 子项\n\n- 第二项",
+    ] {
+        assert_eq!(assistant_display_text(format!("[[QREF:1]]\n{body}")), body);
+    }
+}
+
+#[test]
 fn web_search_echoes_are_hidden_and_only_one_complete_command_can_route() {
     let standalone = extract_silent_directives("【【WEB SEARCH：奶蛙是什么梗】】");
     assert_eq!(standalone.web_search_query.as_deref(), Some("奶蛙是什么梗"));

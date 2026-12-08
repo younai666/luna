@@ -241,17 +241,20 @@ fn cached_private_plan_controls_timing_but_its_text_stays_out_of_the_group_promp
             card_id: card.id.clone(), after_card_id: None, wave: GroupReplyWave::First,
             not_before_ms: now, brief: true, intent: "自然冒泡".into(),
         };
-        let current = || formatter::Current {
+        let current = |image| formatter::Current {
             speaker: &speaker, local_offset_minutes: 0, is_system_event: false,
             quoted: None, now, live: Some(&live), condition: live.condition_at(now),
-            sticker_allowed: false, recall_allowed: false, photos: Vec::new(), bubbles: 1, memory: Default::default(),
+            sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: Some(image),
+            recall_allowed: false, photos: Vec::new(), bubbles: 1, memory: Default::default(),
         };
-        let regular = formatter::format(card, &group, &history, current());
-        let proactive = formatter::format_with_proactive(card, &group, &history, current(), Some(formatter::ProactiveCurrent {
+        let regular = formatter::format(card, &group, &history, current(formatter::ImagePermission::Requested));
+        let proactive = formatter::format_with_proactive(card, &group, &history, current(formatter::ImagePermission::Blocked), Some(formatter::ProactiveCurrent {
             weather: "小雨", mention_user: false,
         }));
         assert!(proactive.tail.contains("小雨") && !proactive.tail.contains("XXX") && !proactive.tail.contains("YYY"));
         assert_ne!(regular.tail, proactive.tail);
+        assert!(regular.tail.contains("\"image_allowed\":true"));
+        assert!(proactive.tail.contains("\"image_allowed\":false"));
         for protocol in [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic] {
             use crate::api::chat_completion::group_wire_prefix;
             assert_eq!(

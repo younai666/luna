@@ -733,7 +733,6 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
               rimIntensity: .82,
               rimAngleRad: -0.32,
               accentTint: 0.0,
-              fillOpacity: 0.0,
               child: ColoredBox(color: neutralCrystalVeil, child: menuRows),
             );
 

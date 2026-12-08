@@ -8,8 +8,8 @@ typedef LunaComposerDraft = ({
   List<LunaMentionRange> mentions,
 });
 
-/// Autosave keeps typing off the history writer. History acknowledges a sent
-/// revision in the same durable commit as its message.
+/// Debounces draft edits. A private send acknowledges its draft revision in
+/// the same SQLite transaction as its message.
 class LunaComposerDrafts {
   static const _delay = Duration(milliseconds: 350);
   static final _ownedLeaf = RegExp(r'^\d+_\d+\.[a-z0-9]{1,10}$');
@@ -22,7 +22,8 @@ class LunaComposerDrafts {
   String? _storageDir;
   int _revision = 0;
   Timer? _debounce;
-  bool _dirty = false;
+  final _dirtyScopes = <String>{};
+  bool _groupWritable = false;
   Future<void> _lastWrite = Future.value();
 
   static String chatScope(String id) => 'chat/$id';
@@ -37,139 +38,154 @@ class LunaComposerDrafts {
     return draft != null && draft.revision > (_sent[scope] ?? 0) ? draft : null;
   }
 
-  Future<void> restore(FutureOr<LunaChatHistorySnapshot?> history) async {
+  Future<void> restore(
+    FutureOr<LunaChatHistorySnapshot?> history, {
+    Future<bool> Function(String conversationId, String messageId)? hasQuote,
+  }) async {
     _storageDir = null;
-    final reading = _readManifest();
     final saved = await history;
-    final manifest = await reading;
+    final dir = await LunaChatStorage._resolveStorageDir();
     _sent.addAll(saved?.sentComposerDrafts ?? const {});
     _revision = _sent.values.fold(0, max);
-    if (manifest == null) return;
-
-    final (dir, entries) = manifest;
-    try {
-      if (entries.isNotEmpty) {
-        await LunaChatStorage._queueMediaOperation(
-          () => _reconcile(dir, entries, saved),
-        );
+    if (dir == null) return;
+    await LunaChatStorage._queueMediaOperation(() async {
+      final privateDrafts = await LunaPrivateChatStorage._readComposerDrafts();
+      for (final draft in privateDrafts) {
+        await _restorePrivateDraft(dir, draft, saved, hasQuote);
       }
-      _storageDir = dir;
-    } catch (_) {
-      _storageDir = null;
-      LunaDiagnostics.record(LunaEvent.storageFailed);
-    }
+      final groups = await _readGroupManifest(dir);
+      _groupWritable = groups != null;
+      if (groups != null) await _restoreGroupDrafts(dir, groups);
+    });
+    _storageDir = dir;
   }
 
-  Future<(String, Map<String, dynamic>)?> _readManifest() async {
+  Future<Map<String, dynamic>?> _readGroupManifest(String dir) async {
     try {
-      final dir = await LunaChatStorage._resolveStorageDir();
-      if (dir == null) return null;
-      return await LunaChatStorage._queueMediaOperation(() async {
-        final String source;
-        try {
-          source = await _file(dir).readAsString();
-        } on PathNotFoundException {
-          return (dir, const <String, dynamic>{});
-        }
-        final decoded = jsonDecode(source);
-        if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('Invalid composer drafts.');
-        }
-        return (dir, decoded);
-      });
-    } catch (_) {
-      // A failed read must never be followed by overwriting the original file.
+      final source = await _file(dir).readAsString();
+      final decoded = jsonDecode(source);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Invalid group composer drafts.');
+      }
+      return decoded;
+    } on PathNotFoundException {
+      return const {};
+    } on FileSystemException {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      return null;
+    } on FormatException {
       LunaDiagnostics.record(LunaEvent.storageFailed);
       return null;
     }
   }
 
-  Future<void> _reconcile(
+  Future<LunaPickedPhoto?> _loadDraftPhoto(
+    String dir,
+    String file,
+    String name,
+  ) async {
+    final path = LunaChatStorage._joinHistoryPath(_mediaDir(dir).path, file);
+    return await _isFile(path) ? LunaPickedPhoto(path: path, name: name) : null;
+  }
+
+  Future<void> _restoreGroupDrafts(
     String dir,
     Map<String, dynamic> entries,
-    LunaChatHistorySnapshot? history,
   ) async {
-    final chats = {for (final chat in history?.conversations ?? []) chat.id};
-    final mediaPrefix = '${_mediaDir(dir).path}${Platform.pathSeparator}';
-    final checkedDrafts = await Future.wait([
-      for (final MapEntry(key: scope, :value) in entries.entries)
-        if (value is Map &&
-            value['revision'] is int &&
-            (value['revision'] as int) > (_sent[scope] ?? 0) &&
-            value['photos'] is List)
-          Future.wait<LunaPickedPhoto?>([
-            for (final photo in value['photos'] as List)
-              if (photo
-                  case {'file': final String leaf, 'name': final String name}
-                  when _ownedLeaf.hasMatch(leaf))
-                _isFile('$mediaPrefix$leaf').then(
-                  (exists) => exists
-                      ? LunaPickedPhoto(path: '$mediaPrefix$leaf', name: name)
-                      : null,
-                )
-              else
-                Future<LunaPickedPhoto?>.value(),
-          ]).then((photos) => MapEntry(scope, photos)),
-    ]);
-    final photosByScope = Map.fromEntries(checkedDrafts);
     for (final MapEntry(key: scope, :value) in entries.entries) {
-      if (value is! Map || value['revision'] is! int) continue;
+      if (!scope.startsWith('group/') ||
+          value is! Map ||
+          value['revision'] is! int) {
+        continue;
+      }
       final revision = value['revision'] as int;
       _revision = max(revision, _revision);
-      if (revision <= (_sent[scope] ?? 0)) {
-        _dirty = true;
-        continue;
-      }
-      final checkedPhotos = photosByScope[scope] ?? const [];
-      final photos = checkedPhotos.whereType<LunaPickedPhoto>().toList();
-      if (photos.length != checkedPhotos.length) _dirty = true;
-      final chatId = switch (scope) {
-        _ when scope.startsWith('chat/') => scope.substring(5),
-        _ when scope.startsWith('merged/') => scope.split('/')[1],
-        _ => null,
-      };
-      if (chatId != null && !chats.contains(chatId)) {
-        _retiredPhotos.addAll(photos);
-        _dirty = true;
-        continue;
-      }
       final text = value['text'] is String ? value['text'] as String : '';
-      final savedQuote = value['quoteId'];
-      final quoteChatId =
-          chatId ??
-          (scope.startsWith('role/')
-              ? history?.conversations
-                    .where(
-                      (chat) =>
-                          !chat.isGroup &&
-                          chat.characterCardId == scope.substring(5),
-                    )
-                    .firstOrNull
-                    ?.id
-              : null);
-      final isGroup = scope.startsWith('group/');
-      final quote =
-          savedQuote is String &&
-              (isGroup ||
-                  (history?.messagesByConversation[quoteChatId]?.any(
-                        (message) =>
-                            message.id == savedQuote &&
-                            !message.isRecalled &&
-                            !message.replyDeferred,
-                      ) ??
-                      false))
-          ? savedQuote
+      final quote = value['quoteId'] is String
+          ? value['quoteId'] as String
           : null;
-      if (quote != savedQuote) _dirty = true;
+      final photos = <LunaPickedPhoto>[];
+      if (value['photos'] case final List rows) {
+        for (final row in rows) {
+          if (row case {'file': final String file, 'name': final String name}
+              when _ownedLeaf.hasMatch(file)) {
+            if (await _loadDraftPhoto(dir, file, name) case final photo?) {
+              photos.add(photo);
+            }
+          }
+        }
+        if (photos.length != rows.length) _dirtyScopes.add(scope);
+      }
       if (text.isEmpty && quote == null && photos.isEmpty) continue;
       _entries[scope] = (
         revision: revision,
         text: text,
         quoteId: quote,
         photos: List.unmodifiable(photos),
-        mentions: isGroup ? _readMentions(value['mentions'], text) : const [],
+        mentions: _readMentions(value['mentions'], text),
       );
     }
+  }
+
+  Future<void> _restorePrivateDraft(
+    String dir,
+    PrivateChatComposerDraftDto row,
+    LunaChatHistorySnapshot? history,
+    Future<bool> Function(String conversationId, String messageId)? hasQuote,
+  ) async {
+    final scope = row.scope;
+    final revision = row.revision.toInt();
+    _revision = max(revision, _revision);
+    if (revision <= (_sent[scope] ?? 0)) {
+      // The sent message can own these same files.
+      _dirtyScopes.add(scope);
+      return;
+    }
+    final photos = [
+      for (final photo in row.photos)
+        ?await _loadDraftPhoto(dir, photo.path, photo.name),
+    ];
+    final chatId = switch (scope.split('/')) {
+      ['chat', final id] || ['merged', final id, _] => id,
+      _ => null,
+    };
+    final conversations =
+        history?.conversations ?? const <LunaConversationSummary>[];
+    if (chatId != null && !conversations.any((chat) => chat.id == chatId)) {
+      _retiredPhotos.addAll(photos);
+      _dirtyScopes.add(scope);
+      return;
+    }
+    final quoteChat =
+        chatId ??
+        conversations
+            .where((chat) => roleScope(chat.characterCardId ?? '') == scope)
+            .firstOrNull
+            ?.id;
+    String? quote;
+    if (row.quoteId case final id? when quoteChat != null) {
+      final valid = hasQuote != null
+          ? await hasQuote(quoteChat, id)
+          : (history?.messagesByConversation[quoteChat]?.any(
+                  (message) =>
+                      message.id == id &&
+                      !message.isRecalled &&
+                      !message.replyDeferred,
+                ) ??
+                false);
+      if (valid) quote = id;
+    }
+    if (quote != row.quoteId || photos.length != row.photos.length) {
+      _dirtyScopes.add(scope);
+    }
+    if (row.text.isEmpty && quote == null && photos.isEmpty) return;
+    _entries[scope] = (
+      revision: revision,
+      text: row.text,
+      quoteId: quote,
+      photos: List.unmodifiable(photos),
+      mentions: const [],
+    );
   }
 
   void update(
@@ -186,7 +202,7 @@ class LunaComposerDrafts {
       if (old != null) {
         _entries.remove(scope);
         _retiredPhotos.addAll(old.photos);
-        _dirty = true;
+        _dirtyScopes.add(scope);
         unawaited(flush());
       }
       return;
@@ -207,7 +223,7 @@ class LunaComposerDrafts {
       photos: List.unmodifiable(photos),
       mentions: List.unmodifiable(ranges),
     );
-    _dirty = true;
+    _dirtyScopes.add(scope);
     _debounce?.cancel();
     if (_storageDir != null) _debounce = Timer(_delay, flush);
   }
@@ -222,7 +238,7 @@ class LunaComposerDrafts {
     // Keep a copy until history commits. A newer edit may already own the scope.
     if (_entries[scope]?.revision == revision) {
       _entries.remove(scope);
-      _dirty = true;
+      _dirtyScopes.add(scope);
     }
     return flush();
   }
@@ -235,7 +251,7 @@ class LunaComposerDrafts {
       if (draft.revision > (_sent[key] ?? 0)) {
         _retiredPhotos.addAll(draft.photos);
       }
-      _dirty = true;
+      _dirtyScopes.add(key);
       return true;
     });
     _sent.remove(scope);
@@ -246,7 +262,7 @@ class LunaComposerDrafts {
     final scope = roleScope(cardId);
     final draft = this[scope];
     if (draft != null) _retiredPhotos.addAll(draft.photos);
-    if (_entries.remove(scope) != null) _dirty = true;
+    if (_entries.remove(scope) != null) _dirtyScopes.add(scope);
     _sent.remove(scope);
     return flush();
   }
@@ -259,6 +275,7 @@ class LunaComposerDrafts {
   /// Keep both draft scopes on disk until the merged history is committed.
   /// After an interruption, restore selects the scopes in the durable history.
   Future<void> commitConversationMerge(
+    LunaChatHistorySnapshot original,
     LunaChatMergeResult merged,
   ) => LunaChatStorage._queueMediaOperation(() async {
     final sourcesByTarget = merged.mergedSourceIdsByTarget;
@@ -288,11 +305,14 @@ class LunaComposerDrafts {
         }
       }
       if (migrated.isNotEmpty) {
-        await _writeManifest(dir, {..._entries, ...migrated});
+        await _writePrivateDrafts(dir, migrated, const []);
       }
     }
-    if (!await LunaChatStorage.save(merged.snapshot)) {
-      throw FileSystemException('Cannot commit merged chat history.');
+    if (!await LunaPrivateChatStorage.commitConversationMerge(
+      original,
+      merged.snapshot,
+    )) {
+      throw '无法合并旧版单聊记录';
     }
     _entries.addAll(migrated);
     for (final ids in sourcesByTarget.values) {
@@ -302,7 +322,7 @@ class LunaComposerDrafts {
         _sent.remove(scope);
         if (removed != null) {
           _retiredPhotos.addAll(removed.photos);
-          _dirty = true;
+          _dirtyScopes.add(scope);
         }
       }
     }
@@ -312,28 +332,67 @@ class LunaComposerDrafts {
     _debounce?.cancel();
     _debounce = null;
     final dir = _storageDir;
-    if (!_dirty || dir == null) return _lastWrite;
+    if (_dirtyScopes.isEmpty || dir == null) return _lastWrite;
     return _lastWrite = LunaChatStorage._queueMediaOperation(() async {
-      if (!_dirty) return;
-      _dirty = false;
+      if (_dirtyScopes.isEmpty) return;
+      final dirty = Set.of(_dirtyScopes);
+      _dirtyScopes.clear();
       final retired = Set.of(_retiredPhotos);
       final retainedPaths = {
         for (final draft in _entries.values)
           for (final photo in draft.photos) photo.path,
       };
+      final private = dirty
+          .where((scope) => !scope.startsWith('group/'))
+          .toList();
       try {
-        await _writeManifest(dir, _entries);
+        if (private.isNotEmpty) {
+          await _writePrivateDrafts(
+            dir,
+            {for (final scope in private) scope: ?_entries[scope]},
+            [
+              for (final scope in private)
+                if (!_entries.containsKey(scope)) scope,
+            ],
+          );
+        }
+        if (_groupWritable &&
+            dirty.any((scope) => scope.startsWith('group/'))) {
+          await _writeManifest(dir, _entries);
+        }
         await _deleteOwnedPhotos(
           dir,
           retired.where((photo) => !retainedPaths.contains(photo.path)),
         );
         _retiredPhotos.removeAll(retired);
-      } catch (_) {
-        _dirty = true;
+      } on String {
+        _dirtyScopes.addAll(dirty);
+        LunaDiagnostics.record(LunaEvent.storageFailed);
+      } on FileSystemException {
+        _dirtyScopes.addAll(dirty);
         LunaDiagnostics.record(LunaEvent.storageFailed);
       }
     });
   }
+
+  static Future<void> _writePrivateDrafts(
+    String dir,
+    Map<String, LunaComposerDraft> entries,
+    List<String> deleted,
+  ) => LunaPrivateChatStorage._saveComposerDrafts([
+    for (final MapEntry(key: scope, value: draft) in entries.entries)
+      PrivateChatComposerDraftDto(
+        scope: scope,
+        revision: PlatformInt64Util.from(draft.revision),
+        text: draft.text,
+        quoteId: draft.quoteId,
+        photos: [
+          for (final photo in draft.photos)
+            if (_ownedName(dir, photo) case final name?)
+              PrivateChatPhotoDto(path: name, name: photo.name),
+        ],
+      ),
+  ], deleted);
 
   static Future<void> _writeManifest(
     String dir,
@@ -343,26 +402,27 @@ class LunaComposerDrafts {
     final next = File('${file.path}.tmp');
     final bytes = JsonUtf8Encoder().convert({
       for (final MapEntry(key: scope, value: draft) in entries.entries)
-        scope: {
-          'revision': draft.revision,
-          'text': draft.text,
-          if (draft.quoteId != null) 'quoteId': draft.quoteId,
-          if (draft.photos.isNotEmpty)
-            'photos': [
-              for (final photo in draft.photos)
-                if (_ownedName(dir, photo) case final name?)
-                  {'file': name, 'name': photo.name},
-            ],
-          if (draft.mentions.isNotEmpty)
-            'mentions': [
-              for (final mention in draft.mentions)
-                {
-                  'start': mention.start,
-                  'end': mention.end,
-                  'cardId': mention.cardId,
-                },
-            ],
-        },
+        if (scope.startsWith('group/'))
+          scope: {
+            'revision': draft.revision,
+            'text': draft.text,
+            if (draft.quoteId != null) 'quoteId': draft.quoteId,
+            if (draft.photos.isNotEmpty)
+              'photos': [
+                for (final photo in draft.photos)
+                  if (_ownedName(dir, photo) case final name?)
+                    {'file': name, 'name': photo.name},
+              ],
+            if (draft.mentions.isNotEmpty)
+              'mentions': [
+                for (final mention in draft.mentions)
+                  {
+                    'start': mention.start,
+                    'end': mention.end,
+                    'cardId': mention.cardId,
+                  },
+              ],
+          },
     });
     await file.parent.create(recursive: true);
     await next.writeAsBytes(bytes, flush: true);

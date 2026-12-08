@@ -410,6 +410,8 @@ fn decode_json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> r
 }
 
 fn decode_message(row: &Row<'_>) -> rusqlite::Result<GroupMessageDto> {
+    let sender_card_id: Option<String> = row.get(2)?;
+    let content: String = row.get(4)?;
     let mentions: Mentions = decode_json(row, 5)?;
     let reactions: BTreeMap<String, String> = decode_json(row, 6)?;
     let sticker_desc: Option<String> = row.get(8)?;
@@ -423,9 +425,13 @@ fn decode_message(row: &Row<'_>) -> rusqlite::Result<GroupMessageDto> {
     Ok(GroupMessageDto {
         position: row.get(0)?,
         message_id: row.get(1)?,
-        sender_card_id: row.get(2)?,
+        content: if sender_card_id.is_some() {
+            crate::api::chat_completion::clean_assistant_display(&content)
+        } else {
+            content
+        },
+        sender_card_id,
         sender_name: row.get(3)?,
-        content: row.get(4)?,
         mentioned_card_ids: mentions.cards,
         is_mention_all: mentions.all,
         is_system_event: row.get(16)?,
@@ -834,6 +840,21 @@ pub(super) fn set_plan(
     Ok(plan)
 }
 
+pub(super) fn reserve_image(
+    db: &Connection,
+    group: &str,
+    plan: &GroupTurnPlanDto,
+    card: &str,
+) -> DbResult<()> {
+    let mut plan = plan.clone();
+    plan.image_attempts.get_or_insert_default().push(card.into());
+    db.execute(
+        "UPDATE group_active_turns SET plan_json=?2 WHERE group_id=?1",
+        params![group, serde_json::to_string(&plan)?],
+    )?;
+    Ok(())
+}
+
 fn reaction_target(
     db: &Connection, group: &str, active: &ActiveTurn, reaction: &GroupReactionDto,
 ) -> DbResult<Option<GroupMessageDto>> {
@@ -881,10 +902,26 @@ pub(super) fn record_pending_reaction(
     db: &Connection, group: &str, active: &mut ActiveTurn, reaction: GroupReactionDto,
 ) -> DbResult<bool> {
     if reaction_target(db, group, active, &reaction)?.is_none() { return Ok(false); }
-    let plan = active.plan.as_mut().expect("committed speaker's plan");
-    plan.reactions.push(reaction);
-    db.execute("UPDATE group_active_turns SET plan_json=?2 WHERE group_id=?1", params![group, serde_json::to_string(plan)?])?;
+    record_reactions(db, group, active, [reaction])?;
     Ok(true)
+}
+
+pub(super) fn record_reactions(
+    db: &Connection, group: &str, active: &mut ActiveTurn, reactions: impl IntoIterator<Item = GroupReactionDto>,
+) -> DbResult<()> {
+    let plan = active.plan.as_mut().expect("committed speaker's plan");
+    plan.reactions.extend(reactions);
+    db.execute("UPDATE group_active_turns SET plan_json=?2 WHERE group_id=?1", params![group, serde_json::to_string(plan)?])?;
+    Ok(())
+}
+
+pub(super) fn turn_reply(
+    db: &Connection, group: &str, turn: &str, message: &str,
+) -> DbResult<Option<GroupMessageDto>> {
+    Ok(db.prepare_cached(&format!(
+        "SELECT {MESSAGE} FROM group_messages WHERE group_id=?1 AND turn_id=?2
+         AND message_id=?3 AND sender_card_id IS NOT NULL",
+    ))?.query_row(params![group, turn, message], decode_message).optional()?)
 }
 
 pub(super) fn set_reaction(

@@ -17,6 +17,8 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
+import 'support/private_chat_fixture.dart';
+
 const List<int> _kPng = <int>[
   0x89,
   0x50,
@@ -217,7 +219,7 @@ void main() {
     expect(defaultMsgs[3].replyTurnId, defaultMsgs[2].id);
     expect(defaultMsgs[3].reactionEmoji, '✨');
 
-    expect(await LunaChatStorage.save(legacy), isTrue);
+    expect(await seedPrivateHistory(legacy), isTrue);
     final drafts = LunaComposerDrafts();
     await drafts.restore(legacy);
     final stagedPhoto = await drafts.stagePhoto(
@@ -239,19 +241,19 @@ void main() {
       photos: [stagedPhoto],
     );
     await drafts.flush();
-    final blockedWrite = await Directory(
-      '${tempRoot.path}/luna_core/chat_history.json.tmp',
-    ).create();
+    privateChatFixture(tempRoot.path).beforeCommit = (_) async {
+      throw '单聊写入失败';
+    };
     await expectLater(
-      drafts.commitConversationMerge(merged),
-      throwsA(isA<FileSystemException>()),
+      drafts.commitConversationMerge(legacy, merged),
+      throwsA('无法合并旧版单聊记录'),
     );
-    await blockedWrite.delete();
+    privateChatFixture(tempRoot.path).beforeCommit = null;
 
     // A fresh process still sees the original draft and history.
     LunaChatStorage.resetForTest();
     LunaChatStorage.storageDirOverride = tempRoot.path;
-    final legacyHistory = await LunaChatStorage.load();
+    final legacyHistory = await readPrivateHistory();
     expect(legacyHistory?.conversations.map((chat) => chat.id), [
       'chat_1',
       'chat_2',
@@ -267,8 +269,8 @@ void main() {
     expect(File(stagedPhoto.path).existsSync(), isTrue);
 
     // A restart after the history commit, before draft cleanup, selects the new scope.
-    await resumed.commitConversationMerge(merged);
-    final committed = await LunaChatStorage.load();
+    await resumed.commitConversationMerge(legacy, merged);
+    final committed = await readPrivateHistory();
     final restoredDrafts = LunaComposerDrafts();
     await restoredDrafts.restore(committed);
     final draft = restoredDrafts[LunaComposerDrafts.chatScope('chat_4')]!;
@@ -432,7 +434,7 @@ void main() {
           home: Builder(
             builder: (context) => LunaChatListScreen(
               conversations: const [],
-              messagesByConversation: const {},
+              conversationPreview: (_) => (message: null, lastAtMs: null),
               draftPreviewFor: (_) => null,
               onOpenRole: (_) {},
               onCreateRole: () {

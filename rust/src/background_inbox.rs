@@ -219,6 +219,65 @@ fn inbox_and_headless_context_share_the_due_times() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn legacy_hidden_bubbles_keep_visible_quotes_and_delivery_times() {
+    let payload: InboxPayload = serde_json::from_value(serde_json::json!({
+        "event_id":"legacy","kind":"detached_reply","card_id":"role_a","conversation_id":"chat",
+        "ai_segments":["[[STATUS:busy]]", "画好了"], "post_image_segments":["[[PACE:B]]", "看看窗边"],
+        "generated_image_path":"photo.png", "segment_quotes":[
+            {"segment_index":0,"message_id":"hidden"}, {"segment_index":1,"message_id":"pre"},
+            {"segment_index":null,"message_id":"photo"}, {"segment_index":3,"message_id":"post"}
+        ], "typing_rhythm":"Steady","generated_image_is_sprite_sheet":false,
+        "created_at_ms":1,"local_offset_minutes":0,"ok":true,"error_message":""
+    }))
+    .unwrap();
+    let timings = |n| -> Vec<_> {
+        (1..=n)
+            .map(|at| ReplyDeliveryTiming {
+                typing_at_ms: at,
+                deliver_at_ms: at + 100,
+                pause_at_ms: None,
+                resume_at_ms: None,
+                recall_until_ms: None,
+            })
+            .collect()
+    };
+    let mut media = payload.clone();
+    media.delivery_timing = timings(5);
+    let notification = detached_result("job", "角色".into(), String::new(), media.clone());
+    let event = media.into_dto(1);
+    assert_eq!(event.ai_segments, ["画好了"]);
+    assert_eq!(event.post_image_segments, ["看看窗边"]);
+    assert_eq!(notification.bubbles, event.ai_segments);
+    assert_eq!(notification.post_image_bubbles, event.post_image_segments);
+    assert_eq!(notification.delivery_timing, event.delivery_timing.unwrap());
+    assert_eq!(
+        notification.delivery_timing.iter().map(|row| row.deliver_at_ms).collect::<Vec<_>>(),
+        [102, 103, 105]
+    );
+    assert_eq!(
+        event.segment_quotes.iter().map(|quote| (quote.segment_index, quote.message_id.as_str())).collect::<Vec<_>>(),
+        [(Some(0), "pre"), (None, "photo"), (Some(1), "post")]
+    );
+
+    let mut recall = payload;
+    recall.generated_image_path = None;
+    recall.post_image_segments.clear();
+    recall.recall_directive = Some(RecallDirectiveDto {
+        draft: "没画完[[STATUS:busy]]".into(),
+        preceding_segments: 1,
+    });
+    recall.delivery_timing = timings(3);
+    recall.delivery_timing[1].recall_until_ms = Some(103);
+    let event = recall.into_dto(2);
+    let plan = event.recall_directive.unwrap();
+    assert_eq!(plan.preceding_segments, 0);
+    assert_eq!(plan.draft, "没画完");
+    let timing = event.delivery_timing.unwrap();
+    assert_eq!(timing[0].recall_until_ms, Some(103));
+    assert_eq!(timing[1].deliver_at_ms, 103);
+}
+
 impl InboxPayload {
     fn has_media(&self) -> bool {
         self.generated_image_path.is_some() || self.sticker.is_some()
@@ -329,7 +388,72 @@ impl InboxPayload {
         Ok(())
     }
 
-    fn into_dto(self, seq: i64) -> BackgroundInboxEventDto {
+    fn clean_assistant_text(&mut self) {
+        use crate::api::chat_completion::clean_assistant_display;
+
+        let pre_count = self.ai_segments.len();
+        let has_media = self.has_media();
+        let mut text_slots = Vec::with_capacity(pre_count + self.post_image_segments.len());
+        let mut next = 0;
+        for text in self.ai_segments.iter_mut().chain(&mut self.post_image_segments) {
+            *text = clean_assistant_display(text);
+            let kept = !text.is_empty();
+            text_slots.push(kept.then_some(next));
+            next += u32::from(kept);
+        }
+
+        // Quotes index text segments only. Delivery timing also includes the media or recalled draft.
+        let had_segment_quotes = !self.segment_quotes.is_empty();
+        self.segment_quotes.retain_mut(|quote| {
+            let Some(index) = quote.segment_index else {
+                return true;
+            };
+            let Some(&Some(index)) = text_slots.get(index as usize) else {
+                return false;
+            };
+            quote.segment_index = Some(index);
+            true
+        });
+        if had_segment_quotes && self.segment_quotes.is_empty() {
+            self.reply_to_message_id = None;
+        }
+        let mut timing_slots: Vec<_> = text_slots.iter().map(Option::is_some).collect();
+        let recall = self.recall_directive.take();
+        if has_media {
+            timing_slots.insert(pre_count, true);
+        } else if let Some(mut recall) = recall {
+            let index = recall.preceding_segments as usize;
+            if index < pre_count {
+                recall.draft = clean_assistant_display(&recall.draft);
+                let correction = text_slots[index..pre_count].iter().flatten().next();
+                let kept = correction.filter(|_| !recall.draft.is_empty());
+                timing_slots.insert(index, kept.is_some());
+                if let Some(&index) = kept {
+                    recall.preceding_segments = index;
+                    self.recall_directive = Some(recall);
+                }
+            }
+        }
+        if self.delivery_timing.len() == timing_slots.len() {
+            self.delivery_timing = std::mem::take(&mut self.delivery_timing)
+                .into_iter()
+                .zip(timing_slots)
+                .filter_map(|(timing, kept)| kept.then_some(timing))
+                .collect();
+        }
+        self.ai_segments.retain(|text| !text.is_empty());
+        self.post_image_segments.retain(|text| !text.is_empty());
+        if let Some(group) = &mut self.group {
+            for message in group.message.iter_mut().chain(&mut group.reaction_message) {
+                if message.sender_card_id.is_some() {
+                    message.content = clean_assistant_display(&message.content);
+                }
+            }
+        }
+    }
+
+    fn into_dto(mut self, seq: i64) -> BackgroundInboxEventDto {
+        self.clean_assistant_text();
         let rhythm = self.rhythm();
         let delivery_timing = if self.delivery_timing.is_empty() {
             None
@@ -598,7 +722,8 @@ pub(crate) fn pending_turns_for_card(
             let mut turns = Vec::new();
             for row in rows {
                 let (json,cutoff) = row?;
-                let p: InboxPayload = serde_json::from_str(&json)?;
+                let mut p: InboxPayload = serde_json::from_str(&json)?;
+                p.clean_assistant_text();
                 // Foreground followup drafts may still be interrupted before delivery.
                 if p.kind == "short_followup" || cutoff != 0 && p.user_sent_at_ms.is_some_and(|at| at <= cutoff) { continue; }
                 if let Some(utext) = p.user_text.as_ref().filter(|t| !t.trim().is_empty()) {
@@ -1343,8 +1468,9 @@ fn detached_result(
     job_id: &str,
     display_name: String,
     avatar_path: String,
-    payload: InboxPayload,
+    mut payload: InboxPayload,
 ) -> DetachedJobResultJson {
+    payload.clean_assistant_text();
     DetachedJobResultJson {
         resumed: false,
         next_wake_epoch_ms: None,

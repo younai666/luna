@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -6,8 +7,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
-use crate::api::chat_completion::{self, StickerVisionProvider};
-use crate::api::provider_config::{all_character_cards_snapshot, CharacterCardDto};
+use crate::api::chat_completion;
+use crate::api::provider_config::{
+    all_character_cards_snapshot, load_persona_library, CharacterCardDto,
+};
 use crate::api::stickers::{StickerLibraryScope, StickerMediaDto};
 use crate::living_timeline::{read_live, resolve_local_clock, Availability};
 use crate::memory::{now_ms, DbResult, Store};
@@ -27,6 +30,8 @@ enum Job {
         message: String,
     },
 }
+
+type LabelResult = Result<Option<Labels>, (u16, String)>;
 
 fn enqueue(job: Job) {
     static QUEUE: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
@@ -65,19 +70,26 @@ struct Rate {
 }
 
 impl Rate {
-    async fn tag(
+    async fn tag<P, Label, Response>(
         &mut self,
-        provider: StickerVisionProvider,
         path: &str,
         ai: bool,
         id: &str,
-    ) -> Option<Labels> {
+        providers: impl IntoIterator<Item = P>,
+        label: Label,
+    ) -> Option<Labels>
+    where
+        Label: FnMut(P, String) -> Response,
+        Response: Future<Output = LabelResult>,
+    {
         let key = (ai, id.to_owned());
-        self.attempts.retain(|_, expires| *expires > Instant::now());
+        let now = Instant::now();
+        self.attempts.retain(|_, expires| *expires > now);
         if self.attempts.contains_key(&key) {
             return None;
         }
-        sleep_until(self.next).await;
+        let mut providers = providers.into_iter().peekable();
+        providers.peek()?;
         let path = path.to_owned();
         let encoded = tokio::task::spawn_blocking(move || {
             let frame = media::first_frame(&path).ok()?;
@@ -88,19 +100,52 @@ impl Rate {
         .await
         .ok()
         .flatten()?;
-        let result = provider.label(encoded).await;
-        self.next = Instant::now()
-            + Duration::from_secs(if matches!(result, Err((429, _))) {
-                45
-            } else {
-                4
-            });
-        if result.is_err() || result.as_ref().is_ok_and(Option::is_none) {
+        let result = self.try_providers(&encoded, providers, label).await;
+        if result.is_none() {
             self.attempts
                 .insert(key, Instant::now() + Duration::from_secs(30 * 60));
         }
-        result.ok().flatten()
+        result
     }
+
+    async fn try_providers<P, Label, Response>(
+        &mut self,
+        encoded: &str,
+        providers: impl IntoIterator<Item = P>,
+        mut label: Label,
+    ) -> Option<Labels>
+    where
+        Label: FnMut(P, String) -> Response,
+        Response: Future<Output = LabelResult>,
+    {
+        for provider in providers {
+            sleep_until(self.next).await;
+            let result = label(provider, encoded.to_owned()).await;
+            self.next = Instant::now()
+                + Duration::from_secs(if matches!(result, Err((429, _))) {
+                    45
+                } else {
+                    4
+                });
+            if let Ok(Some(labels)) = result {
+                return Some(labels);
+            }
+        }
+        None
+    }
+}
+
+fn vision(
+    cards: impl Iterator<Item = String>,
+) -> impl Iterator<Item = chat_completion::StickerVisionProvider> {
+    cards.filter_map(|id| chat_completion::sticker_vision_provider(&id))
+}
+
+async fn label_vision(
+    provider: chat_completion::StickerVisionProvider,
+    frame: String,
+) -> LabelResult {
+    provider.label(frame).await
 }
 
 async fn run(mut receiver: mpsc::Receiver<Job>) {
@@ -150,7 +195,7 @@ fn pending_library() -> DbResult<Vec<(String, String, String)>> {
     Store::current()?.read_with(|conn| {
         let mut pending = conn.prepare(
             "SELECT sticker_id,sha256,thumb_path FROM stickers
-             WHERE library_scope='ai' AND tagged_at_ms IS NULL ORDER BY sort_order",
+             WHERE library_scope='ai' AND tagged_at_ms IS NULL ORDER BY created_at_ms DESC,sort_order",
         )?;
         let rows = pending.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -167,13 +212,15 @@ async fn process_library(rate: &mut Rate, id: String, hash: String, path: String
     let labels = if let Some(labels) = labels {
         labels
     } else {
-        let Some(provider) = all_character_cards_snapshot()
+        let library = load_persona_library();
+        let active = library.active_card_id;
+        let others = library
+            .cards
             .into_iter()
-            .find_map(|card| chat_completion::sticker_vision_provider(&card.id))
-        else {
-            return;
-        };
-        let Some(labels) = rate.tag(provider, &path, true, &id).await else {
+            .map(|card| card.id)
+            .filter(|id| id != &active);
+        let providers = vision(std::iter::once(active.clone()).chain(others));
+        let Some(labels) = rate.tag(&path, true, &id, providers, label_vision).await else {
             return;
         };
         labels
@@ -205,11 +252,14 @@ async fn process_user(
     let labels = if let Some(labels) = labels {
         labels
     } else {
-        let Some(provider) = chat_completion::sticker_vision_provider(&card.id) else {
-            return;
-        };
         let Some(labels) = rate
-            .tag(provider, &sticker.thumb_path, false, &sticker.sha256)
+            .tag(
+                &sticker.thumb_path,
+                false,
+                &sticker.sha256,
+                vision(std::iter::once(card.id.clone())),
+                label_vision,
+            )
             .await
         else {
             return;
@@ -320,18 +370,13 @@ async fn process_group(rate: &mut Rate, store: Store, group: String, message: St
     let labels = if let Some(known) = known {
         known
     } else {
-        let Some(provider) = audience
-            .iter()
-            .find_map(|card| chat_completion::sticker_vision_provider(&card.id))
-        else {
-            return;
-        };
         let Some(labels) = rate
             .tag(
-                provider,
                 &observed.media.thumb_path,
                 false,
                 &observed.media.sha256,
+                vision(audience.iter().map(|card| card.id.clone())),
+                label_vision,
             )
             .await
         else {
@@ -493,6 +538,41 @@ fn save_steal(
         let _ = std::fs::remove_file(candidate.thumb_path);
     }
     saved.map(|_| ())
+}
+
+#[cfg(test)]
+mod vision_tests {
+    use std::future;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn ai_library_uses_the_next_visual_card_after_a_provider_rejects_images() {
+        let mut calls = Vec::new();
+        let mut rate = Rate {
+            next: Instant::now(),
+            attempts: HashMap::new(),
+        };
+        let labels = rate
+            .try_providers("frame", [0, 1, 2], |card, frame| {
+                calls.push(card);
+                assert_eq!(frame, "frame");
+                future::ready(match card {
+                    0 => Err((400, "不支持图片".into())),
+                    1 => Ok(Some(Labels {
+                        emotion: "开心".into(),
+                        vibe: "软萌猫狗".into(),
+                        description: "小猫开怀大笑".into(),
+                        tags: vec!["偷笑".into()],
+                    })),
+                    _ => panic!("The successful result must stop the sweep"),
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(calls, [0, 1]);
+        assert_eq!(labels.description, "小猫开怀大笑");
+    }
 }
 
 #[cfg(test)]
