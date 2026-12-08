@@ -926,12 +926,6 @@ pub(super) fn replies(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-pub(super) fn reply_count(db: &Connection, group: &str, turn: &str) -> DbResult<usize> {
-    Ok(db.prepare_cached(
-        "SELECT count(*) FROM group_messages WHERE group_id=?1 AND turn_id=?2 AND sender_card_id IS NOT NULL",
-    )?.query_row(params![group, turn], |row| row.get(0))?)
-}
-
 pub(super) fn recent_count(db: &Connection, group: &str, since: i64) -> DbResult<u32> {
     Ok(db.prepare_cached(
         "SELECT count(*) FROM group_messages WHERE group_id=?1 AND sent_at_ms>=?2 AND recalled=0 AND message_kind='chat'",

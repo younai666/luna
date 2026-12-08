@@ -1,6 +1,7 @@
 //! Reuse the chat wire protocols and silent directives. Group memory is supplied
 //! in the request tail by the group engine.
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use ring::digest::{digest, SHA256};
@@ -157,6 +158,59 @@ pub(crate) struct GroupPiece {
     pub recalled: bool,
 }
 
+pub(crate) fn pace_group_bubbles(
+    pieces: &mut Vec<GroupPiece>,
+    budget: usize,
+    mention_ranges: impl Fn(&str) -> Vec<Range<usize>>,
+) {
+    while pieces.len() > budget {
+        // Keep authored order and leave stickers and explicit quotes at their
+        // original boundaries. Coalesce the trailing beats first.
+        let adjacent_text = pieces.windows(2).rposition(|pair| {
+            !pair[0].sticker
+                && !pair[1].sticker
+                && !pair[0].recalled
+                && !pair[1].recalled
+                && pair[1].reply_to.is_none()
+        });
+        if let Some(index) = adjacent_text {
+            let trailing = pieces.remove(index + 1);
+            pieces[index].content.push('\n');
+            pieces[index].content.push_str(&trailing.content);
+        } else if let Some(index) = pieces.iter().position(|piece| piece.recalled) {
+            // A transient draft can yield its slot to the actual correction.
+            pieces.remove(index);
+        } else {
+            break;
+        }
+    }
+
+    while pieces.len() < budget {
+        let split = pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| !piece.sticker && !piece.recalled)
+            .filter_map(|(index, piece)| {
+                let cut = segmentation::group_clause_cut(&piece.content, &mention_ranges)?;
+                Some((index, cut, piece.content.chars().count()))
+            })
+            .max_by_key(|&(_, _, length)| length);
+        let Some((index, cut, _)) = split else {
+            break;
+        };
+        let tail = pieces[index].content.split_off(cut);
+        pieces.insert(
+            index + 1,
+            GroupPiece {
+                content: tail.trim_start().to_owned(),
+                reply_to: None,
+                sticker: false,
+                recalled: false,
+            },
+        );
+    }
+}
+
 pub(crate) fn group_directive_draft(raw: &str) -> GroupDraft {
     GroupDraft(parse_model_reply(raw))
 }
@@ -180,15 +234,15 @@ impl GroupDraft {
         self,
         sticker: bool,
         quote_ids: &[String],
-        brief: bool,
+        recall_allowed: bool,
     ) -> Vec<GroupPiece> {
         let parsed = self.0;
-        let result = segmentation::ReplyPlan::new(
+        let result = segmentation::ReplyPlan::authored(
             parsed.visible,
             parsed.post_image,
             parsed.image_quote_slot,
             sticker,
-            parsed.recall.filter(|_| !brief),
+            parsed.recall.filter(|_| recall_allowed),
         )
         .finish_with(|slot| quote_ids.get(slot.checked_sub(1)?).map(String::as_str));
         let quote = |index| {
@@ -241,16 +295,17 @@ impl GroupDraft {
                 recalled: false,
             });
         }
-        if brief {
-            if let Some(sticker) = pieces.iter().position(|piece| piece.sticker) {
-                return vec![pieces.swap_remove(sticker)];
-            }
-            pieces.truncate(1);
-            if let Some(piece) = pieces.first_mut() {
-                shorten_brief_reply(&mut piece.content);
-            }
-        }
         pieces
+    }
+
+    /// Scheduled background waves reserve one message per speaker.
+    pub(crate) fn proactive_piece(self, sticker: bool, quote_ids: &[String]) -> Option<GroupPiece> {
+        let mut piece = self
+            .pieces(sticker, quote_ids, false)
+            .into_iter()
+            .find(|piece| piece.sticker == sticker)?;
+        shorten_brief_reply(&mut piece.content);
+        Some(piece)
     }
 }
 
@@ -289,29 +344,25 @@ mod tests {
     #[test]
     fn brief_replies_keep_short_phrases_and_shorten_long_lines_at_word_boundaries() {
         let short = "Robin's right — the goose owns the picnic now";
-        let pieces = group_directive_draft(&format!("{short}\nAnd that settles it")).pieces(
-            false,
-            &[],
-            true,
-        );
-        assert_eq!(pieces.len(), 1);
-        assert_eq!(pieces[0].content, short);
+        let piece = group_directive_draft(&format!("{short}\nAnd that settles it"))
+            .proactive_piece(false, &[])
+            .unwrap();
+        assert_eq!(piece.content, short);
 
         let long = concat!(
             "Robin is very right: the goose owns the picnic now, ",
             "so nobody should retake the chips without a signed agreement"
         );
-        let pieces = group_directive_draft(long).pieces(false, &[], true);
-        assert_eq!(pieces.len(), 1);
+        let piece = group_directive_draft(long).proactive_piece(false, &[]).unwrap();
         assert_eq!(
-            pieces[0].content,
+            piece.content,
             "Robin is very right: the goose owns the picnic now, so nobody…"
         );
 
         let chinese = "今天一起散步回来还给大家带了零食".repeat(5);
-        let pieces = group_directive_draft(&chinese).pieces(false, &[], true);
-        assert_eq!(pieces[0].content.chars().count(), 65);
-        assert!(pieces[0].content.ends_with('…'));
+        let piece = group_directive_draft(&chinese).proactive_piece(false, &[]).unwrap();
+        assert_eq!(piece.content.chars().count(), 65);
+        assert!(piece.content.ends_with('…'));
     }
 
     #[test]

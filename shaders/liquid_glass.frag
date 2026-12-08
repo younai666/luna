@@ -46,6 +46,8 @@ uniform vec4 uLightDirs;
 uniform vec4 uSpecCurves;
 // (rimBrightness, wavePhase, glassTone, focusActiveFlag).
 uniform vec4 uToneParams;
+// 0: standard glass, 1: frosted overlay, 2: clear overlay.
+uniform float uOverlayStyle;
 
 // Engine-populated live backdrop texture behind this glass surface.
 uniform sampler2D uBackdrop;
@@ -118,6 +120,7 @@ void main() {
 
     float edgeDp = max(-d, 0.0) * uInvDpr;
     float frostStrength = uFrostTint.x;
+    bool clearOverlay = uOverlayStyle > 1.5;
 
     float menuWeight = !hasMenu
         ? 0.0
@@ -193,11 +196,14 @@ void main() {
     //   underlying bubbles and photos around the rounded crystal edge smoothly.
     // - Subtle interior dome gently magnifies content (~3.5%).
     float bezelRefractDp = uRefractRim.x + 3.8 * neckBand;
+    // The thin selection lens tapers to the backdrop at its boundary,
+    // keeping strokes continuous where they cross the rim.
+    float refractionScale = clearOverlay ? 0.34 * smoothstep(0.0, 3.0, edgeDp) : 1.0;
     vec2 refractDispPx = (
         -n2 * (bezelSlope * bezelRefractDp) -
         normPos * uRefractRim.y +
         touchLensDp
-    ) * dpr;
+    ) * (dpr * refractionScale);
 
     // Interleaved Gradient Noise (IGN) strictly for gentle 8-bit OLED dithering.
     float ign = fract(52.9829189 * fract(dot(fragPx, vec2(0.06711056, 0.00583715))));
@@ -259,11 +265,24 @@ void main() {
     //   with pure neutral crystal luminance (zero muddy grey/maroon color cast).
     bool lightTone = uToneParams.z > 0.5;
     vec3 glassColor;
-    if (lightTone) {
+    if (clearOverlay) {
+        if (lightTone) {
+            glassColor = mix(refracted, vec3(1.0), 0.58);
+        } else {
+            // Preserve the midtones and roll off highlights without flattening
+            // them, so white text behind the glass still has visible strokes.
+            float brightness = sqrt(dot(refracted * refracted, vec3(0.2126, 0.7152, 0.0722)));
+            float shoulder = sminCubic(brightness, 0.34, 0.10);
+            glassColor = refracted * mix(1.0, shoulder / max(brightness, 0.001), 0.82);
+        }
+    } else if (lightTone) {
         // Preserve the refracted backdrop. Lift dark details underneath enough
         // for dark controls to stay readable as a bubble crosses the glass.
         float tint = mix(0.64, uFrostTint.w,
                          smoothstep(0.08, 0.72, envLuma));
+        if (uOverlayStyle > 0.5) {
+            tint = max(tint, 0.46);
+        }
         glassColor = mix(vibrantRefract, vec3(1.0), tint);
     } else {
         float isNearBlack = 1.0 - smoothstep(0.008, 0.055, envLuma);
@@ -273,6 +292,12 @@ void main() {
         glassColor = mix(vibrantRefract, targetGlassTint, uFrostTint.z);
         if (uToneParams.z < -0.5) {
             glassColor = mix(glassColor, vec3(0.09, 0.098, 0.126), 0.87);
+        }
+        if (uOverlayStyle > 0.5) {
+            // Compress bright samples beneath light labels. Keep their hue,
+            // the refracted shapes and the separately lit rim.
+            float brightness = dot(glassColor * glassColor, vec3(0.2126, 0.7152, 0.0722));
+            glassColor *= sqrt(0.17 / max(0.17, brightness));
         }
     }
 

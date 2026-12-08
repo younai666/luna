@@ -43,6 +43,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('复制'), findsOneWidget);
     expect(find.text('粘贴'), findsOneWidget);
+    _expectRefractiveCapsule(tester);
     for (final label in ['复制', '粘贴', '全选']) {
       final action = find.text(label);
       expect(
@@ -85,6 +86,7 @@ void main() {
         LunaGlassTone.ambient,
         LunaColors.pureWhite,
       ),
+      (null, true, LunaGlassTone.ambient, LunaColors.pureWhite),
     ]) {
       await tester.pumpWidget(
         MaterialApp(
@@ -109,6 +111,7 @@ void main() {
       final copy = find.text('复制');
       expect(tester.widget<Text>(copy).style?.color, foreground);
       expect(LunaBackdropStyle.glassToneOf(tester.element(copy)), tone);
+      _expectRefractiveCapsule(tester);
       expect(find.text('粘贴'), findsNothing);
 
       tester.state<EditableTextState>(find.byType(EditableText)).hideToolbar();
@@ -150,6 +153,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(LunaChatFeed.copyCapsuleKey), findsOneWidget);
     expect(find.byKey(LunaChatFeed.selectAllCapsuleKey), findsOneWidget);
+    _expectRefractiveCapsule(tester);
     final labels = ['复制', '全选', '引用'].map(find.text).toList();
     for (final label in labels) {
       expect(
@@ -253,10 +257,27 @@ void main() {
     );
     await tester.longPressAt(tester.getCenter(find.byKey(const Key('photo'))));
     await tester.pumpAndSettle();
+    _expectRefractiveCapsule(tester);
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(save?.method, 'saveOriginalToGallery');
     expect((save?.arguments as Map?)?['path'], source);
     expect(find.text('保存'), findsNothing);
   });
+}
+
+void _expectRefractiveCapsule(WidgetTester tester) {
+  final capsule = find.byType(LunaActionCapsule);
+  final card = tester.widget<LiquidGlassCard>(
+    find.descendant(of: capsule, matching: find.byType(LiquidGlassCard)),
+  );
+  final renderer = find.descendant(
+    of: capsule,
+    matching: find.byType(LiquidGlassBackdrop),
+  );
+  final optics = tester.widget<LiquidGlassBackdrop>(renderer);
+  final geometry = optics.geometryBuilder(tester.getSize(renderer));
+  expect(card.fillOpacity, 0);
+  expect(geometry.overlayStyle, LiquidGlassOverlayStyle.clear);
+  expect(geometry.frostStrength, 0);
 }

@@ -635,7 +635,8 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                       _closeComposer();
                                       _feed.jumpToLatest();
                                     },
-                                    fillOpacity: .88,
+                                    overlayStyle:
+                                        LiquidGlassOverlayStyle.frosted,
                                     borderRadius: 99,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 12,

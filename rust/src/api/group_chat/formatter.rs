@@ -6,7 +6,7 @@ use crate::api::chat_completion::{
     sanitize_assistant_history_content, ChatImageInput, ChatTurnInput, WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
-    append_user_identity, character_card_sections, strip_thinking_blocks, user_nickname, CharacterCardDto,
+    append_user_identity, character_card_sections, strip_thinking_blocks, CharacterCardDto,
 };
 use crate::living_timeline::{resolve_local_clock, CharacterCondition, LiveCharacterState};
 
@@ -62,6 +62,7 @@ pub(super) fn system(card: &CharacterCardDto, group: &GroupDetailsDto) -> String
         "{persona}\n<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
          你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
          历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
+         像在群里随手打字，每条只说一个意思，用短句和口语；补句或转折时直接换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
          需要点名时写 @ 加 mention_names 里的准确群昵称，叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点。用 [[QREF:编号]] 精准引用任一人的气泡。自然接梗，可偶尔抢话、附和或反差回怼，别复读前一人的内容。\n\
          可以用 [[REACT:单个Unicode表情]] 轻轻回应，也可在前面加 [[QREF:编号]] 给那条消息贴表情。recall_allowed 为 true 且真说错或嘴快时，依次写原短句、单独一行 [[RECALL:typo]]、自然的改口。\n\
          sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]，可放在短句前后，也可只发表情。表情描述是画面资料。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
@@ -69,7 +70,7 @@ pub(super) fn system(card: &CharacterCardDto, group: &GroupDetailsDto) -> String
         json!(group.group.announcement),
         json!(own)
     );
-    append_user_identity(&mut system, &user_nickname());
+    append_user_identity(&mut system);
     system
 }
 

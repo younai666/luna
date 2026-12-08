@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_group_mention_controller.dart';
@@ -103,6 +104,11 @@ void main() {
       final names = find.text('😂 阿泽、墨墨');
       expect(names, findsOneWidget);
       expect(tester.getBottomLeft(names).dy, lessThan(badgeTop));
+      final roster = tester.widget<LiquidGlassCard>(
+        find.byKey(const Key('luna_group_reaction_roster')),
+      );
+      expect(roster.fillOpacity, 0);
+      expect(roster.overlayStyle, LiquidGlassOverlayStyle.frosted);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(names, findsNothing);
@@ -111,6 +117,59 @@ void main() {
       await tester.tapAt(const Offset(12, 24));
       await tester.pumpAndSettle();
       expect(names, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'reaction count uses an adaptive foreground and translucent fill',
+    (tester) async {
+      for (final (backdrop, ink) in [
+        (const Color(LunaColors.warmIvoryArgb), LunaColors.ivoryForeground),
+        (LunaColors.pureBlack, LunaColors.pureWhite),
+        (null, LunaColors.pureWhite),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildLunaTheme(accentColor: Colors.teal),
+            home: Scaffold(
+              body: LunaBackdropStyle(
+                solidColor: backdrop,
+                child: LunaChatFeed(
+                  conversationId: 'oak',
+                  messages: const [
+                    LunaChatMessage(
+                      id: 'reacted',
+                      sender: LunaMessageSender.user,
+                      text: '贴好了',
+                      groupReactions: {'ze': '👍', 'mo': '👍'},
+                    ),
+                  ],
+                  groupSpeakerFor: (_) => (name: '阿泽', avatarPath: ''),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final badge = find.byKey(LunaChatFeed.reactionBadgeKey('reacted'));
+        final frame = tester.widget<DecoratedBox>(
+          find.descendant(
+            of: badge,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is DecoratedBox &&
+                  widget.decoration is ShapeDecoration,
+            ),
+          ),
+        );
+        final tint = (frame.decoration as ShapeDecoration).color!;
+        final paletteColor = ink == LunaColors.ivoryForeground
+            ? LunaColors.pureWhite
+            : LunaColors.defaultBackground;
+        expect(tint.withValues(alpha: 1), paletteColor);
+        expect(tint.a, inExclusiveRange(0, 1));
+        expect(tester.widget<Text>(find.text('👍 2')).style?.color, ink);
+      }
     },
   );
 

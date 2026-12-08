@@ -111,25 +111,27 @@ Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endp
 
 ## What's New in Alpha 0.1.4
 
+- **Cleaner replies and glass in build 4016.** Group replies use short bubbles, and groups can answer `@everyone` with reactions alone. Selection menus keep the text beneath the glass visible.
+- **AI-assisted persona writing and a more complete profile.** Draft or polish a core persona with the same preview-and-apply flow as scenes. An optional gender field sits next to your nickname.
 - **Ten-character group chats.** Invite 2–10 roles. They take turns around their schedules, pick up each other's jokes, quote specific messages, and add emoji reactions you can tap to see who reacted.
 - **Animated stickers and a new composer.** Switch between the keyboard, stickers, and the full-width attachment tray. Share a GIF or animated WebP into Luna, or send a sticker without clearing your draft. Your collection and the AI collection are managed independently.
 - **Nicknames and shared memories.** Set a global or group nickname. Characters can bring a shared group joke into private chat and carry everyday facts into groups. Private memories are kept out of group recall.
 - **Quieter background activity.** Opt in to proactive group messages per group. On Android, a wave folds into one notification that opens the group. Mentions and the first unread message are easy to spot.
 - **Better quiet search.** Luna can look up recent memes and niche references or read a public HTTPS link. It checks source quality and filters ads and repeated results before adding evidence to the conversation.
 
-See the full [Alpha 0.1.4 release notes](docs/releases/v1.0.5.md).
+See the full [Alpha 0.1.4 release notes](docs/releases/v1.0.6.md).
 
 ---
 
 ## Install on Android
 
-Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your device from the [Alpha 0.1.4 release](https://github.com/younai666/luna/releases/tag/v1.0.5).
+Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your device from the [Alpha 0.1.4 release](https://github.com/younai666/luna/releases/tag/v1.0.6).
 
 | APK | Best for |
 | --- | --- |
-| [Luna-1.0.5-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.5/Luna-1.0.5-arm64-v8a.apk) | Most modern Android phones and tablets *(recommended)* |
-| [Luna-1.0.5-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.5/Luna-1.0.5-armeabi-v7a.apk) | Older 32-bit ARM Android devices |
-| [Luna-1.0.5-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.5/Luna-1.0.5-x86_64.apk) | x86_64 Android emulators |
+| [Luna-1.0.6-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-arm64-v8a.apk) | Most modern Android phones and tablets *(recommended)* |
+| [Luna-1.0.6-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-armeabi-v7a.apk) | Older 32-bit ARM Android devices |
+| [Luna-1.0.6-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-x86_64.apk) | x86_64 Android emulators |
 
 1. **Install or upgrade.** Open the new APK over your existing official Luna installation to keep your local data.
 2. **Connect your model.** Open a character's chat and tap its settings button. Choose **模型 → 文本模型** *(Models → Text model)*, enter the provider URL and API key, and select a model. Set up **生图模型** *(Image model)* in the same menu for image generation.

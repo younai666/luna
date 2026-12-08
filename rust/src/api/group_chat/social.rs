@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use ring::digest::{digest, SHA256};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -37,10 +38,46 @@ impl Event {
     }
 }
 
-/// Mentions are matched by longest label, and only an unambiguous roster entry
-/// gets a card ID. Save offsets with the original message so profile edits do
-/// not relabel or invalidate an earlier bubble.
 pub(super) fn mentions(content: &str, actor: &str, group: &GroupDetailsDto) -> Vec<GroupMentionDto> {
+    mention_matches(content, actor, group)
+        .into_iter()
+        .map(|item| {
+            let label = &content[item.bytes.clone()];
+            let start = content[..item.bytes.start].encode_utf16().count() as u32;
+            GroupMentionDto {
+                label: label.into(),
+                card_id: item.card.map(str::to_owned),
+                is_user: item.user,
+                start,
+                end: start + label.encode_utf16().count() as u32,
+            }
+        })
+        .collect()
+}
+
+pub(super) fn mention_ranges(
+    content: &str,
+    actor: &str,
+    group: &GroupDetailsDto,
+) -> Vec<Range<usize>> {
+    mention_matches(content, actor, group)
+        .into_iter()
+        .map(|item| item.bytes)
+        .collect()
+}
+
+struct Mention<'a> {
+    bytes: Range<usize>,
+    card: Option<&'a str>,
+    user: bool,
+}
+
+/// A nickname is atomic for layout and only an unambiguous match can ping someone.
+fn mention_matches<'a>(content: &str, actor: &str, group: &'a GroupDetailsDto) -> Vec<Mention<'a>> {
+    let mut markers = content.match_indices(['@', '＠']).peekable();
+    if markers.peek().is_none() {
+        return Vec::new();
+    }
     let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for member in &group.members {
         if !member.nickname.is_empty() {
@@ -57,7 +94,7 @@ pub(super) fn mentions(content: &str, actor: &str, group: &GroupDetailsDto) -> V
     people.sort_by_key(|(name, _, user)| std::cmp::Reverse((name.len(), *user)));
     let mut found = Vec::new();
     let mut skip_until = 0;
-    for (offset, marker) in content.match_indices(['@', '＠']) {
+    for (offset, marker) in markers {
         if offset < skip_until || content[..offset].chars().next_back().is_some_and(ascii_identifier) {
             continue;
         }
@@ -77,14 +114,10 @@ pub(super) fn mentions(content: &str, actor: &str, group: &GroupDetailsDto) -> V
         if *name != "你" && people.iter().any(|(other, _, is_user)| other == name && is_user != user) {
             continue;
         }
-        let label = &content[offset..end];
-        let start = content[..offset].encode_utf16().count() as u32;
-        found.push(GroupMentionDto {
-            label: label.into(),
-            card_id: card.map(str::to_owned),
-            is_user: *user,
-            start,
-            end: start + label.encode_utf16().count() as u32,
+        found.push(Mention {
+            bytes: offset..end,
+            card: *card,
+            user: *user,
         });
     }
     found

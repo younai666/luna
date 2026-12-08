@@ -39,8 +39,12 @@ class PersonaScreen extends StatefulWidget {
   static const Key aiSceneGenerateButtonKey = Key(
     'luna_persona_ai_scene_generate',
   );
-  static const Key aiScenePreviewFieldKey = Key('luna_persona_ai_scene_preview');
+  static const Key aiScenePreviewFieldKey = Key(
+    'luna_persona_ai_scene_preview',
+  );
   static const Key aiSceneApplyButtonKey = Key('luna_persona_ai_scene_apply');
+  static const Key aiPersonaButtonKey = Key('luna_persona_ai_persona_btn');
+  static const Key aiPersonaDialogKey = Key('luna_persona_ai_persona_dialog');
   static const Key chatStyleFieldKey = Key('luna_persona_chat_style');
   static const Key advancedPromptFieldKey = Key('luna_persona_advanced');
   static const Key marksFieldKey = Key('luna_persona_marks');
@@ -452,13 +456,17 @@ class _PersonaScreenState extends State<PersonaScreen> {
     );
   }
 
-  Future<void> _openAiSceneWriter(BuildContext anchor) async {
+  Future<void> _openAiWriter(
+    BuildContext anchor,
+    _AiWriterTarget target,
+  ) async {
     if (_isSaving) return;
     HapticFeedback.selectionClick();
     FocusManager.instance.primaryFocus?.unfocus();
     final String? result = await showLunaGlassPopup<String>(
       anchor,
-      builder: (_) => _AiSceneWriterDialog(
+      builder: (_) => _AiDraftWriterDialog(
+        target: target,
         cardId: widget.isCreating ? null : _editingCardId,
         name: _nameController.text.trim().isNotEmpty
             ? _nameController.text.trim()
@@ -470,10 +478,50 @@ class _PersonaScreenState extends State<PersonaScreen> {
       ),
     );
     if (!mounted || result == null) return;
-    setState(() {
-      _sceneController.text = result.trim();
-    });
-    showLunaToast(context, '已填入场景草稿，记得右上角保存');
+    final controller = target == _AiWriterTarget.scene
+        ? _sceneController
+        : _settingController;
+    controller.text = result;
+    showLunaToast(
+      context,
+      target == _AiWriterTarget.scene ? '已填入场景草稿，记得右上角保存' : '已填入核心人设',
+    );
+  }
+
+  Widget _aiWriterButton(BuildContext context, _AiWriterTarget target) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final accent = Theme.of(context).colorScheme.primary;
+    final isLight =
+        LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+    return LunaElasticPress(
+      child: GestureDetector(
+        key: target.controlKey('btn'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _openAiWriter(context, target),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11.0, vertical: 5.5),
+          decoration: ShapeDecoration(
+            color: foreground.withValues(alpha: isLight ? 0.09 : 0.13),
+            shape: const StadiumBorder(),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              LunaGlyph.sparkleStar(size: 14.0, color: accent, filled: true),
+              const SizedBox(width: 5.0),
+              Text(
+                target.buttonLabel,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _multilineSection(
@@ -529,11 +577,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
             minLines: minLines,
             maxLines: maxLines,
             keyboardType: TextInputType.multiline,
-            style: TextStyle(
-              color: foreground,
-              fontSize: 14.0,
-              height: 1.5,
-            ),
+            style: TextStyle(color: foreground, fontSize: 14.0, height: 1.5),
             decoration: InputDecoration(
               isDense: true,
               border: InputBorder.none,
@@ -636,6 +680,7 @@ class _PersonaScreenState extends State<PersonaScreen> {
                   fieldKey: PersonaScreen.promptFieldKey,
                   icon: LunaGlyph.newChat(size: 18.5, color: foreground),
                   title: '核心人设',
+                  trailing: _aiWriterButton(context, _AiWriterTarget.persona),
                   controller: _settingController,
                   hint: '身份、性格、背景故事、与你的关系…',
                   minLines: 5,
@@ -646,68 +691,23 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 3: 场景（选填 + AI 帮写场景）
-              Builder(
-                builder: (BuildContext cardCtx) {
-                  final Color accent = Theme.of(cardCtx).colorScheme.primary;
-                  final bool isLight =
-                      LunaBackdropStyle.glassToneOf(cardCtx) ==
-                      LunaGlassTone.light;
-                  return LiquidGlassCard(
-                    borderRadius: 26.0,
-                    rimIntensity: 0.60,
-                    frostStrength: 0.38,
-                    rimAngleRad: -0.34,
-                    child: _multilineSection(
-                      cardCtx,
-                      fieldKey: PersonaScreen.sceneFieldKey,
-                      icon: LunaGlyph.scene(size: 18.5, color: foreground),
-                      title: '场景',
-                      badge: '选填',
-                      trailing: LunaElasticPress(
-                        child: GestureDetector(
-                          key: PersonaScreen.aiSceneButtonKey,
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _openAiSceneWriter(cardCtx),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11.0,
-                              vertical: 5.5,
-                            ),
-                            decoration: ShapeDecoration(
-                              color: foreground.withValues(
-                                alpha: isLight ? 0.09 : 0.13,
-                              ),
-                              shape: const StadiumBorder(),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                LunaGlyph.sparkleStar(
-                                  size: 14.0,
-                                  color: accent,
-                                  filled: true,
-                                ),
-                                const SizedBox(width: 5.0),
-                                Text(
-                                  'AI 帮写场景',
-                                  style: TextStyle(
-                                    color: foreground,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      controller: _sceneController,
-                      hint: '居住地图、常去地点、工作日与周末弹性作息、共同生活设定（选填）…',
-                      minLines: 3,
-                      maxLines: 10,
-                    ),
-                  );
-                },
+              LiquidGlassCard(
+                borderRadius: 26.0,
+                rimIntensity: 0.60,
+                frostStrength: 0.38,
+                rimAngleRad: -0.34,
+                child: _multilineSection(
+                  context,
+                  fieldKey: PersonaScreen.sceneFieldKey,
+                  icon: LunaGlyph.scene(size: 18.5, color: foreground),
+                  title: '场景',
+                  badge: '选填',
+                  trailing: _aiWriterButton(context, _AiWriterTarget.scene),
+                  controller: _sceneController,
+                  hint: '居住地图、常去地点、工作日与周末弹性作息、共同生活设定（选填）…',
+                  minLines: 3,
+                  maxLines: 10,
+                ),
               ),
 
               const SizedBox(height: 16.0),
@@ -810,8 +810,21 @@ class _PersonaScreenState extends State<PersonaScreen> {
   }
 }
 
-class _AiSceneWriterDialog extends StatefulWidget {
-  const _AiSceneWriterDialog({
+enum _AiWriterTarget {
+  scene('场景'),
+  persona('人设');
+
+  const _AiWriterTarget(this.label);
+
+  final String label;
+
+  String get buttonLabel => 'AI 帮写$label';
+  Key controlKey(String suffix) => Key('luna_persona_ai_${name}_$suffix');
+}
+
+class _AiDraftWriterDialog extends StatefulWidget {
+  const _AiDraftWriterDialog({
+    required this.target,
     required this.cardId,
     required this.name,
     required this.description,
@@ -820,6 +833,7 @@ class _AiSceneWriterDialog extends StatefulWidget {
     required this.currentScene,
   });
 
+  final _AiWriterTarget target;
   final String? cardId;
   final String name;
   final String description;
@@ -828,61 +842,71 @@ class _AiSceneWriterDialog extends StatefulWidget {
   final String currentScene;
 
   @override
-  State<_AiSceneWriterDialog> createState() => _AiSceneWriterDialogState();
+  State<_AiDraftWriterDialog> createState() => _AiDraftWriterDialogState();
 }
 
-class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
+class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
   final TextEditingController _hintController = TextEditingController();
   final TextEditingController _previewController = TextEditingController();
+  late final Listenable _edits = Listenable.merge([
+    _hintController,
+    _previewController,
+  ]);
 
   bool _generating = false;
+  bool _dismissed = false;
   String? _lastPreview;
   String _lastHint = '';
   bool get _hasResult => _lastPreview != null;
+  bool get _isScene => widget.target == _AiWriterTarget.scene;
+  String get _initialDraft =>
+      _isScene ? widget.currentScene : widget.characterSetting;
+  String get _hint => _hintController.text.trim();
+  String get _newHint => _hint == _lastHint ? '' : _hint;
+  bool get _wantsAlternative =>
+      _hasResult &&
+      _previewController.text.trim() == _lastPreview &&
+      _newHint.isEmpty;
   String? _errorText;
   String? _usedModel;
   int? _activeRequestId;
 
   @override
   void dispose() {
-    LunaRustBridge.cancelRequest(_activeRequestId);
+    _cancelRequest();
     _hintController.dispose();
     _previewController.dispose();
     super.dispose();
+  }
+
+  void _cancelRequest() {
+    LunaRustBridge.cancelRequest(_activeRequestId);
+    _activeRequestId = null;
   }
 
   Future<void> _generate() async {
     if (_generating) return;
     HapticFeedback.selectionClick();
     FocusManager.instance.primaryFocus?.unfocus();
-    final int? reqId = LunaRustBridge.beginRequest();
     setState(() {
-      _activeRequestId = reqId;
       _generating = true;
       _errorText = null;
     });
-    final preview = _previewController.text.trim();
-    final hint = _hintController.text.trim();
-    final newHint = hint != _lastHint ? hint : '';
-    final wantsAlternative =
-        _hasResult && preview == _lastPreview && newHint.isEmpty;
-    final draft = _hasResult ? preview : widget.currentScene;
+    final hint = _hint;
+    final previous = _wantsAlternative ? _lastPreview : null;
+    final draft = _hasResult && previous == null
+        ? _previewController.text.trim()
+        : _initialDraft;
+    final userHint = _isScene ? _newHint : hint;
     try {
-      final result = await LunaRustBridge.generateSceneDraft(
-        cardId: widget.cardId,
-        name: widget.name,
-        description: widget.description,
-        characterSetting: widget.characterSetting,
-        chatStyle: widget.chatStyle,
-        currentScene: wantsAlternative ? '' : draft,
-        previousScene: wantsAlternative ? _lastPreview : null,
-        userHint: newHint,
-        requestId: reqId,
-      );
-      if (!mounted) return;
-      if (result.ok && result.sceneText.trim().isNotEmpty) {
+      await LunaRustBridge.ensureInitialized();
+      if (!mounted || _dismissed) return;
+      final requestId = _activeRequestId = LunaRustBridge.beginRequest();
+      final result = await _writeDraft(draft, previous, userHint, requestId);
+      if (!mounted || _dismissed) return;
+      if (result.ok) {
         setState(() {
-          _previewController.text = result.sceneText.trim();
+          _previewController.text = result.text;
           _lastPreview = _previewController.text;
           _lastHint = hint;
           _usedModel = result.usedModel.trim().isEmpty
@@ -893,22 +917,62 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
         setState(() {
           _errorText = result.errorMessage.trim().isNotEmpty
               ? result.errorMessage.trim()
-              : '场景生成失败，请稍后重试';
+              : '${widget.target.label}生成失败，请稍后重试';
         });
       }
     } catch (error) {
-      if (mounted) {
-        setState(() => _errorText = '$error');
-      }
+      if (mounted && !_dismissed) setState(() => _errorText = '$error');
     } finally {
-      LunaRustBridge.cancelRequest(reqId);
-      if (_activeRequestId == reqId) {
-        _activeRequestId = null;
-      }
-      if (mounted) {
-        setState(() => _generating = false);
-      }
+      _cancelRequest();
+      if (mounted && !_dismissed) setState(() => _generating = false);
     }
+  }
+
+  Future<({bool ok, String text, String errorMessage, String usedModel})>
+  _writeDraft(
+    String draft,
+    String? previous,
+    String hint,
+    int? requestId,
+  ) async {
+    if (_isScene) {
+      final result = await LunaRustBridge.generateSceneDraft(
+        cardId: widget.cardId,
+        name: widget.name,
+        description: widget.description,
+        characterSetting: widget.characterSetting,
+        chatStyle: widget.chatStyle,
+        currentScene: previous == null ? draft : '',
+        previousScene: previous,
+        userHint: hint,
+        requestId: requestId,
+      );
+      return (
+        ok: result.ok,
+        text: result.sceneText,
+        errorMessage: result.errorMessage,
+        usedModel: result.usedModel,
+      );
+    }
+    final result = await LunaRustBridge.generatePersonaDraft(
+      PersonaDraftRequestDto(
+        cardId: widget.cardId,
+        name: widget.name,
+        description: widget.description,
+        scene: widget.currentScene,
+        chatStyle: widget.chatStyle,
+        currentPersona: draft,
+        previousPersona: previous,
+        userHint: hint,
+      ),
+      requestId: requestId,
+    );
+    return (
+      ok: result.ok,
+      text: result.personaText,
+      errorMessage: result.errorMessage,
+      usedModel: result.usedModel,
+    );
   }
 
   void _apply() {
@@ -922,25 +986,29 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
   Widget build(BuildContext context) {
     final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
     final Color accent = Theme.of(context).colorScheme.primary;
-    final bool isLight =
-        LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
-    final bool hasExisting = widget.currentScene.trim().isNotEmpty;
+    final target = widget.target;
+    final hasExisting = _initialDraft.isNotEmpty;
 
-    return Dialog(
-      key: PersonaScreen.aiSceneDialogKey,
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18.0, vertical: 16.0),
-      constraints: const BoxConstraints(maxWidth: 460.0),
-      child: LiquidGlassCard(
-        borderRadius: 28.0,
-        fillOpacity: 0.0,
-        accentTint: 0.0,
-        frostStrength: 0.62,
-        rimIntensity: 0.76,
-        child: ColoredBox(
-          color: isLight
-              ? Colors.white.withValues(alpha: 0.74)
-              : Colors.black.withValues(alpha: 0.56),
+    return PopScope<String>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _dismissed = true;
+          _cancelRequest();
+        }
+      },
+      child: Dialog(
+        key: target.controlKey('dialog'),
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(
+          horizontal: 18.0,
+          vertical: 16.0,
+        ),
+        constraints: const BoxConstraints(maxWidth: 460.0),
+        child: LiquidGlassCard(
+          borderRadius: 28.0,
+          frostStrength: 0.36,
+          rimIntensity: 0.72,
+          overlayStyle: LiquidGlassOverlayStyle.frosted,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 14.0),
             child: Column(
@@ -957,7 +1025,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                     const SizedBox(width: 8.0),
                     Expanded(
                       child: Text(
-                        'AI 帮写场景',
+                        target.buttonLabel,
                         style: TextStyle(
                           color: foreground,
                           fontSize: 17.0,
@@ -967,22 +1035,24 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 6.0),
-                Text(
-                  _hasResult
-                      ? '直接重新生成可换个构思。编辑预览或补充新要求，可接着这一版调整。'
-                      : hasExisting
-                      ? '将结合「${widget.name}」的人设与当前场景，润色为有弹性作息与生活气息的场景设定。'
-                      : '将根据「${widget.name}」的人设，自动构思居住环境、常去地点与弹性作息。',
-                  style: TextStyle(
-                    color: foreground.withValues(alpha: 0.68),
-                    fontSize: 12.8,
-                    height: 1.45,
+                if (_isScene) ...[
+                  const SizedBox(height: 6.0),
+                  Text(
+                    _hasResult
+                        ? '直接重新生成可换个构思。编辑预览或补充新要求，可接着这一版调整。'
+                        : hasExisting
+                        ? '将结合「${widget.name}」的人设与当前场景，润色为有弹性作息与生活气息的场景设定。'
+                        : '将根据「${widget.name}」的人设，自动构思居住环境、常去地点与弹性作息。',
+                    style: TextStyle(
+                      color: foreground.withValues(alpha: 0.68),
+                      fontSize: 12.8,
+                      height: 1.45,
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 12.0),
                 TextField(
-                  key: PersonaScreen.aiSceneHintFieldKey,
+                  key: target.controlKey('hint'),
                   controller: _hintController,
                   readOnly: _generating,
                   contextMenuBuilder: buildLunaTextMenu,
@@ -1021,7 +1091,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                                     vertical: 10.0,
                                   ),
                                   child: Text(
-                                    '正在结合人设构思生活场景…',
+                                    _isScene ? '正在结合人设构思生活场景…' : '正在构思核心人设…',
                                     style: TextStyle(
                                       color: foreground.withValues(alpha: 0.78),
                                       fontSize: 13.5,
@@ -1054,14 +1124,19 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                                       ),
                                     ),
                                     if (_usedModel != null) ...[
-                                      const Spacer(),
-                                      Text(
-                                        _usedModel!,
-                                        style: TextStyle(
-                                          color: foreground.withValues(
-                                            alpha: 0.50,
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _usedModel!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.end,
+                                          style: TextStyle(
+                                            color: foreground.withValues(
+                                              alpha: 0.64,
+                                            ),
+                                            fontSize: 11.5,
                                           ),
-                                          fontSize: 11.5,
                                         ),
                                       ),
                                     ],
@@ -1069,7 +1144,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                                 ),
                                 const SizedBox(height: 8.0),
                                 TextField(
-                                  key: PersonaScreen.aiScenePreviewFieldKey,
+                                  key: target.controlKey('preview'),
                                   controller: _previewController,
                                   readOnly: _generating,
                                   contextMenuBuilder: buildLunaTextMenu,
@@ -1113,24 +1188,31 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                       onPressed: () => Navigator.of(context).pop(),
                       child: const Text('取消'),
                     ),
-                    TextButton(
-                      key: PersonaScreen.aiSceneGenerateButtonKey,
-                      style: TextButton.styleFrom(
-                        foregroundColor: foreground,
-                        backgroundColor: foreground.withValues(alpha: 0.12),
-                        shape: const StadiumBorder(),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14.0,
-                          vertical: 8.0,
+                    ListenableBuilder(
+                      listenable: _edits,
+                      builder: (_, _) => TextButton(
+                        key: target.controlKey('generate'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: foreground,
+                          backgroundColor: foreground.withValues(alpha: 0.12),
+                          shape: const StadiumBorder(),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14.0,
+                            vertical: 8.0,
+                          ),
                         ),
-                      ),
-                      onPressed: _generating ? null : _generate,
-                      child: Text(
-                        _generating
-                            ? '生成中…'
-                            : (_hasResult
-                                  ? '重新生成'
-                                  : (hasExisting ? '润色场景' : '开始生成')),
+                        onPressed: _generating ? null : _generate,
+                        child: Text(
+                          _generating
+                              ? '生成中…'
+                              : !_hasResult
+                              ? (hasExisting ? '润色${target.label}' : '开始生成')
+                              : _isScene
+                              ? '重新生成'
+                              : _wantsAlternative
+                              ? '换一版'
+                              : '继续润色',
+                        ),
                       ),
                     ),
                     if (_hasResult && !_generating)
@@ -1139,7 +1221,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                         builder: (BuildContext context, value, _) {
                           final bool canApply = value.text.trim().isNotEmpty;
                           return TextButton(
-                            key: PersonaScreen.aiSceneApplyButtonKey,
+                            key: target.controlKey('apply'),
                             style: TextButton.styleFrom(
                               foregroundColor: LunaColors.onFill(accent),
                               backgroundColor: canApply
@@ -1152,7 +1234,7 @@ class _AiSceneWriterDialogState extends State<_AiSceneWriterDialog> {
                               ),
                             ),
                             onPressed: canApply ? _apply : null,
-                            child: const Text('应用到场景'),
+                            child: Text(_isScene ? '应用到场景' : '填入核心人设'),
                           );
                         },
                       ),

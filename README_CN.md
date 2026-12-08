@@ -111,25 +111,27 @@ Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边�
 
 ## Alpha 0.1.4 更新了什么
 
+- **构建 4016 打磨群聊和玻璃菜单。** 群友用短气泡接话，要求 `@所有人` 只回表情时可以只点回应。操作胶囊下的背景笔画会透出，边缘保留折射。
+- **AI 帮写人设和资料补充。** 核心人设支持起草、润色、换一版和一键填入。「我」的昵称下方可选填性别。
 - **最多 10 位 AI 群友。** 群友按各自作息错峰接梗，可以互相艾特、精准引用和点表情。点表情回应能看名单，双击角色头像可以拍一拍。
 - **动图表情与新版打字栏。** 键盘、表情和全宽附件抽屉流畅切换。支持从系统分享导入 GIF 与动态 WebP，直发表情保留现有草稿。「我的表情」和「表情集」独立管理。
 - **本群昵称与分级记忆。** 设置全局或本群昵称。群梗能带回私聊，合规日常也能带进群，私密心事与两人约定继续留在私聊记忆范围内。
 - **可选的群聊主动消息。** 按群开启。多条主动消息折叠成一条 Android 群通知，点击直达。首页与群聊分别标出艾特和未读起点。
 - **更自然的静默查证。** 随口聊到新梗、热点或小众知识时可以自动查证，也能直接读公网 HTTPS 链接。检索会过滤广告、降低搬运内容排序并交叉验证。
 
-完整变更见 [Alpha 0.1.4 发行说明](docs/releases/v1.0.5.md)。
+完整变更见 [Alpha 0.1.4 发行说明](docs/releases/v1.0.6.md)。
 
 ---
 
 ## 安装与上手
 
-Luna 支持 **Android 7.0（API 24）及以上**。在 [Alpha 0.1.4 发行页](https://github.com/younai666/luna/releases/tag/v1.0.5) 选择适配设备的官方签名 APK。
+Luna 支持 **Android 7.0（API 24）及以上**。在 [Alpha 0.1.4 发行页](https://github.com/younai666/luna/releases/tag/v1.0.6) 选择适配设备的官方签名 APK。
 
 | 安装包 | 适用设备 |
 | --- | --- |
-| [Luna-1.0.5-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.5/Luna-1.0.5-arm64-v8a.apk) | 绝大多数现代安卓手机和平板 *（推荐）* |
-| [Luna-1.0.5-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.5/Luna-1.0.5-armeabi-v7a.apk) | 较老的 32 位 ARM 安卓机型 |
-| [Luna-1.0.5-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.5/Luna-1.0.5-x86_64.apk) | x86_64 安卓模拟器 |
+| [Luna-1.0.6-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-arm64-v8a.apk) | 绝大多数现代安卓手机和平板 *（推荐）* |
+| [Luna-1.0.6-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-armeabi-v7a.apk) | 较老的 32 位 ARM 安卓机型 |
+| [Luna-1.0.6-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.6/Luna-1.0.6-x86_64.apk) | x86_64 安卓模拟器 |
 
 1. **安装或升级。** 保留已安装的官方 Luna，直接打开新 APK 覆盖安装，即可沿用本地数据。
 2. **接入你的模型。** 进入角色会话，点右上角的角色设置，打开 **模型 → 文本模型**，填写服务商 API 地址与密钥，再选择模型。需要聊天生图时，同页也可以配置 **生图模型**。

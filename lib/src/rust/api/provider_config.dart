@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_persona_name`, `default_preset_id`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_nickname`, `user_nickname`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_persona_name`, `default_preset_id`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
 Future<ProviderConfigDto> initStorage({required String dataDir}) =>
@@ -209,6 +209,17 @@ Future<SceneDraftResultDto> generateCharacterSceneDraft({
   String? apiKeyOverride,
   int? requestId,
 }) => RustLib.instance.api.crateApiProviderConfigGenerateCharacterSceneDraft(
+  request: request,
+  apiKeyOverride: apiKeyOverride,
+  requestId: requestId,
+);
+
+/// Writes core persona prose using the role's configured BYOK model.
+Future<PersonaDraftResultDto> generateCharacterPersonaDraft({
+  required PersonaDraftRequestDto request,
+  String? apiKeyOverride,
+  int? requestId,
+}) => RustLib.instance.api.crateApiProviderConfigGenerateCharacterPersonaDraft(
   request: request,
   apiKeyOverride: apiKeyOverride,
   requestId: requestId,
@@ -692,6 +703,85 @@ class PersonaConfigDto {
           runtimeType == other.runtimeType &&
           name == other.name &&
           systemPrompt == other.systemPrompt;
+}
+
+/// Current editor values and optional prior preview for "AI 帮写人设".
+class PersonaDraftRequestDto {
+  final String? cardId;
+  final String name;
+  final String description;
+  final String currentPersona;
+  final String scene;
+  final String chatStyle;
+  final String userHint;
+  final String? previousPersona;
+
+  const PersonaDraftRequestDto({
+    this.cardId,
+    required this.name,
+    required this.description,
+    required this.currentPersona,
+    required this.scene,
+    required this.chatStyle,
+    required this.userHint,
+    this.previousPersona,
+  });
+
+  @override
+  int get hashCode =>
+      cardId.hashCode ^
+      name.hashCode ^
+      description.hashCode ^
+      currentPersona.hashCode ^
+      scene.hashCode ^
+      chatStyle.hashCode ^
+      userHint.hashCode ^
+      previousPersona.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PersonaDraftRequestDto &&
+          runtimeType == other.runtimeType &&
+          cardId == other.cardId &&
+          name == other.name &&
+          description == other.description &&
+          currentPersona == other.currentPersona &&
+          scene == other.scene &&
+          chatStyle == other.chatStyle &&
+          userHint == other.userHint &&
+          previousPersona == other.previousPersona;
+}
+
+class PersonaDraftResultDto {
+  final bool ok;
+  final String personaText;
+  final String errorMessage;
+  final String usedModel;
+
+  const PersonaDraftResultDto({
+    required this.ok,
+    required this.personaText,
+    required this.errorMessage,
+    required this.usedModel,
+  });
+
+  @override
+  int get hashCode =>
+      ok.hashCode ^
+      personaText.hashCode ^
+      errorMessage.hashCode ^
+      usedModel.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PersonaDraftResultDto &&
+          runtimeType == other.runtimeType &&
+          ok == other.ok &&
+          personaText == other.personaText &&
+          errorMessage == other.errorMessage &&
+          usedModel == other.usedModel;
 }
 
 /// Complete collection of roleplay character cards and active card pointer.

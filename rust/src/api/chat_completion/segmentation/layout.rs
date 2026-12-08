@@ -149,11 +149,9 @@ fn count_word(s: &str) -> bool {
             .all(|c| digit(c) || "零一二三四五六七八九十百两".contains(c))
 }
 
-/// Only short, unbroken conversational speech with several distinct breaths qualifies.
-pub(super) fn clause_split(text: &str) -> Option<Vec<String>> {
-    let size = text.chars().filter(|c| !c.is_whitespace()).count();
-    if size >= 32 || protected(text) {
-        return None;
+fn pause_offsets(text: &str, sentence_pauses: bool) -> Option<Vec<usize>> {
+    fn sentence_mark(ch: char) -> bool {
+        matches!(ch, '。' | '！' | '？' | '；' | '!' | '?' | ';')
     }
     let mut closers = Vec::new();
     let mut chars = text.char_indices().peekable();
@@ -194,18 +192,34 @@ pub(super) fn clause_split(text: &str) -> Option<Vec<String>> {
             {
                 continue;
             }
-        } else if ch != '…' && !(ch == '.' && text[at..].starts_with("...")) {
+        } else if !(ch == '…'
+            || ch == '.' && text[at..].starts_with("...")
+            || sentence_pauses
+                && (sentence_mark(ch) || ch == '.' && next.is_some_and(char::is_whitespace)))
+        {
             continue;
         }
         while chars
-            .next_if(|&(_, c)| matches!(c, ',' | '，' | '…' | '.'))
+            .next_if(|&(_, c)| {
+                matches!(c, ',' | '，' | '…' | '.') || sentence_pauses && sentence_mark(c)
+            })
             .is_some()
         {}
         if let Some(&(end, _)) = chars.peek() {
             cuts.push(end);
         }
     }
-    if !closers.is_empty() || cuts.len() < 2 {
+    closers.is_empty().then_some(cuts)
+}
+
+/// Only short, unbroken conversational speech with several distinct breaths qualifies.
+pub(super) fn clause_split(text: &str) -> Option<Vec<String>> {
+    let size = text.chars().filter(|c| !c.is_whitespace()).count();
+    if size >= 32 || protected(text) {
+        return None;
+    }
+    let cuts = pause_offsets(text, false)?;
+    if cuts.len() < 2 {
         return None;
     }
     let mut start = 0;
@@ -220,6 +234,31 @@ pub(super) fn clause_split(text: &str) -> Option<Vec<String>> {
         start = end;
     }
     Some(parts)
+}
+
+/// Prefer a balanced pause in a long chat bubble while keeping mentions intact.
+pub(in super::super) fn group_clause_cut(
+    text: &str,
+    mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
+) -> Option<usize> {
+    let size = text.chars().filter(|c| !c.is_whitespace()).count();
+    if size <= 28 || protected(text) {
+        return None;
+    }
+    let cuts = pause_offsets(text, true)?;
+    let mentions = mention_ranges(text);
+    cuts.into_iter()
+        .filter(|&cut| {
+            !mentions
+                .iter()
+                .any(|mention| mention.start < cut && cut < mention.end)
+        })
+        .filter_map(|cut| {
+            let left = text[..cut].chars().filter(|c| !c.is_whitespace()).count();
+            (left.min(size - left) >= 6).then_some((cut, left.abs_diff(size - left)))
+        })
+        .min_by_key(|&(_, imbalance)| imbalance)
+        .map(|(cut, _)| cut)
 }
 
 #[cfg(test)]

@@ -109,6 +109,8 @@ enum LiquidButtonMotion {
   composeJelly,
 }
 
+enum LiquidGlassOverlayStyle { none, frosted, clear }
+
 /// Per-frame local logical geometry & optical state fed into
 /// [LiquidGlassBackdrop] and transformed into exact physical backdrop space
 /// during [RenderObject.paint] with zero 1-frame lag.
@@ -131,6 +133,7 @@ class LiquidGlassGeometry {
     this.rimAngleRad = 0.0,
     this.rimSpread = 0.0,
     this.accentTint = 0.0,
+    this.overlayStyle = LiquidGlassOverlayStyle.none,
   });
 
   final Rect barRect;
@@ -149,6 +152,7 @@ class LiquidGlassGeometry {
   final double rimAngleRad;
   final double rimSpread;
   final double accentTint;
+  final LiquidGlassOverlayStyle overlayStyle;
 
   @override
   bool operator ==(Object other) {
@@ -169,7 +173,8 @@ class LiquidGlassGeometry {
         other.frostStrength == frostStrength &&
         other.rimAngleRad == rimAngleRad &&
         other.rimSpread == rimSpread &&
-        other.accentTint == accentTint;
+        other.accentTint == accentTint &&
+        other.overlayStyle == overlayStyle;
   }
 
   @override
@@ -190,6 +195,7 @@ class LiquidGlassGeometry {
     rimAngleRad,
     rimSpread,
     accentTint,
+    overlayStyle,
   );
 }
 
@@ -377,6 +383,8 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     ..color = const Color(0xA3FFFFFF);
   static final Paint _darkOverLightFallbackFillPaint = Paint()
     ..color = const Color(0xDE171920);
+  static final Paint _clearOverlayFallbackFillPaint = Paint()
+    ..color = LunaColors.pureBlack.withValues(alpha: .56);
   static final Paint _lightFallbackRimPaint = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 0.85
@@ -397,7 +405,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
   final Float64List _lastUniforms = Float64List.fromList(
     List<double>.filled(_uniformCount, double.nan),
   );
-  static const int _uniformCount = 44;
+  static const int _uniformCount = 45;
 
   set shader(ui.FragmentShader? value) {
     if (_shader == value) return;
@@ -572,7 +580,10 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     final double rimStrength = g.rimIntensity.clamp(0.0, 1.0);
     final double frostStrength =
         (_isFastTransitionActive ? 0.0 : g.frostStrength).clamp(0.0, 1.0);
-    final double frostMixPx = (1.4 + (3.2 - 1.4) * frostStrength) * dpr;
+    final double frostMixPx =
+        (1.4 + (3.2 - 1.4) * frostStrength) *
+        (g.overlayStyle == LiquidGlassOverlayStyle.frosted ? 1.8 : 1.0) *
+        dpr;
     final double glassTintAlpha =
         ((0.18 + (0.28 - 0.18) * frostStrength) + 0.020 * g.focus * rimStrength)
             .clamp(0.0, 0.82);
@@ -659,6 +670,7 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     next[41] = g.timeRadians * 5.2;
     next[42] = _tone.shaderValue;
     next[43] = focusActiveFlag;
+    next[44] = g.overlayStyle.index.toDouble();
 
     bool unchanged = identical(shader, _lastShader) && _cachedFilter != null;
     if (unchanged) {
@@ -732,10 +744,12 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         rect.shift(offset).deflate(0.8),
         Radius.circular(r),
       );
-      final fill = switch (_tone) {
-        LunaGlassTone.ambient => _fallbackFillPaint,
-        LunaGlassTone.light => _lightFallbackFillPaint,
-        LunaGlassTone.darkOverLight => _darkOverLightFallbackFillPaint,
+      final fill = switch ((_tone, g.overlayStyle)) {
+        (LunaGlassTone.light, _) => _lightFallbackFillPaint,
+        (_, LiquidGlassOverlayStyle.clear) => _clearOverlayFallbackFillPaint,
+        (LunaGlassTone.ambient, LiquidGlassOverlayStyle.none) =>
+          _fallbackFillPaint,
+        _ => _darkOverLightFallbackFillPaint,
       };
       canvas.drawRRect(rrect, fill);
       canvas.drawRRect(
@@ -1040,6 +1054,7 @@ class LiquidGlassCard extends StatefulWidget {
     this.accentTint = 0.0,
     this.focus = 0.05,
     this.fillOpacity = 0.0,
+    this.overlayStyle = LiquidGlassOverlayStyle.none,
     this.padding = EdgeInsets.zero,
     this.interactive = false,
     this.onTap,
@@ -1057,6 +1072,9 @@ class LiquidGlassCard extends StatefulWidget {
 
   /// Tints the interior of an overlay that sits above other readable content.
   final double fillOpacity;
+
+  /// Controls how a floating surface transmits the backdrop beneath its labels.
+  final LiquidGlassOverlayStyle overlayStyle;
   final EdgeInsetsGeometry padding;
   final bool interactive;
   final VoidCallback? onTap;
@@ -1159,6 +1177,7 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
       rimAngleRad: widget.rimAngleRad,
       rimSpread: widget.rimSpread,
       accentTint: widget.accentTint,
+      overlayStyle: widget.overlayStyle,
     );
   }
 

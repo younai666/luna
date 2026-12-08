@@ -123,6 +123,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PersonaDraftRequestDto dco_decode_box_autoadd_persona_draft_request_dto(
+    dynamic raw,
+  );
+
+  @protected
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
 
   @protected
@@ -493,6 +498,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PersonaConfigDto dco_decode_persona_config_dto(dynamic raw);
 
   @protected
+  PersonaDraftRequestDto dco_decode_persona_draft_request_dto(dynamic raw);
+
+  @protected
+  PersonaDraftResultDto dco_decode_persona_draft_result_dto(dynamic raw);
+
+  @protected
   PersonaLibraryDto dco_decode_persona_library_dto(dynamic raw);
 
   @protected
@@ -685,6 +696,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryHistorySyncDto sse_decode_box_autoadd_memory_history_sync_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PersonaDraftRequestDto sse_decode_box_autoadd_persona_draft_request_dto(
     SseDeserializer deserializer,
   );
 
@@ -1167,6 +1183,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PersonaConfigDto sse_decode_persona_config_dto(SseDeserializer deserializer);
 
   @protected
+  PersonaDraftRequestDto sse_decode_persona_draft_request_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PersonaDraftResultDto sse_decode_persona_draft_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PersonaLibraryDto sse_decode_persona_library_dto(
     SseDeserializer deserializer,
   );
@@ -1413,6 +1439,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_memory_history_sync_dto(
     MemoryHistorySyncDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_persona_draft_request_dto(
+    PersonaDraftRequestDto self,
     SseSerializer serializer,
   );
 
@@ -2034,6 +2066,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_persona_config_dto(
     PersonaConfigDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_persona_draft_request_dto(
+    PersonaDraftRequestDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_persona_draft_result_dto(
+    PersonaDraftResultDto self,
     SseSerializer serializer,
   );
 

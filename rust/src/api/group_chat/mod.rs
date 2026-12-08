@@ -195,6 +195,14 @@ pub fn set_user_nickname(nickname: String) -> Result<String, String> {
     super::provider_config::save_user_nickname(nickname)
 }
 
+pub fn get_user_gender() -> String {
+    super::provider_config::user_gender()
+}
+
+pub fn set_user_gender(gender: String) -> Result<String, String> {
+    super::provider_config::save_user_gender(gender)
+}
+
 pub fn set_group_user_nickname(group_id: String, nickname: String) -> Result<GroupDetailsDto, String> {
     storage::set_user_nickname(&store()?, &group_id, &nickname).map_err(|e| e.to_string())
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::*;
-use crate::api::chat_completion::{group_directive_draft, group_wire_prefix};
+use crate::api::chat_completion::{group_directive_draft, group_wire_prefix, pace_group_bubbles};
 use crate::api::provider_config::{ApiProtocol, CharacterCardDto};
 use crate::background_inbox::unique_id;
 use crate::living_timeline::{Availability, CharacterCondition, Energy};
@@ -264,6 +264,35 @@ async fn everyone_has_two_waves_and_busy_members_wait() {
         .find(|speaker| speaker.card_id == "card_5")
         .unwrap();
     assert!(busy.not_before_ms >= user.sent_at_ms + 27_000);
+}
+
+#[tokio::test]
+async fn everyone_honors_a_reaction_only_plan_with_valid_reactions() {
+    let members = members();
+    let mut user = message("all-react", None, "我", "@所有人 都只回表情");
+    user.is_mention_all = true;
+    let selection = select(
+        "all-react",
+        &user,
+        None,
+        &members,
+        810,
+        3,
+        |_| CharacterCondition::default(),
+        |_| true,
+    );
+    let plan = selection.schedule(director::DEADLINE, async |_, _| Some(
+        r#"{"mode":"react_only","speakers":[{"n":1}],"reactions":[{"n":1,"emoji":"👀"},{"n":2,"emoji":"😂"}],"late_lurker":3}"#.into()
+    )).await;
+    assert_eq!(plan.mode, GroupTurnMode::ReactOnly);
+    assert!(plan.speakers.is_empty() && plan.late_lurker.is_none());
+    assert_eq!(plan.reactions.iter().map(|item| item.emoji.as_str()).collect::<Vec<_>>(), ["👀", "😂"]);
+
+    let invalid = selection.schedule(director::DEADLINE, async |_, _| Some(
+        r#"{"mode":"react_only","reactions":[{"n":99,"emoji":"👀"},{"n":2,"emoji":"text"}]}"#.into()
+    )).await;
+    assert_eq!(invalid.mode, GroupTurnMode::Respond);
+    assert!(!invalid.speakers.is_empty() && invalid.reactions.is_empty());
 }
 
 #[tokio::test]
@@ -682,6 +711,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
     assert!(!first.system.contains("私有备注") && !first.system.contains("2026-12-08"));
     assert!(!first.system.contains(&"很长".repeat(22)));
     assert!(first.system.contains("[[WEB_SEARCH:"));
+    assert!(first.system.contains("每个实际换行单独发一条气泡"));
     let grounded = crate::api::chat_completion::update_runtime_context(Some(&next.tail), |context| {
         context.insert("search_results".into(), "公开索引证据".into());
     });
@@ -752,26 +782,49 @@ fn group_output_uses_existing_quote_recall_and_sticker_directives() {
     assert!(pieces[1].sticker);
     assert_eq!(pieces[2].content, "你人呢");
     let corrected =
-        group_directive_draft("下午三点\n[[RECALL:typo]]\n是四点").pieces(false, &[], false);
+        group_directive_draft("下午三点\n[[RECALL:typo]]\n是四点").pieces(false, &[], true);
     assert!(corrected[0].recalled);
     assert_eq!(corrected[1].content, "是四点");
 }
 
 #[test]
-fn bubble_limit_preserves_the_sticker_and_drops_orphaned_recall_drafts() {
+fn bubble_budget_keeps_authored_text_stickers_and_quote_order() {
     let quotes = &["first".into()];
-    let mut pieces =
-        group_directive_draft("一条\n两条\n[[STICKER:笑猫]]\n三条").pieces(true, quotes, false);
-    execution::cap_pieces(&mut pieces, 2);
-    assert_eq!(pieces.len(), 2);
-    assert_eq!(pieces[0].content, "一条");
+    let mut pieces = group_directive_draft("一条\n两条\n[[STICKER:笑猫]]\n[[QREF:1]]三条")
+        .pieces(true, quotes, false);
+    pace_group_bubbles(&mut pieces, 2, |_| vec![]);
+    assert_eq!(pieces.len(), 3);
+    assert_eq!(pieces[0].content, "一条\n两条");
     assert!(pieces[1].sticker);
+    assert_eq!(pieces[2].content, "三条");
+    assert_eq!(pieces[2].reply_to.as_deref(), Some("first"));
+
     let mut recall =
-        group_directive_draft("说早了\n[[RECALL:typo]]\n我明天出门").pieces(false, quotes, false);
-    execution::cap_pieces(&mut recall, 1);
+        group_directive_draft("说早了\n[[RECALL:typo]]\n我明天出门").pieces(false, quotes, true);
+    pace_group_bubbles(&mut recall, 1, |_| vec![]);
     assert_eq!(recall.len(), 1);
     assert_eq!(recall[0].content, "我明天出门");
     assert!(!recall[0].recalled);
+}
+
+#[test]
+fn long_group_bubble_splits_at_a_pause_without_splitting_mentions_or_losing_words() {
+    let (_, mut group, _) = prompt_fixture();
+    group.members[1].nickname = "小鱼，尾巴".into();
+    let line = "我刚把冰箱里剩下的麦茶都拿出来了，@小鱼，尾巴 记得喊一下楼下等雨停的人都过来喝一杯！";
+    let mut pieces = group_directive_draft(&format!("[[QREF:1]]{line}"))
+        .pieces(false, &["first".into()], false);
+    let ranges = |text: &str| social::mention_ranges(text, "card_0", &group);
+    pace_group_bubbles(&mut pieces, 2, ranges);
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces.iter().map(|piece| piece.content.as_str()).collect::<String>(), line);
+    assert_eq!(pieces[0].reply_to.as_deref(), Some("first"));
+    assert!(pieces[1].reply_to.is_none());
+    assert!(pieces[1].content.starts_with("@小鱼，尾巴 "));
+    let mentions = pieces.iter()
+        .flat_map(|piece| social::mentions(&piece.content, "card_0", &group))
+        .collect::<Vec<_>>();
+    assert_eq!(mentions[0].label, "@小鱼，尾巴");
 }
 
 pub(super) struct Temp(pub(super) PathBuf);

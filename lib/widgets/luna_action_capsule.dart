@@ -173,9 +173,9 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
               child: LiquidGlassCard(
                 borderRadius: 20,
                 rimIntensity: .72,
-                frostStrength: .38,
+                frostStrength: 0,
                 rimAngleRad: -.22,
-                fillOpacity: .90,
+                overlayStyle: LiquidGlassOverlayStyle.clear,
                 child: SizedBox(
                   width: width,
                   height: height,

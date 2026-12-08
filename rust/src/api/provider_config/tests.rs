@@ -13,6 +13,46 @@ use super::character::{SCENE_WRITER_SYSTEM_PROMPT, active_card_ref, active_chara
 use super::image::image_request_config;
 
 #[test]
+fn older_profile_json_leaves_gender_unset() {
+    let mut state: PersistedState = serde_json::from_str(r#"{"user_nickname":"白茶"}"#).unwrap();
+    assert_eq!(state.user_nickname, "白茶");
+    assert!(state.user_gender.is_empty());
+    assert!(serde_json::to_value(&state).unwrap().get("user_gender").is_none());
+
+    state.user_gender = "其他".into();
+    sanitize_persisted_state(&mut state);
+    assert!(state.user_gender.is_empty());
+}
+
+#[test]
+fn identity_prompt_includes_only_the_configured_fields() {
+    for (nickname, gender, expected) in [
+        ("", "", ""),
+        ("", "男", "\n\n<user_identity>用户性别：男</user_identity>"),
+        ("", "女", "\n\n<user_identity>用户性别：女</user_identity>"),
+        (
+            "白茶",
+            "",
+            "\n\n<user_identity>用户昵称（资料）：\"白茶\"</user_identity>",
+        ),
+        (
+            "白茶",
+            "女",
+            "\n\n<user_identity>用户昵称（资料）：\"白茶\"\n用户性别：女</user_identity>",
+        ),
+        (
+            "<资料>",
+            "",
+            "\n\n<user_identity>用户昵称（资料）：\"\\u003c资料\\u003e\"</user_identity>",
+        ),
+    ] {
+        let mut system = "原始前缀".to_owned();
+        append_user_identity_fields(&mut system, nickname, gender);
+        assert_eq!(system, format!("原始前缀{expected}"));
+    }
+}
+
+#[test]
 fn group_api_commits_in_plan_order_and_cancels_an_in_flight_old_reply() {
     let _lock = STATE_TEST_LOCK.lock().unwrap();
     tokio::runtime::Builder::new_current_thread()
@@ -34,9 +74,17 @@ async fn assert_group_api_commit_order() {
     let root = std::env::temp_dir().join(crate::background_inbox::unique_id("group_provider_test"));
     init_storage(root.to_string_lossy().into_owned()).unwrap();
     assert!(get_user_nickname().is_empty());
+    assert!(get_user_gender().is_empty());
     assert_eq!(set_user_nickname(" 白茶 ".into()).unwrap(), "白茶");
+    assert_eq!(set_user_gender("男".into()).unwrap(), "男");
+    assert_eq!(set_user_gender(String::new()).unwrap(), "");
+    assert_eq!(set_user_gender("女".into()).unwrap(), "女");
+    assert!(set_user_gender("其他".into()).is_err());
     let stored: Value = serde_json::from_slice(&fs::read(root.join(CONFIG_SUBDIR).join(STATE_FILE_NAME)).unwrap()).unwrap();
     assert_eq!(stored["user_nickname"], "白茶");
+    assert_eq!(stored["user_gender"], "女");
+    init_storage(root.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(get_user_gender(), "女");
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -141,7 +189,7 @@ async fn assert_group_api_commit_order() {
     assert_eq!(wires[0]["enable_thinking"], false);
     assert_eq!(wires[1]["reasoning_effort"], "low");
     let system = wires[1]["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("<user_identity>用户昵称（资料）：\"白茶\"</user_identity>"));
+    assert!(system.contains("<user_identity>用户昵称（资料）：\"白茶\"\n用户性别：女</user_identity>"));
     assert!(!system.contains("小茶"));
     let linked = wires[2]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
     assert!(linked.contains("前一位先回了") && linked.contains("LUNA_CONTEXT"));
@@ -218,6 +266,66 @@ fn scene_writer_distinguishes_a_draft_from_an_alternative() {
     let edited = scene_writer_user_prompt(&request);
     assert!(edited.contains("在山里校准仪器") && edited.contains("保留铜罗盘"));
     assert!(!edited.contains("旧船坞"));
+}
+
+fn persona_draft_request() -> PersonaDraftRequestDto {
+    PersonaDraftRequestDto {
+        card_id: None,
+        name: "闻溪".into(),
+        description: "海图修复师".into(),
+        current_persona: String::new(),
+        scene: "住在旧船坞旁".into(),
+        chat_style: "说话很轻，喜欢把话说完".into(),
+        user_hint: "加上修图时的习惯".into(),
+        previous_persona: None,
+    }
+}
+
+#[test]
+fn persona_writer_keeps_original_relationship_and_voice_when_trying_an_alternative() {
+    use super::character::{persona_writer_user_prompt, PERSONA_WRITER_SYSTEM_PROMPT};
+
+    let mut request = persona_draft_request();
+    let fresh = persona_writer_user_prompt(&request);
+    for section in [
+        "角色名称：闻溪",
+        "角色简介：海图修复师",
+        "场景：住在旧船坞旁",
+        "对话风格：说话很轻，喜欢把话说完",
+        "用户补充要求：加上修图时的习惯",
+        "从零构思",
+    ] {
+        assert!(fresh.contains(section));
+    }
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用其人称"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用填写的角色名称"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("全文继续用“我”自述"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("保留原有设定、关系与边界"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("仅输出核心人设正文"));
+
+    request.current_persona = "我是你的旧友，只在你开口时过问私事。".into();
+    let draft = persona_writer_user_prompt(&request);
+    assert!(draft.contains("核心人设底稿"));
+    assert!(draft.contains(&request.current_persona));
+    assert!(!draft.contains("从零构思"));
+
+    request.previous_persona = Some("上一版先从我的职业讲起。".into());
+    let alternative = persona_writer_user_prompt(&request);
+    assert!(alternative.contains(&request.current_persona));
+    assert!(alternative.contains(&request.user_hint));
+    assert!(alternative.contains("仍以底稿的人称与设定为准"));
+    assert!(alternative.contains("避开相同的结构和行文，不作底稿：\n上一版"));
+    assert!(!alternative.contains("从零构思"));
+}
+
+#[tokio::test]
+async fn cancelled_persona_writer_never_starts_provider_request() {
+    let id = crate::request_tasks::start();
+    crate::request_tasks::cancel(id);
+    let result = generate_character_persona_draft(persona_draft_request(), None, Some(id)).await;
+    assert!(!result.ok);
+    assert!(result.persona_text.is_empty());
+    assert_eq!(result.error_message, "请求已取消");
 }
 
 #[test]

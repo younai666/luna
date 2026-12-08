@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::api::provider_config::{display_name_for_card, CharacterCardDto};
+use crate::api::provider_config::{append_user_identity, display_name_for_card, CharacterCardDto};
 use crate::background_inbox::{insert_proactive_inbox_event, pending_turns_for_card};
 use crate::living_timeline::{
     advance_live_state_0token, ensure_daily_plan_and_live_state, format_live_timeline_tail,
@@ -730,6 +730,8 @@ fn build_stage2_prompt(
 5. 刚聊完不久，只在确实漏了一句或碰巧想分享时才接着说。已有未读就默认 SKIP，有具体由头才轻轻补一句，不催、不重开话题。隔了很久也从具体小事自然开口。\n\
 6. 真在斟酌或中途停一下时，可以在第一行写 [[PACE:B]]。只有明显分两次停顿才用 [[PACE:C]]。",
     );
+
+    append_user_identity(&mut system);
 
     let timeline_tail = format_live_timeline_tail(now_ms, offset_minutes, None, plan, live);
     let last_user_at = role_ctx.recent_turns.iter().filter(|turn| turn.is_user)

@@ -2,7 +2,7 @@
 mod layout;
 mod llm;
 use super::{ai_reply_quote, RecallDirectiveDto, ReplySegmentQuoteDto, ReplyTargets};
-pub(super) use layout::{preserves_layout, Fence};
+pub(super) use layout::{group_clause_cut, preserves_layout, Fence};
 pub(super) use llm::{MAX_OUTPUT_TOKENS, SYSTEM};
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -141,6 +141,21 @@ impl ReplyPlan {
         has_image: bool,
         recall: Option<RecallBoundary>,
     ) -> Self {
+        let mut plan = Self::authored(visible, post, image_slot, has_image, recall);
+        if !plan.reply_text.contains('\n') {
+            refine_clause(&mut plan.before);
+            refine_clause(&mut plan.after);
+        }
+        plan
+    }
+
+    pub(super) fn authored(
+        visible: ReplyBody,
+        post: ReplyBody,
+        image_slot: Option<usize>,
+        has_image: bool,
+        recall: Option<RecallBoundary>,
+    ) -> Self {
         let mut before = if let Some(plan) = recall {
             let (before, correction) = visible.text.split_at(plan.correction_at);
             let mut pre = authored(before.trim_end_matches('\n'), 0, &visible.quotes);
@@ -157,10 +172,6 @@ impl ReplyPlan {
         let reply_text = visible.transcript(post);
         if !has_image {
             before.append(&mut after);
-        }
-        if !reply_text.contains('\n') {
-            refine_clause(&mut before);
-            refine_clause(&mut after);
         }
         Self {
             before,

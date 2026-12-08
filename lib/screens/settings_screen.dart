@@ -32,6 +32,7 @@ class SettingsScreen extends StatefulWidget {
   static const Key screenKey = Key('luna_settings_screen');
   static const Key backButtonKey = Key('luna_settings_back');
   static const Key nicknameKey = Key('luna_settings_nickname');
+  static const Key genderKey = Key('luna_settings_gender');
   static const Key personaEntryKey = Key('luna_settings_persona_entry');
   static const Key memoryEntryKey = Key('luna_settings_memory_entry');
   static const Key stickerEntryKey = Key('luna_settings_sticker_entry');
@@ -74,6 +75,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (context.mounted) showLunaToast(context, '昵称未保存', isError: true);
     } finally {
       _editingNickname = false;
+    }
+  }
+
+  Future<void> _toggleGender(BuildContext context, String gender) async {
+    HapticFeedback.selectionClick();
+    try {
+      await LunaUserProfile.toggleGender(gender);
+    } catch (_) {
+      if (context.mounted) showLunaToast(context, '性别未保存', isError: true);
     }
   }
 
@@ -252,14 +262,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return [
           LiquidGlassCard(
             borderRadius: 26,
-            child: ValueListenableBuilder(
-              valueListenable: LunaUserProfile.nickname,
-              builder: (_, nickname, _) => LunaSettingsRow(
-                rowKey: SettingsScreen.nicknameKey,
-                leading: const SizedBox.shrink(),
-                title: nickname.isEmpty ? '用户昵称' : nickname,
-                onTap: () => _editNickname(context, nickname),
-              ),
+            child: Column(
+              children: [
+                ValueListenableBuilder(
+                  valueListenable: LunaUserProfile.nickname,
+                  builder: (_, nickname, _) => LunaSettingsRow(
+                    rowKey: SettingsScreen.nicknameKey,
+                    leading: const SizedBox.shrink(),
+                    title: nickname.isEmpty ? '用户昵称' : nickname,
+                    onTap: () => _editNickname(context, nickname),
+                  ),
+                ),
+                const LunaGlassCardDivider(),
+                LunaSettingsRow(
+                  leading: const SizedBox.shrink(),
+                  title: '性别',
+                  showChevron: false,
+                  verticalPadding: 9,
+                  onTap: null,
+                  trailing: SizedBox(
+                    width: 96,
+                    child: ValueListenableBuilder(
+                      valueListenable: LunaUserProfile.gender,
+                      builder: (context, gender, _) {
+                        const choices = ['男', '女'];
+                        return LunaSlidingLiquidSegment(
+                          key: SettingsScreen.genderKey,
+                          labels: choices,
+                          selectedIndex: choices.indexOf(gender),
+                          accent: LunaColors.accentOnGlass(
+                            context,
+                            Theme.of(context).colorScheme.primary,
+                          ),
+                          onSelected: (index) =>
+                              _toggleGender(context, choices[index]),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 18),

@@ -103,7 +103,7 @@ class _GroupReactionRoster extends StatelessWidget {
             final ink = LunaBackdropStyle.glassForegroundOf(context);
             return LiquidGlassCard(
               key: const Key('luna_group_reaction_roster'),
-              fillOpacity: .90,
+              overlayStyle: LiquidGlassOverlayStyle.frosted,
               borderRadius: 18,
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
               child: SingleChildScrollView(

@@ -7,7 +7,7 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use super::*;
 use crate::api::chat_completion::{
-    group_directive_draft, GroupPiece, GroupProvider, MAX_IMAGE_BASE64_CHARS,
+    group_directive_draft, pace_group_bubbles, GroupProvider, MAX_IMAGE_BASE64_CHARS,
     MAX_REQUEST_BASE64_BYTES, MEMORY_READ_BUDGET,
 };
 use crate::api::provider_config::all_character_cards_snapshot;
@@ -590,16 +590,10 @@ fn read_slot(
         }
     }
     let sticker_budget = plan.ai_sticker_budget;
-    let bubbles = if speaker.brief {
-        1
-    } else if plan.speakers.len() <= 3 {
-        // Give each pending speaker room for one bubble. A one- or two-person
-        // exchange can still fit a sticker or a short second thought.
-        let used = storage::reply_count(db, group, turn)?;
-        let reserved = plan.speakers.len() - index - 1;
-        3_usize.saturating_sub(used + reserved).max(1)
-    } else {
-        2
+    let bubbles = match (speaker.brief, plan.speakers.len()) {
+        (true, _) => 1,
+        (false, 1) => 3,
+        (false, _) => 2,
     };
     let speaker = speaker.clone();
     Ok(Ok(Slot {
@@ -892,7 +886,7 @@ async fn prepare_current(
             live: live.as_ref(),
             condition,
             sticker_allowed,
-                recall_allowed,
+            recall_allowed,
             photos,
             bubbles: slot.bubbles,
             memory,
@@ -945,7 +939,7 @@ async fn prepare_current(
         .ok_or("群成员已移除")?;
     let rhythm = parsed.rhythm();
     let reaction = parsed.reaction(&prompt.quote_ids);
-    let mut pieces = parsed.pieces(candidate.is_some(), &prompt.quote_ids, slot.plan.brief);
+    let mut pieces = parsed.pieces(candidate.is_some(), &prompt.quote_ids, recall_allowed);
     pieces.retain_mut(|piece| {
         if !piece.sticker {
             piece.content = formatter::clean_own_label(
@@ -953,9 +947,11 @@ async fn prepare_current(
                 [nickname, &persona.name, &persona.remark_name],
             );
         }
-        (!piece.recalled || recall_allowed) && (piece.sticker || !piece.content.is_empty())
+        piece.sticker || !piece.content.is_empty()
     });
-    cap_pieces(&mut pieces, slot.bubbles);
+    pace_group_bubbles(&mut pieces, slot.bubbles, |text| {
+        social::mention_ranges(text, card, &context.details)
+    });
     let pending_reaction = reaction.and_then(|(emoji, target)| {
         let id = target.as_ref().into_iter().chain(pieces.iter().filter_map(|piece| piece.reply_to.as_ref()))
             .find(|target| context.history.iter().chain(context.quote.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(card)))
@@ -1231,27 +1227,6 @@ pub(super) fn archive_ai_sticker(
 pub(super) fn observe_sticker(store: &Store, group: &str, row: &GroupMessageDto) {
     if row.sticker.is_some() && !row.recalled {
         crate::stickers::schedule_group(store.clone(), group.to_owned(), row.message_id.clone());
-    }
-}
-
-pub(super) fn cap_pieces(pieces: &mut Vec<GroupPiece>, limit: usize) {
-    if pieces.len() <= limit {
-        return;
-    }
-    if pieces[limit - 1].recalled {
-        // Keep the correction when the draft would consume the final bubble.
-        pieces.remove(limit - 1);
-    }
-    if let Some(index) = pieces
-        .iter()
-        .position(|piece| piece.sticker)
-        .filter(|&index| index >= limit)
-    {
-        let sticker = pieces.swap_remove(index);
-        pieces.truncate(limit - 1);
-        pieces.push(sticker);
-    } else {
-        pieces.truncate(limit);
     }
 }
 

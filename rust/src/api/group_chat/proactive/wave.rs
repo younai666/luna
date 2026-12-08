@@ -720,9 +720,8 @@ async fn draft(
             })
         });
     let message = parsed
-        .pieces(media.is_some(), &prompt.quote_ids, true)
-        .into_iter()
-        .find_map(|piece| {
+        .proactive_piece(media.is_some(), &prompt.quote_ids)
+        .and_then(|piece| {
             let mut text = formatter::clean_own_label(
                 &piece.content,
                 [&candidate.nickname, &card.name, &card.remark_name],

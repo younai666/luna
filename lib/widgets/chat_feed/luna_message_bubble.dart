@@ -744,22 +744,22 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
-    final accent = Color(LunaRustBridge.appearanceConfig.value.accentColor);
+    final light = LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
     final child = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
       decoration: widget.group
+          // The feed edge mask isolates the wallpaper from backdrop sampling.
           ? ShapeDecoration(
-              color: Color.alphaBlend(
-                LunaColors.accentOnGlass(
-                  context,
-                  accent,
-                ).withValues(alpha: .11),
-                LunaBackdropStyle.solidColorOf(context) ?? scheme.surface,
-              ),
+              color: light
+                  ? LunaColors.pureWhite.withValues(alpha: .66)
+                  : Theme.of(context).colorScheme.surface
+                        .withValues(alpha: .42),
               shape: StadiumBorder(
-                side: BorderSide(color: ink.withValues(alpha: .16), width: .85),
+                side: BorderSide(
+                  color: ink.withValues(alpha: light ? .10 : .19),
+                  width: .85,
+                ),
               ),
             )
           : BoxDecoration(

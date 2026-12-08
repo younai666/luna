@@ -31,7 +31,7 @@ mod search_grounding;
 pub(crate) mod segmentation;
 mod group;
 pub(crate) use group::{
-    group_directive_draft, group_reaction_emoji, GroupPiece, GroupProvider,
+    group_directive_draft, group_reaction_emoji, pace_group_bubbles, GroupProvider,
 };
 #[cfg(test)]
 pub(crate) use group::group_wire_prefix;
@@ -425,9 +425,7 @@ async fn complete_chat(
         ).unwrap_or(false)
     }).await.unwrap_or(false);
     let mut system_persona = card_prompt;
-    super::provider_config::append_user_identity(
-        &mut system_persona, &super::provider_config::user_nickname(),
-    );
+    super::provider_config::append_user_identity(&mut system_persona);
     let full_system = chat_system_with_stickers(
         &system_persona,
         system_prompt_override.as_deref(),
@@ -1592,7 +1590,7 @@ mod tests {
     fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
         let persona = "你是白榆。你少调侃，喜欢直接说重点，称对方小舟。";
         let mut identified = persona.to_owned();
-        crate::api::provider_config::append_user_identity(&mut identified, "小舟");
+        crate::api::provider_config::append_user_identity_fields(&mut identified, "小舟", "女");
         let system = chat_system_with_stickers(&identified, Some("用简短口语答复"), false, true);
         assert!(system.starts_with(persona));
         assert!(system.contains("用简短口语答复"));
@@ -1656,7 +1654,8 @@ mod tests {
             );
             let prefix = String::from_utf8(first_prefix).unwrap();
             assert!(prefix.contains(persona));
-            assert!(prefix.contains("小舟") && prefix.contains("[[STICKER:") && prefix.contains("[[WEB_SEARCH:"));
+            assert!(prefix.contains("小舟") && prefix.contains("用户性别：女"));
+            assert!(prefix.contains("[[STICKER:") && prefix.contains("[[WEB_SEARCH:"));
             assert!(!prefix.contains("刚在群里聊过旧地图"));
             let search_field = r#"\"search_results\":"#;
             assert!(!prefix.contains(search_field));

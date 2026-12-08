@@ -1,10 +1,17 @@
 # Luna developer summary
 
-## Alpha 0.1.4 release checkpoint
+## Alpha 0.1.4 build 4016
 
-December 8, 2026 (JST). **luna Alpha 0.1.4** uses tag `v1.0.5`, Android `1.0.5+4015`, and SQLite v17. It includes the nine-batch closeout at `a5fa7e9`. The package ID and certificate match Alpha 0.1.3 for in-place upgrades. Both README pages link to the public release and its three per-ABI APKs. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.5) · [Release notes](releases/v1.0.5.md)
+December 8, 2026 (JST). **luna Alpha 0.1.4** uses tag `v1.0.6`, Android `1.0.6+4016`, and SQLite v17. The higher tag lets installations of build 4015 discover this update through the existing updater. The release uses the public package identity and signing policy for in-place upgrades. Both README download tables point to the three build 4016 APKs. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.6) · [Release notes](releases/v1.0.6.md)
 
-The source validation and device coverage are recorded below. Local signing, package verification, and publication evidence for this version belong in the sibling `luna-review/alpha-0.1.4/` directory.
+- **Group cadence.** The prompt instructs models to use a new line for each short bubble. Local segmentation splits long sentences at usable boundaries and coalesces authored beats as needed to preserve content. It keeps mentions intact. When the director supplies valid reactions for a reaction-only everyone mention, the plan contains only those reactions. [Reply pacing](../rust/src/api/chat_completion/group.rs) · [Director](../rust/src/api/group_chat/director.rs)
+- **Glass and reactions.** Input and chat selection menus retain live backdrop details with a clear lens. The lens maintains contrast between bright strokes and bends them gently at the rim. Reaction badges use a lighter treatment, and the writing dialog uses a single glass surface.
+- **Profile and writing.** The Me card offers an optional gender next to the existing nickname. The shared identity block omits empty fields. AI-assisted core persona drafting reuses the scene flow, the role's text model, cancellation, preview, rewrites and one-tap apply.
+- **Verification.** `cargo test --locked` passed 333 tests, with 15 opt-in tests skipped. All 239 Flutter tests passed and analysis was clean. Android x86_64 captures cover the selection glass on warm ivory, OLED and a custom wallpaper. Live provider checks exercised group pacing and an everyone-mention reaction-only turn, core persona generation and revision, and private and group awareness of the configured gender. Signed assets and upgrade evidence live under `luna-review/alpha-0.1.4-4016/`.
+
+## Alpha 0.1.4 build 4015
+
+December 8, 2026 (JST). The first **luna Alpha 0.1.4** build used tag `v1.0.5`, Android `1.0.5+4015`, and SQLite v17. It incorporated the nine-batch closeout at `a5fa7e9`. Its signed assets and upgrade evidence remain under `luna-review/alpha-0.1.4/`. [Release notes](releases/v1.0.5.md)
 
 ## S1/S2, W1, G1–G5b closeout
 

@@ -50,6 +50,10 @@ class LunaRustBridge {
   sceneWriterOverrideForTest;
 
   @visibleForTesting
+  static Future<PersonaDraftResultDto> Function(PersonaDraftRequestDto request)?
+  personaWriterOverrideForTest;
+
+  @visibleForTesting
   static Future<List<rust_proactive.BackgroundInboxEventDto>> Function()?
   listInboxEventsOverrideForTest;
 
@@ -68,6 +72,7 @@ class LunaRustBridge {
   @visibleForTesting
   static void resetProactiveTestOverrides() {
     sceneWriterOverrideForTest = null;
+    personaWriterOverrideForTest = null;
     listInboxEventsOverrideForTest = null;
     ackInboxEventsOverrideForTest = null;
     listActiveDetachedJobsOverrideForTest = null;
@@ -225,6 +230,7 @@ class LunaRustBridge {
       _LunaProfileBridge.deleteCharacterCardEntry;
   static const sceneForCard = _LunaProfileBridge.sceneForCard;
   static const generateSceneDraft = _LunaProfileBridge.generateSceneDraft;
+  static const generatePersonaDraft = _LunaProfileBridge.generatePersonaDraft;
   static const updateAppearance = _LunaProfileBridge.updateAppearance;
 
   static final proactiveConfigs = _LunaChatBridge.proactiveConfigs;

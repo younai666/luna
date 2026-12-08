@@ -5,7 +5,8 @@ use super::storage::{commit_state, state_mutex, update_state, PersistedState, ST
 use super::vault::key_pool;
 use super::{
     default_character_card_id, default_persona_name, CharacterCardDto, PersonaConfigDto,
-    PersonaLibraryDto, SceneDraftRequestDto, SceneDraftResultDto, DEFAULT_IMMERSIVE_PROMPT,
+    PersonaDraftRequestDto, PersonaDraftResultDto, PersonaLibraryDto, SceneDraftRequestDto,
+    SceneDraftResultDto, DEFAULT_IMMERSIVE_PROMPT,
 };
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -304,66 +305,161 @@ pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String
     sections.join("\n\n")
 }
 
+pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "根据角色资料写一份可以直接保存的核心人设。用连贯的角色设定正文，把身份背景、性格底色、与用户的关系、说话习惯和自然的小动作融在一起。用具体细节表现性格，不堆砌形容词。\
+沿用填写的角色名称。有底稿时沿用其人称，保留原有设定、关系与边界，自然扩写润色。底稿中角色用“我”自述时，全文继续用“我”自述；底稿用第三人称描述角色时，全文仍用第三人称。只有底稿为空时才自行选择自然的角色设定口吻。\
+仅输出核心人设正文，省略标题、说明、列表和 Markdown 标记。";
+
+pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> String {
+    let mut sections = Vec::new();
+    for (label, value) in [
+        ("角色名称", &request.name),
+        ("角色简介", &request.description),
+        ("场景", &request.scene),
+        ("对话风格", &request.chat_style),
+    ] {
+        if !value.trim().is_empty() {
+            sections.push(format!("{label}：{}", value.trim()));
+        }
+    }
+    let draft = request.current_persona.trim();
+    if draft.is_empty() {
+        sections.push("从零构思一份完整的核心人设。".to_owned());
+    } else {
+        sections.push(format!("沿用底稿的叙述视角与自称，保留并自然扩写润色这份核心人设底稿：\n{draft}"));
+    }
+    if let Some(previous) = request.previous_persona.as_deref() {
+        sections.push(format!(
+            "换一个切入点重新构思。有底稿时仍以底稿的人称与设定为准。下面是上一版，仅用于避开相同的结构和行文，不作底稿：\n{previous}"
+        ));
+    }
+    if !request.user_hint.trim().is_empty() {
+        sections.push(format!("用户补充要求：{}", request.user_hint.trim()));
+    }
+    sections.join("\n\n")
+}
+
 pub(super) async fn generate_character_scene_draft(
     request: SceneDraftRequestDto,
     api_key_override: Option<String>,
     request_id: Option<u32>,
 ) -> SceneDraftResultDto {
+    let user_prompt = scene_writer_user_prompt(&request);
+    let draft = write_character_draft(
+        DraftKind::Scene,
+        request.card_id,
+        api_key_override,
+        request_id,
+        user_prompt,
+    )
+    .await;
+    SceneDraftResultDto {
+        ok: draft.ok,
+        scene_text: draft.text,
+        error_message: draft.error_message,
+        used_model: draft.used_model,
+    }
+}
+
+pub(super) async fn generate_character_persona_draft(
+    request: PersonaDraftRequestDto,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+) -> PersonaDraftResultDto {
+    let user_prompt = persona_writer_user_prompt(&request);
+    let draft = write_character_draft(
+        DraftKind::Persona,
+        request.card_id,
+        api_key_override,
+        request_id,
+        user_prompt,
+    )
+    .await;
+    PersonaDraftResultDto {
+        ok: draft.ok,
+        persona_text: draft.text,
+        error_message: draft.error_message,
+        used_model: draft.used_model,
+    }
+}
+
+enum DraftKind {
+    Scene,
+    Persona,
+}
+
+struct WrittenDraft {
+    ok: bool,
+    text: String,
+    error_message: String,
+    used_model: String,
+}
+
+impl WrittenDraft {
+    fn failed(error_message: String, used_model: String) -> Self {
+        Self {
+            ok: false,
+            text: String::new(),
+            error_message,
+            used_model,
+        }
+    }
+}
+
+async fn write_character_draft(
+    kind: DraftKind,
+    card_id: Option<String>,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+    user_prompt: String,
+) -> WrittenDraft {
+    let (system, max_tokens, max_chars, empty_error) = match kind {
+        DraftKind::Scene => (
+            SCENE_WRITER_SYSTEM_PROMPT,
+            700,
+            8 * 1024,
+            "模型未返回有效的场景内容",
+        ),
+        DraftKind::Persona => (
+            PERSONA_WRITER_SYSTEM_PROMPT,
+            1600,
+            16 * 1024,
+            "模型未返回有效的人设内容",
+        ),
+    };
     crate::request_tasks::run(request_id, async move {
-        let user_prompt = scene_writer_user_prompt(&request);
-        let card_ref = request
-            .card_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
         // If creating a new unsaved card, fall back to active/default card's model config.
-        let effective_card = card_ref.filter(|id| {
+        let effective_card = card_id.as_deref().map(str::trim).filter(|id| {
             let state = state_mutex().lock().unwrap_or_else(|e| e.into_inner());
             state.models_for(Some(id)).is_some()
         });
         match crate::api::chat_completion::complete_plain_prompt(
             effective_card,
             api_key_override.map(Zeroizing::new),
-            SCENE_WRITER_SYSTEM_PROMPT,
+            system,
             &user_prompt,
-            700,
+            max_tokens,
             0.7,
         )
         .await
         {
             Ok((text, used_model)) => {
-                let cleaned = strip_thinking_blocks(&text).trim().to_string();
+                let cleaned = strip_thinking_blocks(&text);
                 if cleaned.is_empty() {
-                    SceneDraftResultDto {
-                        ok: false,
-                        scene_text: String::new(),
-                        error_message: "模型未返回有效的场景内容".to_string(),
-                        used_model,
-                    }
+                    WrittenDraft::failed(empty_error.into(), used_model)
                 } else {
-                    SceneDraftResultDto {
+                    WrittenDraft {
                         ok: true,
-                        scene_text: truncate_chars(&cleaned, 8 * 1024),
+                        text: truncate_chars(&cleaned, max_chars),
                         error_message: String::new(),
                         used_model,
                     }
                 }
             }
-            Err((err, used_model)) => SceneDraftResultDto {
-                ok: false,
-                scene_text: String::new(),
-                error_message: err,
-                used_model,
-            },
+            Err((error, used_model)) => WrittenDraft::failed(error, used_model),
         }
     })
     .await
-    .unwrap_or_else(|| SceneDraftResultDto {
-        ok: false,
-        scene_text: String::new(),
-        error_message: "请求已取消".to_string(),
-        used_model: String::new(),
-    })
+    .unwrap_or_else(|| WrittenDraft::failed("请求已取消".into(), String::new()))
 }
 
 pub(super) fn ensure_character_cards_locked(state: &mut PersistedState) {

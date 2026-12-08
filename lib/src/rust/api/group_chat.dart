@@ -20,6 +20,12 @@ Future<String> getUserNickname() =>
 Future<String> setUserNickname({required String nickname}) =>
     RustLib.instance.api.crateApiGroupChatSetUserNickname(nickname: nickname);
 
+Future<String> getUserGender() =>
+    RustLib.instance.api.crateApiGroupChatGetUserGender();
+
+Future<String> setUserGender({required String gender}) =>
+    RustLib.instance.api.crateApiGroupChatSetUserGender(gender: gender);
+
 Future<GroupDetailsDto> setGroupUserNickname({
   required String groupId,
   required String nickname,

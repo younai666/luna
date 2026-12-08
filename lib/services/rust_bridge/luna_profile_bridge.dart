@@ -302,6 +302,29 @@ abstract final class _LunaProfileBridge {
     );
   }
 
+  static Future<PersonaDraftResultDto> generatePersonaDraft(
+    PersonaDraftRequestDto request, {
+    int? requestId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.personaWriterOverrideForTest case final override?) {
+      return override(request);
+    }
+    if (!LunaRustBridge._initialized || !LunaRustBridge._modelApiReady) {
+      return const PersonaDraftResultDto(
+        ok: false,
+        personaText: '',
+        errorMessage: '请先配置文本模型后再使用 AI 帮写人设',
+        usedModel: '',
+      );
+    }
+    return generateCharacterPersonaDraft(
+      request: request,
+      apiKeyOverride: null,
+      requestId: requestId,
+    );
+  }
+
   static PersonaLibraryDto _publishFallbackPersona(PersonaLibraryDto nextLib) {
     personaLibrary.value = nextLib;
     final CharacterCardDto active = activeCharacterCard;

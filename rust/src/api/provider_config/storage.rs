@@ -12,9 +12,9 @@ use super::character::{
 };
 use super::models::{load_provider_config, normalize_catalog_entries, sanitize_model_id};
 use super::{
-    default_character_card_id, ApiProtocol, AppSettingsDto, AppearanceConfigDto, CharacterCardDto,
-    ImageApiProtocol, ImageQuality, ModelCatalogEntry, PersonaConfigDto, ProviderConfigDto,
-    ReasoningEffort,
+    default_character_card_id, valid_user_gender, ApiProtocol, AppSettingsDto, AppearanceConfigDto,
+    CharacterCardDto, ImageApiProtocol, ImageQuality, ModelCatalogEntry, PersonaConfigDto,
+    ProviderConfigDto, ReasoningEffort,
 };
 
 pub(super) const STATE_FILE_NAME: &str = "luna_state_v1.json";
@@ -115,6 +115,8 @@ pub(super) struct PersistedState {
     pub(super) pending_memory_deletions: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) user_nickname: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) user_gender: String,
     #[serde(default)]
     pub(super) settings: AppSettingsDto,
     #[serde(default)]
@@ -207,6 +209,7 @@ impl Default for PersistedState {
             models_by_card: BTreeMap::new(),
             pending_memory_deletions: Vec::new(),
             user_nickname: String::new(),
+            user_gender: String::new(),
             settings: AppSettingsDto::default(),
             persona: PersonaConfigDto::default(),
             active_character_id: default_id,
@@ -284,6 +287,9 @@ pub(crate) fn storage_dir_clone() -> Option<PathBuf> {
 }
 
 pub(super) fn sanitize_persisted_state(state: &mut PersistedState) {
+    if !valid_user_gender(&state.user_gender) {
+        state.user_gender.clear();
+    }
     migrate_appearance_swatches(&mut state.appearance);
     ensure_character_cards_locked(state);
     sync_legacy_persona_locked(state);

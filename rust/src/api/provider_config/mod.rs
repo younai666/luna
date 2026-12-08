@@ -48,14 +48,56 @@ pub(crate) fn save_user_nickname(nickname: String) -> Result<String, String> {
     })
 }
 
-pub(crate) fn append_user_identity(system: &mut String, nickname: &str) {
+pub(crate) fn user_gender() -> String {
+    storage::state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .user_gender
+        .clone()
+}
+
+fn valid_user_gender(gender: &str) -> bool {
+    matches!(gender, "" | "男" | "女")
+}
+
+pub(crate) fn save_user_gender(gender: String) -> Result<String, String> {
+    if !valid_user_gender(&gender) {
+        return Err("性别需为男、女或未设置".into());
+    }
+    storage::update_state(|state| {
+        state.user_gender = gender.clone();
+        Ok(gender)
+    })
+}
+
+pub(crate) fn append_user_identity(system: &mut String) {
+    let state = storage::state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    append_user_identity_fields(system, &state.user_nickname, &state.user_gender);
+}
+
+pub(super) fn append_user_identity_fields(system: &mut String, nickname: &str, gender: &str) {
+    if nickname.is_empty() && gender.is_empty() {
+        return;
+    }
+    system.push_str("\n\n<user_identity>");
     if !nickname.is_empty() {
         let literal = serde_json::to_string(nickname)
             .expect("nickname serializes to JSON")
             .replace('<', "\\u003c")
             .replace('>', "\\u003e");
-        system.push_str(&format!("\n\n<user_identity>用户昵称（资料）：{literal}</user_identity>"));
+        system.push_str("用户昵称（资料）：");
+        system.push_str(&literal);
     }
+    if !gender.is_empty() {
+        if !nickname.is_empty() {
+            system.push('\n');
+        }
+        system.push_str("用户性别：");
+        system.push_str(gender);
+    }
+    system.push_str("</user_identity>");
 }
 pub(crate) use vault::HeadlessVaultGuard;
 
@@ -375,6 +417,27 @@ pub struct SceneDraftResultDto {
     pub used_model: String,
 }
 
+/// Current editor values and optional prior preview for "AI 帮写人设".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaDraftRequestDto {
+    pub card_id: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub current_persona: String,
+    pub scene: String,
+    pub chat_style: String,
+    pub user_hint: String,
+    pub previous_persona: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonaDraftResultDto {
+    pub ok: bool,
+    pub persona_text: String,
+    pub error_message: String,
+    pub used_model: String,
+}
+
 /// Complete collection of roleplay character cards and active card pointer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaLibraryDto {
@@ -675,6 +738,15 @@ pub async fn generate_character_scene_draft(
     request_id: Option<u32>,
 ) -> SceneDraftResultDto {
     character::generate_character_scene_draft(request, api_key_override, request_id).await
+}
+
+/// Writes core persona prose using the role's configured BYOK model.
+pub async fn generate_character_persona_draft(
+    request: PersonaDraftRequestDto,
+    api_key_override: Option<String>,
+    request_id: Option<u32>,
+) -> PersonaDraftResultDto {
+    character::generate_character_persona_draft(request, api_key_override, request_id).await
 }
 
 /// Loads persisted global appearance configuration.

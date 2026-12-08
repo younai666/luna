@@ -864,6 +864,8 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
       final double target = widget.selectedIndex.toDouble();
       if (widget.selectedIndex < 0) {
         _posController.stop();
+      } else if (oldWidget.selectedIndex < 0) {
+        _posController.value = target;
       } else {
         LunaGlassMotion.settle(
           _posController,
@@ -899,8 +901,11 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
       ),
       child: Stack(
         children: <Widget>[
-          if (hasSelection)
-            Positioned.fill(
+          Positioned.fill(
+            child: AnimatedOpacity(
+              opacity: hasSelection ? 1 : 0,
+              duration: duration,
+              curve: LunaGlassMotion.ease,
               child: RepaintBoundary(
                 child: CustomPaint(
                   painter: _LunaSegmentHighlight(
@@ -911,6 +916,7 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
                 ),
               ),
             ),
+          ),
           Row(
             children: List<Widget>.generate(count, (int i) {
               final bool selected = i == widget.selectedIndex;

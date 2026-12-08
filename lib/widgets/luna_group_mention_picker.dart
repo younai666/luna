@@ -142,7 +142,7 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
                 child: LiquidGlassCard(
                   key: LunaGroupMentionPicker.panelKey,
                   borderRadius: 23,
-                  fillOpacity: .94,
+                  overlayStyle: LiquidGlassOverlayStyle.frosted,
                   frostStrength: .62,
                   child: LayoutBuilder(
                     builder: (context, limits) {

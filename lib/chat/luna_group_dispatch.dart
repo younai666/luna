@@ -521,7 +521,8 @@ class _LunaGroupDispatch {
   }
 
   Future<T> _request<T>(_GroupTurn turn, Future<T> Function(int) run) async {
-    final id = LunaRustBridge.beginRequest()!;
+    final id = LunaRustBridge.beginRequest();
+    if (id == null) throw StateError('群聊存储尚未就绪');
     turn.requests.add(id);
     try {
       return await run(id);
