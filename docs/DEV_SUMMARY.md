@@ -1,5 +1,11 @@
 # Luna developer summary
 
+## Alpha 0.1.4 release checkpoint
+
+December 8, 2026 (JST). **luna Alpha 0.1.4** uses tag `v1.0.5`, Android `1.0.5+4015`, and SQLite v17. It includes the nine-batch closeout at `a5fa7e9`. The package ID and certificate match Alpha 0.1.3 for in-place upgrades. Both README pages link to the public release and its three per-ABI APKs. [GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.5) · [Release notes](releases/v1.0.5.md)
+
+The source validation and device coverage are recorded below. Local signing, package verification, and publication evidence for this version belong in the sibling `luna-review/alpha-0.1.4/` directory.
+
 ## S1/S2, W1, G1–G5b closeout
 
 December 8, 2026 (JST). The closeout repaired missing sticker-history side tables in older builds through an idempotent SQLite v17 migration. Android now encodes photos and sticker first frames from the canonical group media directory. Opening an idle group no longer starts a recovery turn or queues a redundant snapshot write before SQLite confirms a pending trigger. Snapshot conversion processes Rust rows one page at a time, closed idle groups release their feeds, and the composer reuses its measured keyboard height. Existing runtime dependencies and screen layout carry over from the nine batches.
