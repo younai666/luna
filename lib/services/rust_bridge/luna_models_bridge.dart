@@ -396,6 +396,13 @@ abstract final class _LunaModelBridge {
         await _bindModelKey(scope, cardId, slot);
       }
     }
+    if (LunaRustBridge.hasMemoryStorage &&
+        (provider.value.primaryModel != prev.primaryModel ||
+            provider.value.baseUrl != prev.baseUrl ||
+            provider.value.protocol != prev.protocol ||
+            slot != null)) {
+      runLunaDetached(scheduleAiStickerTagging(), LunaEvent.storageFailed);
+    }
     return provider.value;
   });
 

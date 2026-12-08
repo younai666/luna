@@ -15,6 +15,7 @@ import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/image_model_screen.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
+import 'package:luna/screens/model_config_controls.dart';
 import 'package:luna/screens/moments_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
@@ -30,11 +31,13 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_composer_drawer.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
+import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
@@ -322,24 +325,75 @@ void main() {
       expect(centerCapsuleRect.center.dy, closeTo(leftBtnRect.center.dy, 1.0));
       expect(centerCapsuleRect.center.dy, closeTo(rightBtnRect.center.dy, 1.0));
 
-      // Input bar controls exist; strictly zero mic or search clutter.
+      // The empty composer exposes the four slots and reserves send for a draft.
       expect(find.byType(LiquidGlassInputBar), findsOneWidget);
       expect(find.byType(AnimatedSize), findsOneWidget);
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byKey(LiquidGlassInputBar.plusButtonKey), findsOneWidget);
-      expect(find.byKey(LiquidGlassInputBar.sendButtonKey), findsOneWidget);
+      expect(find.byKey(LiquidGlassInputBar.sendButtonKey), findsNothing);
+      final stickerButton = find.byKey(LiquidGlassInputBar.stickerButtonKey);
+      expect(stickerButton, findsOneWidget);
       expect(find.byIcon(Icons.mic), findsNothing);
       expect(find.byIcon(Icons.mic_none), findsNothing);
       expect(find.byIcon(Icons.search), findsNothing);
 
-      // Tap left `+` to flow out the secondary mini-capsule containing `照片`.
+      // The drawer replaces an open keyboard at its measured height.
+      final composer = find.byType(LiquidGlassInputBar);
+      await tester.tap(find.byType(TextField));
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: 240 * tester.view.devicePixelRatio,
+      );
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      final keyboardBar = tester.getBottomLeft(composer).dy;
       await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
       await tester.pumpAndSettle();
       expect(find.byKey(LiquidGlassInputBar.photoActionKey), findsOneWidget);
-      expect(find.text('照片'), findsOneWidget);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.text('相册'), findsOneWidget);
+      final panel = find.byKey(LunaComposerPanel.panelKey);
+      expect(tester.getSize(panel).width, homeScreenSize.width);
+      final panelRect = tester.getRect(panel);
+      final slotWidth = (panelRect.width - 32) / 4;
+      for (final (index, label) in ['相册', '拍照', '语音通话'].indexed) {
+        expect(
+          tester.getCenter(find.text(label)).dx,
+          closeTo(panelRect.left + 16 + slotWidth * (index + .5), .1),
+        );
+      }
+      expect(
+        tester.getBottomLeft(panel).dy,
+        closeTo(homeScreenSize.height, .1),
+      );
+      expect(tester.getBottomLeft(composer).dy, closeTo(keyboardBar, 1));
 
-      // Tap `+` again to smoothly melt the mini-capsule back into the bar.
-      await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
+      await tester.tap(stickerButton);
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('添加表情包'), findsOneWidget);
+      final keyboardGlyph = tester.widget<LunaGlyph>(
+        find.descendant(
+          of: stickerButton,
+          matching: find.byKey(const ValueKey('keyboard')),
+        ),
+      );
+      expect(
+        keyboardGlyph.color,
+        LunaBackdropStyle.glassForegroundOf(tester.element(composer)),
+      );
+      expect(
+        find.descendant(of: stickerButton, matching: find.byType(DecoratedBox)),
+        findsNothing,
+      );
+      expect(tester.getBottomLeft(composer).dy, closeTo(keyboardBar, 1));
+      await tester.tap(find.byType(TextField));
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: 240 * tester.view.devicePixelRatio,
+      );
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(tester.getBottomLeft(composer).dy, closeTo(keyboardBar, 1));
+      tester.view.resetViewInsets();
       await tester.pumpAndSettle();
 
       // Multiline typing expands smoothly inside the capsule and survives returning to list.
@@ -408,13 +462,13 @@ void main() {
   );
 
   testWidgets(
-    'Chat screen PopScope closes photo mini-capsule first and then pops cleanly to message list',
+    'Chat screen PopScope closes the drawer first and then pops to the list',
     (WidgetTester tester) async {
       await tester.pumpWidget(const LunaApp());
       await tester.pumpAndSettle();
       await _openRoleChat(tester);
 
-      // Open `+ -> 照片` mini-capsule -> Back closes mini-capsule without popping chat screen.
+      // Back closes the sheet while preserving the current chat route.
       await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
       await tester.pumpAndSettle();
       expect(find.byKey(LiquidGlassInputBar.photoActionKey), findsOneWidget);
@@ -437,11 +491,38 @@ void main() {
     },
   );
 
+  testWidgets('Chat drawer ignores a navigation-only keyboard inset', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(const LunaApp());
+    await tester.pumpAndSettle();
+    await _openRoleChat(tester);
+
+    final navigationBar = FakeViewPadding(
+      bottom: 48 * tester.view.devicePixelRatio,
+    );
+    tester.view.viewPadding = navigationBar;
+    addTearDown(tester.view.resetViewPadding);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.tap(find.byType(TextField));
+    tester.view.viewInsets = navigationBar;
+    await tester.pumpAndSettle();
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(LiquidGlassInputBar.stickerButtonKey));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('添加表情包').hitTestable(), findsOneWidget);
+  });
+
   testWidgets(
-    'Photo attachment 3-row composer supports attaching, removing individual photos, sending, and new-chat reset',
+    'Photo strip removes individual attachments and submits the remaining draft',
     (WidgetTester tester) async {
       LunaOutgoingMessage? sent;
-      int pickCalls = 0;
+      final photos = [
+        const LunaPickedPhoto(path: '/tmp/sample_1.jpg', name: 'sample_1.jpg'),
+        const LunaPickedPhoto(path: '/tmp/sample_2.jpg', name: 'sample_2.jpg'),
+      ];
 
       await tester.pumpWidget(
         MaterialApp(
@@ -450,15 +531,15 @@ void main() {
             backgroundColor: LunaColors.pureBlack,
             body: Align(
               alignment: Alignment.bottomCenter,
-              child: LiquidGlassInputBar(
-                onSend: (LunaOutgoingMessage msg) => sent = msg,
-                onPhotoPickRequested: () async {
-                  pickCalls++;
-                  return LunaPickedPhoto(
-                    path: '/tmp/sample_$pickCalls.jpg',
-                    name: 'sample_$pickCalls.jpg',
-                  );
-                },
+              child: StatefulBuilder(
+                builder: (_, update) => LiquidGlassInputBar(
+                  photos: photos,
+                  onRemovePhoto: (photo) => update(() => photos.remove(photo)),
+                  onSend: (message) => update(() {
+                    sent = message;
+                    photos.clear();
+                  }),
+                ),
               ),
             ),
           ),
@@ -466,23 +547,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Attach first photo -> expands into 3-row composer strip.
-      await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
-      await tester.pumpAndSettle();
-
-      expect(pickCalls, 1);
       expect(find.byKey(LiquidGlassInputBar.photoStripKey), findsOneWidget);
-      expect(find.bySemanticsLabel('移除照片'), findsOneWidget);
-
-      // Attach second photo -> two dismiss buttons in strip.
-      await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
-      await tester.pumpAndSettle();
-
-      expect(pickCalls, 2);
       expect(find.bySemanticsLabel('移除照片'), findsNWidgets(2));
 
       // Remove first photo -> 1 remains in strip.
@@ -1003,7 +1068,7 @@ void main() {
       expect(find.text('文本模型'), findsOneWidget);
       expect(find.text('生图模型'), findsOneWidget);
 
-      // Enter `文本模型` and confirm exact untouched text-model layout & controls.
+      // Enter text model settings and check the shared model picker.
       await tester.tap(find.byKey(CustomizeScreen.textModelEntryKey));
       await tester.pumpAndSettle();
 
@@ -1015,8 +1080,8 @@ void main() {
       expect(find.text('API 协议'), findsOneWidget);
       expect(find.text('API 地址'), findsOneWidget);
       expect(find.text('API 密钥'), findsOneWidget);
-      expect(find.text('选择主模型'), findsOneWidget);
-      expect(find.text('模型目录'), findsOneWidget);
+      expect(find.text('选择模型'), findsOneWidget);
+      expect(find.text('模型目录'), findsNothing);
 
       // Switching protocol updates default base URL automatically.
       await tester.tap(find.text('Anthropic'));
@@ -1086,24 +1151,28 @@ void main() {
         'https://api.anthropic.com/v1',
       );
 
-      // Tapping `选择主模型` smoothly flows out a fluid liquid droplet capsule
-      // (zero full-screen manual-ID modal).
       _expectWhiteSparkle(tester, CustomizeScreen.primaryModelRowKey);
-      await tester.tap(find.byKey(CustomizeScreen.primaryModelRowKey));
+      final modelRow = find.byKey(CustomizeScreen.primaryModelRowKey);
+      final motion = tester
+          .widget<LunaModelPicker>(find.byType(LunaModelPicker))
+          .motion;
+      await tester.tap(modelRow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final opening = motion.value;
+      expect(opening, inExclusiveRange(0, 1));
+      await tester.tap(modelRow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      expect(motion.value, lessThan(opening));
       await tester.pumpAndSettle();
-      expect(find.byKey(CustomizeScreen.dropletCapsuleKey), findsOneWidget);
-      expect(find.byKey(CustomizeScreen.dropletEmptyFetchKey), findsOneWidget);
-      expect(find.text('先获取模型'), findsOneWidget);
-
-      // Switching to `模型目录` morphs the droplet cleanly into catalog mode.
-      await tester.tap(find.byKey(CustomizeScreen.modelCatalogRowKey));
+      expect(find.byKey(LunaModelPicker.panelKey), findsNothing);
+      await tester.tap(modelRow);
       await tester.pumpAndSettle();
-      expect(find.text('获取模型列表'), findsOneWidget);
-
-      // Tapping `模型目录` again melts the droplet smoothly back into the card.
-      await tester.tap(find.byKey(CustomizeScreen.modelCatalogRowKey));
+      expect(find.byKey(LunaModelPicker.fetchKey), findsOneWidget);
+      await tester.tap(find.byKey(CustomizeScreen.textBackButtonKey));
       await tester.pumpAndSettle();
-      expect(find.byKey(CustomizeScreen.dropletCapsuleKey), findsNothing);
+      expect(find.byKey(LunaModelPicker.panelKey), findsNothing);
 
       // Scroll to verify 上下文长度 presets (no 2M), 思考强度 (off..max), automatic 80% 上下文阈值 coupling,
       // varied rim angles, and action capsules (`获取模型` & `测试连接`).
@@ -1146,6 +1215,42 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Root page keeps its state while a glass route opens and closes',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LunaRootRouteParallaxHost(
+            child: Scaffold(
+              body: Builder(
+                builder: (context) => Column(
+                  children: [
+                    const TextField(),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).push<void>(
+                        LunaGlassPageRoute<void>(
+                          builder: (_) => const Scaffold(body: Text('Detail')),
+                        ),
+                      ),
+                      child: const Text('Open'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(TextField), 'Retained draft');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Detail'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Retained draft'), findsOneWidget);
+    },
+  );
+
   testWidgets('Text model selection check follows the accent color', (
     WidgetTester tester,
   ) async {
@@ -1183,15 +1288,23 @@ void main() {
     await tester.tap(find.byKey(CustomizeScreen.primaryModelRowKey));
     await tester.pumpAndSettle();
 
-    final check = find.descendant(
-      of: find.byKey(CustomizeScreen.dropletCapsuleKey),
-      matching: _glyph(const LunaGlyph.check()),
+    final panel = find.byKey(LunaModelPicker.panelKey);
+    final badge = find.descendant(
+      of: panel,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).shape == BoxShape.circle,
+      ),
     );
-    expect(tester.widget<LunaGlyph>(check).color, LunaColors.sakuraPink);
+    BoxDecoration badgeDecoration() =>
+        tester.widget<DecoratedBox>(badge).decoration as BoxDecoration;
+    expect(badgeDecoration().color, Color(lunaDefaultAppearance.accentColor));
 
     LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
       presetId: lunaDefaultAppearance.presetId,
-      accentColor: 0xFF5BB8FF,
+      accentColor: 0xFF071936,
       chatBgColor: lunaDefaultAppearance.chatBgColor,
       chatBgImagePath: '',
       settingsBgColor: lunaDefaultAppearance.settingsBgColor,
@@ -1201,7 +1314,16 @@ void main() {
     );
     await tester.pump();
 
-    expect(tester.widget<LunaGlyph>(check).color, const Color(0xFF5BB8FF));
+    expect(badgeDecoration().color, const Color(0xFF071936));
+    final check = find.descendant(
+      of: badge,
+      matching: _glyph(const LunaGlyph.check()),
+    );
+    expect(tester.widget<LunaGlyph>(check).color, LunaColors.pureWhite);
+    await tester.tap(find.bySemanticsLabel('移除 fixture-model'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(LunaModelPicker.fetchKey), findsOneWidget);
+    expect(find.text('fixture-model'), findsNothing);
   });
 
   testWidgets(
@@ -1490,6 +1612,31 @@ void main() {
       expect(find.text('high'), findsOneWidget);
       expect(find.text('上下文长度'), findsNothing);
       expect(find.text('上下文阈值'), findsNothing);
+      expect(find.text('选择模型'), findsOneWidget);
+      expect(find.text('模型目录'), findsNothing);
+      final imageRow = find.byKey(ImageModelConfigScreen.primaryModelRowKey);
+      await tester.tap(imageRow);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(LunaModelPicker.addKey));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.hintText == '模型 ID',
+        ),
+        'manual-image-fixture',
+      );
+      await tester.tap(find.text('添加'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('移除 manual-image-fixture'), findsOneWidget);
+      final selectedModel = find.descendant(
+        of: find.byKey(LunaModelPicker.panelKey),
+        matching: find.text('manual-image-fixture'),
+      );
+      await tester.tap(selectedModel);
+      await tester.pumpAndSettle();
+      expect(find.byKey(LunaModelPicker.panelKey), findsNothing);
+      expect(find.text('manual-image-fixture'), findsOneWidget);
 
       // 2. Top MyLuna pill tap feedback + hearts easter egg + adaptive AI status width.
       LunaTopPillStatus pillStatus = LunaTopPillStatus.idle;

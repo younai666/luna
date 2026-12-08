@@ -18,6 +18,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import androidx.core.net.toUri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
@@ -45,13 +46,19 @@ internal object LunaNotificationManager {
     const val EXTRA_DISPLAY_NAME = "luna_display_name"
     const val EXTRA_AVATAR_PATH = "luna_avatar_path"
     const val EXTRA_DEEP_LINK_CARD_ID = "luna_deep_link_card_id"
+    const val EXTRA_DEEP_LINK_GROUP_ID = "luna_deep_link_group_id"
     const val KEY_QUICK_REPLY_TEXT = "luna_quick_reply_text"
 
+    private const val GROUP_NOTIFICATION_ID = 1 // Always posted with a group-specific tag.
+    private const val ACTION_OPEN_GROUP = "com.luna.luna.ACTION_OPEN_GROUP"
+    private const val EXTRA_WAVE_ID = "luna_group_wave_id"
+    private const val EXTRA_MESSAGE_ID = "luna_group_message_id"
     private const val MAX_STAGED_MESSAGES = 10
     private const val AVATAR_SIZE_PX = 128
 
     private val deliveryHandler = Handler(Looper.getMainLooper())
     private val activeDeliveries = mutableMapOf<String, CompletableFuture<Unit>>()
+    private val clearedGroupThrough = LruCache<String, Long>(48)
 
     private val roleMessages =
         ConcurrentHashMap<String, MutableList<NotificationCompat.MessagingStyle.Message>>()
@@ -174,6 +181,95 @@ internal object LunaNotificationManager {
         }
     }
 
+    private fun groupTag(groupId: String) = "luna_group:$groupId"
+
+    // Group notification state is read or cleared on the main thread.
+    fun clearGroupNotification(context: Context, groupId: String) {
+        clearedGroupThrough.put(groupId, System.currentTimeMillis())
+        NotificationManagerCompat.from(context).cancel(groupTag(groupId), GROUP_NOTIFICATION_ID)
+    }
+
+    fun deliverGroupMessage(
+        context: Context,
+        groupId: String,
+        response: JSONObject
+    ): CompletableFuture<Unit> {
+        val delivered = CompletableFuture<Unit>()
+        deliveryHandler.post {
+            try {
+                postGroupMessage(context, groupId, response)
+                delivered.complete(Unit)
+            } catch (error: SecurityException) {
+                // POST_NOTIFICATIONS can be revoked between check and post.
+                delivered.complete(Unit)
+            } catch (error: Exception) {
+                delivered.completeExceptionally(error)
+            }
+        }
+        return delivered
+    }
+
+    private fun postGroupMessage(context: Context, groupId: String, response: JSONObject) {
+        if (!hasNotificationPermission(context) ||
+            (LunaForegroundState.isAppInForeground && LunaForegroundState.activeGroupId == groupId)
+        ) return
+        val sentAt = response.optNullableLong("sent_at_ms") ?: return
+        if (sentAt <= (clearedGroupThrough.get(groupId) ?: 0L)) return
+        val messageId = response.getString("message_id")
+        val waveId = response.getString("wave_id")
+        val tag = groupTag(groupId)
+        val title = response.optText("group_name", "群聊")
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val previous = manager.activeNotifications.firstOrNull {
+            it.tag == tag && it.id == GROUP_NOTIFICATION_ID
+        }?.notification
+        val sameWave = previous?.extras?.getString(EXTRA_WAVE_ID) == waveId
+        val history = previous?.let {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it)?.messages
+        }.orEmpty()
+        if (history.any { it.extras.getString(EXTRA_MESSAGE_ID) == messageId }) return
+
+        val sender = buildRolePerson(
+            response.getString("sender_card_id"), response.optText("sender_name", "群友"),
+            response.optText("sender_avatar_path"),
+        )
+        val user = Person.Builder()
+            .setKey("luna_user")
+            .setName(response.optText("effective_user_name", "我"))
+            .build()
+        val message = NotificationCompat.MessagingStyle.Message(response.getString("text"), sentAt, sender)
+        message.extras.putString(EXTRA_MESSAGE_ID, messageId)
+        val style = NotificationCompat.MessagingStyle(user)
+            .setGroupConversation(true)
+            .setConversationTitle(title)
+        history.takeLast(MAX_STAGED_MESSAGES - 1).forEach { style.addMessage(it) }
+        style.addMessage(message)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            // Android delivers the extra to MainActivity. Avoid Flutter's
+            // built-in URI router also opening a second route on cold start.
+            action = "$ACTION_OPEN_GROUP.$groupId"
+            putExtra(EXTRA_DEEP_LINK_GROUP_ID, groupId)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val tap = PendingIntent.getActivity(
+            context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        ensureChannels(context)
+        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_luna_notification)
+            .setStyle(style)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setOnlyAlertOnce(sameWave)
+            .setSilent(!sameWave && response.optInt("wave_message_index") > 0)
+            .addExtras(Bundle().apply { putString(EXTRA_WAVE_ID, waveId) })
+            .build()
+        NotificationManagerCompat.from(context).notify(tag, GROUP_NOTIFICATION_ID, notification)
+    }
+
     fun recordQuickReplyUserMessage(
         context: Context,
         cardId: String,
@@ -222,6 +318,7 @@ internal object LunaNotificationManager {
         val texts = buildList {
             addAll(LunaDetachedTaskCoordinator.extractStringArray(response.optJSONArray("bubbles")))
             if (response.optText("generated_image_path").isNotBlank()) add("[图片]")
+            if (response.optJSONObject("sticker") != null) add("[表情包]")
             addAll(LunaDetachedTaskCoordinator.extractStringArray(response.optJSONArray("post_image_bubbles")))
         }.iterator()
         val catchUpCutoff = if (response.optBoolean("resumed")) System.currentTimeMillis() else 0L

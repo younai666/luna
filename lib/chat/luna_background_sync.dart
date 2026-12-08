@@ -66,6 +66,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
               for (final img in t.images)
                 <String, Object?>{
                   'mime_type': img.mimeType,
+                  'is_sticker': ?img.isSticker,
                   if (img.filePath case final path?)
                     'file_path': path
                   else
@@ -112,6 +113,25 @@ extension _LunaBackgroundSync on LunaChatEngine {
         'consecutive_reactions': interactionContext.consecutiveReactions,
         'last_recall_at_ms': interactionContext.lastRecallAtMs,
         'user_turns_since_recall': interactionContext.userTurnsSinceRecall,
+        if (interactionContext.currentStickers case final stickers?)
+          'current_stickers': [
+            for (final item in stickers)
+              {
+                'sticker_id': item.stickerId,
+                'file_path': item.filePath,
+                'thumb_path': item.thumbPath,
+                'mime_type': item.mimeType,
+                'is_animated': item.isAnimated,
+                'width': item.width,
+                'height': item.height,
+                'sha256': item.sha256,
+                'description': item.description,
+              },
+          ],
+        'previous_ai_sticker_id': ?interactionContext.previousAiStickerId,
+        'sticker_feedback_message_id':
+            ?interactionContext.stickerFeedbackMessageId,
+        'excluded_sticker_ids': ?interactionContext.excludedStickerIds,
       },
       if (timeContext != null)
         'time_context': <String, Object?>{
@@ -180,7 +200,13 @@ extension _LunaBackgroundSync on LunaChatEngine {
     };
     var historyChanged = false;
     final ackIds = <String>[];
+    final groupEvents =
+        <String, Map<String, rust_proactive.BackgroundInboxEventDto>>{};
     for (final event in events) {
+      if (event.kind == 'group_proactive') {
+        (groupEvents[event.conversationId] ??= {})[event.eventId] = event;
+        continue;
+      }
       // The native worker replaces its sprite with an animated GIF before
       // telling Flutter the job is complete.
       final missingOwner = _missingDetachedOwner(event);
@@ -208,6 +234,30 @@ extension _LunaBackgroundSync on LunaChatEngine {
     if (historyChanged) _emit();
     if (historyChanged || ackIds.isNotEmpty) {
       await _ackInboxAfterSave(ackIds, _persistChatHistory());
+    }
+    for (final MapEntry(key: groupId, value: events) in groupEvents.entries) {
+      final pending = events.values
+          .where((event) => !_mergedInboxEventIds.contains(event.eventId))
+          .toList();
+      if (pending.isEmpty) continue;
+      try {
+        await groupChats.consumeProactiveMessages(groupId, {
+          for (final event in pending) ...[
+            if (event.groupMessage case final row?) row.messageId,
+            if (event.groupReactionMessage case final row?) row.messageId,
+          ],
+        });
+        if (_disposed) return;
+        await LunaRustBridge.ackBackgroundInboxEvents(
+          pending.map((event) => event.eventId).toList(),
+        );
+        for (final event in pending) {
+          _rememberMergedEventId(event.eventId);
+        }
+      } catch (_) {
+        // Leave the entire group batch available for the next sync pass.
+        LunaDiagnostics.record(LunaEvent.backgroundFailed);
+      }
     }
   }
 
@@ -276,8 +326,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
 
     var changed = false;
     if (runningTurnIds.isEmpty) return changed;
-    for (final entry in _messagesByConversation.entries) {
-      final recovered = entry.value
+    for (final conv in _conversations) {
+      if (conv.isGroup) continue;
+      final messages = _messagesByConversation[conv.id]!;
+      final recovered = messages
           .where(
             (m) =>
                 m.isUser &&
@@ -286,8 +338,8 @@ extension _LunaBackgroundSync on LunaChatEngine {
           )
           .toSet();
       if (recovered.isEmpty) continue;
-      _messagesByConversation[entry.key] = List.unmodifiable([
-        for (final m in entry.value)
+      _messagesByConversation[conv.id] = List.unmodifiable([
+        for (final m in messages)
           if (recovered.contains(m))
             m.copyWith(
               replyState: LunaReplyState.pending,
@@ -304,6 +356,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
   void _resumeScheduledReplies() {
     final now = LunaChatEngine._epochMs();
     for (final conv in _conversations) {
+      if (conv.isGroup) continue;
       final messages = _messagesByConversation[conv.id]!;
       final deferred = LunaChatStorage.deferredReplyMessages(messages);
       if (deferred.isEmpty) continue;
@@ -503,6 +556,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
       ),
       _ => null,
     };
+    final sticker = event.sticker == null
+        ? null
+        : LunaStickerAttachment.fromMedia(event.sticker!);
     final (
       segments: pre,
       postImageSegments: post,
@@ -511,7 +567,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
     ) = _visibleReply(
       event.aiSegments,
       event.postImageSegments,
-      hasImage: photo != null,
+      hasImage: photo != null || sticker != null,
       segmentQuotes: event.segmentQuotes.isEmpty ? null : event.segmentQuotes,
       legacyQuoteId: event.replyToMessageId,
       recallPlan: event.recallDirective,
@@ -519,6 +575,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
     LunaChatMessage bubble({
       String text = '',
       LunaPickedPhoto? image,
+      LunaStickerAttachment? sticker,
       String? quote,
       String? draft,
     }) => LunaChatMessage(
@@ -526,6 +583,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
       sender: LunaMessageSender.ai,
       text: text,
       photos: image == null ? const [] : [image],
+      sticker: sticker,
       sentAtOffsetMinutes: event.localOffsetMinutes,
       replyToMessageId: _validAiReplySource(convId, quote),
       recall: draft == null ? null : (text: draft, atMs: 0),
@@ -540,6 +598,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
         bubble(text: segment.text, quote: segment.quoteId),
       ],
       if (photo != null) bubble(image: photo, quote: imageQuoteId),
+      if (sticker != null) bubble(sticker: sticker, quote: imageQuoteId),
       for (final segment in post)
         bubble(text: segment.text, quote: segment.quoteId),
     ];

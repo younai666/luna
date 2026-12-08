@@ -18,15 +18,73 @@ import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
 const List<int> _kPng = <int>[
-  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
-  0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-  0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
-  0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
-  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
-  0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-  0x42, 0x60, 0x82,
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x06,
+  0x00,
+  0x00,
+  0x00,
+  0x1F,
+  0x15,
+  0xC4,
+  0x89,
+  0x00,
+  0x00,
+  0x00,
+  0x0A,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x78,
+  0x9C,
+  0x63,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x05,
+  0x00,
+  0x01,
+  0x0D,
+  0x0A,
+  0x2D,
+  0xB4,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4E,
+  0x44,
+  0xAE,
+  0x42,
+  0x60,
+  0x82,
 ];
 
 Finder _chevrons() => find.byWidgetPredicate(
@@ -34,275 +92,276 @@ Finder _chevrons() => find.byWidgetPredicate(
 );
 
 void main() {
-  test(
-    'legacy history and quoted photo drafts survive an interrupted conversation merge',
-    () async {
-      final tempRoot = Directory.systemTemp.createTempSync('luna_merge_unit_');
-      LunaChatStorage.storageDirOverride = tempRoot.path;
-      addTearDown(() {
-        LunaChatStorage.resetForTest();
-        if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
-      });
+  test('legacy history and quoted photo drafts survive an interrupted conversation merge', () async {
+    final tempRoot = Directory.systemTemp.createTempSync('luna_merge_unit_');
+    LunaChatStorage.storageDirOverride = tempRoot.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
+    });
 
-      final srcPhoto = File('${tempRoot.path}/pic.png')..writeAsBytesSync(_kPng);
-      final promotedA = await LunaChatStorage.persistConversationPhotos(
-        conversationId: 'chat_1',
-        photos: [LunaPickedPhoto(path: srcPhoto.path, name: 'pic.png')],
-      );
+    final srcPhoto = File('${tempRoot.path}/pic.png')..writeAsBytesSync(_kPng);
+    final promotedA = await LunaChatStorage.persistConversationPhotos(
+      conversationId: 'chat_1',
+      photos: [LunaPickedPhoto(path: srcPhoto.path, name: 'pic.png')],
+    );
 
-      final legacy = LunaChatHistorySnapshot(
-        conversations: const [
-          LunaConversationSummary(
-            id: 'chat_1',
-            title: '旧会话A',
-            isPinned: true,
-            characterCardId: null, // Legacy default card!
+    final legacy = LunaChatHistorySnapshot(
+      conversations: const [
+        LunaConversationSummary(
+          id: 'chat_1',
+          title: '旧会话A',
+          isPinned: true,
+          characterCardId: null, // Legacy default card!
+        ),
+        LunaConversationSummary(
+          id: 'chat_2',
+          title: '旧会话B',
+          isArchived: true,
+          characterCardId: 'luna_default',
+        ),
+        LunaConversationSummary(
+          id: 'chat_3',
+          title: '单会话角色',
+          characterCardId: 'role_solo',
+        ),
+      ],
+      messagesByConversation: {
+        'chat_1': [
+          LunaChatMessage(
+            id: 'msg_1',
+            sender: LunaMessageSender.user,
+            text: '早安',
+            photos: promotedA,
+            sentAtMs: 1000,
           ),
-          LunaConversationSummary(
-            id: 'chat_2',
-            title: '旧会话B',
-            isArchived: true,
-            characterCardId: 'luna_default',
-          ),
-          LunaConversationSummary(
-            id: 'chat_3',
-            title: '单会话角色',
-            characterCardId: 'role_solo',
+          const LunaChatMessage(
+            id: 'msg_2',
+            sender: LunaMessageSender.ai,
+            text: '早安呀',
+            replyToMessageId: 'msg_1',
+            sentAtMs: 2000,
           ),
         ],
-        messagesByConversation: {
-          'chat_1': [
-            LunaChatMessage(
-              id: 'msg_1',
-              sender: LunaMessageSender.user,
-              text: '早安',
-              photos: promotedA,
-              sentAtMs: 1000,
-            ),
-            const LunaChatMessage(
-              id: 'msg_2',
-              sender: LunaMessageSender.ai,
-              text: '早安呀',
-              replyToMessageId: 'msg_1',
-              sentAtMs: 2000,
-            ),
-          ],
-          'chat_2': [
-            // Intentionally collides with msg_1!
-            const LunaChatMessage(
-              id: 'msg_1',
-              sender: LunaMessageSender.user,
-              text: '午安',
-              replyGroupId: 'msg_1',
-              sentAtMs: 3000,
-            ),
-            const LunaChatMessage(
-              id: 'msg_2',
-              sender: LunaMessageSender.ai,
-              text: '午安回复',
-              replyToMessageId: 'msg_1',
-              replyGroupId: 'msg_1',
-              replyTurnId: 'msg_1',
-              reactionEmoji: '✨',
-              sentAtMs: 4000,
-            ),
-          ],
-          'chat_3': const [
-            LunaChatMessage(
-              id: 'msg_1',
-              sender: LunaMessageSender.user,
-              text: '单独角色消息',
-              sentAtMs: 5000,
-            ),
-          ],
-        },
-        activeConversationId: 'chat_2',
-        conversationSeq: 3,
-        messageSeq: 2,
-      );
+        'chat_2': [
+          // Intentionally collides with msg_1!
+          const LunaChatMessage(
+            id: 'msg_1',
+            sender: LunaMessageSender.user,
+            text: '午安',
+            replyGroupId: 'msg_1',
+            sentAtMs: 3000,
+          ),
+          const LunaChatMessage(
+            id: 'msg_2',
+            sender: LunaMessageSender.ai,
+            text: '午安回复',
+            replyToMessageId: 'msg_1',
+            replyGroupId: 'msg_1',
+            replyTurnId: 'msg_1',
+            reactionEmoji: '✨',
+            sentAtMs: 4000,
+          ),
+        ],
+        'chat_3': const [
+          LunaChatMessage(
+            id: 'msg_1',
+            sender: LunaMessageSender.user,
+            text: '单独角色消息',
+            sentAtMs: 5000,
+          ),
+        ],
+      },
+      activeConversationId: 'chat_2',
+      conversationSeq: 3,
+      messageSeq: 2,
+    );
 
-      final merged = LunaChatStorage.consolidateByCharacterCard(
-        legacy,
-        defaultCardId: 'luna_default',
-      );
+    final merged = LunaChatStorage.consolidateByCharacterCard(
+      legacy,
+      defaultCardId: 'luna_default',
+    );
 
-      expect(merged.changed, isTrue);
-      // Solo character keeps its original conversation ID untouched!
-      final soloConv = merged.snapshot.conversations.firstWhere(
-        (c) => c.characterCardId == 'role_solo',
-      );
-      expect(soloConv.id, 'chat_3');
+    expect(merged.changed, isTrue);
+    // Solo character keeps its original conversation ID untouched!
+    final soloConv = merged.snapshot.conversations.firstWhere(
+      (c) => c.characterCardId == 'role_solo',
+    );
+    expect(soloConv.id, 'chat_3');
 
-      // Default character merged into a fresh conversation ID (`chat_4`) to protect SQLite observations.
-      final defaultConv = merged.snapshot.conversations.firstWhere(
-        (c) => c.characterCardId == 'luna_default',
-      );
-      expect(defaultConv.id, 'chat_4');
-      expect(defaultConv.isPinned, isTrue);
-      expect(defaultConv.isArchived, isFalse);
+    // Default character merged into a fresh conversation ID (`chat_4`) to protect SQLite observations.
+    final defaultConv = merged.snapshot.conversations.firstWhere(
+      (c) => c.characterCardId == 'luna_default',
+    );
+    expect(defaultConv.id, 'chat_4');
+    expect(defaultConv.isPinned, isTrue);
+    expect(defaultConv.isArchived, isFalse);
+    expect(
+      merged.mergedSourceIdsByTarget['chat_4'],
+      containsAll(['chat_1', 'chat_2']),
+    );
+
+    final defaultMsgs = merged.snapshot.messagesByConversation['chat_4']!;
+    expect(defaultMsgs.map((m) => m.text).toList(), [
+      '早安',
+      '早安呀',
+      '午安',
+      '午安回复',
+    ]);
+    // No duplicate IDs, and both replyToMessageId links point to their own source messages.
+    expect(defaultMsgs.map((m) => m.id).toSet().length, 4);
+    expect(defaultMsgs[1].replyToMessageId, defaultMsgs[0].id);
+    expect(defaultMsgs[3].replyToMessageId, defaultMsgs[2].id);
+    expect(defaultMsgs[2].replyGroupId, defaultMsgs[2].id);
+    expect(defaultMsgs[3].replyGroupId, defaultMsgs[2].id);
+    expect(defaultMsgs[3].replyTurnId, defaultMsgs[2].id);
+    expect(defaultMsgs[3].reactionEmoji, '✨');
+
+    expect(await LunaChatStorage.save(legacy), isTrue);
+    final drafts = LunaComposerDrafts();
+    await drafts.restore(legacy);
+    final stagedPhoto = await drafts.stagePhoto(
+      LunaPickedPhoto(path: srcPhoto.path, name: 'draft.png'),
+    );
+    final earlierPhoto = await drafts.stagePhoto(
+      LunaPickedPhoto(path: srcPhoto.path, name: 'earlier-draft.png'),
+    );
+    drafts.update(
+      LunaComposerDrafts.chatScope('chat_1'),
+      text: '旧会话里的另一份草稿',
+      quoteId: 'msg_1',
+      photos: [earlierPhoto],
+    );
+    drafts.update(
+      LunaComposerDrafts.chatScope('chat_2'),
+      text: '接着午安这句聊',
+      quoteId: 'msg_1',
+      photos: [stagedPhoto],
+    );
+    await drafts.flush();
+    final blockedWrite = await Directory(
+      '${tempRoot.path}/luna_core/chat_history.json.tmp',
+    ).create();
+    await expectLater(
+      drafts.commitConversationMerge(merged),
+      throwsA(isA<FileSystemException>()),
+    );
+    await blockedWrite.delete();
+
+    // A fresh process still sees the original draft and history.
+    LunaChatStorage.resetForTest();
+    LunaChatStorage.storageDirOverride = tempRoot.path;
+    final legacyHistory = await LunaChatStorage.load();
+    expect(legacyHistory?.conversations.map((chat) => chat.id), [
+      'chat_1',
+      'chat_2',
+      'chat_3',
+    ]);
+    final resumed = LunaComposerDrafts();
+    await resumed.restore(legacyHistory);
+    final oldDraft = resumed[LunaComposerDrafts.chatScope('chat_2')]!;
+    expect(oldDraft.text, '接着午安这句聊');
+    expect(oldDraft.quoteId, 'msg_1');
+    expect(oldDraft.photos, [stagedPhoto]);
+    await resumed.flush();
+    expect(File(stagedPhoto.path).existsSync(), isTrue);
+
+    // A restart after the history commit, before draft cleanup, selects the new scope.
+    await resumed.commitConversationMerge(merged);
+    final committed = await LunaChatStorage.load();
+    final restoredDrafts = LunaComposerDrafts();
+    await restoredDrafts.restore(committed);
+    final draft = restoredDrafts[LunaComposerDrafts.chatScope('chat_4')]!;
+    expect(draft.text, '接着午安这句聊');
+    expect(draft.quoteId, defaultMsgs[2].id);
+    expect(draft.photos, [stagedPhoto]);
+    final earlierDraft = restoredDrafts['merged/chat_4/chat_1']!;
+    expect(earlierDraft.text, '旧会话里的另一份草稿');
+    expect(earlierDraft.quoteId, defaultMsgs[0].id);
+    expect(earlierDraft.photos, [earlierPhoto]);
+    await restoredDrafts.flush();
+    expect(File(stagedPhoto.path).existsSync(), isTrue);
+    expect(File(earlierPhoto.path).existsSync(), isTrue);
+    await restoredDrafts.forgetConversation('chat_4');
+    expect(File(stagedPhoto.path).existsSync(), isFalse);
+    expect(File(earlierPhoto.path).existsSync(), isFalse);
+
+    final historyPhoto =
+        committed!.messagesByConversation['chat_4']!.first.photos.single;
+    expect(historyPhoto.path, promotedA.single.path);
+    expect(File(historyPhoto.path).readAsBytesSync(), _kPng);
+    await LunaChatStorage.deleteConversationMedia(
+      'chat_4',
+      deletedMessages: defaultMsgs,
+    );
+    expect(File(promotedA.first.path).existsSync(), isFalse);
+  });
+
+  test(
+    'formatLunaChatListTime formats today, yesterday, weekday, and date',
+    () {
+      final now = DateTime(2026, 6, 10, 15, 30); // Wednesday
       expect(
-        merged.mergedSourceIdsByTarget['chat_4'],
-        containsAll(['chat_1', 'chat_2']),
+        formatLunaChatListTime(
+          DateTime(2026, 6, 10, 3, 5).millisecondsSinceEpoch,
+          now: now,
+        ),
+        '凌晨3:05',
       );
-
-      final defaultMsgs = merged.snapshot.messagesByConversation['chat_4']!;
-      expect(defaultMsgs.map((m) => m.text).toList(), [
-        '早安',
-        '早安呀',
-        '午安',
-        '午安回复',
-      ]);
-      // No duplicate IDs, and both replyToMessageId links point to their own source messages.
-      expect(defaultMsgs.map((m) => m.id).toSet().length, 4);
-      expect(defaultMsgs[1].replyToMessageId, defaultMsgs[0].id);
-      expect(defaultMsgs[3].replyToMessageId, defaultMsgs[2].id);
-      expect(defaultMsgs[2].replyGroupId, defaultMsgs[2].id);
-      expect(defaultMsgs[3].replyGroupId, defaultMsgs[2].id);
-      expect(defaultMsgs[3].replyTurnId, defaultMsgs[2].id);
-      expect(defaultMsgs[3].reactionEmoji, '✨');
-
-      expect(await LunaChatStorage.save(legacy), isTrue);
-      final drafts = LunaComposerDrafts();
-      await drafts.restore(legacy);
-      final stagedPhoto = await drafts.stagePhoto(
-        LunaPickedPhoto(path: srcPhoto.path, name: 'draft.png'),
+      expect(
+        formatLunaChatListTime(
+          DateTime(2026, 6, 10, 14, 9).millisecondsSinceEpoch,
+          now: now,
+        ),
+        '14:09',
       );
-      final earlierPhoto = await drafts.stagePhoto(
-        LunaPickedPhoto(path: srcPhoto.path, name: 'earlier-draft.png'),
+      expect(
+        formatLunaChatListTime(
+          DateTime(2026, 6, 9, 20, 0).millisecondsSinceEpoch,
+          now: now,
+        ),
+        '昨天',
       );
-      drafts.update(
-        LunaComposerDrafts.chatScope('chat_1'),
-        text: '旧会话里的另一份草稿',
-        quoteId: 'msg_1',
-        photos: [earlierPhoto],
+      expect(
+        formatLunaChatListTime(
+          DateTime(2026, 6, 7, 10, 0).millisecondsSinceEpoch,
+          now: now,
+        ),
+        '周日',
       );
-      drafts.update(
-        LunaComposerDrafts.chatScope('chat_2'),
-        text: '接着午安这句聊',
-        quoteId: 'msg_1',
-        photos: [stagedPhoto],
+      expect(
+        formatLunaChatListTime(
+          DateTime(2026, 5, 20, 10, 0).millisecondsSinceEpoch,
+          now: now,
+        ),
+        '5月20日',
       );
-      await drafts.flush();
-      final blockedWrite = await Directory(
-        '${tempRoot.path}/luna_core/chat_history.json.tmp',
-      ).create();
-      await expectLater(
-        drafts.commitConversationMerge(merged),
-        throwsA(isA<FileSystemException>()),
-      );
-      await blockedWrite.delete();
-
-      // A fresh process still sees the original draft and history.
-      LunaChatStorage.resetForTest();
-      LunaChatStorage.storageDirOverride = tempRoot.path;
-      final legacyHistory = await LunaChatStorage.load();
-      expect(legacyHistory?.conversations.map((chat) => chat.id), [
-        'chat_1',
-        'chat_2',
-        'chat_3',
-      ]);
-      final resumed = LunaComposerDrafts();
-      await resumed.restore(legacyHistory);
-      final oldDraft = resumed[LunaComposerDrafts.chatScope('chat_2')]!;
-      expect(oldDraft.text, '接着午安这句聊');
-      expect(oldDraft.quoteId, 'msg_1');
-      expect(oldDraft.photos, [stagedPhoto]);
-      await resumed.flush();
-      expect(File(stagedPhoto.path).existsSync(), isTrue);
-
-      // A restart after the history commit, before draft cleanup, selects the new scope.
-      await resumed.commitConversationMerge(merged);
-      final committed = await LunaChatStorage.load();
-      final restoredDrafts = LunaComposerDrafts();
-      await restoredDrafts.restore(committed);
-      final draft = restoredDrafts[LunaComposerDrafts.chatScope('chat_4')]!;
-      expect(draft.text, '接着午安这句聊');
-      expect(draft.quoteId, defaultMsgs[2].id);
-      expect(draft.photos, [stagedPhoto]);
-      final earlierDraft = restoredDrafts['merged/chat_4/chat_1']!;
-      expect(earlierDraft.text, '旧会话里的另一份草稿');
-      expect(earlierDraft.quoteId, defaultMsgs[0].id);
-      expect(earlierDraft.photos, [earlierPhoto]);
-      await restoredDrafts.flush();
-      expect(File(stagedPhoto.path).existsSync(), isTrue);
-      expect(File(earlierPhoto.path).existsSync(), isTrue);
-      await restoredDrafts.forgetConversation('chat_4');
-      expect(File(stagedPhoto.path).existsSync(), isFalse);
-      expect(File(earlierPhoto.path).existsSync(), isFalse);
-
-      final historyPhoto =
-          committed!.messagesByConversation['chat_4']!.first.photos.single;
-      expect(historyPhoto.path, promotedA.single.path);
-      expect(File(historyPhoto.path).readAsBytesSync(), _kPng);
-      await LunaChatStorage.deleteConversationMedia(
-        'chat_4',
-        deletedMessages: defaultMsgs,
-      );
-      expect(File(promotedA.first.path).existsSync(), isFalse);
     },
   );
 
-  test('formatLunaChatListTime formats today, yesterday, weekday, and date', () {
-    final now = DateTime(2026, 6, 10, 15, 30); // Wednesday
-    expect(
-      formatLunaChatListTime(
-        DateTime(2026, 6, 10, 3, 5).millisecondsSinceEpoch,
-        now: now,
-      ),
-      '凌晨3:05',
-    );
-    expect(
-      formatLunaChatListTime(
-        DateTime(2026, 6, 10, 14, 9).millisecondsSinceEpoch,
-        now: now,
-      ),
-      '14:09',
-    );
-    expect(
-      formatLunaChatListTime(
-        DateTime(2026, 6, 9, 20, 0).millisecondsSinceEpoch,
-        now: now,
-      ),
-      '昨天',
-    );
-    expect(
-      formatLunaChatListTime(
-        DateTime(2026, 6, 7, 10, 0).millisecondsSinceEpoch,
-        now: now,
-      ),
-      '周日',
-    );
-    expect(
-      formatLunaChatListTime(
-        DateTime(2026, 5, 20, 10, 0).millisecondsSinceEpoch,
-        now: now,
-      ),
-      '5月20日',
-    );
-  });
-
-  testWidgets('LunaCharacterAvatar renders circular avatar with monogram fallback', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildLunaTheme(),
-        home: const Scaffold(
-          body: Center(
-            child: LunaCharacterAvatar(
-              cardId: 'card_1',
-              displayName: '小月亮',
-              avatarPath: '',
-              size: 48,
+  testWidgets(
+    'LunaCharacterAvatar renders circular avatar with monogram fallback',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: const Scaffold(
+            body: Center(
+              child: LunaCharacterAvatar(
+                cardId: 'card_1',
+                displayName: '小月亮',
+                avatarPath: '',
+                size: 48,
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(ClipOval), findsOneWidget);
-    expect(find.text('小'), findsOneWidget);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ClipOval), findsOneWidget);
+      expect(find.text('小'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'Right chevrons in Settings, RoleSettings, PersonaCollection, MemoryCollection, and Customize align strictly to the same right x-edge',
@@ -333,10 +392,7 @@ void main() {
 
       Future<void> expectAllChevronsAligned(Widget page) async {
         await tester.pumpWidget(
-          MaterialApp(
-            theme: buildLunaTheme(),
-            home: page,
-          ),
+          MaterialApp(theme: buildLunaTheme(), home: page),
         );
         await tester.pumpAndSettle();
         final chevrons = _chevrons();
@@ -352,7 +408,9 @@ void main() {
       }
 
       await expectAllChevronsAligned(const SettingsScreen(embeddedInTab: true));
-      await expectAllChevronsAligned(RoleSettingsScreen(cardId: defaultCard.id));
+      await expectAllChevronsAligned(
+        RoleSettingsScreen(cardId: defaultCard.id),
+      );
       await expectAllChevronsAligned(const PersonaCollectionScreen());
       await expectAllChevronsAligned(const MemoryCollectionScreen());
       await expectAllChevronsAligned(CustomizeScreen(cardId: defaultCard.id));
@@ -367,6 +425,7 @@ void main() {
       final initialCount = original.cards.length;
 
       bool openAddTriggered = false;
+      bool openGroupTriggered = false;
       await tester.pumpWidget(
         MaterialApp(
           theme: buildLunaTheme(),
@@ -387,6 +446,7 @@ void main() {
               onTogglePinRole: (_) {},
               onClearRoleChat: (_) async {},
               onDeleteRole: (_) async {},
+              onCreateGroup: () => openGroupTriggered = true,
             ),
           ),
         ),
@@ -401,13 +461,16 @@ void main() {
       expect(find.text('发起群聊'), findsOneWidget);
       expect(LunaRustBridge.personaLibrary.value.cards.length, initialCount);
 
-      // Tapping '发起群聊' produces zero reaction (menu stays, no navigation).
+      // The menu retracts before invoking the create-group route callback.
       await tester.tap(find.text('发起群聊'));
       await tester.pumpAndSettle();
-      expect(find.byKey(LunaChatListScreen.plusMenuKey), findsOneWidget);
+      expect(find.byKey(LunaChatListScreen.plusMenuKey), findsNothing);
+      expect(openGroupTriggered, isTrue);
       expect(openAddTriggered, isFalse);
 
       // Tapping '添加角色' opens PersonaScreen(isCreating: true) without creating a card.
+      await tester.tap(find.byKey(LunaChatListScreen.plusButtonKey));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('添加角色'));
       await tester.pumpAndSettle();
       expect(openAddTriggered, isTrue);

@@ -18,7 +18,11 @@ internal object LunaForegroundState {
     @Volatile
     var activeRoleCardId: String? = null
 
+    @Volatile
+    var activeGroupId: String? = null
+
     private val pendingDeepLinkCardId = AtomicReference<String?>(null)
+    private val pendingDeepLinkGroupId = AtomicReference<String?>(null)
 
     @Volatile
     private var backgroundChannel: MethodChannel? = null
@@ -34,6 +38,21 @@ internal object LunaForegroundState {
     }
 
     fun consumePendingDeepLink(): String? = pendingDeepLinkCardId.getAndSet(null)
+
+    fun setPendingGroupDeepLink(groupId: String) {
+        pendingDeepLinkGroupId.set(groupId)
+        mainHandler.post {
+            backgroundChannel?.invokeMethod("onGroupNotificationDeepLink", null)
+        }
+    }
+
+    fun consumePendingGroupDeepLink(): String? = pendingDeepLinkGroupId.getAndSet(null)
+
+    fun emitGroupProactiveUpdated(groupId: String) {
+        mainHandler.post {
+            backgroundChannel?.invokeMethod("onGroupProactiveUpdated", groupId)
+        }
+    }
 
     fun notifyDeepLinkToFlutter(cardId: String): Boolean {
         val channel = backgroundChannel

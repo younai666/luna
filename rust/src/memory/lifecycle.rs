@@ -29,6 +29,7 @@ pub(super) enum Event {
 }
 
 impl State {
+    #[cfg(test)]
     pub const NEW: Self = Self {
         strength: 1.0,
         evidence: 1,

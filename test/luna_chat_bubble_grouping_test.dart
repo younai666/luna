@@ -3,8 +3,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 
 void main() {
+  testWidgets('group reactions aggregate and clear the next bubble', (
+    tester,
+  ) async {
+    _useTallView(tester);
+    final first = _message('第一条', 1000, sender: LunaMessageSender.user);
+    final next = _message('第二条', 2000, sender: LunaMessageSender.user);
+    await _pumpFeed(tester, [first, next], group: true);
+    final originalGap = _gap(tester, first, next);
+    await _pumpFeed(tester, [
+      first.copyWith(groupReactions: {'lin': '😂', 'yun': '😂', 'yu': '👍'}),
+      next,
+    ], group: true);
+    await tester.pumpAndSettle();
+    final badge = find.byKey(LunaChatFeed.reactionBadgeKey(first.id));
+    expect(find.text('😂 2  👍'), findsOneWidget);
+    final frame = tester.widget<DecoratedBox>(
+      find.descendant(
+        of: badge,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox && widget.decoration is ShapeDecoration,
+        ),
+      ),
+    );
+    final decoration = frame.decoration as ShapeDecoration;
+    expect(decoration.shape, isA<StadiumBorder>());
+    expect(decoration.shadows, isNull);
+    expect(
+      tester.getBottomLeft(badge).dy,
+      lessThan(tester.getTopLeft(_bubble(next)).dy),
+    );
+    expect(_gap(tester, first, next), greaterThan(originalGap));
+    await _pumpFeed(tester, [first, next], group: true);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(badge, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.ancestor(of: badge, matching: find.byType(LunaGlassReveal)),
+        matching: find.byType(ClipRect),
+      ),
+      findsNothing,
+    );
+    expect(
+      tester.getBottomLeft(badge).dy,
+      lessThan(tester.getTopLeft(_bubble(next)).dy),
+    );
+    await tester.pumpAndSettle();
+    expect(badge, findsNothing);
+    expect(_gap(tester, first, next), closeTo(originalGap, .01));
+  });
+
   testWidgets('adjacent text joins on the sender side and clears badges', (
     tester,
   ) async {
@@ -229,6 +281,7 @@ Future<void> _pumpFeed(
   WidgetTester tester,
   List<LunaChatMessage> messages, {
   bool reduceMotion = false,
+  bool group = false,
 }) => tester.pumpWidget(
   MaterialApp(
     builder: (context, child) => MediaQuery(
@@ -236,7 +289,13 @@ Future<void> _pumpFeed(
       child: child!,
     ),
     home: Scaffold(
-      body: LunaChatFeed(conversationId: 'grouping', messages: messages),
+      body: LunaChatFeed(
+        conversationId: 'grouping',
+        messages: messages,
+        groupSpeakerFor: group
+            ? (message) => (name: message.senderName ?? '群友', avatarPath: '')
+            : null,
+      ),
     ),
   ),
 );

@@ -6,6 +6,8 @@ class _LunaMessageBubble extends StatefulWidget {
     required this.characterDisplayName,
     required this.borderRadius,
     required this.groupMotion,
+    this.groupReactionNameFor,
+    this.isGroupChat = false,
     this.animateReaction = false,
     this.isSelecting = false,
     this.selectionSessionId = 0,
@@ -24,6 +26,8 @@ class _LunaMessageBubble extends StatefulWidget {
   final String characterDisplayName;
   final BorderRadius borderRadius;
   final Duration groupMotion;
+  final String Function(String)? groupReactionNameFor;
+  final bool isGroupChat;
   final bool animateReaction;
   final bool isSelecting;
   final int selectionSessionId;
@@ -113,45 +117,53 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       letterSpacing: 0.0,
       color: foreground.withValues(alpha: 0.63),
     );
-    final notice = Align(
-      alignment: Alignment.topCenter,
-      child: _withReplyHighlight(
-        BorderRadius.circular(99),
-        DecoratedBox(
-          key: LunaChatFeed.recalledBubbleKey(widget.message.id),
-          decoration: BoxDecoration(
-            color: foreground.withAlpha(0x14),
-            border: Border.all(color: foreground.withAlpha(0x24), width: 0.6),
-            borderRadius: BorderRadius.circular(99.0),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 10.0,
-              vertical: 4.0,
-            ),
-            child: Semantics(
-              label: '$name$action',
-              excludeSemantics: true,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  if (name.isNotEmpty)
-                    Flexible(
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style,
-                      ),
+    final notice = widget.isGroupChat
+        ? _groupNotice(
+            '$name$action',
+            key: LunaChatFeed.recalledBubbleKey(widget.message.id),
+          )
+        : Align(
+            alignment: Alignment.topCenter,
+            child: _withReplyHighlight(
+              BorderRadius.circular(99),
+              DecoratedBox(
+                key: LunaChatFeed.recalledBubbleKey(widget.message.id),
+                decoration: BoxDecoration(
+                  color: foreground.withAlpha(0x14),
+                  border: Border.all(
+                    color: foreground.withAlpha(0x24),
+                    width: 0.6,
+                  ),
+                  borderRadius: BorderRadius.circular(99.0),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10.0,
+                    vertical: 4.0,
+                  ),
+                  child: Semantics(
+                    label: '$name$action',
+                    excludeSemantics: true,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        if (name.isNotEmpty)
+                          Flexible(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style,
+                            ),
+                          ),
+                        Text(action, style: style),
+                      ],
                     ),
-                  Text(action, style: style),
-                ],
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
+          );
     final outgoing = _outgoingRecall;
     final motion = _recallMotion;
     if (outgoing == null ||
@@ -228,6 +240,22 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       },
     );
   }
+
+  Widget _groupNotice(String text, {Key? key}) => Padding(
+    key: key,
+    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: _bubbleTextStyle.copyWith(
+        color: LunaBackdropStyle.glassForegroundOf(context)
+            .withValues(alpha: .63),
+        fontSize: 13,
+        height: 1.3,
+        letterSpacing: 0,
+      ),
+    ),
+  );
 
   Widget _textBubbleFrame({
     Key? key,
@@ -351,6 +379,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   @override
   Widget build(BuildContext context) {
     final LunaChatMessage message = widget.message;
+    if (message.isSystemEvent) return _groupNotice(message.text);
     final bool isSelecting = widget.isSelecting;
     final bool canSelect = !isSelecting && widget.onLongPressSelect != null;
     final double maxWidth = MediaQuery.sizeOf(context).width * 0.78;
@@ -390,12 +419,29 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           onReply: widget.onReply,
         );
       } else if (message.hasText) {
-        textChild = Text(
-          message.text,
-          key: canSelect ? _textKey : null,
-          textWidthBasis: TextWidthBasis.longestLine,
-          style: textStyle,
-        );
+        final ranges = message.groupMentionRanges;
+        textChild = ranges.isEmpty
+            ? Text(
+                message.text,
+                key: canSelect ? _textKey : null,
+                textWidthBasis: TextWidthBasis.longestLine,
+                style: textStyle,
+              )
+            : Text.rich(
+                TextSpan(
+                  children: _mentionSpans(
+                    message.text,
+                    ranges,
+                    LunaColors.accentOnFill(
+                      Color(appearance.accentColor),
+                      bubbleColor,
+                    ),
+                  ),
+                ),
+                key: canSelect ? _textKey : null,
+                textWidthBasis: TextWidthBasis.longestLine,
+                style: textStyle,
+              );
       } else {
         textChild = null;
       }
@@ -457,7 +503,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     }
 
     Widget content;
-    if (message.hasPhotos) {
+    if (message.hasPhotos || message.hasSticker) {
       content = Column(
         key: bubbleKey,
         mainAxisSize: MainAxisSize.min,
@@ -469,13 +515,16 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
             buildBubbleCapsule(),
             const SizedBox(height: 6),
           ],
-          _PhotoBubbleGroup(
-            photos: message.photos,
-            messageId: message.id,
-            maxWidth: maxWidth,
-            alignRight: message.isUser,
-            onReply: widget.onReply,
-          ),
+          if (message.hasPhotos)
+            _PhotoBubbleGroup(
+              photos: message.photos,
+              messageId: message.id,
+              maxWidth: maxWidth,
+              alignRight: message.isUser,
+              onReply: widget.onReply,
+            ),
+          if (message.sticker case final sticker?)
+            _StickerBubble(sticker: sticker, maxWidth: maxWidth),
           if (message.hasText) ...<Widget>[
             const SizedBox(height: 8.0),
             buildBubbleCapsule(),
@@ -487,23 +536,76 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     }
 
     content = _withReplyHighlight(widget.borderRadius, content);
-    if (message.hasReaction) {
-      content = Stack(
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          content,
-          Positioned(
-            right: message.isUser ? 6.0 : null,
-            left: message.isUser ? null : 6.0,
-            bottom: -13.0,
-            child: _AnimatedReactionBadge(
-              key: LunaChatFeed.reactionBadgeKey(message.id),
-              emoji: message.reactionEmoji!,
-              animate: widget.animateReaction,
-            ),
-          ),
-        ],
-      );
+    if (message.hasReaction ||
+        message.hasGroupReactions ||
+        widget.isGroupChat) {
+      Widget? badge;
+      if (message.hasGroupReactions) {
+        final counts = <String, int>{};
+        for (final emoji in message.groupReactions.values) {
+          counts.update(emoji, (count) => count + 1, ifAbsent: () => 1);
+        }
+        final display = _AnimatedReactionBadge(
+          key: LunaChatFeed.reactionBadgeKey(message.id),
+          emoji: counts.entries
+              .map(
+                (entry) => entry.value == 1
+                    ? entry.key
+                    : '${entry.key} ${entry.value}',
+              )
+              .join('  '),
+          group: true,
+          animate: widget.animateReaction,
+        );
+        final nameFor = widget.groupReactionNameFor;
+        badge = nameFor == null
+            ? display
+            : _GroupReactionRoster(
+                message: message,
+                nameFor: nameFor,
+                child: display,
+              );
+      } else if (message.hasReaction) {
+        badge = _AnimatedReactionBadge(
+          key: LunaChatFeed.reactionBadgeKey(message.id),
+          emoji: message.reactionEmoji!,
+          animate: widget.animateReaction,
+        );
+      }
+      content = widget.isGroupChat
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: message.isUser
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              children: [
+                content,
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Transform.translate(
+                    offset: const Offset(0, -3),
+                    child: LunaGlassReveal(
+                      scaleAnchor: message.isUser
+                          ? Alignment.bottomRight
+                          : Alignment.bottomLeft,
+                      child: badge,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                content,
+                Positioned(
+                  right: message.isUser ? 6.0 : null,
+                  left: message.isUser ? null : 6.0,
+                  bottom: -13.0,
+                  child: badge!,
+                ),
+              ],
+            );
     }
 
     final onRetry = widget.onRetry;
@@ -562,10 +664,12 @@ class _AnimatedReactionBadge extends StatefulWidget {
   const _AnimatedReactionBadge({
     super.key,
     required this.emoji,
+    this.group = false,
     this.animate = true,
   });
 
   final String emoji;
+  final bool group;
   final bool animate;
 
   @override
@@ -588,7 +692,7 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
   @override
   void initState() {
     super.initState();
-    if (widget.animate) _playEntrance(from: 0.0);
+    if (widget.animate && !widget.group) _playEntrance(from: 0.0);
   }
 
   void _playEntrance({required double from}) {
@@ -627,7 +731,7 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
   void didUpdateWidget(covariant _AnimatedReactionBadge oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.animate && oldWidget.emoji != widget.emoji) {
-      _playEntrance(from: 0.35);
+      _playEntrance(from: widget.group ? _pop?.value ?? .91 : .35);
     }
   }
 
@@ -640,25 +744,45 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final ink = LunaBackdropStyle.glassForegroundOf(context);
+    final accent = Color(LunaRustBridge.appearanceConfig.value.accentColor);
     final child = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
-      decoration: BoxDecoration(
-        color: const Color(0xFF17171A),
-        borderRadius: BorderRadius.circular(14.0),
-        border: Border.all(color: const Color(0x2AFFFFFF), width: 0.85),
-        boxShadow: const <BoxShadow>[
-          BoxShadow(
-            color: Color(0xD8000000),
-            blurRadius: 7.0,
-            spreadRadius: 1.4,
-            offset: Offset(0.0, 1.5),
-          ),
-        ],
-      ),
+      decoration: widget.group
+          ? ShapeDecoration(
+              color: Color.alphaBlend(
+                LunaColors.accentOnGlass(
+                  context,
+                  accent,
+                ).withValues(alpha: .11),
+                LunaBackdropStyle.solidColorOf(context) ?? scheme.surface,
+              ),
+              shape: StadiumBorder(
+                side: BorderSide(color: ink.withValues(alpha: .16), width: .85),
+              ),
+            )
+          : BoxDecoration(
+              color: const Color(0xFF17171A),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0x2AFFFFFF), width: .85),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0xD8000000),
+                  blurRadius: 7,
+                  spreadRadius: 1.4,
+                  offset: Offset(0, 1.5),
+                ),
+              ],
+            ),
       child: Text(
         widget.emoji,
         textAlign: TextAlign.center,
-        style: const TextStyle(fontSize: 15.0, height: 1.05),
+        style: TextStyle(
+          fontSize: 15.0,
+          height: 1.05,
+          color: widget.group ? ink : null,
+        ),
       ),
     );
     final motion = _motion;

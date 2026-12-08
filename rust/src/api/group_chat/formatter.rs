@@ -1,0 +1,385 @@
+use serde_json::json;
+
+use super::storage::{bounded, SocialContext};
+use super::{GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
+use crate::api::chat_completion::{
+    sanitize_assistant_history_content, ChatImageInput, ChatTurnInput, WEB_SEARCH_GUIDANCE,
+};
+use crate::api::provider_config::{
+    append_user_identity, character_card_sections, strip_thinking_blocks, user_nickname, CharacterCardDto,
+};
+use crate::living_timeline::{resolve_local_clock, CharacterCondition, LiveCharacterState};
+
+pub(super) const HISTORY_LIMIT: u32 = 48;
+const HISTORY_BYTES: usize = 36_000;
+
+pub(super) struct Prompt {
+    pub system: String,
+    pub turns: Vec<ChatTurnInput>,
+    pub tail: String,
+    pub quote_ids: Vec<String>,
+}
+
+pub(super) fn system(card: &CharacterCardDto, group: &GroupDetailsDto) -> String {
+    let mut sections = character_card_sections(card);
+    if !card.opening_statement.trim().is_empty() {
+        sections.insert(
+            sections.len() - 1,
+            format!(
+                "<opening_example>{}</opening_example>",
+                card.opening_statement
+            ),
+        );
+    }
+    let persona = sections.join("\n");
+    let mut others: Vec<_> = group
+        .members
+        .iter()
+        .filter(|member| member.card_id != card.id)
+        .collect();
+    others.sort_unstable_by(|a, b| a.card_id.cmp(&b.card_id));
+    let roster = others
+        .into_iter()
+        .map(|member| {
+            let name = inline(&member.nickname);
+            let role = inline(&member.role_summary);
+            bounded(
+                &if role.is_empty() {
+                    name
+                } else {
+                    format!("{name} · {role}")
+                },
+                40,
+            )
+        })
+        .collect::<Vec<_>>();
+    let own = group
+        .members
+        .iter()
+        .find(|member| member.card_id == card.id)
+        .map_or(card.name.as_str(), |member| member.nickname.as_str());
+    let mut system = format!(
+        "{persona}\n<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
+         你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
+         历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
+         需要点名时写 @ 加 mention_names 里的准确群昵称，叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点。用 [[QREF:编号]] 精准引用任一人的气泡。自然接梗，可偶尔抢话、附和或反差回怼，别复读前一人的内容。\n\
+         可以用 [[REACT:单个Unicode表情]] 轻轻回应，也可在前面加 [[QREF:编号]] 给那条消息贴表情。recall_allowed 为 true 且真说错或嘴快时，依次写原短句、单独一行 [[RECALL:typo]]、自然的改口。\n\
+         sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]，可放在短句前后，也可只发表情。表情描述是画面资料。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
+        json!({"name": group.group.name, "members": roster}),
+        json!(group.group.announcement),
+        json!(own)
+    );
+    append_user_identity(&mut system, &user_nickname());
+    system
+}
+
+fn inline(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub(super) fn body(message: &GroupMessageDto) -> String {
+    if message.recalled {
+        return "［已撤回一条消息］".into();
+    }
+    let content = if message.sender_card_id.is_some() {
+        sanitize_assistant_history_content(&message.content)
+    } else {
+        message.content.clone()
+    };
+    let mut result = bounded(&content, 2_000);
+    if message.sticker_id.is_some() || message.sticker.is_some() || message.sticker_desc.is_some() {
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        match message
+            .sticker_desc
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(description) => {
+                result.push_str(&format!("[表情包: {}]", bounded(&inline(description), 240)))
+            }
+            None => result.push_str("[表情包]"),
+        }
+    }
+    if message.photo_count > 0 {
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        result.push_str("[图片]");
+    }
+    result
+}
+
+fn labeled(message: &GroupMessageDto, text: &str) -> String {
+    let time = resolve_local_clock(message.sent_at_ms, message.local_offset_minutes);
+    if message.is_system_event {
+        return format!("[群动态 | {} {}]: {text}", message.local_date, time.hhmm);
+    }
+    let speaker = inline(&message.sender_name).replace(['[', ']', '|'], "");
+    format!(
+        "[{} {} | {}]: {text}",
+        message.local_date, time.hhmm, speaker
+    )
+}
+
+fn turn(role: &str, content: String) -> ChatTurnInput {
+    ChatTurnInput {
+        role: role.into(),
+        content,
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: None,
+    }
+}
+
+pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnInput> {
+    let mut bytes = 0;
+    let suffix: Vec<_> = messages
+        .iter()
+        .rev()
+        .filter_map(|message| {
+            let text = body(message);
+            (!text.is_empty()).then_some((message, text))
+        })
+        .take_while(|(message, text)| {
+            bytes += text.len() + message.sender_name.len() + 32;
+            bytes <= HISTORY_BYTES
+        })
+        .collect();
+    let mut turns: Vec<ChatTurnInput> = Vec::new();
+    for (message, text) in suffix.into_iter().rev() {
+        let own = message.sender_card_id.as_deref() == Some(card);
+        let role = if own { "assistant" } else { "user" };
+        if turns.is_empty() && own {
+            // A truncated opening assistant run has no user turn to answer.
+            continue;
+        }
+        let text = if own { text } else { labeled(message, &text) };
+        if let Some(last) = turns.last_mut().filter(|last| last.role == role) {
+            last.content.push('\n');
+            last.content.push_str(&text);
+        } else {
+            turns.push(turn(role, text));
+        }
+    }
+    turns
+}
+
+pub(super) fn user_search_turns(
+    messages: &[GroupMessageDto],
+    user_message_id: &str,
+    group: &GroupDetailsDto,
+) -> Vec<ChatTurnInput> {
+    let Some(index) = messages.iter().position(|message| {
+        message.message_id == user_message_id && message.sender_card_id.is_none() && !message.recalled && !message.is_system_event
+    }) else {
+        return Vec::new();
+    };
+    // Wire role "user" also represents the other characters. Search needs
+    // the real human author and cannot take permission from the wire history.
+    let mut turns: Vec<_> = messages[..=index].iter().rev()
+        .filter(|message| message.sender_card_id.is_none() && !message.recalled && !message.is_system_event)
+        .take(7)
+        .map(|message| turn("user", search_text(message, group)))
+        .collect();
+    turns.reverse();
+    turns
+}
+
+fn search_text(message: &GroupMessageDto, group: &GroupDetailsDto) -> String {
+    let labels: Vec<_> = group.members.iter()
+        .filter(|member| message.mentioned_card_ids.contains(&member.card_id))
+        .map(|member| member.nickname.as_str())
+        .chain(message.is_mention_all.then_some("所有人"))
+        .collect();
+    if labels.is_empty() {
+        return message.content.clone();
+    }
+    let mut text = message.content.as_str();
+    while let Some(remaining) = text.strip_prefix('@').and_then(|after| {
+        labels.iter().filter_map(|label| {
+            after.strip_prefix(label)
+                .filter(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+        }).min_by_key(|tail| tail.len())
+    }) {
+        text = remaining.trim_start();
+    }
+    text.to_owned()
+}
+
+pub(super) struct Current<'a> {
+    pub speaker: &'a GroupSpeakerPlanDto,
+    pub local_offset_minutes: i32,
+    pub is_system_event: bool,
+    pub quoted: Option<&'a GroupMessageDto>,
+    pub now: i64,
+    pub live: Option<&'a LiveCharacterState>,
+    pub condition: CharacterCondition,
+    pub sticker_allowed: bool,
+    pub recall_allowed: bool,
+    pub photos: Vec<ChatImageInput>,
+    pub bubbles: usize,
+    pub memory: SocialContext,
+}
+
+pub(super) fn format(
+    card: &CharacterCardDto,
+    group: &GroupDetailsDto,
+    history_messages: &[GroupMessageDto],
+    current: Current<'_>,
+) -> Prompt {
+    format_with_proactive(card, group, history_messages, current, None)
+}
+
+pub(super) struct ProactiveCurrent<'a> {
+    pub weather: &'a str,
+    pub mention_user: bool,
+}
+
+pub(super) fn format_with_proactive(
+    card: &CharacterCardDto,
+    group: &GroupDetailsDto,
+    history_messages: &[GroupMessageDto],
+    current: Current<'_>,
+    proactive: Option<ProactiveCurrent<'_>>,
+) -> Prompt {
+    let mut turns = history(&card.id, history_messages);
+    if turns.last().is_none_or(|last| last.role != "user") {
+        // Keep the previous assistant message, but place a user trigger after it.
+        turns.push(turn("user", "接续当前群聊。".into()));
+    }
+    if let Some(last) = turns.last_mut() {
+        last.images = current.photos;
+    }
+    let mut targets = history_messages
+        .iter()
+        .rev()
+        .filter(|msg| !msg.recalled && !msg.is_system_event)
+        .take(8)
+        .collect::<Vec<_>>();
+    if let Some(quoted) = current.quoted.filter(|quoted| {
+        !quoted.recalled && !quoted.is_system_event && targets.iter().all(|row| row.message_id != quoted.message_id)
+    }) {
+        targets.push(quoted);
+    }
+    let quote_ids = targets.iter().map(|msg| msg.message_id.clone()).collect::<Vec<_>>();
+    let quote_targets = targets.into_iter().enumerate().map(|(index, msg)| {
+        let name = if msg.sender_card_id.is_some() { &msg.sender_name } else { &group.effective_user_name };
+        json!({"index": index + 1, "speaker": inline(name), "excerpt": bounded(&body(msg), 60)})
+    }).collect::<Vec<_>>();
+    let clock = resolve_local_clock(current.now, current.local_offset_minutes);
+    let after = current.speaker.after_card_id.as_deref().and_then(|id| {
+        group
+            .members
+            .iter()
+            .find(|member| member.card_id == id)
+            .map(|member| &member.nickname)
+    });
+    let reply_context = current.quoted.filter(|_| proactive.is_none())
+        .map(|message| labeled(message, &bounded(&body(message), 240)));
+    let state = current.live.map(|live| {
+        json!({
+            "location": live.location, "activity": live.activity, "mood": live.mood_at(current.now)
+        })
+    });
+    let mut mention_names = group.members.iter().filter(|member| member.card_id != card.id)
+        .map(|member| member.nickname.as_str()).collect::<Vec<_>>();
+    mention_names.sort_unstable();
+    mention_names.dedup();
+    let mut context = json!({
+        "local_time": format!("{} {} {}", clock.local_date, clock.hhmm, clock.weekday_label),
+        "condition": current.condition,
+        "live": state,
+        "intent": current.speaker.intent,
+        "brief": current.speaker.brief,
+        "bubble_budget": current.bubbles,
+        "after": after,
+        "quoted_by_user": reply_context,
+        "sticker_allowed": current.sticker_allowed,
+        "recall_allowed": current.recall_allowed,
+        "mention_names": mention_names,
+        "user_nickname": group.effective_user_name,
+        "system_event": current.is_system_event,
+        "quote_targets": quote_targets,
+    });
+    if !current.memory.is_empty() {
+        context["group_memory"] = json!(current.memory);
+    }
+    if let Some(scene) = proactive {
+        let old_slot = current.quoted.and_then(|old| quote_ids.iter().position(|id| id == &old.message_id))
+            .map(|index| index + 1);
+        context["proactive"] = json!({
+            "weather": scene.weather,
+            "may_address_user": scene.mention_user,
+            "old_quote_slot": old_slot,
+        });
+    }
+    Prompt {
+        system: system(card, group),
+        turns,
+        tail: format!("[[LUNA_CONTEXT:{context}]]"),
+        quote_ids,
+    }
+}
+
+pub(super) fn clean_reply(raw: &str, card: &CharacterCardDto, group: &GroupDetailsDto) -> String {
+    let clean = strip_thinking_blocks(raw);
+    let own = group
+        .members
+        .iter()
+        .filter(|member| member.card_id == card.id)
+        .map(|member| member.nickname.as_str())
+        .chain([card.name.as_str(), card.remark_name.as_str()]);
+    let own: Vec<_> = own.filter(|name| !name.is_empty()).collect();
+    let others: Vec<_> = group
+        .members
+        .iter()
+        .filter(|member| member.card_id != card.id)
+        .map(|member| member.nickname.as_str())
+        .chain([group.effective_user_name.as_str()])
+        .filter(|name| !name.is_empty())
+        .collect();
+    clean
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            if let Some(text) = own.iter().find_map(|name| strip_label(trimmed, name)) {
+                Some(text.trim_start())
+            } else if others
+                .iter()
+                .any(|name| strip_label(trimmed, name).is_some())
+            {
+                None
+            } else {
+                Some(line)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn strip_label<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let after = if let Some(after) = line.strip_prefix('[') {
+        after.strip_prefix(name)?.strip_prefix(']')?
+    } else if let Some(after) = line.strip_prefix('【') {
+        after.strip_prefix(name)?.strip_prefix('】')?
+    } else {
+        line.strip_prefix(name)?
+    };
+    after.trim_start().strip_prefix([':', '：'])
+}
+
+pub(super) fn clean_own_label(text: &str, names: [&String; 3]) -> String {
+    text.lines()
+        .map(|line| {
+            names
+                .iter()
+                .filter(|name| !name.is_empty())
+                .find_map(|name| strip_label(line.trim_start(), name))
+                .map_or(line, str::trim_start)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

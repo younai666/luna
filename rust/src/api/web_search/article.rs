@@ -1,0 +1,445 @@
+use std::time::{Duration, Instant};
+
+use tokio::task::JoinSet;
+use url::{form_urlencoded, Url};
+
+use super::{
+    cache_request, is_engine_ready, mark_engine_outcome, parsers, ranking, result_formats,
+    transport, FailureKind, SearchEngine, SearchQuery, WebSearchHit, MAX_ARTICLE_CHARS,
+};
+
+const LOCAL_ARTICLE_BUDGET: Duration = Duration::from_millis(1_600);
+const READER_BUDGET: Duration = Duration::from_millis(2_800);
+const MIN_READER_BUDGET: Duration = Duration::from_millis(650);
+const READER_BODY_BYTES: usize = 64 * 1024;
+
+pub(super) fn article_request_allowed(url: &Url) -> bool {
+    url.as_str().len() <= 2_048
+        && transport::is_public_https(url)
+        && ranking::public_result_url(url.as_str()).is_some()
+        && !super::baidu_redirect_url(url)
+        && !url
+            .host_str()
+            .is_some_and(|host| ranking::is_domain(host, "r.jina.ai"))
+        && !url.query_pairs().any(|(key, value)| {
+            sensitive_label(&key)
+                || value.contains("://")
+                || value.contains('@')
+                || value.starts_with("sk-")
+        })
+        && !url.path_segments().into_iter().flatten().any(|segment| {
+            form_urlencoded::parse(segment.as_bytes()).any(|(key, _)| sensitive_label(&key))
+        })
+}
+
+fn sensitive_label(input: &str) -> bool {
+    let label: String = input
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    label.starts_with("xamz")
+        || label.starts_with("xgoog")
+        || label.ends_with("token")
+        || label.ends_with("password")
+        || matches!(
+            label.as_str(),
+            "key"
+                | "apikey"
+                | "auth"
+                | "authorization"
+                | "secret"
+                | "clientsecret"
+                | "pwd"
+                | "passwd"
+                | "signature"
+                | "sig"
+                | "session"
+                | "sessionid"
+                | "sid"
+                | "code"
+                | "ticket"
+                | "credential"
+                | "credentials"
+                | "oauth"
+                | "oauth2"
+                | "reset"
+                | "resetpassword"
+                | "invitation"
+                | "invite"
+                | "private"
+                | "jwt"
+                | "redirect"
+                | "redirecturl"
+                | "redirecturi"
+                | "returnurl"
+                | "sharekey"
+                | "passcode"
+                | "account"
+                | "email"
+                | "phone"
+                | "refreshtoken"
+                | "policy"
+                | "keypairid"
+        )
+}
+
+pub(crate) fn public_article_url(raw: &str) -> Option<Url> {
+    let mut url = Url::parse(raw).ok()?;
+    if !article_request_allowed(&url) {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url)
+}
+
+pub(crate) async fn read_url_silently(url: &Url) -> Vec<WebSearchHit> {
+    read_url_silently_bounded(url, Instant::now() + super::SEARCH_BUDGET).await
+}
+
+pub(super) async fn enrich_top_articles(
+    query: &SearchQuery,
+    hits: &mut [WebSearchHit],
+    cutoff: Instant,
+) {
+    let deadline = cutoff.min(Instant::now() + transport::ARTICLE_BUDGET);
+    let mut jobs = JoinSet::new();
+    for (index, hit) in hits.iter().take(4).enumerate() {
+        let Ok(mut url) = Url::parse(&hit.url) else {
+            continue;
+        };
+        if url.scheme() == "http" && url.set_scheme("https").is_err() {
+            continue;
+        }
+        if !article_request_allowed(&url)
+            || !ranking::can_enrich_article(&url)
+            || matches!(
+                hit.source,
+                "arxiv"
+                    | "wikipedia_summary"
+                    | "github_releases"
+                    | "pypi"
+                    | "npm"
+                    | "crates_io"
+                    | "frankfurter"
+                    | "reddit"
+            )
+        {
+            continue;
+        }
+        url.set_fragment(None);
+        let anchors = ranking::extract_subject_tokens(&hit.title);
+        jobs.spawn(async move {
+            let article = read_url_silently_bounded(&url, deadline)
+                .await
+                .into_iter()
+                .next()?;
+            anchors
+                .iter()
+                .any(|anchor| ranking::contains_subject(&article.snippet, anchor))
+                .then_some((index, article.snippet, article.pub_date))
+        });
+        if jobs.len() == 2 {
+            break;
+        }
+    }
+    while let Ok(Some(result)) = tokio::time::timeout_at(deadline.into(), jobs.join_next()).await {
+        if let Ok(Some((index, excerpt, pub_date))) = result {
+            add_article_excerpt(&mut hits[index], query.exact_subject.as_deref(), excerpt);
+            if hits[index].pub_date.is_none() {
+                hits[index].pub_date = pub_date;
+            }
+        }
+    }
+}
+
+async fn read_url_silently_bounded(url: &Url, deadline: Instant) -> Vec<WebSearchHit> {
+    tokio::time::timeout_at(
+        deadline.into(),
+        cache_request(format!("article|{url}"), false, |cutoff| async move {
+            read_article(url.clone(), deadline.min(cutoff))
+                .await
+                .into_iter()
+                .collect()
+        }),
+    )
+    .await
+    .unwrap_or_default()
+}
+
+async fn read_article(url: Url, deadline: Instant) -> Option<WebSearchHit> {
+    let local_deadline = deadline.min(Instant::now() + LOCAL_ARTICLE_BUDGET);
+    let local = transport::fetch_article(
+        url.as_str(),
+        local_deadline,
+        transport::MAX_SEARCH_BODY_BYTES,
+    )
+    .await;
+    resolve_article(local, |resolved| async move {
+        let reader = SearchEngine::JinaReader;
+        let now = Instant::now();
+        if deadline.saturating_duration_since(now) < MIN_READER_BUDGET
+            || !is_engine_ready(reader, now)
+        {
+            return None;
+        }
+        // Only relay a destination reached through the guarded direct connector.
+        let reader_url = format!("https://r.jina.ai/{resolved}");
+        let response = transport::fetch_reader(
+            &reader_url,
+            deadline.min(now + READER_BUDGET),
+            READER_BODY_BYTES,
+        )
+        .await;
+        let article = match response {
+            Ok(raw) => parse_reader(&resolved, &raw).ok_or(FailureKind::SilentEmpty),
+            Err(error) => Err(error),
+        };
+        mark_engine_outcome(
+            reader,
+            article.as_ref().map(|_| ()).map_err(|error| *error),
+            Instant::now(),
+        );
+        article.ok()
+    })
+    .await
+}
+
+async fn resolve_article<F>(
+    local: Result<(Url, Option<String>), FailureKind>,
+    reader: impl FnOnce(Url) -> F,
+) -> Option<WebSearchHit>
+where
+    F: std::future::Future<Output = Option<WebSearchHit>>,
+{
+    let (url, page) = local.ok()?;
+    if let Some(page) = page.as_deref() {
+        if access_gate_title(page) {
+            return None;
+        }
+        if let Some(article) = parse_local(&url, page) {
+            return Some(article);
+        }
+    }
+    reader(url).await
+}
+
+fn access_gate_title(page: &str) -> bool {
+    let Some(title) = result_formats::extract_tag_inner_between(page, "<title", "</title>") else {
+        return false;
+    };
+    let title = title.trim().to_ascii_lowercase();
+    [
+        "access denied",
+        "sign in",
+        "log in",
+        "login",
+        "登录",
+        "请登录",
+        "please verify",
+        "consent",
+    ]
+    .into_iter()
+    .any(|gate| {
+        title == gate
+            || title.strip_prefix(gate).is_some_and(|rest| {
+                [" | ", " - ", " to "]
+                    .into_iter()
+                    .any(|separator| rest.starts_with(separator))
+            })
+    })
+}
+
+fn parse_local(url: &Url, page: &str) -> Option<WebSearchHit> {
+    let (title, snippet, pub_date) = if page
+        .trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+        .starts_with('<')
+    {
+        let title = result_formats::extract_tag_inner_between(page, "<title", "</title>")
+            .map(|title| result_formats::clean_snippet(title, 140));
+        (
+            title,
+            parsers::article_excerpt(page)?,
+            parsers::publication_date(page, ""),
+        )
+    } else {
+        (None, excerpt_text(page)?, None)
+    };
+    Some(WebSearchHit {
+        title: title
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| label(url)),
+        snippet,
+        url: url.to_string(),
+        pub_date,
+        source: "direct_article",
+    })
+}
+
+fn parse_reader(url: &Url, raw: &str) -> Option<WebSearchHit> {
+    let (headers, content) = raw.split_once("Markdown Content:")?;
+    let field = |name| {
+        headers
+            .lines()
+            .find_map(|line| line.strip_prefix(name).map(str::trim))
+    };
+    let source = public_article_url(field("URL Source:")?)?;
+    if source.origin() != url.origin()
+        || headers
+            .lines()
+            .any(|line| line.starts_with("Warning: Target URL returned error"))
+    {
+        return None;
+    }
+    let title = field("Title:")
+        .filter(|title| !title.is_empty())
+        .map(|title| title.chars().take(140).collect())
+        .unwrap_or_else(|| label(url));
+    let mut seen = std::collections::HashSet::new();
+    let pieces = content
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && seen.insert(*line)
+                && !["![", "* [", "- [", "[["]
+                    .into_iter()
+                    .any(|prefix| line.starts_with(prefix))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(WebSearchHit {
+        title,
+        snippet: excerpt_text(&pieces)?,
+        url: url.to_string(),
+        pub_date: field("Published Time:").and_then(parsers::display_date),
+        source: "jina_reader",
+    })
+}
+
+fn excerpt_text(text: &str) -> Option<String> {
+    let excerpt: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_ARTICLE_CHARS)
+        .collect();
+    (excerpt
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .take(85)
+        .count()
+        >= 85)
+        .then_some(excerpt)
+}
+
+fn label(url: &Url) -> String {
+    format!("{}{}", url.host_str().unwrap_or_default(), url.path())
+        .chars()
+        .take(140)
+        .collect()
+}
+
+pub(super) fn add_article_excerpt(
+    hit: &mut WebSearchHit,
+    exact_subject: Option<&str>,
+    excerpt: String,
+) {
+    let snippet_chars = hit.snippet.chars().count();
+    if excerpt.chars().count() <= snippet_chars
+        || exact_subject.is_some_and(|subject| !ranking::contains_subject(&excerpt, subject))
+    {
+        return;
+    }
+    if hit.snippet.is_empty() || excerpt.contains(&hit.snippet) {
+        hit.snippet = excerpt;
+    } else {
+        // Keep facts from the indexed snippet even if the article supplies new details.
+        hit.snippet.push('\n');
+        hit.snippet.extend(
+            excerpt
+                .chars()
+                .take(MAX_ARTICLE_CHARS.saturating_sub(snippet_chars + 1)),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_urls_require_public_https_without_private_paths_or_parameters() {
+        for raw in [
+            "http://example.org/article",
+            "https://127.0.0.1/a",
+            "https://[::1]/article",
+            "https://169.254.169.254/item",
+            "https://router.internal/guide",
+            "https://host.local/p",
+            "https://example.org:8443/a",
+            "https://user:pass@example.org/a",
+            "https://example.org/reset-password/a",
+            "https://example.org/a?access%5Ftoken=private",
+            "https://example.org/a?X-Amz-Signature=signed",
+            "https://example.org/a?redirect=https://localhost/",
+            "https://r.jina.ai/https://example.org",
+        ] {
+            assert!(public_article_url(raw).is_none(), "{raw}");
+        }
+        let url = public_article_url("https://example.org/guide?id=10#section").unwrap();
+        assert_eq!(url.as_str(), "https://example.org/guide?id=10");
+    }
+
+    #[tokio::test]
+    async fn reader_is_only_used_when_a_reached_public_page_has_no_usable_local_body() {
+        let url = public_article_url("https://example.org/article").unwrap();
+        let prose = "The report describes the final measurements and explains how the original result was verified. ";
+        let local = format!("<article><p>{}</p></article>", prose.repeat(3));
+        let hit = resolve_article(Ok((url.clone(), Some(local))), |_| async {
+            panic!("an article that parses locally needs no reader")
+        })
+        .await
+        .unwrap();
+        assert_eq!(hit.source, "direct_article");
+
+        let markdown = format!("Title: Public test article\nURL Source: {url}\nPublished Time: 2026-12-08T01:02:03+00:00\n\nMarkdown Content:\n{}", prose.repeat(300));
+        for page in [None, Some("<div id='root'></div>".into())] {
+            let raw = &markdown;
+            let hit = resolve_article(Ok((url.clone(), page)), |url| async move {
+                parse_reader(&url, raw)
+            })
+            .await
+            .unwrap();
+            assert_eq!(hit.source, "jina_reader");
+            assert_eq!(hit.pub_date.as_deref(), Some("2026-12-08"));
+            assert_eq!(hit.snippet.chars().count(), MAX_ARTICLE_CHARS);
+        }
+        assert!(parse_reader(&url, &markdown.replace("example.org", "localhost")).is_none());
+        assert!(parse_reader(
+            &url,
+            &markdown.replace(
+                "Markdown Content:",
+                "Warning: Target URL returned error 403\nMarkdown Content:"
+            )
+        )
+        .is_none());
+        assert!(resolve_article(Err(FailureKind::SoftError), |_| async {
+            panic!("a failed connection cannot authorize a reader relay")
+        })
+        .await
+        .is_none());
+        assert!(resolve_article(
+            Ok((
+                url,
+                Some(format!(
+                    "<title>Sign in - Account</title><main><p>{prose}{prose}</p></main>"
+                ))
+            )),
+            |_| async { panic!("a sign-in page must not be relayed") }
+        )
+        .await
+        .is_none());
+    }
+}

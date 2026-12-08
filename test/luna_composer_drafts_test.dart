@@ -273,7 +273,12 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       Future<void> pick() async {
-        await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
+        final send = find.byKey(LiquidGlassInputBar.sendButtonKey);
+        if (send.evaluate().isEmpty) {
+          await tester.tap(find.byKey(LiquidGlassInputBar.plusButtonKey));
+        } else {
+          await tester.longPress(send);
+        }
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(LiquidGlassInputBar.photoActionKey));
       }

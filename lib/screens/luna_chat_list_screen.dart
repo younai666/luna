@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
+import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -12,6 +14,7 @@ import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_group_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_liquid_droplet_button.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
@@ -81,6 +84,23 @@ class LunaRoleListEntry {
 
 enum _RoleMenuAction { togglePin, clearChat, deleteRole }
 
+enum _GroupMenuAction { togglePin, clearChat, deleteGroup }
+
+typedef _ChatListRow = ({
+  Key key,
+  String displayName,
+  String preview,
+  int? lastMessageAtMs,
+  bool hasDraft,
+  bool isPinned,
+  bool hasUnread,
+  bool hasUnreadMention,
+  bool isGroup,
+  Widget avatar,
+  VoidCallback onTap,
+  ValueChanged<BuildContext> onLongPress,
+});
+
 /// Tab 1 (`Luna`): chats ordered by pin status, unread status, and recency.
 class LunaChatListScreen extends StatefulWidget {
   const LunaChatListScreen({
@@ -95,6 +115,12 @@ class LunaChatListScreen extends StatefulWidget {
     required this.onTogglePinRole,
     required this.onClearRoleChat,
     required this.onDeleteRole,
+    this.groups = const [],
+    this.onCreateGroup,
+    this.onOpenGroup,
+    this.onTogglePinGroup,
+    this.onClearGroup,
+    this.onDeleteGroup,
   });
 
   final List<LunaConversationSummary> conversations;
@@ -108,13 +134,21 @@ class LunaChatListScreen extends StatefulWidget {
   final ValueChanged<String> onTogglePinRole;
   final Future<void> Function(String cardId) onClearRoleChat;
   final Future<void> Function(String cardId) onDeleteRole;
+  final Iterable<LunaGroupListEntry> groups;
+  final VoidCallback? onCreateGroup;
+  final ValueChanged<LunaGroupListEntry>? onOpenGroup;
+  final Future<void> Function(String id)? onTogglePinGroup;
+  final Future<void> Function(String id)? onClearGroup;
+  final Future<void> Function(String id)? onDeleteGroup;
 
   static const Key screenKey = Key('luna_chat_list_screen');
   static const Key plusButtonKey = Key('luna_home_plus_button');
   static const Key plusMenuKey = Key('luna_home_plus_menu');
   static const Key roleMenuKey = Key('luna_role_context_menu');
+  static const Key groupMenuKey = Key('luna_group_context_menu');
   static Key roleTileKey(String cardId) =>
       ValueKey<String>('luna_role_tile_$cardId');
+  static Key groupTileKey(String id) => ValueKey<String>('luna_group_tile_$id');
 
   @override
   State<LunaChatListScreen> createState() => _LunaChatListScreenState();
@@ -133,6 +167,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     final String defaultId = LunaRustBridge.defaultCharacterCardId;
     final Map<String, LunaConversationSummary> convByCard = {};
     for (final conv in widget.conversations) {
+      if (conv.isGroup) continue;
       final String cid = conv.characterCardIdOr(defaultId);
       convByCard.putIfAbsent(cid, () => conv);
     }
@@ -238,6 +273,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
             .replaceAll(RegExp(r'\s+'), ' ')
             .trim();
     if (cleanText.isNotEmpty) return cleanText;
+    if (message.hasSticker) return '[表情包]';
     if (message.hasPhotos) return '[图片]';
     return '轻触开始聊天';
   }
@@ -250,13 +286,143 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
       label: '添加角色',
       icon: (color) => LunaGlyph.addPerson(size: 18.5, color: color),
     ),
-    LunaFluidMenuAction(
-      value: () {},
-      label: '发起群聊',
-      icon: (color) => LunaGlyph.groupChat(size: 18.5, color: color),
-      dismissOnTap: false,
-    ),
+    if (widget.onCreateGroup case final create?)
+      LunaFluidMenuAction(
+        value: create,
+        label: '发起群聊',
+        icon: (color) => LunaGlyph.groupChat(size: 18.5, color: color),
+      ),
   ];
+
+  List<_ChatListRow> _mixedRows(List<LunaRoleListEntry> roles) {
+    final roleRows = <_ChatListRow>[
+      for (final entry in roles)
+        (
+          key: LunaChatListScreen.roleTileKey(entry.card.id),
+          displayName: entry.displayName,
+          preview: entry.preview,
+          lastMessageAtMs: entry.lastMessageAtMs,
+          hasDraft: entry.hasDraft,
+          isPinned: entry.isPinned,
+          hasUnread: entry.hasUnread,
+          hasUnreadMention: false,
+          isGroup: false,
+          avatar: LunaCharacterAvatar(
+            cardId: entry.card.id,
+            displayName: entry.displayName,
+            avatarPath: entry.card.avatarPath,
+          ),
+          onTap: () => widget.onOpenRole(entry.card.id),
+          onLongPress: (context) => _openRoleContextMenu(context, entry),
+        ),
+    ];
+    final groupRows = <_ChatListRow>[
+      for (final entry in widget.groups)
+        (
+          key: LunaChatListScreen.groupTileKey(entry.details.group.groupId),
+          displayName: entry.details.group.name,
+          preview: _groupPreview(entry),
+          lastMessageAtMs:
+              entry.latest?.sentAtMs.toInt() ??
+              entry.details.group.createdAtMs.toInt(),
+          hasDraft: false,
+          isPinned: entry.isPinned,
+          hasUnread: entry.hasUnread,
+          hasUnreadMention: entry.hasUnreadMention,
+          isGroup: true,
+          avatar: LunaGroupAvatar(members: entry.details.members),
+          onTap: () => widget.onOpenGroup?.call(entry),
+          onLongPress: (context) => _openGroupContextMenu(context, entry),
+        ),
+    ];
+    int compare(_ChatListRow a, _ChatListRow b) {
+      if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
+      if (a.hasUnread != b.hasUnread) return a.hasUnread ? -1 : 1;
+      return (b.lastMessageAtMs ?? 0).compareTo(a.lastMessageAtMs ?? 0);
+    }
+
+    groupRows.sort(compare);
+    // Preserve private chat tie-breakers while inserting group threads by age.
+    final rows = <_ChatListRow>[];
+    var nextGroup = 0;
+    for (final role in roleRows) {
+      while (nextGroup < groupRows.length &&
+          compare(groupRows[nextGroup], role) < 0) {
+        rows.add(groupRows[nextGroup++]);
+      }
+      rows.add(role);
+    }
+    return [...rows, ...groupRows.skip(nextGroup)];
+  }
+
+  static String _groupPreview(LunaGroupListEntry entry) {
+    final message = entry.latest;
+    if (message == null) return '';
+    if (message.isSystemEvent) return message.content;
+    final text = LunaGroupBridge.toChatMessage(message);
+    final preview = switch (message) {
+      _ when message.recalled => '撤回了一条消息',
+      _
+          when !text.hasText &&
+              (message.stickerId != null || message.stickerDesc != null) =>
+        '[表情包]',
+      _ when !text.hasText && message.photoCount > 0 => '[图片]',
+      _ => _previewForMessage(text, fallbackDescription: ''),
+    };
+    final name = text.isUser
+        ? entry.details.effectiveUserName
+        : message.senderName;
+    return '$name: $preview';
+  }
+
+  Future<void> _openGroupContextMenu(
+    BuildContext tileContext,
+    LunaGroupListEntry entry,
+  ) async {
+    final box = tileContext.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    HapticFeedback.mediumImpact();
+    final choice = await showLunaFluidContextMenu<_GroupMenuAction>(
+      tileContext,
+      anchor: box.localToGlobal(Offset.zero) & box.size,
+      menuKey: LunaChatListScreen.groupMenuKey,
+      actions: [
+        LunaFluidMenuAction(
+          value: _GroupMenuAction.togglePin,
+          label: entry.isPinned ? '取消置顶' : '置顶聊天',
+          icon: (color) => LunaGlyph.pin(size: 17.5, color: color),
+        ),
+        LunaFluidMenuAction(
+          value: _GroupMenuAction.clearChat,
+          label: '清空群聊记录',
+          icon: (color) => LunaGlyph.archive(size: 17.5, color: color),
+          destructive: true,
+        ),
+        LunaFluidMenuAction(
+          value: _GroupMenuAction.deleteGroup,
+          label: '删除群聊',
+          icon: (color) => LunaGlyph.trash(size: 17.5, color: color),
+          destructive: true,
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    final id = entry.details.group.groupId;
+    switch (choice) {
+      case _GroupMenuAction.togglePin:
+        await widget.onTogglePinGroup?.call(id);
+      case _GroupMenuAction.clearChat:
+      case _GroupMenuAction.deleteGroup:
+        final clear = choice == _GroupMenuAction.clearChat;
+        final confirmed = await showLunaDestructiveConfirmation(
+          context,
+          title: clear ? '清空群聊记录？' : '删除群聊？',
+          confirmLabel: clear ? '清空' : '删除',
+        );
+        if (!mounted || !confirmed) return;
+        await (clear ? widget.onClearGroup : widget.onDeleteGroup)?.call(id);
+    }
+  }
 
   Future<void> _openRoleContextMenu(
     BuildContext tileContext,
@@ -338,10 +504,9 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
             return ValueListenableBuilder<AppearanceConfigDto>(
               valueListenable: LunaRustBridge.appearanceConfig,
               builder: (context, appearance, _) {
-                final List<LunaRoleListEntry> entries = _buildEntries(library);
+                final entries = _mixedRows(_buildEntries(library));
                 late final rowByKey = {
-                  for (final (i, entry) in entries.indexed)
-                    LunaChatListScreen.roleTileKey(entry.card.id): i,
+                  for (final (i, entry) in entries.indexed) entry.key: i,
                 };
                 final Color pageInk = LunaBackdropStyle.pageForegroundOf(
                   context,
@@ -381,12 +546,9 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                                 sliver: SliverList(
                                   delegate: SliverChildBuilderDelegate(
                                     (context, index) {
-                                      final LunaRoleListEntry entry =
-                                          entries[index];
-                                      return _LunaRoleListRow(
-                                        key: LunaChatListScreen.roleTileKey(
-                                          entry.card.id,
-                                        ),
+                                      final entry = entries[index];
+                                      return _LunaChatListRow(
+                                        key: entry.key,
                                         index: index,
                                         entry: entry,
                                         ink: pageInk,
@@ -395,13 +557,9 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                                         showDivider: index < entries.length - 1,
                                         onTap: () {
                                           HapticFeedback.selectionClick();
-                                          widget.onOpenRole(entry.card.id);
+                                          entry.onTap();
                                         },
-                                        onLongPress: (tileCtx) =>
-                                            _openRoleContextMenu(
-                                              tileCtx,
-                                              entry,
-                                            ),
+                                        onLongPress: entry.onLongPress,
                                       );
                                     },
                                     childCount: entries.length,
@@ -455,8 +613,8 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
   }
 }
 
-class _LunaRoleListRow extends StatefulWidget {
-  const _LunaRoleListRow({
+class _LunaChatListRow extends StatefulWidget {
+  const _LunaChatListRow({
     super.key,
     required this.index,
     required this.entry,
@@ -469,7 +627,7 @@ class _LunaRoleListRow extends StatefulWidget {
   });
 
   final int index;
-  final LunaRoleListEntry entry;
+  final _ChatListRow entry;
   final Color ink;
   final Color accent;
   final bool isLight;
@@ -478,10 +636,10 @@ class _LunaRoleListRow extends StatefulWidget {
   final ValueChanged<BuildContext> onLongPress;
 
   @override
-  State<_LunaRoleListRow> createState() => _LunaRoleListRowState();
+  State<_LunaChatListRow> createState() => _LunaChatListRowState();
 }
 
-class _LunaRoleListRowState extends State<_LunaRoleListRow>
+class _LunaChatListRowState extends State<_LunaChatListRow>
     with SingleTickerProviderStateMixin {
   static const SpringDescription _reorderSpring = SpringDescription(
     mass: 1.0,
@@ -493,7 +651,7 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
   late final LunaSpringValue _slideY = LunaSpringValue(this, 0.0, rest: 0.25);
 
   @override
-  void didUpdateWidget(covariant _LunaRoleListRow oldWidget) {
+  void didUpdateWidget(covariant _LunaChatListRow oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
       final RenderObject? box = context.findRenderObject();
@@ -521,7 +679,7 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
 
   @override
   Widget build(BuildContext context) {
-    final LunaRoleListEntry entry = widget.entry;
+    final entry = widget.entry;
     final Color ink = widget.ink;
     final Color accent = widget.accent;
     final bool isLight = widget.isLight;
@@ -532,6 +690,9 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
     final Color secondaryInk = ink.withValues(alpha: isLight ? 0.56 : 0.54);
     final Color timeInk = ink.withValues(alpha: isLight ? 0.46 : 0.44);
     final Color dividerColor = ink.withValues(alpha: isLight ? 0.085 : 0.09);
+    final Color previewAccent = entry.hasDraft || entry.hasUnreadMention
+        ? LunaColors.accentOnGlass(context, accent)
+        : secondaryInk;
 
     return AnimatedBuilder(
       animation: _slideY,
@@ -566,21 +727,21 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
                         children: <Widget>[
                           Stack(
                             children: [
-                              LunaCharacterAvatar(
-                                cardId: entry.card.id,
-                                displayName: entry.displayName,
-                                avatarPath: entry.card.avatarPath,
-                                size: 50.0,
-                              ),
+                              entry.avatar,
                               if (entry.hasUnread)
                                 Positioned(
                                   top: 1,
                                   right: 1,
                                   child: Semantics(
                                     label: '有未读消息',
-                                    child: const Badge(
+                                    child: Badge(
                                       smallSize: 10,
-                                      backgroundColor: Color(0xFFF04438),
+                                      backgroundColor: entry.isGroup
+                                          ? LunaColors.accentOnGlass(
+                                              context,
+                                              accent,
+                                            )
+                                          : const Color(0xFFF04438),
                                     ),
                                   ),
                                 ),
@@ -629,23 +790,24 @@ class _LunaRoleListRowState extends State<_LunaRoleListRow>
                                 const SizedBox(height: 5.0),
                                 Row(
                                   children: <Widget>[
-                                    if (entry.hasDraft)
-                                      Text(
-                                        '[草稿] ',
-                                        style: TextStyle(
-                                          color:
-                                              isLight &&
-                                                  LunaColors.isLight(accent)
-                                              ? const Color(0xFFB33857)
-                                              : accent,
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
-                                          height: 1.25,
-                                        ),
-                                      ),
                                     Expanded(
-                                      child: Text(
-                                        entry.preview,
+                                      child: Text.rich(
+                                        TextSpan(
+                                          children: [
+                                            if (entry.hasDraft ||
+                                                entry.hasUnreadMention)
+                                              TextSpan(
+                                                text: entry.hasDraft
+                                                    ? '[草稿] '
+                                                    : '[有人@我] ',
+                                                style: TextStyle(
+                                                  color: previewAccent,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            TextSpan(text: entry.preview),
+                                          ],
+                                        ),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(

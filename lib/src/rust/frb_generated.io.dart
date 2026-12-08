@@ -6,11 +6,13 @@
 import 'api/app_update.dart';
 import 'api/character_memory.dart';
 import 'api/chat_completion.dart';
+import 'api/group_chat.dart';
 import 'api/image_generation.dart';
 import 'api/luna_core.dart';
 import 'api/proactive.dart';
 import 'api/provider_config.dart';
 import 'api/reply_delivery.dart';
+import 'api/stickers.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -75,6 +77,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupMemberInput dco_decode_box_autoadd_group_member_input(dynamic raw);
+
+  @protected
+  GroupMessageDto dco_decode_box_autoadd_group_message_dto(dynamic raw);
+
+  @protected
+  GroupReactionDto dco_decode_box_autoadd_group_reaction_dto(dynamic raw);
+
+  @protected
+  GroupSpeakerPlanDto dco_decode_box_autoadd_group_speaker_plan_dto(
+    dynamic raw,
+  );
+
+  @protected
+  GroupTurnPlanDto dco_decode_box_autoadd_group_turn_plan_dto(dynamic raw);
+
+  @protected
+  GroupUserMessageInput dco_decode_box_autoadd_group_user_message_input(
+    dynamic raw,
+  );
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -108,6 +132,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShortFollowupDto dco_decode_box_autoadd_short_followup_dto(dynamic raw);
+
+  @protected
+  StickerMediaDto dco_decode_box_autoadd_sticker_media_dto(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -152,6 +179,60 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GeneratedImageResultDto dco_decode_generated_image_result_dto(dynamic raw);
+
+  @protected
+  GroupDetailsDto dco_decode_group_details_dto(dynamic raw);
+
+  @protected
+  GroupMemberDto dco_decode_group_member_dto(dynamic raw);
+
+  @protected
+  GroupMemberInput dco_decode_group_member_input(dynamic raw);
+
+  @protected
+  GroupMentionDto dco_decode_group_mention_dto(dynamic raw);
+
+  @protected
+  GroupMessageDto dco_decode_group_message_dto(dynamic raw);
+
+  @protected
+  GroupMutationDto dco_decode_group_mutation_dto(dynamic raw);
+
+  @protected
+  GroupPreparedReplyDto dco_decode_group_prepared_reply_dto(dynamic raw);
+
+  @protected
+  GroupReactionDto dco_decode_group_reaction_dto(dynamic raw);
+
+  @protected
+  GroupReplyResultDto dco_decode_group_reply_result_dto(dynamic raw);
+
+  @protected
+  GroupReplyStatus dco_decode_group_reply_status(dynamic raw);
+
+  @protected
+  GroupReplyWave dco_decode_group_reply_wave(dynamic raw);
+
+  @protected
+  GroupScheduledTurnDto dco_decode_group_scheduled_turn_dto(dynamic raw);
+
+  @protected
+  GroupSpeakerPlanDto dco_decode_group_speaker_plan_dto(dynamic raw);
+
+  @protected
+  GroupSummaryDto dco_decode_group_summary_dto(dynamic raw);
+
+  @protected
+  GroupTurnMode dco_decode_group_turn_mode(dynamic raw);
+
+  @protected
+  GroupTurnPlanDto dco_decode_group_turn_plan_dto(dynamic raw);
+
+  @protected
+  GroupUnreadDto dco_decode_group_unread_dto(dynamic raw);
+
+  @protected
+  GroupUserMessageInput dco_decode_group_user_message_input(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -199,6 +280,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<GroupMemberDto> dco_decode_list_group_member_dto(dynamic raw);
+
+  @protected
+  List<GroupMemberInput> dco_decode_list_group_member_input(dynamic raw);
+
+  @protected
+  List<GroupMentionDto> dco_decode_list_group_mention_dto(dynamic raw);
+
+  @protected
+  List<GroupMessageDto> dco_decode_list_group_message_dto(dynamic raw);
+
+  @protected
+  List<GroupReactionDto> dco_decode_list_group_reaction_dto(dynamic raw);
+
+  @protected
+  List<GroupSpeakerPlanDto> dco_decode_list_group_speaker_plan_dto(dynamic raw);
+
+  @protected
+  List<GroupSummaryDto> dco_decode_list_group_summary_dto(dynamic raw);
+
+  @protected
   List<MemoryEntryDto> dco_decode_list_memory_entry_dto(dynamic raw);
 
   @protected
@@ -210,10 +312,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ModelCatalogEntry> dco_decode_list_model_catalog_entry(dynamic raw);
 
   @protected
+  List<String?> dco_decode_list_opt_String(dynamic raw);
+
+  @protected
   List<int?> dco_decode_list_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<ProactiveGroupConfigDto> dco_decode_list_proactive_group_config_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ProactiveRoleConfigDto> dco_decode_list_proactive_role_config_dto(
@@ -241,6 +351,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyTargetInput> dco_decode_list_reply_target_input(dynamic raw);
+
+  @protected
+  List<StickerDto> dco_decode_list_sticker_dto(dynamic raw);
+
+  @protected
+  List<StickerMediaDto> dco_decode_list_sticker_media_dto(dynamic raw);
 
   @protected
   LiveCharacterStateDto dco_decode_live_character_state_dto(dynamic raw);
@@ -295,6 +411,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupMessageDto? dco_decode_opt_box_autoadd_group_message_dto(dynamic raw);
+
+  @protected
+  GroupReactionDto? dco_decode_opt_box_autoadd_group_reaction_dto(dynamic raw);
+
+  @protected
+  GroupSpeakerPlanDto? dco_decode_opt_box_autoadd_group_speaker_plan_dto(
+    dynamic raw,
+  );
+
+  @protected
+  GroupTurnPlanDto? dco_decode_opt_box_autoadd_group_turn_plan_dto(dynamic raw);
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -324,12 +454,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ShortFollowupDto? dco_decode_opt_box_autoadd_short_followup_dto(dynamic raw);
 
   @protected
+  StickerMediaDto? dco_decode_opt_box_autoadd_sticker_media_dto(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
   List<ChatMessageTimeInput>? dco_decode_opt_list_chat_message_time_input(
     dynamic raw,
   );
+
+  @protected
+  List<GroupMentionDto>? dco_decode_opt_list_group_mention_dto(dynamic raw);
 
   @protected
   List<ReplyDeliveryTiming>? dco_decode_opt_list_reply_delivery_timing(
@@ -348,10 +487,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ReplyTargetInput>? dco_decode_opt_list_reply_target_input(dynamic raw);
 
   @protected
+  List<StickerMediaDto>? dco_decode_opt_list_sticker_media_dto(dynamic raw);
+
+  @protected
   PersonaConfigDto dco_decode_persona_config_dto(dynamic raw);
 
   @protected
   PersonaLibraryDto dco_decode_persona_library_dto(dynamic raw);
+
+  @protected
+  ProactiveGroupConfigDto dco_decode_proactive_group_config_dto(dynamic raw);
 
   @protected
   ProactiveRoleConfigDto dco_decode_proactive_role_config_dto(dynamic raw);
@@ -402,6 +547,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShortFollowupDto dco_decode_short_followup_dto(dynamic raw);
+
+  @protected
+  StickerAddResultDto dco_decode_sticker_add_result_dto(dynamic raw);
+
+  @protected
+  StickerDto dco_decode_sticker_dto(dynamic raw);
+
+  @protected
+  StickerLibraryScope dco_decode_sticker_library_scope(dynamic raw);
+
+  @protected
+  StickerMediaDto dco_decode_sticker_media_dto(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -476,6 +633,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupMemberInput sse_decode_box_autoadd_group_member_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupMessageDto sse_decode_box_autoadd_group_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupReactionDto sse_decode_box_autoadd_group_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupSpeakerPlanDto sse_decode_box_autoadd_group_speaker_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupTurnPlanDto sse_decode_box_autoadd_group_turn_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupUserMessageInput sse_decode_box_autoadd_group_user_message_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -513,6 +700,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShortFollowupDto sse_decode_box_autoadd_short_followup_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StickerMediaDto sse_decode_box_autoadd_sticker_media_dto(
     SseDeserializer deserializer,
   );
 
@@ -579,6 +771,70 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupDetailsDto sse_decode_group_details_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupMemberDto sse_decode_group_member_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupMemberInput sse_decode_group_member_input(SseDeserializer deserializer);
+
+  @protected
+  GroupMentionDto sse_decode_group_mention_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupMessageDto sse_decode_group_message_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupMutationDto sse_decode_group_mutation_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupPreparedReplyDto sse_decode_group_prepared_reply_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupReactionDto sse_decode_group_reaction_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupReplyResultDto sse_decode_group_reply_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupReplyStatus sse_decode_group_reply_status(SseDeserializer deserializer);
+
+  @protected
+  GroupReplyWave sse_decode_group_reply_wave(SseDeserializer deserializer);
+
+  @protected
+  GroupScheduledTurnDto sse_decode_group_scheduled_turn_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupSpeakerPlanDto sse_decode_group_speaker_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupSummaryDto sse_decode_group_summary_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupTurnMode sse_decode_group_turn_mode(SseDeserializer deserializer);
+
+  @protected
+  GroupTurnPlanDto sse_decode_group_turn_plan_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupUnreadDto sse_decode_group_unread_dto(SseDeserializer deserializer);
+
+  @protected
+  GroupUserMessageInput sse_decode_group_user_message_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -634,6 +890,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<GroupMemberDto> sse_decode_list_group_member_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupMemberInput> sse_decode_list_group_member_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupMentionDto> sse_decode_list_group_mention_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupMessageDto> sse_decode_list_group_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupReactionDto> sse_decode_list_group_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupSpeakerPlanDto> sse_decode_list_group_speaker_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupSummaryDto> sse_decode_list_group_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MemoryEntryDto> sse_decode_list_memory_entry_dto(
     SseDeserializer deserializer,
   );
@@ -649,10 +940,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<String?> sse_decode_list_opt_String(SseDeserializer deserializer);
+
+  @protected
   List<int?> sse_decode_list_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<ProactiveGroupConfigDto> sse_decode_list_proactive_group_config_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ProactiveRoleConfigDto> sse_decode_list_proactive_role_config_dto(
@@ -686,6 +985,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ReplyTargetInput> sse_decode_list_reply_target_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<StickerDto> sse_decode_list_sticker_dto(SseDeserializer deserializer);
+
+  @protected
+  List<StickerMediaDto> sse_decode_list_sticker_media_dto(
     SseDeserializer deserializer,
   );
 
@@ -758,6 +1065,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupMessageDto? sse_decode_opt_box_autoadd_group_message_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupReactionDto? sse_decode_opt_box_autoadd_group_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupSpeakerPlanDto? sse_decode_opt_box_autoadd_group_speaker_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupTurnPlanDto? sse_decode_opt_box_autoadd_group_turn_plan_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -791,10 +1118,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  StickerMediaDto? sse_decode_opt_box_autoadd_sticker_media_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
   List<ChatMessageTimeInput>? sse_decode_opt_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupMentionDto>? sse_decode_opt_list_group_mention_dto(
     SseDeserializer deserializer,
   );
 
@@ -819,10 +1159,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<StickerMediaDto>? sse_decode_opt_list_sticker_media_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PersonaConfigDto sse_decode_persona_config_dto(SseDeserializer deserializer);
 
   @protected
   PersonaLibraryDto sse_decode_persona_library_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProactiveGroupConfigDto sse_decode_proactive_group_config_dto(
     SseDeserializer deserializer,
   );
 
@@ -893,6 +1243,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShortFollowupDto sse_decode_short_followup_dto(SseDeserializer deserializer);
+
+  @protected
+  StickerAddResultDto sse_decode_sticker_add_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StickerDto sse_decode_sticker_dto(SseDeserializer deserializer);
+
+  @protected
+  StickerLibraryScope sse_decode_sticker_library_scope(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StickerMediaDto sse_decode_sticker_media_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -979,6 +1345,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_group_member_input(
+    GroupMemberInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_message_dto(
+    GroupMessageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_reaction_dto(
+    GroupReactionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_speaker_plan_dto(
+    GroupSpeakerPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_turn_plan_dto(
+    GroupTurnPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_group_user_message_input(
+    GroupUserMessageInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -1029,6 +1431,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_short_followup_dto(
     ShortFollowupDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sticker_media_dto(
+    StickerMediaDto self,
     SseSerializer serializer,
   );
 
@@ -1111,6 +1519,111 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_group_details_dto(
+    GroupDetailsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_member_dto(
+    GroupMemberDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_member_input(
+    GroupMemberInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_mention_dto(
+    GroupMentionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_message_dto(
+    GroupMessageDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_mutation_dto(
+    GroupMutationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_prepared_reply_dto(
+    GroupPreparedReplyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_reaction_dto(
+    GroupReactionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_reply_result_dto(
+    GroupReplyResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_reply_status(
+    GroupReplyStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_reply_wave(
+    GroupReplyWave self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_scheduled_turn_dto(
+    GroupScheduledTurnDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_speaker_plan_dto(
+    GroupSpeakerPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_summary_dto(
+    GroupSummaryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_turn_mode(GroupTurnMode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_group_turn_plan_dto(
+    GroupTurnPlanDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_unread_dto(
+    GroupUnreadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_user_message_input(
+    GroupUserMessageInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -1177,6 +1690,48 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_group_member_dto(
+    List<GroupMemberDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_member_input(
+    List<GroupMemberInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_mention_dto(
+    List<GroupMentionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_message_dto(
+    List<GroupMessageDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_reaction_dto(
+    List<GroupReactionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_speaker_plan_dto(
+    List<GroupSpeakerPlanDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_summary_dto(
+    List<GroupSummaryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_memory_entry_dto(
     List<MemoryEntryDto> self,
     SseSerializer serializer,
@@ -1195,6 +1750,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_opt_String(List<String?> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_opt_box_autoadd_u_32(
     List<int?> self,
     SseSerializer serializer,
@@ -1203,6 +1761,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_proactive_group_config_dto(
+    List<ProactiveGroupConfigDto> self,
     SseSerializer serializer,
   );
 
@@ -1245,6 +1809,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_reply_target_input(
     List<ReplyTargetInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_sticker_dto(
+    List<StickerDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_sticker_media_dto(
+    List<StickerMediaDto> self,
     SseSerializer serializer,
   );
 
@@ -1336,6 +1912,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_group_message_dto(
+    GroupMessageDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_reaction_dto(
+    GroupReactionDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_speaker_plan_dto(
+    GroupSpeakerPlanDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_turn_plan_dto(
+    GroupTurnPlanDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
     SseSerializer serializer,
@@ -1378,11 +1978,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_sticker_media_dto(
+    StickerMediaDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_list_chat_message_time_input(
     List<ChatMessageTimeInput>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_group_mention_dto(
+    List<GroupMentionDto>? self,
     SseSerializer serializer,
   );
 
@@ -1411,6 +2026,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_sticker_media_dto(
+    List<StickerMediaDto>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_persona_config_dto(
     PersonaConfigDto self,
     SseSerializer serializer,
@@ -1419,6 +2040,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_persona_library_dto(
     PersonaLibraryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_proactive_group_config_dto(
+    ProactiveGroupConfigDto self,
     SseSerializer serializer,
   );
 
@@ -1515,6 +2142,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_short_followup_dto(
     ShortFollowupDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sticker_add_result_dto(
+    StickerAddResultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sticker_dto(StickerDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sticker_library_scope(
+    StickerLibraryScope self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_sticker_media_dto(
+    StickerMediaDto self,
     SseSerializer serializer,
   );
 

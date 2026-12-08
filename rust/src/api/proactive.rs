@@ -1,6 +1,8 @@
 use crate::api::chat_completion::{RecallDirectiveDto, ReplySegmentQuoteDto, ReplyTypingRhythm};
+use crate::api::group_chat::{proactive as group_proactive, GroupMessageDto};
 use crate::api::provider_config::all_character_cards_snapshot;
 use crate::api::reply_delivery::{ReplyAttention, ReplyDeliveryTiming};
+use crate::api::stickers::StickerMediaDto;
 use crate::background_inbox::{
     ack_inbox_events_internal, get_detached_job_status_internal,
     list_active_detached_jobs_internal, list_pending_inbox_events_internal,
@@ -26,6 +28,22 @@ pub struct ProactiveRoleConfigDto {
     pub last_proactive_at_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProactiveGroupConfigDto {
+    pub group_id: String,
+    pub enabled: bool,
+    pub daily_target_waves: u32,
+    pub unread_backoff_limit: u32,
+    pub consecutive_unread: u32,
+    pub sent_today_count: u32,
+    pub paused_for_unread: bool,
+    pub next_wake_at_ms: Option<i64>,
+    pub last_proactive_at_ms: Option<i64>,
+    pub active_wave_id: Option<String>,
+    pub typing_name: Option<String>,
+    pub next_step_at_ms: Option<i64>,
+}
+
 /// Persistent live character state derived from L2 daily plan & reactive updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveCharacterStateDto {
@@ -43,6 +61,11 @@ pub struct LiveCharacterStateDto {
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundInboxEventDto {
+    pub group_message: Option<GroupMessageDto>,
+    pub group_reaction_message: Option<GroupMessageDto>,
+    pub group_wave_id: Option<String>,
+    pub group_typing_name: Option<String>,
+    pub group_next_step_at_ms: Option<i64>,
     pub delivery_timing: Option<Vec<ReplyDeliveryTiming>>,
     pub silent_completion: Option<bool>,
     pub followup_delay_sec: Option<u32>,
@@ -64,6 +87,7 @@ pub struct BackgroundInboxEventDto {
     pub recall_directive: Option<RecallDirectiveDto>,
     pub typing_rhythm: ReplyTypingRhythm,
     pub generated_image_path: Option<String>,
+    pub sticker: Option<StickerMediaDto>,
     pub generated_image_mime: Option<String>,
     pub generated_image_is_sprite_sheet: bool,
     pub created_at_ms: i64,
@@ -112,6 +136,52 @@ pub fn load_proactive_role_config(
     let clock = resolve_local_clock(now_ms, local_offset_minutes);
     let state = load_proactive_state(&store, &card_id)?;
     Ok(to_config_dto(state, &clock.local_date))
+}
+
+pub fn list_proactive_group_configs(
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Result<Vec<ProactiveGroupConfigDto>, String> {
+    Store::current()
+        .and_then(|store| group_proactive::list_configs(&store, now_ms, local_offset_minutes))
+        .map_err(|e| e.to_string())
+}
+
+pub fn load_proactive_group_config(
+    group_id: String,
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Result<ProactiveGroupConfigDto, String> {
+    Store::current()
+        .and_then(|store| {
+            group_proactive::load_config(&store, &group_id, now_ms, local_offset_minutes)
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub fn set_group_proactive_enabled(
+    group_id: String,
+    enabled: bool,
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Result<ProactiveGroupConfigDto, String> {
+    Store::current()
+        .and_then(|store| {
+            group_proactive::set_enabled(&store, &group_id, enabled, now_ms, local_offset_minutes)
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub fn record_group_proactive_activity(
+    group_id: String,
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Result<ProactiveGroupConfigDto, String> {
+    Store::current()
+        .and_then(|store| {
+            group_proactive::record_open(&store, &group_id, now_ms, local_offset_minutes)
+        })
+        .map_err(|e| e.to_string())
 }
 
 pub fn list_proactive_role_configs(

@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 
+import 'package:luna/models/luna_group_mentions.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
+import 'package:luna/src/rust/api/stickers.dart';
 
 /// Identifies who authored a message in Luna's conversation feed.
 enum LunaMessageSender { user, ai }
@@ -10,6 +12,75 @@ enum LunaReplyState { pending, failed }
 
 /// Live reply activity for the open conversation.
 enum LunaTopPillStatus { idle, typing }
+
+/// A history-owned copy of the sticker and its static first frame.
+@immutable
+class LunaStickerAttachment {
+  const LunaStickerAttachment({
+    required this.filePath,
+    required this.thumbPath,
+    required this.isAnimated,
+    required this.width,
+    required this.height,
+    this.stickerId,
+    this.sha256,
+    this.mimeType,
+    this.description,
+  });
+
+  LunaStickerAttachment.fromMedia(StickerMediaDto media)
+    : filePath = media.filePath,
+      thumbPath = media.thumbPath,
+      isAnimated = media.isAnimated,
+      width = media.width,
+      height = media.height,
+      stickerId = media.stickerId,
+      sha256 = media.sha256,
+      mimeType = media.mimeType,
+      description = media.description;
+
+  final String filePath;
+  final String thumbPath;
+  final bool isAnimated;
+  final int width;
+  final int height;
+  final String? stickerId;
+  final String? sha256;
+  final String? mimeType;
+  final String? description;
+
+  static final _legacyHash = RegExp(r'(?:^|[/\\])sticker_([a-f0-9]{64})\.');
+  String? get contentHash =>
+      sha256 ?? _legacyHash.firstMatch(thumbPath)?.group(1);
+
+  StickerMediaDto? get media {
+    final hash = contentHash;
+    final mime =
+        mimeType ??
+        switch (filePath.split('.').last.toLowerCase()) {
+          'png' => 'image/png',
+          'webp' => 'image/webp',
+          'gif' => 'image/gif',
+          'jpeg' || 'jpg' => 'image/jpeg',
+          _ => null,
+        };
+    if (hash == null || mime == null) return null;
+    return StickerMediaDto(
+      stickerId: stickerId,
+      filePath: filePath,
+      thumbPath: thumbPath,
+      mimeType: mime,
+      isAnimated: isAnimated,
+      width: width,
+      height: height,
+      sha256: hash,
+      description: description,
+    );
+  }
+
+  LunaPickedPhoto get firstFrame =>
+      LunaPickedPhoto(path: thumbPath, name: 'sticker.png');
+}
 
 /// Payload submitted through the chat composer.
 @immutable
@@ -35,6 +106,17 @@ class LunaChatMessage {
     required this.sender,
     this.text = '',
     this.photos = const <LunaPickedPhoto>[],
+    this.sticker,
+    this.senderCardId,
+    this.senderName,
+    this.mentionedCardIds = const [],
+    this.isMentionAll = false,
+    this.mentionsUser = false,
+    this.groupMentionRanges = const [],
+    this.isSystemEvent = false,
+    this.groupPosition,
+    this.groupReactions = const {},
+    this.groupRecalled = false,
     this.reactionEmoji,
     this.sentAtMs,
     this.sentAtOffsetMinutes,
@@ -53,6 +135,23 @@ class LunaChatMessage {
   final LunaMessageSender sender;
   final String text;
   final List<LunaPickedPhoto> photos;
+  final LunaStickerAttachment? sticker;
+
+  /// Group history keeps the sender's name even after a card is removed.
+  final String? senderCardId;
+  final String? senderName;
+  final List<String> mentionedCardIds;
+  final bool isMentionAll;
+  final bool mentionsUser;
+  final List<LunaMentionRange> groupMentionRanges;
+  final bool isSystemEvent;
+  final int? groupPosition;
+
+  /// The latest emoji reaction by each group member, keyed by card ID.
+  final Map<String, String> groupReactions;
+
+  /// Groups store recall as a flag without a separate recall timestamp.
+  final bool groupRecalled;
 
   /// Optional native Android emoji reaction added by the AI onto a specific
   /// meaningful user message (e.g. `👍`, `❤️`, `🥰`).
@@ -80,12 +179,15 @@ class LunaChatMessage {
   final bool replyDeferred;
   final ReplyDeliveryTiming? deliveryTiming;
 
-  bool get isUser => sender == LunaMessageSender.user;
+  bool get isUser => !isSystemEvent && sender == LunaMessageSender.user;
   bool get hasText => text.trim().isNotEmpty;
   bool get hasPhotos => photos.isNotEmpty;
-  bool get isRecalled => recall != null;
+  bool get hasSticker => sticker != null;
+  int get visualAttachmentCount => photos.length + (hasSticker ? 1 : 0);
+  bool get isRecalled => recall != null || groupRecalled;
   bool get hasReaction =>
       reactionEmoji != null && reactionEmoji!.trim().isNotEmpty;
+  bool get hasGroupReactions => groupReactions.isNotEmpty;
   String? get failedReplyGroupId =>
       isUser && replyState == LunaReplyState.failed
       ? replyGroupId ?? replyTurnId
@@ -100,6 +202,12 @@ class LunaChatMessage {
   LunaChatMessage copyWith({
     String? text,
     List<LunaPickedPhoto>? photos,
+    String? senderCardId,
+    String? senderName,
+    List<String>? mentionedCardIds,
+    bool? isMentionAll,
+    Map<String, String>? groupReactions,
+    bool? groupRecalled,
     String? reactionEmoji,
     ({String text, int atMs})? recall,
     bool clearReaction = false,
@@ -120,6 +228,17 @@ class LunaChatMessage {
       sender: sender,
       text: text ?? this.text,
       photos: photos ?? this.photos,
+      sticker: sticker,
+      senderCardId: senderCardId ?? this.senderCardId,
+      senderName: senderName ?? this.senderName,
+      mentionedCardIds: mentionedCardIds ?? this.mentionedCardIds,
+      isMentionAll: isMentionAll ?? this.isMentionAll,
+      mentionsUser: mentionsUser,
+      groupMentionRanges: groupMentionRanges,
+      isSystemEvent: isSystemEvent,
+      groupPosition: groupPosition,
+      groupReactions: groupReactions ?? this.groupReactions,
+      groupRecalled: groupRecalled ?? this.groupRecalled,
       sentAtMs: sentAtMs ?? this.sentAtMs,
       sentAtOffsetMinutes: sentAtOffsetMinutes ?? this.sentAtOffsetMinutes,
       localDate: localDate ?? this.localDate,
@@ -151,6 +270,7 @@ class LunaConversationSummary {
     required this.id,
     required this.title,
     this.characterCardId,
+    this.groupId,
     this.isPinned = false,
     this.isArchived = false,
     this.hasUnread = false,
@@ -159,9 +279,12 @@ class LunaConversationSummary {
   final String id;
   final String title;
   final String? characterCardId;
+  final String? groupId;
   final bool isPinned;
   final bool isArchived;
   final bool hasUnread;
+
+  bool get isGroup => groupId != null;
 
   String characterCardIdOr(String defaultId) {
     final id = characterCardId;
@@ -179,6 +302,7 @@ class LunaConversationSummary {
       id: id,
       title: title ?? this.title,
       characterCardId: characterCardId ?? this.characterCardId,
+      groupId: groupId,
       isPinned: isPinned ?? this.isPinned,
       isArchived: isArchived ?? this.isArchived,
       hasUnread: hasUnread ?? this.hasUnread,

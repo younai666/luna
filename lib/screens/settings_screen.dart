@@ -5,9 +5,13 @@ import 'package:flutter/services.dart';
 
 import 'package:luna/screens/appearance_screen.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
+import 'package:luna/screens/luna_sticker_library_screen.dart';
 import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/services/luna_sticker_library.dart';
+import 'package:luna/services/luna_user_profile.dart';
 import 'package:luna/services/luna_updates.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -15,6 +19,7 @@ import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_glass_text_editor.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_update_island.dart';
 
@@ -26,8 +31,10 @@ class SettingsScreen extends StatefulWidget {
 
   static const Key screenKey = Key('luna_settings_screen');
   static const Key backButtonKey = Key('luna_settings_back');
+  static const Key nicknameKey = Key('luna_settings_nickname');
   static const Key personaEntryKey = Key('luna_settings_persona_entry');
   static const Key memoryEntryKey = Key('luna_settings_memory_entry');
+  static const Key stickerEntryKey = Key('luna_settings_sticker_entry');
   static const Key appearanceEntryKey = Key('luna_settings_appearance_entry');
   static const Key specialEntryKey = Key('luna_settings_special_entry');
   static const Key aboutRowKey = Key('luna_settings_about');
@@ -40,6 +47,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final ScrollController _scrollController = ScrollController();
   final Future<LunaAppInfo?> _appInfo = LunaUpdates.appInfo();
   bool _checking = false;
+  bool _editingNickname = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.embeddedInTab) {
+      runLunaDetached(LunaUserProfile.load(), LunaEvent.storageFailed);
+      runLunaDetached(LunaStickerLibrary.ai.load(), LunaEvent.storageFailed);
+    }
+  }
+
+  Future<void> _editNickname(BuildContext context, String nickname) async {
+    if (_editingNickname) return;
+    _editingNickname = true;
+    try {
+      final next = await showLunaGlassTextEditor(
+        context,
+        title: '用户昵称',
+        initialText: nickname,
+        limit: 32,
+        fieldKey: const Key('luna_user_nickname_edit'),
+      );
+      if (next != null && next != nickname) await LunaUserProfile.save(next);
+    } catch (_) {
+      if (context.mounted) showLunaToast(context, '昵称未保存', isError: true);
+    } finally {
+      _editingNickname = false;
+    }
+  }
 
   Future<void> _checkUpdate() async {
     if (_checking) return;
@@ -215,6 +251,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       buildChildren: (BuildContext context) {
         return [
           LiquidGlassCard(
+            borderRadius: 26,
+            child: ValueListenableBuilder(
+              valueListenable: LunaUserProfile.nickname,
+              builder: (_, nickname, _) => LunaSettingsRow(
+                rowKey: SettingsScreen.nicknameKey,
+                leading: const SizedBox.shrink(),
+                title: nickname.isEmpty ? '用户昵称' : nickname,
+                onTap: () => _editNickname(context, nickname),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          LiquidGlassCard(
             borderRadius: 26.0,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -235,6 +284,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: (color) => LunaGlyph.memory(size: 20, color: color),
                   title: '记忆集',
                   onTap: () => _pushScreen(const MemoryCollectionScreen()),
+                ),
+                const LunaGlassCardDivider(indent: 52),
+                ListenableBuilder(
+                  listenable: LunaStickerLibrary.ai.changes,
+                  builder: (_, _) => LunaSettingsRow(
+                    rowKey: SettingsScreen.stickerEntryKey,
+                    icon: (color) => LunaGlyph.sticker(size: 20, color: color),
+                    title: '表情集',
+                    trailingText: '${LunaStickerLibrary.ai.items.length} 张',
+                    onTap: () =>
+                        _pushScreen(const LunaStickerLibraryScreen(ai: true)),
+                  ),
                 ),
               ],
             ),
@@ -270,7 +331,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 LunaSettingsRow(
                   rowKey: const Key('luna_settings_update'),
-                  icon: (color) => LunaGlyph.systemUpdate(color: color, size: 20),
+                  icon: (color) =>
+                      LunaGlyph.systemUpdate(color: color, size: 20),
                   title: '检查更新',
                   trailingText: _checking ? '检查中…' : null,
                   onTap: _checkUpdate,

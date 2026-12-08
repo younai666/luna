@@ -1,18 +1,29 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
+import 'package:luna/screens/luna_group_chat_screen.dart';
+import 'package:luna/screens/luna_group_editor_screen.dart';
 import 'package:luna/screens/moments_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_background_bridge.dart';
+import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_user_profile.dart';
+import 'package:luna/services/luna_sticker_library.dart';
+import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_shared_stickers.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
 import 'luna_chat_engine.dart';
@@ -45,9 +56,15 @@ class _LunaHomePageState extends State<LunaHomePage>
   static const Duration _tabFadeOutDuration = Duration(milliseconds: 210);
 
   late final LunaChatEngine _engine;
+  late final LunaGroupChats _groups;
   late final List<AnimationController> _tabOpacities;
   int _selectedTab = 0;
   bool _creatingRole = false;
+  bool _navigatingGroup = false;
+  ({String id, LunaGlassPageRoute<void> route})? _activeGroupRoute;
+  int _groupLinkGeneration = 0;
+  bool _showingShare = false;
+  bool get _android => !kIsWeb && Platform.isAndroid;
 
   @override
   void initState() {
@@ -59,11 +76,16 @@ class _LunaHomePageState extends State<LunaHomePage>
         if (mounted) showLunaToast(context, message, isError: isError);
       },
     );
+    _groups = _engine.groupChats;
     LunaBackgroundBridge.ensureHandlerRegistered();
     LunaBackgroundBridge.onNotificationDeepLink = _handleNotificationDeepLink;
+    LunaBackgroundBridge.onGroupNotificationDeepLink = _consumeGroupDeepLink;
+    LunaBackgroundBridge.onGroupProactiveUpdated =
+        _engine.handleNativeGroupProactiveUpdated;
     LunaBackgroundBridge.onDetachedJobUpdated =
         _engine.handleNativeDetachedJobUpdated;
     unawaited(_consumeInitialDeepLink());
+    _consumeGroupDeepLink();
     _tabOpacities = List<AnimationController>.generate(
       _tabCount,
       (int i) => AnimationController(
@@ -74,15 +96,74 @@ class _LunaHomePageState extends State<LunaHomePage>
       ),
       growable: false,
     );
+    if (_android) {
+      LunaSharedStickers.listen(_scheduleSharedStickers);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _scheduleSharedStickers();
+        runLunaDetached(_resumeStickerTagging(), LunaEvent.storageFailed);
+        runLunaDetached(_refreshGroups(), LunaEvent.storageFailed);
+      });
+    }
+  }
+
+  Future<void> _resumeStickerTagging() async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) await scheduleAiStickerTagging();
+  }
+
+  void _scheduleSharedStickers() {
+    if (mounted && !_showingShare) {
+      runLunaDetached(_showSharedStickers(), LunaEvent.storageFailed);
+    }
+  }
+
+  Future<void> _showSharedStickers() async {
+    _showingShare = true;
+    try {
+      while (mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        final id = await LunaSharedStickers.pending();
+        if (!mounted ||
+            id == null ||
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed) {
+          return;
+        }
+        final appearance = LunaRustBridge.appearanceConfig.value;
+        final chat = _engine.openCardId != null || _groups.hasOpenGroup;
+        await LunaSharedStickers.showDestination(
+          context,
+          id: id,
+          canvas: Color(
+            chat ? appearance.chatBgColor : appearance.settingsBgColor,
+          ),
+          wallpaper: chat
+              ? appearance.chatBgImagePath
+              : appearance.settingsBgImagePath,
+        );
+      }
+    } finally {
+      _showingShare = false;
+    }
   }
 
   @override
   void dispose() {
+    if (_android) LunaSharedStickers.listen(null);
     if (identical(
       LunaBackgroundBridge.onNotificationDeepLink,
       _handleNotificationDeepLink,
     )) {
       LunaBackgroundBridge.onNotificationDeepLink = null;
+    }
+    if (LunaBackgroundBridge.onGroupNotificationDeepLink ==
+        _consumeGroupDeepLink) {
+      LunaBackgroundBridge.onGroupNotificationDeepLink = null;
+    }
+    if (LunaBackgroundBridge.onGroupProactiveUpdated ==
+        _engine.handleNativeGroupProactiveUpdated) {
+      LunaBackgroundBridge.onGroupProactiveUpdated = null;
     }
     if (identical(
       LunaBackgroundBridge.onDetachedJobUpdated,
@@ -105,6 +186,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   }
 
   Future<void> _handleNotificationDeepLink(String cardId) async {
+    ++_groupLinkGeneration;
     await _engine.waitForHistoryReady();
     if (!mounted) return;
     if (LunaRustBridge.characterCard(cardId) == null) {
@@ -130,6 +212,33 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
   }
 
+  void _consumeGroupDeepLink() {
+    runLunaDetached(_handleGroupDeepLink(), LunaEvent.backgroundFailed);
+  }
+
+  Future<void> _handleGroupDeepLink() async {
+    final id = await LunaBackgroundBridge.consumeGroupDeepLink();
+    if (!mounted || id == null) return;
+    final request = ++_groupLinkGeneration;
+    bool current() => mounted && request == _groupLinkGeneration;
+    await _engine.syncBackgroundInbox();
+    if (!current()) return;
+    final known = _groups.detailsFor(id);
+    final details = known ?? await LunaGroupBridge.findDetails(id);
+    if (!mounted || details == null || request != _groupLinkGeneration) return;
+
+    _selectTab(0);
+    final nav = Navigator.of(context);
+    final active = _activeGroupRoute;
+    if (active != null && active.id == id && active.route.isActive) {
+      nav.popUntil((route) => route == active.route || route.isFirst);
+      return;
+    }
+    nav.popUntil((route) => route.isFirst);
+    if (active != null) await active.route.completed;
+    if (current()) await _showGroup(details);
+  }
+
   @override
   void didHaveMemoryPressure() {
     _engine.handleMemoryPressure();
@@ -138,7 +247,19 @@ class _LunaHomePageState extends State<LunaHomePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _engine.handleLifecycleState(state);
-    if (state == AppLifecycleState.resumed) widget.onResume?.call();
+    if (state == AppLifecycleState.resumed) {
+      widget.onResume?.call();
+      if (_android) {
+        _scheduleSharedStickers();
+        runLunaDetached(_refreshGroups(), LunaEvent.storageFailed);
+        if (_selectedTab == 2) {
+          runLunaDetached(
+            LunaStickerLibrary.ai.load(),
+            LunaEvent.storageFailed,
+          );
+        }
+      }
+    }
   }
 
   void _selectTab(int nextIndex) {
@@ -148,6 +269,10 @@ class _LunaHomePageState extends State<LunaHomePage>
     FocusManager.instance.primaryFocus?.unfocus();
     final bool disable = MediaQuery.disableAnimationsOf(context);
     setState(() => _selectedTab = nextIndex);
+    if (nextIndex == 2) {
+      runLunaDetached(LunaStickerLibrary.ai.load(), LunaEvent.storageFailed);
+      runLunaDetached(LunaUserProfile.load(), LunaEvent.storageFailed);
+    }
     for (int i = 0; i < _tabCount; i++) {
       final AnimationController ctrl = _tabOpacities[i];
       if (disable) {
@@ -162,11 +287,13 @@ class _LunaHomePageState extends State<LunaHomePage>
 
   void _openRoleChat(String cardId) {
     FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).push<void>(_roleChatRoute(cardId));
+  }
+
+  LunaGlassPageRoute<void> _roleChatRoute(String cardId) {
     unawaited(_engine.enterRoleChat(cardId));
-    Navigator.of(context).push<void>(
-      LunaGlassPageRoute<void>(
-        builder: (_) => LunaChatScreen(cardId: cardId, engine: _engine),
-      ),
+    return LunaGlassPageRoute<void>(
+      builder: (_) => LunaChatScreen(cardId: cardId, engine: _engine),
     );
   }
 
@@ -193,6 +320,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     try {
       await _engine.deleteRoleChat(cardId);
       await LunaRustBridge.deleteCharacterCardEntry(cardId);
+      if (_android) runLunaDetached(_refreshGroups(), LunaEvent.storageFailed);
       if (mounted) {
         showLunaToast(
           context,
@@ -209,6 +337,73 @@ class _LunaHomePageState extends State<LunaHomePage>
           isError: true,
           anchor: LunaToastAnchor.floating,
         );
+      }
+    }
+  }
+
+  Future<void> _refreshGroups() async {
+    await _engine.waitForHistoryReady();
+    if (mounted) await _groups.refresh();
+  }
+
+  Future<void> _createGroup() async {
+    if (_navigatingGroup) return;
+    _navigatingGroup = true;
+    try {
+      final route = LunaGlassPageRoute<GroupDetailsDto>(
+        builder: (_) => const LunaGroupEditorScreen.create(),
+      );
+      final details = await Navigator.of(context).push(route);
+      await route.completed;
+      if (details != null && mounted) {
+        _groups.updateDetails(details);
+        await _showGroup(details);
+      }
+    } finally {
+      _navigatingGroup = false;
+    }
+  }
+
+  Future<void> _openGroup(LunaGroupListEntry entry) async {
+    if (_navigatingGroup) return;
+    _navigatingGroup = true;
+    try {
+      await _showGroup(entry.details);
+    } finally {
+      _navigatingGroup = false;
+    }
+  }
+
+  Future<void> _showGroup(GroupDetailsDto details) async {
+    await _engine.waitForHistoryReady();
+    if (!mounted) return;
+    final id = details.group.groupId;
+    if (_groups.detailsFor(id) == null) _groups.updateDetails(details);
+    final route = LunaGlassPageRoute<void>(
+      builder: (_) => LunaGroupChatScreen(
+        details: details,
+        groups: _groups,
+        privateChatRoute: _roleChatRoute,
+      ),
+    );
+    _activeGroupRoute = (id: id, route: route);
+    try {
+      await Navigator.of(context).push(route);
+      _groups.setVisible(id, false);
+      await route.completed;
+    } finally {
+      if (mounted) _groups.close(id);
+      if (_activeGroupRoute?.route == route) _activeGroupRoute = null;
+    }
+  }
+
+  Future<void> _manageGroup(String id, {required bool delete}) async {
+    try {
+      await (delete ? _groups.delete(id) : _groups.clear(id));
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      if (mounted) {
+        showLunaToast(context, delete ? '无法删除群聊' : '无法清空群聊', isError: true);
       }
     }
   }
@@ -243,7 +438,7 @@ class _LunaHomePageState extends State<LunaHomePage>
 
         final List<Widget> tabPages = <Widget>[
           ListenableBuilder(
-            listenable: _engine,
+            listenable: Listenable.merge([_engine, _groups]),
             builder: (context, _) => LunaChatListScreen(
               conversations: _engine.conversations,
               messagesByConversation: _engine.messagesByConversation,
@@ -264,6 +459,12 @@ class _LunaHomePageState extends State<LunaHomePage>
                 }
               },
               onDeleteRole: _deleteRole,
+              groups: _groups.entries,
+              onCreateGroup: _createGroup,
+              onOpenGroup: _openGroup,
+              onTogglePinGroup: _groups.togglePin,
+              onClearGroup: (id) => _manageGroup(id, delete: false),
+              onDeleteGroup: (id) => _manageGroup(id, delete: true),
             ),
           ),
           const MomentsScreen(),

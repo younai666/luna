@@ -1,11 +1,17 @@
+use std::{borrow::Cow, ops::Range};
+
 use chrono::{DateTime, NaiveDate};
 use serde_json::Value;
 use url::Url;
 
+use super::result_formats::{
+    parse_bilibili_json, parse_brave_html, parse_rss_items, parse_sogou_html,
+};
+use super::transport::MAX_SEARCH_BODY_BYTES;
 use super::{
-    clean_snippet, contains_cjk, extract_xml_tag,
-    fetch_bounded_text, fetch_text, is_domain, is_public_https, news_terms, FailureKind, Instant,
-    SearchEngine, SearchQuery, WebSearchHit, APP_UA, MAX_SEARCH_BODY_BYTES,
+    clean_snippet, contains_cjk, extract_xml_tag, fetch_bounded_text, fetch_text, is_domain,
+    is_public_https, news_terms, FailureKind, Instant, SearchEngine, SearchQuery, WebSearchHit,
+    APP_UA, BROWSER_UA,
 };
 
 const MOE_HOST: &str = "zh.moegirl.org.cn";
@@ -185,6 +191,34 @@ pub(super) async fn search(
     use SearchEngine::*;
     let keywords = &query.keywords;
     match engine {
+        BilibiliJson => {
+            let (url, published_between) = bilibili_search_request(query, super::unix_now());
+            let body = fetch_bounded_text(url.as_str(), BROWSER_UA, deadline).await?;
+            parse_bilibili_json(&body, limit, published_between)
+        }
+        BraveHtml | SogouHtml | BingNewsZh | GoogleNewsRssZh => {
+            let url = public_search_url(engine, query);
+            let body = fetch_bounded_text(url.as_str(), BROWSER_UA, deadline).await?;
+            match engine {
+                BraveHtml => Ok(parse_brave_html(&body, limit)),
+                SogouHtml => Ok(parse_sogou_html(&body, limit)),
+                BingNewsZh => Ok(parse_rss_items(&body, "bing_news_zh", limit)),
+                GoogleNewsRssZh => {
+                    let headlines = url.path() == "/rss";
+                    let mut hits = parse_rss_items(
+                        &body,
+                        "google_news_rss_zh",
+                        if headlines { 100 } else { limit },
+                    );
+                    if headlines {
+                        hits.sort_by(|left, right| right.pub_date.cmp(&left.pub_date));
+                        hits.truncate(limit);
+                    }
+                    Ok(hits)
+                }
+                _ => unreachable!(),
+            }
+        }
         MoeWiki => {
             let title = wiki_subject(query);
             if title.chars().count() > 36 || title.is_empty() {
@@ -281,6 +315,313 @@ pub(super) async fn search(
         }
         _ => unreachable!("ordinary search engine"),
     }
+}
+
+#[derive(Clone, Copy)]
+enum RecentRange {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl RecentRange {
+    fn in_query(query: &str) -> Option<(Self, Range<usize>)> {
+        let lower = query.to_ascii_lowercase();
+        let phrases: &[(Self, &[&str])] = &[
+            (
+                Self::Day,
+                &[
+                    "过去24小时",
+                    "过去 24 小时",
+                    "今天",
+                    "今日",
+                    "last 24 hours",
+                    "today",
+                ],
+            ),
+            (
+                Self::Week,
+                &[
+                    "最近一周",
+                    "过去一周",
+                    "最近7天",
+                    "过去7天",
+                    "近一周",
+                    "近7天",
+                    "近 7 天",
+                    "past week",
+                    "last 7 days",
+                ],
+            ),
+            (
+                Self::Month,
+                &[
+                    "最近一个月",
+                    "过去一个月",
+                    "最近30天",
+                    "过去30天",
+                    "近一月",
+                    "近30天",
+                    "近 30 天",
+                    "past month",
+                    "last 30 days",
+                ],
+            ),
+            (
+                Self::Year,
+                &[
+                    "最近一年",
+                    "过去一年",
+                    "近一年",
+                    "近365天",
+                    "近 365 天",
+                    "past year",
+                    "last 365 days",
+                ],
+            ),
+        ];
+        phrases.iter().find_map(|(range, phrases)| {
+            phrases.iter().copied().find_map(|phrase| {
+                lower.match_indices(phrase).find_map(|(start, _)| {
+                    let end = start + phrase.len();
+                    let bounded = (start == 0
+                        || !lower.as_bytes()[start - 1].is_ascii_alphanumeric())
+                        && (end == lower.len() || !lower.as_bytes()[end].is_ascii_alphanumeric());
+                    (!phrase.is_ascii() || bounded).then_some((*range, start..end))
+                })
+            })
+        })
+    }
+
+    fn days(self) -> u64 {
+        match self {
+            Self::Day => 1,
+            Self::Week => 7,
+            Self::Month => 30,
+            Self::Year => 365,
+        }
+    }
+
+    fn brave(self) -> &'static str {
+        match self {
+            Self::Day => "pd",
+            Self::Week => "pw",
+            Self::Month => "pm",
+            Self::Year => "py",
+        }
+    }
+
+    fn sogou(self) -> &'static str {
+        match self {
+            Self::Day => "inttime_day",
+            Self::Week => "inttime_week",
+            Self::Month => "inttime_month",
+            Self::Year => "inttime_year",
+        }
+    }
+}
+
+fn explicit_bilibili_range(query: &str) -> Option<((u64, u64), Range<usize>)> {
+    let mut dates = query
+        .as_bytes()
+        .windows(10)
+        .enumerate()
+        .filter_map(|(start, bytes)| {
+            if bytes[4] != b'-'
+                || bytes[7] != b'-'
+                || (start > 0 && query.as_bytes()[start - 1].is_ascii_digit())
+                || query
+                    .as_bytes()
+                    .get(start + 10)
+                    .is_some_and(u8::is_ascii_digit)
+            {
+                return None;
+            }
+            let value = query.get(start..start + 10)?;
+            NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .map(|date| (start, date))
+        });
+    let (start, from) = dates.next()?;
+    let (end, through) = dates.next()?;
+    if end < start + 10
+        || from > through
+        || !matches!(
+            query[start + 10..end].trim(),
+            "至" | "到" | "~" | "～" | "—" | "–" | "-" | ".." | "to"
+        )
+    {
+        return None;
+    }
+    let from = from.and_hms_opt(0, 0, 0)?.and_utc().timestamp() - 8 * 3600;
+    let through = through.and_hms_opt(23, 59, 59)?.and_utc().timestamp() - 8 * 3600;
+    Some((
+        (from.try_into().ok()?, through.try_into().ok()?),
+        start..end + 10,
+    ))
+}
+
+pub(super) fn bilibili_subject(raw: &str) -> Cow<'_, str> {
+    let explicit = explicit_bilibili_range(raw);
+    let span = explicit
+        .as_ref()
+        .map(|(_, span)| span.clone())
+        .or_else(|| RecentRange::in_query(raw).map(|(_, span)| span));
+    let Some(span) = span else {
+        return Cow::Borrowed(raw);
+    };
+    let mut before = raw[..span.start].trim_end();
+    let mut after = raw[span.end..].trim_start();
+    if explicit.is_some() {
+        before = before.strip_suffix('从').unwrap_or(before).trim_end();
+        after = ["期间", "之间"]
+            .into_iter()
+            .find_map(|suffix| after.strip_prefix(suffix))
+            .unwrap_or(after)
+            .trim_start();
+    }
+    match (before.is_empty(), after.is_empty()) {
+        (false, false) => Cow::Owned(format!("{before} {after}")),
+        (false, true) => Cow::Borrowed(before),
+        (true, false) => Cow::Borrowed(after),
+        (true, true) => Cow::Borrowed(raw),
+    }
+}
+
+pub(super) fn chinese_headline_feed(query: &SearchQuery) -> bool {
+    if query.platform.is_some()
+        || super::is_international_news(&query.keywords)
+        || !contains_cjk(&query.keywords)
+        || !super::topical_query(&query.keywords)
+    {
+        return false;
+    }
+    let query = query.exact_subject.as_deref().unwrap_or(&query.keywords);
+    let without_range = RecentRange::in_query(query)
+        .map(|(_, span)| format!("{} {}", &query[..span.start], &query[span.end..]));
+    let core = news_terms(without_range.as_deref().unwrap_or(query));
+    const GENERIC: &[&str] = &[
+        "中国大陆",
+        "中国",
+        "國內",
+        "国内",
+        "大陸",
+        "大陆",
+        "新闻",
+        "新聞",
+        "热点",
+        "熱點",
+        "头条",
+        "頭條",
+        "热搜",
+        "熱搜",
+        "消息",
+        "事件",
+        "时事",
+        "時事",
+        "时政",
+        "時政",
+        "大事",
+        "有啥",
+        "有何",
+        "有什么",
+        "有什麼",
+        "的",
+        "一下",
+    ];
+    let mut core: String = core.chars().filter(|ch| ch.is_alphanumeric()).collect();
+    for generic in GENERIC {
+        core = core.replace(generic, "");
+    }
+    core.is_empty()
+}
+
+fn bilibili_search_request(query: &SearchQuery, now: u64) -> (Url, Option<(u64, u64)>) {
+    const DAY: u64 = 86_400;
+    const CHINA_UTC_OFFSET: u64 = 8 * 3600;
+    let keywords = bilibili_subject(query.exact_subject.as_deref().unwrap_or(&query.keywords));
+    let dates = explicit_bilibili_range(&query.keywords)
+        .map(|(dates, _)| dates)
+        .or_else(|| {
+            let (range, _) = RecentRange::in_query(&query.keywords)?;
+            let start_today = now.saturating_sub((now + CHINA_UTC_OFFSET) % DAY);
+            let begin = start_today.saturating_sub((range.days() - 1) * DAY);
+            Some((begin, start_today + DAY - 1))
+        });
+    let mut url = Url::parse("https://api.bilibili.com/x/web-interface/search/type")
+        .expect("fixed Bilibili search endpoint");
+    let mut args = url.query_pairs_mut();
+    args.extend_pairs([
+        ("keyword", keywords.as_ref()),
+        ("search_type", "video"),
+        ("page", "1"),
+        ("page_size", "20"),
+        ("__refresh__", "true"),
+        ("single_column", "0"),
+    ]);
+    if let Some((begin, end)) = dates {
+        args.append_pair("pubtime_begin_s", &begin.to_string());
+        args.append_pair("pubtime_end_s", &end.to_string());
+    }
+    drop(args);
+    (url, dates)
+}
+
+fn public_search_url(engine: SearchEngine, query: &SearchQuery) -> Url {
+    use SearchEngine::*;
+    let keywords = query.for_engine(engine);
+    let range = RecentRange::in_query(&query.keywords).map(|(range, _)| range);
+    let headlines = engine == GoogleNewsRssZh && chinese_headline_feed(query);
+    let (base, parameters) = match engine {
+        BraveHtml => (
+            "https://search.brave.com/search",
+            vec![("q", keywords.as_str()), ("source", "web")],
+        ),
+        SogouHtml => (
+            "https://www.sogou.com/web",
+            vec![("query", keywords.as_str()), ("page", "1")],
+        ),
+        // Bing News does not serve RSS for the zh-CN market. Hong Kong's
+        // news market with a Simplified Chinese UI returns the Chinese feed.
+        BingNewsZh => (
+            "https://www.bing.com/news/search",
+            vec![
+                ("q", keywords.as_str()),
+                ("format", "rss"),
+                ("mkt", "en-HK"),
+                ("setlang", "zh-hans"),
+                ("cc", "HK"),
+            ],
+        ),
+        GoogleNewsRssZh => (
+            if headlines {
+                "https://news.google.com/rss"
+            } else {
+                "https://news.google.com/rss/search"
+            },
+            vec![("hl", "zh-CN"), ("gl", "CN"), ("ceid", "CN:zh-Hans")],
+        ),
+        _ => unreachable!("new public search engines"),
+    };
+    let mut url = Url::parse(base).expect("fixed search endpoint");
+    let mut args = url.query_pairs_mut();
+    args.extend_pairs(parameters);
+    match (engine, range) {
+        (BraveHtml, Some(range)) => {
+            args.append_pair("tf", range.brave());
+        }
+        (SogouHtml, Some(range)) => {
+            args.extend_pairs([("s_from", range.sogou()), ("tsn", "1")]);
+        }
+        (GoogleNewsRssZh, range) if !headlines => {
+            let days = range.map_or(14, RecentRange::days);
+            args.append_pair("q", &format!("{keywords} when:{days}d"));
+        }
+        _ => {}
+    }
+    drop(args);
+    url
 }
 
 fn parse_moe_opensearch(body: &str) -> Result<Vec<WebSearchHit>, FailureKind> {
@@ -423,4 +764,129 @@ fn rfc3339_day(value: &str) -> Option<String> {
 fn hit(title: &str, snippet: &str, url: String, pub_date: Option<String>, source: &'static str) -> Option<WebSearchHit> {
     let title = clean_snippet(title, 140);
     (!title.is_empty()).then(|| WebSearchHit { title, snippet: clean_snippet(snippet, 460), url, pub_date, source })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SearchEngine::*;
+
+    fn query(keywords: &str) -> SearchQuery {
+        SearchQuery {
+            keywords: keywords.into(),
+            exact_subject: None,
+            platform: None,
+            refresh: false,
+        }
+    }
+
+    fn query_parameter<'a>(url: &'a Url, key: &str) -> Option<Cow<'a, str>> {
+        url.query_pairs()
+            .find_map(|(name, value)| (name == key).then_some(value))
+    }
+
+    fn timestamp(value: &str) -> u64 {
+        DateTime::parse_from_rfc3339(value).unwrap().timestamp() as u64
+    }
+
+    #[test]
+    fn bilibili_uses_china_calendar_boundaries_for_relative_and_explicit_dates() {
+        let now = timestamp("2026-12-08T04:30:00+08:00");
+        for (text, from, until) in [
+            (
+                "近一周 花灯",
+                "2026-12-02T00:00:00+08:00",
+                "2026-12-08T23:59:59+08:00",
+            ),
+            (
+                "从2026-11-25到2026-12-02期间 花灯",
+                "2026-11-25T00:00:00+08:00",
+                "2026-12-02T23:59:59+08:00",
+            ),
+        ] {
+            let (url, dates) = bilibili_search_request(&query(text), now);
+            assert_eq!(url.host_str(), Some("api.bilibili.com"));
+            assert_eq!(url.path(), "/x/web-interface/search/type");
+            assert_eq!(query_parameter(&url, "keyword").as_deref(), Some("花灯"));
+            assert_eq!(
+                query_parameter(&url, "search_type").as_deref(),
+                Some("video")
+            );
+            assert_eq!(
+                query_parameter(&url, "pubtime_begin_s").unwrap(),
+                timestamp(from).to_string()
+            );
+            assert_eq!(
+                query_parameter(&url, "pubtime_end_s").unwrap(),
+                timestamp(until).to_string()
+            );
+            assert_eq!(dates, Some((timestamp(from), timestamp(until))));
+        }
+        let (plain, dates) = bilibili_search_request(&query("花灯 &page=8"), now);
+        assert_eq!(
+            query_parameter(&plain, "keyword").as_deref(),
+            Some("花灯 &page=8")
+        );
+        assert_eq!(query_parameter(&plain, "page").as_deref(), Some("1"));
+        assert!(query_parameter(&plain, "pubtime_begin_s").is_none());
+        assert!(dates.is_none());
+        assert!(explicit_bilibili_range("2026-12-02到2026-11-25 花灯").is_none());
+
+        let mut exact = query("近一周 八股鱼");
+        exact.exact_subject = Some("八股魚".into());
+        let (url, _) = bilibili_search_request(&exact, now);
+        assert_eq!(query_parameter(&url, "keyword").as_deref(), Some("八股魚"));
+        assert_eq!(
+            query_parameter(&url, "pubtime_begin_s").unwrap(),
+            timestamp("2026-12-02T00:00:00+08:00").to_string()
+        );
+    }
+
+    #[test]
+    fn new_search_urls_keep_chinese_editions_and_public_query_parameters() {
+        let query = query("近一周 中国地震台网");
+        let bing = public_search_url(BingNewsZh, &query);
+        assert_eq!(query_parameter(&bing, "format").as_deref(), Some("rss"));
+        assert_eq!(query_parameter(&bing, "mkt").as_deref(), Some("en-HK"));
+        assert_eq!(
+            query_parameter(&bing, "setlang").as_deref(),
+            Some("zh-hans")
+        );
+
+        let google = public_search_url(GoogleNewsRssZh, &query);
+        assert_eq!(query_parameter(&google, "hl").as_deref(), Some("zh-CN"));
+        assert_eq!(
+            query_parameter(&google, "ceid").as_deref(),
+            Some("CN:zh-Hans")
+        );
+        assert!(query_parameter(&google, "q").unwrap().ends_with("when:7d"));
+
+        let brave = public_search_url(BraveHtml, &query);
+        assert_eq!(query_parameter(&brave, "source").as_deref(), Some("web"));
+        assert_eq!(query_parameter(&brave, "tf").as_deref(), Some("pw"));
+        let sogou = public_search_url(SogouHtml, &query);
+        assert_eq!(
+            query_parameter(&sogou, "s_from").as_deref(),
+            Some("inttime_week")
+        );
+    }
+
+    #[test]
+    fn chinese_headlines_use_the_edition_feed_and_specific_topics_keep_search() {
+        let generic = query("今天中国的热点新闻");
+        assert!(chinese_headline_feed(&generic));
+        let edition = public_search_url(GoogleNewsRssZh, &generic);
+        assert_eq!(edition.path(), "/rss");
+        assert_eq!(
+            query_parameter(&edition, "ceid").as_deref(),
+            Some("CN:zh-Hans")
+        );
+        assert!(query_parameter(&edition, "q").is_none());
+        let specific = query("今天的中国地震台网新闻");
+        assert!(!chinese_headline_feed(&specific));
+        assert_eq!(
+            public_search_url(GoogleNewsRssZh, &specific).path(),
+            "/rss/search"
+        );
+    }
 }

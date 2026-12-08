@@ -7,6 +7,7 @@ pub(super) const MEM_SEARCH_TAG: &str = "MEM_SEARCH";
 pub(super) const FORGET_TAG: &str = "FORGET";
 
 pub(super) const PACE_TAG: &str = "PACE";
+pub(super) const WEB_SEARCH_TAG: &str = "WEB_SEARCH";
 
 pub(super) const REACTION_TAG: &str = "REACT";
 
@@ -42,6 +43,7 @@ pub(super) enum DirectiveKind {
     WebSearch,
     GenImage,
     GenGif,
+    Sticker,
 }
 
 pub(super) fn match_directive_header(after_open: &str) -> Option<(DirectiveKind, usize)> {
@@ -52,8 +54,6 @@ pub(super) fn match_directive_header(after_open: &str) -> Option<(DirectiveKind,
         ("GEN IMAGE", DirectiveKind::GenImage),
         ("GEN_GIF", DirectiveKind::GenGif),
         ("GEN GIF", DirectiveKind::GenGif),
-        ("WEB_SEARCH", DirectiveKind::WebSearch),
-        ("WEB SEARCH", DirectiveKind::WebSearch),
         ("STATUS", DirectiveKind::Status),
         (REACTION_TAG, DirectiveKind::React),
     ];
@@ -77,6 +77,43 @@ pub(super) fn match_directive_header(after_open: &str) -> Option<(DirectiveKind,
         }
     }
     None
+}
+
+pub(super) fn web_search_header(after_open: &str, open_count: usize) -> Option<usize> {
+    let rest = trim_horizontal_start(after_open);
+    for name in [WEB_SEARCH_TAG, "WEB SEARCH"] {
+        let Some(label) = rest
+            .get(..name.len())
+            .filter(|label| label.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let tail = &rest[label.len()..];
+        let suffix = trim_horizontal_start(tail);
+        let payload = suffix.strip_prefix([':', '：']);
+        if let Some(payload) = payload {
+            return Some(after_open.len() - payload.len());
+        }
+        if open_count >= 2
+            && (tail.is_empty() || tail.starts_with(char::is_whitespace) || tail.starts_with(CLOSE))
+        {
+            return Some(after_open.len() - suffix.len());
+        }
+    }
+    let label = rest
+        .split(|ch: char| !ch.is_ascii_alphabetic() && ch != '_')
+        .next()?;
+    let suffix = trim_horizontal_start(&rest[label.len()..]);
+    (open_count >= 2
+        && (4..WEB_SEARCH_TAG.len()).contains(&label.len())
+        && WEB_SEARCH_TAG.starts_with(&label.to_ascii_uppercase())
+        && (suffix.is_empty() || suffix.starts_with([':', '：', '\r', '\n', ']', '】', '］'])))
+    .then_some(after_open.len() - suffix.len())
+}
+
+pub(super) fn bare_web_search_command(line: &str) -> bool {
+    let line = line.trim_start_matches('`').trim_start();
+    web_search_header(line, 0).is_some()
 }
 
 pub(super) fn memory_header(after_open: &str, open_count: usize) -> Option<(DirectiveKind, usize)> {

@@ -60,8 +60,21 @@ impl ChatModel<'_> {
         turns: &[ChatTurnInput],
         context: Option<&str>,
     ) -> Reply {
-        let wire_turns = build_provider_turns(self.protocol, turns, self.local_time, context);
-        self.send_turns(system, wire_turns, None).await
+        let has_stickers = turns.iter().flat_map(|turn| &turn.images)
+            .any(|image| image.is_sticker == Some(true));
+        if !has_stickers || self.accepts_vision() {
+            let wire = build_provider_turns(self.protocol, turns, self.local_time, context);
+            let result = self.send_turns(system, wire, None).await;
+            if !has_stickers || !result.as_ref().is_err_and(|(status, error)| self.record_vision_error(*status, error)) {
+                return result;
+            }
+        }
+        let text_turns: Vec<_> = turns.iter().cloned().map(|mut turn| {
+            turn.images.retain(|image| image.is_sticker != Some(true));
+            turn
+        }).collect();
+        let wire = build_provider_turns(self.protocol, &text_turns, self.local_time, context);
+        self.send_turns(system, wire, None).await
     }
 
     pub(super) async fn complete_followup(
@@ -127,6 +140,149 @@ impl ChatModel<'_> {
             .await
             .ok()
             .map(|(_, content)| content)
+    }
+
+    pub(super) async fn complete_group_director(&self, system: &str, input: &str) -> Option<String> {
+        debug_assert_eq!(self.effort, ReasoningEffort::Off);
+        let mut payload = self.json_payload(system, input, 160);
+        if self.protocol == ApiProtocol::Gemini {
+            payload["generationConfig"]["thinkingConfig"] = json!({"thinkingBudget": 0});
+        }
+        let key = capabilities::key(self.protocol, self.endpoint, self.model);
+        let known = capabilities::known(key);
+        self.apply_capabilities(&mut payload, &known);
+        match self.post(&payload, false, false).await {
+            Ok((_, output)) => Some(output),
+            Err(AttemptError::Rejected(_, rejection)) => {
+                capabilities::record(key, rejection);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    pub(super) async fn complete_group_chat(
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        context: &str,
+    ) -> Reply {
+        let has_images = turns.iter().any(|turn| !turn.images.is_empty());
+        if !has_images || self.accepts_vision() {
+            let result = self.send_group_chat(system, turns, context).await;
+            if !has_images
+                || !result.as_ref().is_err_and(|(status, error)| self.record_vision_error(*status, error))
+            {
+                return result;
+            }
+        }
+        // The group history already carries the caption or media marker.
+        let mut text = turns.to_vec();
+        for turn in &mut text {
+            turn.images.clear();
+        }
+        self.send_group_chat(system, &text, context).await
+    }
+
+    async fn send_group_chat(
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        context: &str,
+    ) -> Reply {
+        const OUTPUT_TOKENS: u32 = 384;
+        let reasoning_allowance = match self.effort {
+            ReasoningEffort::Off => 0,
+            ReasoningEffort::Low => 1_024,
+            ReasoningEffort::Medium => 2_048,
+            _ => 4_096,
+        };
+        let wire = build_provider_turns(self.protocol, turns, None, Some(context));
+        let payload = match self.protocol {
+            ApiProtocol::OpenAiCompatible => json!({
+                "model": self.model,
+                "messages": openai_messages(system, wire),
+                "stream": false,
+                "max_tokens": OUTPUT_TOKENS + reasoning_allowance,
+            }),
+            ApiProtocol::Anthropic => {
+                let budget = self.effort.anthropic_budget_tokens();
+                let mut body = anthropic_payload(self.model, system, wire, OUTPUT_TOKENS + budget.unwrap_or_default());
+                if let Some(budget) = budget {
+                    body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+                }
+                body
+            }
+            ApiProtocol::Gemini => {
+                let mut body = gemini_payload(system, wire);
+                let budget = self.effort.gemini_thinking_budget();
+                body["generationConfig"] = json!({
+                    "maxOutputTokens": OUTPUT_TOKENS + budget as u32,
+                    "thinkingConfig": {"thinkingBudget": budget},
+                });
+                body
+            }
+        };
+        self.send(payload).await
+    }
+
+    pub(super) fn accepts_vision(&self) -> bool {
+        let key = capabilities::key(self.protocol, self.endpoint, self.model);
+        !capabilities::known(key).contains(&Rejection::Field(Feature::Vision))
+    }
+
+    fn record_vision_error(&self, status: u16, detail: &str) -> bool {
+        let detail = detail.to_lowercase();
+        let unsupported = matches!(status, 400 | 415 | 422)
+            && ["not support", "unsupported", "text-only", "text only", "only supports text", "不支持"]
+                .iter().any(|value| detail.contains(value))
+            && ["image", "vision", "multimodal", "图片", "图像", "视觉"]
+                .iter().any(|value| detail.contains(value));
+        if unsupported {
+            let key = capabilities::key(self.protocol, self.endpoint, self.model);
+            capabilities::record(key, Rejection::Field(Feature::Vision));
+        }
+        unsupported
+    }
+
+    pub(super) async fn label_sticker(
+        &self,
+        system: &str,
+        turn: &ChatTurnInput,
+    ) -> Result<String, (u16, String)> {
+        let limit = 420;
+        let mut payload = match self.protocol {
+            ApiProtocol::OpenAiCompatible => json!({
+                "model": self.model,
+                "messages": openai_messages(system, vec![build_openai_message(turn, &turn.content)]),
+                "stream": false,
+                "max_tokens": limit,
+            }),
+            ApiProtocol::Anthropic => anthropic_payload(
+                self.model, system, vec![build_anthropic_message(turn, &turn.content)], limit,
+            ),
+            ApiProtocol::Gemini => {
+                let mut payload = gemini_payload(system, vec![build_gemini_content(turn, &turn.content)]);
+                payload["generationConfig"] = json!({"maxOutputTokens": limit});
+                payload
+            }
+        };
+        // This vision task only needs a short caption. Keep the main model's
+        // configured reasoning in the chat path. OpenAI's native vision
+        // endpoints don't accept the relay-specific enable_thinking field.
+        if self.protocol == ApiProtocol::OpenAiCompatible
+            && self.model.to_ascii_lowercase().contains("deepseek")
+        {
+            let known = capabilities::known(capabilities::key(self.protocol, self.endpoint, self.model));
+            self.apply_capabilities(&mut payload, &known);
+        }
+        match self.post(&payload, false, false).await {
+            Ok((_, reply)) => Ok(reply),
+            Err(AttemptError::Final(error) | AttemptError::Retry(error, _) | AttemptError::Rejected(error, _)) => {
+                self.record_vision_error(error.0, &error.1);
+                Err(error)
+            }
+        }
     }
 
     pub(super) async fn complete_text(
@@ -1833,6 +1989,7 @@ mod tests {
                 mime_type: "image/png".into(),
                 base64_data: "dGVzdA==".into(),
                 file_path: None,
+                is_sticker: None,
             };
             2
         ];
@@ -1913,6 +2070,7 @@ mod tests {
                     mime_type: "image/png".into(),
                     base64_data: "aGVsbG8=".into(),
                     file_path: None,
+                    is_sticker: None,
                 }],
                 ..text_turn("user", caption)
             }];

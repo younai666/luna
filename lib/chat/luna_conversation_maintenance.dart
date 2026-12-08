@@ -8,7 +8,8 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     if (_disposed || !LunaRustBridge.hasMemoryStorage) return;
     try {
       await LunaRustBridge.reconcileStoredMemory([
-        for (final conversation in conversations) conversation.id,
+        for (final conversation in conversations)
+          if (!conversation.isGroup) conversation.id,
       ]);
     } catch (error) {
       LunaDiagnostics.recordMemoryHistoryFailure(error);
@@ -23,6 +24,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     }
     for (final conversation in saved.conversations) {
       if (_disposed) break;
+      if (conversation.isGroup) continue;
       final id = conversation.id;
       final cardId = conversation.characterCardId;
       if (id == _activeConversationId ||
@@ -170,7 +172,9 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         throw StateError('聊天记录尚未写入磁盘');
       }
       for (final conversation in _conversations.toList(growable: false)) {
-        if (conversation.characterCardId != cardId) continue;
+        if (conversation.isGroup || conversation.characterCardId != cardId) {
+          continue;
+        }
         final indexed = await _indexMemoryHistory(conversation.id, cardId);
         if (indexed == null &&
             _conversation(conversation.id)?.characterCardId == cardId) {
@@ -262,11 +266,12 @@ extension _LunaConversationMaintenance on LunaChatEngine {
           : message.isUser
           ? message.text
           : LunaDirectiveSanitizer.sanitizeAssistantVisibleText(message.text),
-      images: message.photos.length,
+      images: message.visualAttachmentCount,
       recalled: message.isRecalled,
       sentAtMs: message.sentAtMs ?? 0,
       localDate: local.day,
       localMinute: local.minute,
+      stickerSha256: message.isRecalled ? null : message.sticker?.contentHash,
     );
   }
 

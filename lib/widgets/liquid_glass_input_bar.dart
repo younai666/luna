@@ -1,9 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/models/luna_chat_models.dart';
@@ -15,6 +14,7 @@ import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 
 export 'package:luna/models/luna_chat_models.dart' show LunaOutgoingMessage;
 
@@ -22,24 +22,7 @@ class _InputRepaintNotifier extends ChangeNotifier {
   void tick() => notifyListeners();
 }
 
-class _AttachedPhotoEntry {
-  const _AttachedPhotoEntry({required this.id, required this.photo});
-
-  final int id;
-  final LunaPickedPhoto photo;
-}
-
-/// Low-overhead, GPU-accelerated Liquid Glass capsule typing bar with:
-/// - Left plump rounded white `+` button that flows out a crystal liquid-glass
-///   secondary mini-capsule (`照片` photo upload action) via a C2 cubic
-///   smooth-minimum (`smin`) metaball bridge in `shaders/liquid_glass.frag`.
-/// - Clean 3-row expanded composer layout when photos are attached:
-///   1) Top horizontal photo preview strip (large rounded thumbnail cards with
-///      circular translucent dark `×` dismiss badge tucked inside top-right)
-///   2) Full-width multiline text input preserving focus seamlessly
-///   3) Dedicated bottom toolbar with left `+` and right Sakura Pink `↑` send
-/// - Right independent circular Sakura Pink (`#F973A8`) send button with a
-///   plump rounded white upward arrow (`↑`) and bespoke liquid-launch animation.
+/// A four-slot composer whose surrounding screen owns the keyboard and drawers.
 class LiquidGlassInputBar extends StatefulWidget {
   const LiquidGlassInputBar({
     super.key,
@@ -48,15 +31,18 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.onChanged,
     this.onSend,
     this.onSubmit,
-    this.photos,
-    this.onAttachPhoto,
+    this.photos = const [],
+    this.onMore,
+    this.onStickers,
+    this.onComposerTap,
+    this.moreOpen = false,
+    this.stickersOpen = false,
     this.onRemovePhoto,
     this.onClearDraft,
-    this.onPhotoPickRequested,
-    this.onMenuOpenChanged,
     this.onVisibleHeightChanged,
     this.replySource,
     this.onCancelReply,
+    this.inputFormatters,
   });
 
   final TextEditingController? controller;
@@ -65,25 +51,25 @@ class LiquidGlassInputBar extends StatefulWidget {
   final ValueChanged<LunaOutgoingMessage>? onSend;
 
   /// Managed composer submission. The owner clears its draft on acceptance.
-  final bool Function(LunaOutgoingMessage)? onSubmit;
-  final List<LunaPickedPhoto>? photos;
-  final Future<void> Function()? onAttachPhoto;
+  final FutureOr<bool> Function(LunaOutgoingMessage)? onSubmit;
+  final List<TextInputFormatter>? inputFormatters;
+  final List<LunaPickedPhoto> photos;
+  final VoidCallback? onMore;
+  final VoidCallback? onStickers;
+  final VoidCallback? onComposerTap;
+  final bool moreOpen;
+  final bool stickersOpen;
   final ValueChanged<LunaPickedPhoto>? onRemovePhoto;
   final VoidCallback? onClearDraft;
   final LunaChatMessage? replySource;
   final VoidCallback? onCancelReply;
 
-  /// Optional custom photo picker handler (defaults to [LunaPhotoPicker.pickPhoto]).
-  final Future<LunaPickedPhoto?> Function()? onPhotoPickRequested;
-
-  /// Fired whenever the `+ -> 照片` liquid mini-capsule opens or closes.
-  final ValueChanged<bool>? onMenuOpenChanged;
-
-  /// Fired when the visible typing bar height (excluding menu headroom) changes.
+  /// Reports the animated height of the composer, including its previews.
   final ValueChanged<double>? onVisibleHeightChanged;
 
   static const Key plusButtonKey = Key('luna_plus_button');
   static const Key photoActionKey = Key('luna_photo_action');
+  static const Key stickerButtonKey = Key('luna_sticker_button');
   static const Key sendButtonKey = Key('luna_send_button');
   static const Key photoStripKey = Key('luna_attached_photo_strip');
   static const Key replyPreviewKey = Key('luna_reply_preview');
@@ -104,37 +90,11 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   static const double _buttonSize = LunaSendButtonFace.size;
   static const double _buttonInset = 8.0;
 
-  // Secondary floating mini-capsule geometry (above left side of the typing bar).
-  static const double _menuWidth = 114.0;
-  static const double _menuHeight = 46.0;
-  static const double _menuRadius = 23.0;
-  static const double _menuGap = 10.0;
-  // Headroom above the main typing bar reserved for the liquid bridge + elastic overshoot.
-  static const double _menuHeadroom = 68.0;
-
   static const double _sheenSweepRadians = 0.68;
-
-  static const SpringDescription _menuOpenSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 320.0,
-    damping: 21.0,
-  );
-  static const SpringDescription _menuCloseSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 430.0,
-    damping: 34.0,
-  );
-  static const Tolerance _menuSpringTolerance = Tolerance(
-    distance: 0.004,
-    velocity: 0.02,
-  );
 
   late final TextEditingController _internalController;
   late final FocusNode _internalFocusNode;
-  // Keeps the EditableText state alive without losing keyboard/cursor when
-  // morphing between compact single-row and 3-row photo-attached layout.
   final GlobalKey _textFieldKey = GlobalKey();
-  final GlobalKey _sendButtonSlotKey = GlobalKey();
   final GlobalKey _composerBodyKey = GlobalKey();
   double _lastReportedBarHeight = _minBarHeight;
 
@@ -146,10 +106,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   late final AnimationController _pressController;
   // Smooth focus rim elevation transition.
   late final AnimationController _focusController;
-  // Liquid-flowing secondary mini-capsule open/close choreography.
-  AnimationController? _menuController;
-  Animation<double>? _menuOpacity;
-  // Bespoke upward liquid-launch boost for the Sakura Pink send button.
+  // Upward launch coupled to the composer glass.
   late final AnimationController _sendLaunchController;
   // Coupled liquid eject recoil on the typing bar when launching a message.
   AnimationController? _ejectController;
@@ -162,18 +119,13 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   final _InputRepaintNotifier _transientRepaint = _InputRepaintNotifier();
   final ValueNotifier<Offset?> _touchNotifier = ValueNotifier<Offset?>(null);
 
-  bool _isMenuOpen = false;
-  bool _isPickingPhoto = false;
   bool _isAppActive = true;
   bool _tickersEnabled = true;
   bool _ejectWasMultiline = false;
+  bool _submitting = false;
   String? _ghostSendText;
-  int _menuAnimGen = 0;
 
   void _notifyTransient() => _transientRepaint.tick();
-
-  int _nextPhotoId = 0;
-  final List<_AttachedPhotoEntry> _attachedPhotos = <_AttachedPhotoEntry>[];
 
   late final Listenable _repaintListenable;
 
@@ -182,13 +134,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   FocusNode get _effectiveFocusNode => widget.focusNode ?? _internalFocusNode;
 
-  void focusComposer() => _effectiveFocusNode.requestFocus();
-
-  bool get isMenuOpen => _isMenuOpen;
-  bool get _hasPhotos =>
-      widget.photos?.isNotEmpty ?? _attachedPhotos.isNotEmpty;
-  List<LunaPickedPhoto> get _photos =>
-      widget.photos ?? [for (final entry in _attachedPhotos) entry.photo];
+  bool get _hasPhotos => widget.photos.isNotEmpty;
 
   double _currentSheenRadians() {
     final double swept =
@@ -206,10 +152,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   void _pauseTransientAnimations() {
     _sheenBasePhase = _currentSheenRadians();
     _sheenController.stop();
-    if (_menuController case final controller? when controller.isAnimating) {
-      _menuAnimGen++;
-      controller.value = _isMenuOpen ? 1.0 : 0.0;
-    }
     if (_pressController.isAnimating) {
       _pressController.value = 0.0;
     }
@@ -237,137 +179,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     ripple.forward(from: 0.0);
   }
 
-  void _openMenu() {
-    if (_menuController == null) {
-      setState(() {
-        _menuController = AnimationController.unbounded(vsync: this)
-          ..addListener(_notifyTransient);
-        _menuOpacity = _menuController!.drive(
-          const Animatable<double>.fromCallback(_photoMenuOpacity),
-        );
-      });
-    }
-    final menu = _menuController!;
-    setState(() => _isMenuOpen = true);
-    widget.onMenuOpenChanged?.call(true);
-    if (!_tickersEnabled || !_isAppActive) {
-      _menuAnimGen++;
-      menu.value = 1.0;
-      return;
-    }
-    final int gen = ++_menuAnimGen;
-    final double start = menu.value.clamp(0.0, 1.06);
-    menu
-        .animateWith(
-          SpringSimulation(
-            _menuOpenSpring,
-            start,
-            1.0,
-            1.2,
-            tolerance: _menuSpringTolerance,
-          ),
-        )
-        .whenComplete(() {
-          if (mounted &&
-              gen == _menuAnimGen &&
-              _isMenuOpen &&
-              !menu.isAnimating &&
-              (menu.value - 1.0).abs() < 0.02) {
-            menu.value = 1.0;
-          }
-        });
-    _wakeSheen();
-    _triggerRipple();
-  }
-
-  /// Smoothly retracts the secondary liquid mini-capsule back into the typing bar.
-  void closeMenu() {
-    final menu = _menuController;
-    if (menu == null) return;
-    if (!_isMenuOpen && menu.value <= 0.0 && !menu.isAnimating) {
-      return;
-    }
-    if (_isMenuOpen) {
-      setState(() => _isMenuOpen = false);
-      widget.onMenuOpenChanged?.call(false);
-    }
-    if (!_tickersEnabled || !_isAppActive) {
-      _menuAnimGen++;
-      menu.value = 0.0;
-      return;
-    }
-    final int gen = ++_menuAnimGen;
-    final double start = menu.value.clamp(0.0, 1.06);
-    if (start <= 0.001) {
-      menu.value = 0.0;
-      return;
-    }
-    menu
-        .animateWith(
-          SpringSimulation(
-            _menuCloseSpring,
-            start,
-            0.0,
-            -1.4,
-            tolerance: _menuSpringTolerance,
-          ),
-        )
-        .whenComplete(() {
-          if (mounted &&
-              gen == _menuAnimGen &&
-              !_isMenuOpen &&
-              !menu.isAnimating &&
-              menu.value.abs() < 0.02) {
-            menu.value = 0.0;
-          }
-        });
-    _wakeSheen();
-  }
-
-  void _toggleMenu() {
-    HapticFeedback.selectionClick();
-    if (_isMenuOpen) {
-      closeMenu();
-    } else {
-      _openMenu();
-    }
-  }
-
-  Future<void> _handlePhotoActionTap() async {
-    if (_isPickingPhoto) return;
-    _isPickingPhoto = true;
-    HapticFeedback.lightImpact();
-    closeMenu();
-    try {
-      if (widget.onAttachPhoto case final attach?) {
-        await attach();
-        return;
-      }
-      final Future<LunaPickedPhoto?> Function() picker =
-          widget.onPhotoPickRequested ?? LunaPhotoPicker.pickPhoto;
-      final LunaPickedPhoto? picked = await picker();
-      if (!mounted || picked == null) return;
-      setState(() {
-        _attachedPhotos.add(
-          _AttachedPhotoEntry(id: _nextPhotoId++, photo: picked),
-        );
-      });
-      _wakeSheen();
-    } finally {
-      _isPickingPhoto = false;
-    }
-  }
-
-  void _removeAttachedPhotoById(int id) {
-    final int index = _attachedPhotos.indexWhere(
-      (_AttachedPhotoEntry e) => e.id == id,
-    );
-    if (index < 0) return;
-    HapticFeedback.selectionClick();
-    setState(() => _attachedPhotos.removeAt(index));
-  }
-
-  void _handleSendTap() {
+  Future<void> _handleSendTap() async {
+    if (_submitting) return;
     final String rawText = _effectiveController.text;
     final String text = rawText.trim();
     if (text.isEmpty && !_hasPhotos) return;
@@ -382,14 +195,23 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
         rawText.contains('\n');
     final message = LunaOutgoingMessage(
       text: text,
-      photos: List.unmodifiable(_photos),
+      photos: List.unmodifiable(widget.photos),
       replyToMessageId: widget.replySource?.id,
     );
     final submit = widget.onSubmit;
-    if (submit != null && !submit(message)) return;
+    final accepted = submit?.call(message);
+    if (accepted is Future<bool>) {
+      _submitting = true;
+      try {
+        if (!await accepted || !mounted) return;
+      } finally {
+        _submitting = false;
+      }
+    } else if (accepted == false) {
+      return;
+    }
 
     HapticFeedback.lightImpact();
-    closeMenu();
     _ejectWasMultiline = wasMultilineOrExpanded;
     if (_tickersEnabled && _isAppActive) {
       _sendLaunchController.forward(from: 0.0);
@@ -420,7 +242,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       widget.onSend?.call(message);
       _effectiveController.clear();
       widget.onChanged?.call('');
-      if (_attachedPhotos.isNotEmpty) setState(() => _attachedPhotos.clear());
     }
     _wakeSheen();
     _triggerRipple();
@@ -521,10 +342,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     if (barSize.width <= 0 || barSize.height <= 0) return;
     _touchNotifier.value = Offset(
       localBarPosition.dx.clamp(0.0, barSize.width),
-      (localBarPosition.dy + _menuHeadroom).clamp(
-        0.0,
-        barSize.height + _menuHeadroom,
-      ),
+      localBarPosition.dy.clamp(0.0, barSize.height),
     );
   }
 
@@ -572,7 +390,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     _sheenController.dispose();
     _pressController.dispose();
     _focusController.dispose();
-    _menuController?.dispose();
     _sendLaunchController.dispose();
     _ejectController?.dispose();
     _rippleController?.dispose();
@@ -598,7 +415,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       key: _textFieldKey,
       controller: _effectiveController,
       focusNode: _effectiveFocusNode,
+      inputFormatters: widget.inputFormatters,
       onChanged: widget.onChanged,
+      onTap: widget.onComposerTap,
       minLines: 1,
       maxLines: 4,
       keyboardType: TextInputType.multiline,
@@ -626,31 +445,120 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     );
   }
 
-  Widget _buildPlusButton() {
-    return _LiquidPlusButton(
-      key: LiquidGlassInputBar.plusButtonKey,
-      size: _buttonSize,
-      animation: _menuController ?? kAlwaysDismissedAnimation,
-      onTap: _toggleMenu,
+  Widget _buildStickerButton(Color foreground) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 195);
+    final selected = widget.stickersOpen;
+    return _ComposerButton(
+      key: LiquidGlassInputBar.stickerButtonKey,
+      label: selected ? '键盘' : '表情包',
+      onTap: widget.onStickers,
+      child: AnimatedSwitcher(
+        duration: duration,
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeOutCubic,
+        transitionBuilder: _iconTransition,
+        child: selected
+            ? LunaGlyph.keyboard(
+                key: const ValueKey('keyboard'),
+                color: foreground,
+              )
+            : LunaGlyph.sticker(
+                key: const ValueKey('stickers'),
+                color: foreground,
+              ),
+      ),
     );
   }
 
-  Widget _buildSendButton() {
+  Widget _buildTrailingButton(Color accent, Color foreground) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 190);
     return ValueListenableBuilder<TextEditingValue>(
-      key: _sendButtonSlotKey,
       valueListenable: _effectiveController,
       builder: (context, draft, _) {
-        final canSend =
-            (widget.onSubmit != null || widget.onSend != null) &&
-            (draft.text.trim().isNotEmpty || _hasPhotos);
-        return _SakuraSendButton(
-          key: LiquidGlassInputBar.sendButtonKey,
-          launchAnimation: _sendLaunchController,
-          onTap: canSend ? _handleSendTap : null,
+        final hasDraft = draft.text.trim().isNotEmpty || _hasPhotos;
+        final canSend = widget.onSubmit != null || widget.onSend != null;
+        return TweenAnimationBuilder<double>(
+          tween: Tween(begin: hasDraft ? 1 : 0, end: hasDraft ? 1 : 0),
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          builder: (context, progress, _) => _ComposerButton(
+            key: hasDraft
+                ? LiquidGlassInputBar.sendButtonKey
+                : LiquidGlassInputBar.plusButtonKey,
+            label: hasDraft ? '发送消息' : (widget.moreOpen ? '收起更多功能' : '更多功能'),
+            onTap: hasDraft ? (canSend ? _handleSendTap : null) : widget.onMore,
+            onLongPress: hasDraft ? widget.onMore : null,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (progress < 1)
+                  Opacity(
+                    opacity: 1 - progress,
+                    child: AnimatedContainer(
+                      duration: duration,
+                      curve: Curves.easeOutCubic,
+                      width: _buttonSize,
+                      height: _buttonSize,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: widget.moreOpen
+                            ? accent
+                            : foreground.withValues(alpha: 0),
+                        border: Border.all(
+                          color: foreground.withValues(
+                            alpha: widget.moreOpen ? .21 : 0,
+                          ),
+                          width: .6,
+                        ),
+                      ),
+                      child: Center(
+                        child: AnimatedRotation(
+                          turns: widget.moreOpen ? .125 : 0,
+                          duration: duration,
+                          curve: Curves.easeOutCubic,
+                          child: Transform.scale(
+                            scale: 1 - .15 * progress,
+                            child: LunaGlyph.plus(
+                              color: widget.moreOpen
+                                  ? LunaColors.onFill(accent)
+                                  : foreground,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (progress > 0)
+                  Opacity(
+                    opacity: progress * (canSend ? 1.0 : .45),
+                    child: Transform.scale(
+                      scale: .86 + .14 * progress,
+                      child: LunaSendButtonFace(
+                        accent: accent,
+                        launchAnimation: _sendLaunchController,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         );
       },
     );
   }
+
+  static Widget _iconTransition(Widget child, Animation<double> animation) =>
+      FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: .84, end: 1).animate(animation),
+          child: child,
+        ),
+      );
 
   LiquidGlassGeometry _resolveGlassGeometry(
     Size canvasSize,
@@ -659,7 +567,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     final double timeRadians = _currentSheenRadians();
     final double press = _pressController.value;
     final double focus = _focusController.value;
-    final double menuT = _menuController?.value ?? 0.0;
     final double sendT = _sendLaunchController.value.clamp(0.0, 1.0);
     final double launchFlare = (sendT > 0.001 && sendT < 0.999)
         ? math.sin(sendT * math.pi) * (1.0 - sendT * 0.45)
@@ -669,34 +576,20 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
         ? math.sin(rippleT * math.pi) * math.exp(-rippleT * 2.2)
         : 0.0;
 
-    final _LiquidMorphFrame frame = _LiquidMorphFrame.resolve(
-      progress: menuT,
-      canvasSize: canvasSize,
-      headroom: _menuHeadroom,
-      barRadius: activeBarRadius,
-      menuWidth: _menuWidth,
-      menuHeight: _menuHeight,
-      menuRadius: _menuRadius,
-      menuGap: _menuGap,
-    );
-
-    final Offset fallbackTouch = frame.barRect.center;
+    final barRect = Offset.zero & canvasSize;
+    final Offset fallbackTouch = barRect.center;
     final Offset rawTouch = _touchNotifier.value ?? fallbackTouch;
     final Offset effectiveTouch = (launchFlare > 0.001 && press < 0.05)
         ? Offset.lerp(
             rawTouch,
-            Offset(canvasSize.width * 0.92, frame.barRect.center.dy),
+            Offset(canvasSize.width * 0.92, barRect.center.dy),
             0.85,
           )!
         : rawTouch;
 
     return LiquidGlassGeometry(
-      barRect: frame.barRect,
-      barRadius: frame.barRadius,
-      menuRect: frame.menuRect,
-      menuRadius: frame.menuRadius,
-      menuVisibility: frame.visibility,
-      sminK: frame.sminK,
+      barRect: barRect,
+      barRadius: activeBarRadius,
       touchLocal: effectiveTouch,
       timeRadians: timeRadians + rippleT * math.pi * 0.85,
       press: math.max(press, launchFlare * 0.95),
@@ -714,8 +607,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     final double activeBarRadius = _hasPhotos ? _expandedBarRadius : _barRadius;
 
     final eject = _ejectController ?? kAlwaysDismissedAnimation;
-    final menu = _menuController ?? kAlwaysDismissedAnimation;
-    final menuOpacity = _menuOpacity ?? kAlwaysDismissedAnimation;
     return AnimatedBuilder(
       animation: eject,
       builder: (BuildContext context, Widget? child) {
@@ -745,9 +636,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       child: Stack(
         alignment: Alignment.bottomCenter,
         children: <Widget>[
-          // 1. Unified single-pass Impeller refractive Liquid Glass backdrop
-          //    covering the main typing bar, floating `照片` droplet, and the
-          //    stretching C2 `sminCubic` liquid bridge seamlessly.
+          // The shader follows the actual composer bounds during height changes.
           Positioned.fill(
             child: IgnorePointer(
               child: LiquidGlassBackdrop(
@@ -761,186 +650,122 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
             ),
           ),
 
-          // 2. Main typing bar interactive content:
-          //    - Compact single-row `[ + | TextField | ↑ ]` when no photo attached
-          //    - Spacious 3-row `[ Photo Strip ] / [ Full-Width TextField ] / [ + ... ↑ ]`
-          //      matching the reference product architecture when photos are attached.
-          Padding(
-            padding: const EdgeInsets.only(top: _menuHeadroom),
-            child: Builder(
-              builder: (BuildContext context) {
-                return Listener(
-                  behavior: HitTestBehavior.translucent,
-                  onPointerDown: (PointerDownEvent e) {
-                    final RenderBox? box =
-                        context.findRenderObject() as RenderBox?;
-                    if (box != null) _onBarPointerDown(e, box.size);
+          Builder(
+            builder: (BuildContext context) {
+              return Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerDown: (PointerDownEvent e) {
+                  final RenderBox? box =
+                      context.findRenderObject() as RenderBox?;
+                  if (box != null) _onBarPointerDown(e, box.size);
+                },
+                onPointerMove: (PointerMoveEvent e) {
+                  final RenderBox? box =
+                      context.findRenderObject() as RenderBox?;
+                  if (box != null) _onBarPointerMove(e, box.size);
+                },
+                onPointerUp: (_) => _onBarPointerEnd(),
+                onPointerCancel: (_) => _onBarPointerEnd(),
+                child: NotificationListener<SizeChangedLayoutNotification>(
+                  onNotification: (SizeChangedLayoutNotification _) {
+                    if (widget.onVisibleHeightChanged != null) {
+                      WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _reportVisibleHeightIfChanged(),
+                      );
+                    }
+                    return false;
                   },
-                  onPointerMove: (PointerMoveEvent e) {
-                    final RenderBox? box =
-                        context.findRenderObject() as RenderBox?;
-                    if (box != null) _onBarPointerMove(e, box.size);
-                  },
-                  onPointerUp: (_) => _onBarPointerEnd(),
-                  onPointerCancel: (_) => _onBarPointerEnd(),
-                  child: NotificationListener<SizeChangedLayoutNotification>(
-                    onNotification: (SizeChangedLayoutNotification _) {
-                      if (widget.onVisibleHeightChanged != null) {
-                        WidgetsBinding.instance.addPostFrameCallback(
-                          (_) => _reportVisibleHeightIfChanged(),
-                        );
-                      }
-                      return false;
-                    },
-                    child: SizeChangedLayoutNotifier(
-                      child: AnimatedSize(
-                        duration: const Duration(milliseconds: 420),
-                        // Critically-damped liquid exhale: instant zero-delay
-                        // start coupled with message launch, silky tail settle.
-                        curve: const Cubic(0.18, 0.96, 0.28, 1.0),
-                        alignment: Alignment.bottomCenter,
-                        clipBehavior: Clip.hardEdge,
-                        child: ConstrainedBox(
-                          key: _composerBodyKey,
-                          constraints: const BoxConstraints(
-                            minHeight: _minBarHeight,
-                          ),
-                          child: Stack(
-                            alignment: Alignment.bottomCenter,
-                            children: <Widget>[
-                              Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _buildReplyPreview(),
-                                  _hasPhotos
-                                      ? _buildPhotoExpandedComposer()
-                                      : _buildCompactComposer(),
-                                ],
-                              ),
-                              if (_ghostSendText != null)
-                                Positioned.fill(
-                                  child: IgnorePointer(
-                                    child: AnimatedBuilder(
-                                      animation: _ghostSendController!,
-                                      builder:
-                                          (
-                                            BuildContext context,
-                                            Widget? child,
-                                          ) {
-                                            final double gt = Curves
-                                                .easeOutCubic
-                                                .transform(
-                                                  _ghostSendController!.value
-                                                      .clamp(0.0, 1.0),
-                                                );
-                                            final double opacity = (1.0 - gt)
-                                                .clamp(0.0, 1.0);
-                                            if (opacity <= 0.005) {
-                                              return const SizedBox.shrink();
-                                            }
-                                            return FadeTransition(
-                                              opacity:
-                                                  AlwaysStoppedAnimation<
-                                                    double
-                                                  >(opacity),
-                                              child: Transform.translate(
-                                                offset: Offset(0.0, -16.0 * gt),
-                                                child: child,
-                                              ),
-                                            );
-                                          },
-                                      child: Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                          58.0,
-                                          14.0,
-                                          58.0,
-                                          14.0,
-                                        ),
-                                        child: Align(
-                                          alignment: Alignment.bottomLeft,
-                                          child: Text(
-                                            _ghostSendText!,
-                                            maxLines: 4,
-                                            overflow: TextOverflow.fade,
-                                            style: TextStyle(
-                                              color:
-                                                  LunaBackdropStyle.glassForegroundOf(
-                                                    context,
-                                                  ),
-                                              fontSize: 16,
-                                              height: 1.38,
-                                              fontWeight: FontWeight.w400,
-                                              letterSpacing: 0.15,
+                  child: SizeChangedLayoutNotifier(
+                    child: AnimatedSize(
+                      key: _composerBodyKey,
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 300),
+                      // Critically-damped liquid exhale: instant zero-delay
+                      // start coupled with message launch, silky tail settle.
+                      curve: const Cubic(0.18, 0.96, 0.28, 1.0),
+                      alignment: Alignment.bottomCenter,
+                      clipBehavior: Clip.hardEdge,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minHeight: _minBarHeight,
+                        ),
+                        child: Stack(
+                          alignment: Alignment.bottomCenter,
+                          children: <Widget>[
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildReplyPreview(),
+                                if (_hasPhotos) _buildPhotoStrip(),
+                                _buildComposerRow(),
+                              ],
+                            ),
+                            if (_ghostSendText != null)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: AnimatedBuilder(
+                                    animation: _ghostSendController!,
+                                    builder:
+                                        (BuildContext context, Widget? child) {
+                                          final double gt = Curves.easeOutCubic
+                                              .transform(
+                                                _ghostSendController!.value
+                                                    .clamp(0.0, 1.0),
+                                              );
+                                          final double opacity = (1.0 - gt)
+                                              .clamp(0.0, 1.0);
+                                          if (opacity <= 0.005) {
+                                            return const SizedBox.shrink();
+                                          }
+                                          return FadeTransition(
+                                            opacity:
+                                                AlwaysStoppedAnimation<double>(
+                                                  opacity,
+                                                ),
+                                            child: Transform.translate(
+                                              offset: Offset(0.0, -16.0 * gt),
+                                              child: child,
                                             ),
+                                          );
+                                        },
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        54.0,
+                                        14.0,
+                                        96.0,
+                                        14.0,
+                                      ),
+                                      child: Align(
+                                        alignment: Alignment.bottomLeft,
+                                        child: Text(
+                                          _ghostSendText!,
+                                          maxLines: 4,
+                                          overflow: TextOverflow.fade,
+                                          style: TextStyle(
+                                            color:
+                                                LunaBackdropStyle.glassForegroundOf(
+                                                  context,
+                                                ),
+                                            fontSize: 16,
+                                            height: 1.38,
+                                            fontWeight: FontWeight.w400,
+                                            letterSpacing: 0.15,
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
-                            ],
-                          ),
+                              ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                );
-              },
-            ),
-          ),
-
-          // 5. Interactive secondary mini-capsule (`照片` photo upload action) on top.
-          Positioned(
-            left: 0.0,
-            top: _menuHeadroom - _menuGap - _menuHeight,
-            width: _menuWidth,
-            height: _menuHeight,
-            child: AnimatedBuilder(
-              animation: menu,
-              builder: (BuildContext context, Widget? child) {
-                final double rawT = menu.value.clamp(0.0, 1.06);
-                final double contentOpacity = menuOpacity.value;
-                if (contentOpacity <= 0.001 && !_isMenuOpen) {
-                  return const SizedBox.shrink();
-                }
-                final Rect menuRect = _LiquidMorphFrame.resolveMenuRect(
-                  progress: rawT,
-                  headroom: _menuHeadroom,
-                  menuWidth: _menuWidth,
-                  menuHeight: _menuHeight,
-                  menuGap: _menuGap,
-                );
-                final double endCenterX = _menuWidth * 0.5;
-                final double endCenterY =
-                    _menuHeadroom - _menuGap - _menuHeight * 0.5;
-                final double rideX = (menuRect.center.dx - endCenterX).clamp(
-                  -36.0,
-                  36.0,
-                );
-                final double rideY = (menuRect.center.dy - endCenterY).clamp(
-                  -8.0,
-                  72.0,
-                );
-                final double scale = 0.82 + 0.18 * contentOpacity;
-
-                return IgnorePointer(
-                  ignoring: !_isMenuOpen,
-                  child: FadeTransition(
-                    opacity: menuOpacity,
-                    child: Transform(
-                      alignment: Alignment.center,
-                      transform: Matrix4.diagonal3Values(scale, scale, 1)
-                        ..setTranslationRaw(rideX, rideY, 0),
-                      child: child,
-                    ),
-                  ),
-                );
-              },
-              child: _PhotoActionCapsuleContent(
-                key: LiquidGlassInputBar.photoActionKey,
-                onTap: _handlePhotoActionTap,
-              ),
-            ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -1032,352 +857,122 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     );
   }
 
-  /// Default single-row compact capsule when no photos are attached.
-  Widget _buildCompactComposer() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            _buttonInset,
-            _buttonInset,
-            4.0,
-            _buttonInset,
-          ),
-          child: _buildPlusButton(),
-        ),
-        Expanded(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: _minBarHeight),
-            child: Center(
-              heightFactor: 1.0,
-              child: _buildTextField(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 6.0,
-                  vertical: 16.0,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            6.0,
-            _buttonInset,
-            _buttonInset,
-            _buttonInset,
-          ),
-          child: _buildSendButton(),
-        ),
-      ],
-    );
-  }
-
-  /// Spacious 3-tier expanded composer layout when one or more photos are
-  /// attached: rounded photo card strip -> full-width text field -> dedicated
-  /// bottom action row (`+` on left, Sakura Pink `↑` on right).
-  Widget _buildLocalPhotoCard(_AttachedPhotoEntry entry) => _AttachedPhotoCard(
-    key: ValueKey(entry.id),
-    photo: entry.photo,
-    onRemove: () => _removeAttachedPhotoById(entry.id),
-  );
-
-  Widget _buildPhotoExpandedComposer() {
-    final photos = _photos;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        // Row 1: Horizontally scrollable large rounded photo preview cards.
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12.0, 12.0, 12.0, 6.0),
-          child: SingleChildScrollView(
-            key: LiquidGlassInputBar.photoStripKey,
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (final (i, photo) in photos.indexed) ...<Widget>[
-                  if (i > 0) const SizedBox(width: 10.0),
-                  if (widget.photos == null)
-                    _buildLocalPhotoCard(_attachedPhotos[i])
-                  else
-                    _AttachedPhotoCard(
-                      key: ValueKey(photo.path),
-                      photo: photo,
-                      onRemove: () {
-                        HapticFeedback.selectionClick();
-                        widget.onRemovePhoto?.call(photo);
-                      },
-                    ),
-                ],
-              ],
-            ),
-          ),
-        ),
-
-        // Row 2: Full-width spacious multiline typing area.
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18.0, 6.0, 18.0, 4.0),
-          child: _buildTextField(
-            contentPadding: const EdgeInsets.symmetric(vertical: 8.0),
-          ),
-        ),
-
-        // Row 3: Dedicated bottom toolbar (`+` on far left, Sakura Pink `↑` on far right).
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            _buttonInset,
-            2.0,
-            _buttonInset,
-            _buttonInset,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[_buildPlusButton(), _buildSendButton()],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Computes synchronized geometry for both the main typing bar and the
-/// liquid-flowing secondary mini-capsule across animation progress `0.0 -> 1.0`.
-double _photoMenuOpacity(double progress) => Curves.easeOutCubic.transform(
-  ((progress.clamp(0.0, 1.0) - 0.16) / 0.46).clamp(0.0, 1.0),
-);
-
-class _LiquidMorphFrame {
-  const _LiquidMorphFrame({
-    required this.barRect,
-    required this.menuRect,
-    required this.barRadius,
-    required this.menuRadius,
-    required this.visibility,
-    required this.sminK,
-  });
-
-  final Rect barRect;
-  final Rect menuRect;
-  final double barRadius;
-  final double menuRadius;
-  final double visibility;
-  final double sminK;
-
-  static Rect resolveMenuRect({
-    required double progress,
-    required double headroom,
-    required double menuWidth,
-    required double menuHeight,
-    required double menuGap,
-  }) {
-    final double rawT = progress.clamp(0.0, 1.06);
-    if (rawT <= 0.0005) {
-      return Rect.fromCenter(
-        center: Offset(28.0, headroom + 22.0),
-        width: 24.0,
-        height: 24.0,
-      );
-    }
-
-    final double clampedT = rawT.clamp(0.0, 1.0);
-    final double sizeT = Curves.easeOutCubic.transform(
-      (clampedT / 0.85).clamp(0.0, 1.0),
-    );
-
-    final double startCenterY = headroom + 22.0;
-    final double endCenterY = headroom - menuGap - menuHeight * 0.5;
-    final double centerY = ui.lerpDouble(startCenterY, endCenterY, rawT)!;
-
-    final double width = ui.lerpDouble(28.0, menuWidth, sizeT)!;
-    final double height = ui.lerpDouble(28.0, menuHeight, sizeT)!;
-
-    const double leftStart = 14.0;
-    final double leftX = ui.lerpDouble(leftStart, 0.0, sizeT)!;
-    final double centerX = leftX + width * 0.5;
-
-    return Rect.fromCenter(
-      center: Offset(centerX, centerY),
-      width: width,
-      height: height,
-    );
-  }
-
-  static _LiquidMorphFrame resolve({
-    required double progress,
-    required Size canvasSize,
-    required double headroom,
-    required double barRadius,
-    required double menuWidth,
-    required double menuHeight,
-    required double menuRadius,
-    required double menuGap,
-  }) {
-    final double barHeight = math.max(canvasSize.height - headroom, 1.0);
-    final Rect barRect = Rect.fromLTWH(
-      0.0,
-      headroom,
-      canvasSize.width,
-      barHeight,
-    );
-
-    final double rawT = progress.clamp(0.0, 1.06);
-    final Rect menuRect = resolveMenuRect(
-      progress: rawT,
-      headroom: headroom,
-      menuWidth: menuWidth,
-      menuHeight: menuHeight,
-      menuGap: menuGap,
-    );
-
-    if (rawT <= 0.0005) {
-      return _LiquidMorphFrame(
-        barRect: barRect,
-        menuRect: menuRect,
-        barRadius: barRadius,
-        menuRadius: 12.0,
-        visibility: 0.0,
-        sminK: 0.0,
-      );
-    }
-
-    final double clampedT = rawT.clamp(0.0, 1.0);
-    final double sizeT = Curves.easeOutCubic.transform(
-      (clampedT / 0.85).clamp(0.0, 1.0),
-    );
-    final double radius = math.min(
-      ui.lerpDouble(14.0, menuRadius, sizeT)!,
-      math.min(menuRect.width, menuRect.height) * 0.5,
-    );
-
-    double sminK = 0.0;
-    if (clampedT < 0.70) {
-      final double u = clampedT / 0.70;
-      sminK = 28.0 * math.sin(u * math.pi);
-    }
-
-    return _LiquidMorphFrame(
-      barRect: barRect,
-      menuRect: menuRect,
-      barRadius: barRadius,
-      menuRadius: radius,
-      visibility: (clampedT / 0.12).clamp(0.0, 1.0),
-      sminK: sminK,
-    );
-  }
-}
-
-/// Left plump, rounded, cute & minimalist white `+` button that smoothly rotates
-/// 45° as the secondary liquid mini-capsule flows open.
-class _LiquidPlusButton extends StatelessWidget {
-  const _LiquidPlusButton({
-    super.key,
-    required this.size,
-    required this.animation,
-    required this.onTap,
-  });
-
-  final double size;
-  final Animation<double> animation;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildComposerRow() {
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
-    return Semantics(
-      button: true,
-      label: '打开更多功能',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          customBorder: const CircleBorder(),
-          splashColor: foreground.withAlpha(0x1F),
-          highlightColor: foreground.withAlpha(0x14),
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: Center(
-              child: AnimatedBuilder(
-                animation: animation,
-                builder: (BuildContext context, Widget? child) {
-                  final double angle =
-                      animation.value.clamp(0.0, 1.06) * (math.pi / 4.0);
-                  return Transform.rotate(angle: angle, child: child);
-                },
-                child: LunaGlyph.plus(size: 18.0, color: foreground),
+    return ValueListenableBuilder<AppearanceConfigDto>(
+      valueListenable: LunaRustBridge.appearanceConfig,
+      builder: (context, appearance, textField) {
+        final accent = Color(appearance.accentColor);
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                _buttonInset,
+                _buttonInset,
+                2,
+                _buttonInset,
               ),
+              child: _ComposerButton(
+                label: '语音输入',
+                onTap: () {},
+                child: LunaGlyph.voiceWave(color: foreground),
+              ),
+            ),
+            Expanded(child: textField!),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: _buttonInset),
+              child: _buildStickerButton(foreground),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                2,
+                _buttonInset,
+                _buttonInset,
+                _buttonInset,
+              ),
+              child: _buildTrailingButton(accent, foreground),
+            ),
+          ],
+        );
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: _minBarHeight),
+        child: Center(
+          heightFactor: 1,
+          child: _buildTextField(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 6,
+              vertical: 16,
             ),
           ),
         ),
       ),
     );
   }
+
+  Widget _buildPhotoStrip() => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: SingleChildScrollView(
+        key: LiquidGlassInputBar.photoStripKey,
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 10,
+          children: [
+            for (final photo in widget.photos)
+              _AttachedPhotoCard(
+                key: ValueKey(photo.path),
+                photo: photo,
+                onRemove: () {
+                  HapticFeedback.selectionClick();
+                  widget.onRemovePhoto?.call(photo);
+                },
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
-/// Right circular send button with a theme-aware arrow and liquid launch.
-class _SakuraSendButton extends StatefulWidget {
-  const _SakuraSendButton({
+class _ComposerButton extends StatelessWidget {
+  const _ComposerButton({
     super.key,
-    required this.launchAnimation,
+    required this.label,
     required this.onTap,
+    this.onLongPress,
+    required this.child,
   });
 
-  final Animation<double> launchAnimation;
+  final String label;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final Widget child;
 
   @override
-  State<_SakuraSendButton> createState() => _SakuraSendButtonState();
-}
-
-class _SakuraSendButtonState extends State<_SakuraSendButton> {
-  bool _isPressed = false;
-
-  void _setPressed(bool pressed) {
-    if (_isPressed != pressed) {
-      setState(() => _isPressed = pressed);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onTap != null;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: '发送消息',
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    enabled: onTap != null,
+    label: label,
+    hint: onLongPress == null ? null : '长按打开更多功能',
+    child: LunaElasticPress(
+      enabled: onTap != null,
+      pressedScale: .92,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: enabled ? (_) => _setPressed(true) : null,
-        onTapUp: enabled ? (_) => _setPressed(false) : null,
-        onTapCancel: enabled ? () => _setPressed(false) : null,
-        onTap: widget.onTap,
-        child: AnimatedScale(
-          scale: enabled && _isPressed ? 0.90 : 1.0,
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
-          child: ValueListenableBuilder<AppearanceConfigDto>(
-            valueListenable: LunaRustBridge.appearanceConfig,
-            builder: (context, cfg, _) => TweenAnimationBuilder<double>(
-              tween: Tween<double>(end: enabled ? 1.0 : 0.0),
-              duration: reduceMotion
-                  ? Duration.zero
-                  : Duration(milliseconds: enabled ? 150 : 140),
-              curve: Curves.easeOutCubic,
-              builder: (context, tint, _) => LunaSendButtonFace(
-                accent: Color(cfg.accentColor),
-                tint: tint,
-                launchAnimation: widget.launchAnimation,
-              ),
-            ),
-          ),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: SizedBox.square(
+          dimension: LunaSendButtonFace.size,
+          child: Center(child: child),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// Shared send-button visuals for the composer and the appearance preview.
@@ -1385,52 +980,23 @@ class LunaSendButtonFace extends StatelessWidget {
   const LunaSendButtonFace({
     super.key,
     required this.accent,
-    this.tint = 1.0,
     this.launchAnimation = kAlwaysDismissedAnimation,
   });
 
   static const double size = 40.0;
 
   final Color accent;
-  final double tint;
   final Animation<double> launchAnimation;
 
   @override
   Widget build(BuildContext context) {
-    final light = LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
-    const lightInk = LunaColors.ivoryForeground;
-    final idleFill = light
-        ? Color.alphaBlend(
-            lightInk.withValues(alpha: .08),
-            Color.lerp(
-              LunaBackdropStyle.solidColorOf(context),
-              LunaColors.pureWhite,
-              .5,
-            )!,
-          )
-        : const Color(0x1AFFFFFF);
-    final borderColor = light
-        ? lightInk.withValues(alpha: .15)
-        : const Color(0x26FFFFFF);
-    final fill = Color.alphaBlend(
-      accent.withValues(alpha: accent.a * tint),
-      idleFill,
-    );
-    final Color glyph;
-    if (light) {
-      glyph = LunaColors.isLight(fill)
-          ? Color.lerp(
-              lightInk.withValues(alpha: .72),
-              LunaColors.pureBlack,
-              tint,
-            )!
-          : LunaColors.pureWhite;
-    } else {
-      final activeGlyph = accent.computeLuminance() > 0.72
-          ? LunaColors.pureBlack
-          : LunaColors.pureWhite;
-      glyph = Color.lerp(const Color(0x70FFFFFF), activeGlyph, tint)!;
-    }
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final surface =
+        LunaBackdropStyle.solidColorOf(context) ??
+        Theme.of(context).colorScheme.surface;
+    final fill = Color.alphaBlend(accent, surface);
+    final borderColor = foreground.withValues(alpha: .24);
+    final glyph = LunaColors.onFill(fill);
 
     return AnimatedBuilder(
       animation: launchAnimation,
@@ -1486,58 +1052,6 @@ class LunaSendButtonFace extends StatelessWidget {
   }
 }
 
-/// Interactive content inside the floating secondary liquid-glass mini-capsule:
-/// plump rounded photo icon + `照片` label.
-class _PhotoActionCapsuleContent extends StatelessWidget {
-  const _PhotoActionCapsuleContent({super.key, required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final foreground = LunaBackdropStyle.glassForegroundOf(context);
-    return Semantics(
-      button: true,
-      label: '照片',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(23.0),
-          splashColor: foreground.withAlpha(0x22),
-          highlightColor: foreground.withAlpha(0x16),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18.0),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.max,
-              children: <Widget>[
-                LunaGlyph.photo(size: 19.0, color: foreground),
-                const SizedBox(width: 9.0),
-                Text(
-                  '照片',
-                  style: TextStyle(
-                    color: foreground,
-                    fontSize: 15.0,
-                    fontWeight: FontWeight.w500,
-                    height: 1.1,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Spacious rounded photo preview card shown in the top row of the expanded
-/// composer, featuring an inner circular smoked-glass `×` dismiss button in
-/// the top-right corner and a gentle liquid pop-in reveal.
-///
-/// Performs zero synchronous filesystem I/O during `build()`.
 class _AttachedPhotoCard extends StatelessWidget {
   const _AttachedPhotoCard({
     super.key,
@@ -1548,21 +1062,27 @@ class _AttachedPhotoCard extends StatelessWidget {
   final LunaPickedPhoto photo;
   final VoidCallback onRemove;
 
-  static Widget _fallbackGlyph() =>
-      const Center(child: LunaGlyph.photo(size: 26.0));
-
   @override
   Widget build(BuildContext context) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final surface =
+        LunaBackdropStyle.solidColorOf(context) ??
+        Theme.of(context).colorScheme.surface;
+    final fallback = Center(
+      child: LunaGlyph.photo(size: 26.0, color: foreground),
+    );
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 280),
-      curve: Curves.easeOutBack,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 230),
+      curve: Curves.easeOutCubic,
       builder: (BuildContext context, double value, Widget? child) {
         final double clampedOpacity = value.clamp(0.0, 1.0);
         return FadeTransition(
           opacity: AlwaysStoppedAnimation<double>(clampedOpacity),
           child: Transform.scale(
-            scale: 0.84 + 0.16 * value,
+            scale: .94 + .06 * value,
             alignment: Alignment.bottomLeft,
             child: child,
           ),
@@ -1573,8 +1093,11 @@ class _AttachedPhotoCard extends StatelessWidget {
         height: 82.0,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16.0),
-          color: const Color(0xFF141416),
-          border: Border.all(color: const Color(0x22FFFFFF), width: 0.7),
+          color: surface,
+          border: Border.all(
+            color: foreground.withValues(alpha: .18),
+            width: 0.7,
+          ),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(15.3),
@@ -1591,10 +1114,10 @@ class _AttachedPhotoCard extends StatelessWidget {
                     BuildContext context,
                     Object error,
                     StackTrace? stackTrace,
-                  ) => _fallbackGlyph(),
+                  ) => fallback,
                 )
               else
-                _fallbackGlyph(),
+                fallback,
 
               // Subtle circular dark translucent `×` dismiss button tucked
               // cleanly inside the top-right corner of the photo card.
@@ -1611,17 +1134,17 @@ class _AttachedPhotoCard extends StatelessWidget {
                       width: 24.0,
                       height: 24.0,
                       decoration: BoxDecoration(
-                        color: const Color(0xB82E2E32),
+                        color: surface,
                         shape: BoxShape.circle,
                         border: Border.all(
-                          color: const Color(0x28FFFFFF),
-                          width: 0.5,
+                          color: foreground.withValues(alpha: .24),
+                          width: .5,
                         ),
                       ),
                       child: Center(
-                        child: Transform.rotate(
-                          angle: math.pi / 4.0,
-                          child: const LunaGlyph.plus(size: 11.5),
+                        child: LunaGlyph.close(
+                          size: 12,
+                          color: LunaColors.onFill(surface),
                         ),
                       ),
                     ),

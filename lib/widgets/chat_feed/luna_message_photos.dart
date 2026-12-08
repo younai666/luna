@@ -1,5 +1,52 @@
 part of '../luna_chat_feed.dart';
 
+class _StickerBubble extends StatelessWidget {
+  const _StickerBubble({required this.sticker, required this.maxWidth});
+
+  final LunaStickerAttachment sticker;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = sticker.width / sticker.height;
+    final width = math.min(math.min(maxWidth, 146.0), 146.0 * ratio);
+    final height = width / ratio;
+    final thumbnail = Image.file(
+      File(sticker.thumbPath),
+      fit: BoxFit.contain,
+      excludeFromSemantics: true,
+      errorBuilder: (_, _, _) => Center(
+        child: LunaGlyph.sticker(
+          color: LunaBackdropStyle.glassForegroundOf(context),
+        ),
+      ),
+    );
+    return Semantics(
+      image: true,
+      label: sticker.isAnimated ? '动态表情包' : '表情包',
+      child: SizedBox(
+        width: math.max(1.0, width),
+        height: math.max(1.0, height),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: !sticker.isAnimated
+              ? thumbnail
+              : Image.file(
+                  File(sticker.filePath),
+                  cacheWidth: ratio >= 1 ? 448 : null,
+                  cacheHeight: ratio < 1 ? 448 : null,
+                  fit: BoxFit.contain,
+                  excludeFromSemantics: true,
+                  frameBuilder: (_, frame, index, loaded) =>
+                      index == null && !loaded ? thumbnail : frame,
+                  errorBuilder: (_, _, _) => thumbnail,
+                ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PhotoBubbleGroup extends StatelessWidget {
   const _PhotoBubbleGroup({
     required this.photos,

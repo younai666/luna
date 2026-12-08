@@ -96,8 +96,10 @@ impl Store {
             let mut query = tx.prepare_cached(&format!("WITH relevant AS MATERIALIZED (
                 SELECT m.row_id,rank AS relevance FROM memory_fts JOIN memories m ON memory_fts.rowid=m.row_id
                 WHERE memory_fts MATCH ?3 AND m.card_id=?1 AND m.retired=0 AND m.archived=0
+                AND m.source_scope='dm'
                 AND (expires_on IS NULL OR expires_on>=?2) ORDER BY rank LIMIT 32),
                 recent AS (SELECT row_id FROM memories WHERE card_id=?1 AND retired=0 AND archived=0
+                    AND source_scope='dm'
                     AND (expires_on IS NULL OR expires_on>=?2) ORDER BY pinned DESC,updated_at_ms DESC LIMIT 32)
                 SELECT {ROW_FIELDS} FROM memories m LEFT JOIN relevant r ON m.row_id=r.row_id
                 WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM relevant)
@@ -390,7 +392,7 @@ fn persist(
             .unwrap_or_default();
     let mut find = conn.prepare_cached(&format!(
         "SELECT {ROW_FIELDS} FROM memories m
-        WHERE card_id=?1 AND kind=?2 AND normalized=?3 AND retired=0
+        WHERE card_id=?1 AND kind=?2 AND normalized=?3 AND retired=0 AND source_scope='dm'
         ORDER BY pinned DESC,updated_at_ms DESC LIMIT 1"
     ))?;
     let mut existing = find
@@ -400,7 +402,8 @@ fn persist(
         existing = conn
             .prepare_cached(&format!(
                 "SELECT {ROW_FIELDS} FROM memories m
-            WHERE card_id=?1 AND note_id=?2 AND retired=0 AND kind=0 AND subject=?3 AND topic=?4"
+            WHERE card_id=?1 AND note_id=?2 AND retired=0 AND kind=0 AND subject=?3 AND topic=?4
+            AND source_scope='dm'"
             ))?
             .query_row(
                 params![plan.card, id, note.subject, note.topic],
@@ -414,8 +417,24 @@ fn persist(
         if let Some(role) = &note.role_id {
             link(conn, plan, &old.id, role)?;
         }
+        let is_private = old.is_private || note.is_private;
+        let emotion = if note.emotion >= 4 { old.emotion.max(note.emotion) } else { old.emotion };
+        let group_summary = if !is_private && emotion < 4 {
+            old.group_summary.as_ref().or_else(|| {
+                (old.normalized == key).then_some(note.group_summary.as_ref()).flatten()
+            })
+        } else {
+            None
+        };
+        let privacy_changed = is_private != old.is_private
+            || emotion != old.emotion
+            || group_summary != old.group_summary.as_ref();
+        if privacy_changed {
+            conn.execute("UPDATE memories SET is_private=?3,emotion=?4,group_summary=?5
+                WHERE card_id=?1 AND note_id=?2", params![plan.card,old.id,is_private,emotion,group_summary])?;
+        }
         if old.archived || old.pinned || !inserted || note.day <= old.evidence_on {
-            return Ok(false);
+            return Ok(privacy_changed);
         }
         let strength_on = old.strength_on.as_str().max(&note.day);
         let state = activity
@@ -451,24 +470,29 @@ fn persist(
         )?;
         return Ok(true);
     }
+    let mut is_private = note.is_private;
     if let Some(ref id) = note.replaces {
-        let count = conn.execute(
+        let previous_privacy: Option<bool> = conn.query_row(
             "UPDATE memories SET retired=1,pending=0,updated_at_ms=?4
             WHERE card_id=?1 AND note_id=?2 AND kind=0 AND retired=0 AND origin<>1 AND pinned=0
-            AND subject=?3 AND source_at_ms<?5 AND topic=?6",
+            AND subject=?3 AND source_at_ms<?5 AND topic=?6 AND source_scope='dm'
+            RETURNING is_private",
             params![plan.card, id, note.subject, at, note.at, note.topic],
-        )?;
-        if count == 0 {
+            |row| row.get(0),
+        ).optional()?;
+        let Some(previous_privacy) = previous_privacy else {
             return Ok(false);
-        }
+        };
+        is_private |= previous_privacy;
     }
+    let group_summary = note.group_summary.filter(|_| !is_private);
     let id = id()?;
     conn.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
         importance,emotion,expires_on,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,
-        pending,role_quote,role_first,event_on)
-        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16,?17)",
+        pending,role_quote,role_first,event_on,is_private,group_summary)
+        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16,?17,?18,?19)",
         params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.importance,note.emotion,
-            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on])?;
+            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on,is_private,group_summary])?;
     link(conn, plan, &id, &note.user_id)?;
     if let Some(role) = &note.role_id {
         link(conn, plan, &id, role)?;

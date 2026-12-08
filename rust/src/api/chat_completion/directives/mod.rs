@@ -12,7 +12,8 @@ use context::strip_context;
 use media::{find_json_object_end, parse_image_directive_json};
 use syntax::{
     consume_closing_brackets, is_valid_reaction_emoji, leading_typing_rhythm,
-    match_directive_header, memory_header, memory_payload, DirectiveKind, MEM_SEARCH_TAG,
+    match_directive_header, memory_header, memory_payload, web_search_header, DirectiveKind,
+    MEM_SEARCH_TAG,
 };
 use syntax::{copy_quote_anchors, QuoteAnchor};
 
@@ -20,6 +21,7 @@ mod cleaning;
 mod context;
 mod media;
 mod syntax;
+mod sticker;
 mod time;
 
 pub(super) use context::strip_request_context;
@@ -44,6 +46,11 @@ pub(super) const DIALOGUE_QUOTES_GUIDANCE: &str = concat!(
 );
 
 pub(super) const PACE_GUIDANCE: &str = "确实欲言又止或反复斟酌时，可在正文前选用 [[PACE:B]]（停顿一次）或 [[PACE:C]]（停顿两次），和其他起始指令一起放在前面。";
+pub(super) const STICKER_GUIDANCE: &str = "\n<stickers>可偶尔用 [[STICKER:情绪或画面关键词]] 发一张表情。关键词用一个简短中文词。贴合角色与当下语境，允许嘴硬反差或纯图回击。指令可放正文前后，平时克制，别复读情绪。[表情包: …] 是画面资料，配字不是对方原话。</stickers>";
+
+pub(super) fn valid_reaction_emoji(value: &str) -> bool {
+    is_valid_reaction_emoji(value)
+}
 
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Default)]
@@ -84,7 +91,9 @@ pub(super) struct ParsedSilentDirectives {
     pub(super) visible: ReplyBody,
     pub(super) post_image: ReplyBody,
     pub(super) reaction_emoji: Option<String>,
+    pub(super) reaction_quote_slot: Option<usize>,
     pub(super) image_gen_request: Option<ImageGenDirectiveDto>,
+    pub(super) sticker_keyword: Option<String>,
     pub(super) memory_search: Option<crate::memory::MemorySearch>,
     pub(super) web_search_query: Option<String>,
     pub(super) recall: Option<RecallBoundary>,
@@ -103,11 +112,13 @@ impl ParsedSilentDirectives {
         self.post_image.quotes.clear();
         self.image_quote_slot = None;
         self.reaction_emoji = None;
+        self.reaction_quote_slot = None;
         self.recall = None;
         self.remember.clear();
         self.forget = None;
         self.web_search_query = None;
         self.memory_search = None;
+        self.sticker_keyword = None;
         if wrap_up {
             self.followup = None;
         }
@@ -121,6 +132,7 @@ impl ParsedSilentDirectives {
         self.silent
             || self.has_visible_text()
             || self.image_gen_request.is_some()
+            || self.sticker_keyword.is_some()
             || self.reaction_emoji.is_some()
     }
 }
@@ -138,8 +150,10 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let mut seen_image_directive = false;
     let mut reaction: Option<String> = None;
     let mut image_req: Option<ImageGenDirectiveDto> = None;
+    let mut sticker_keyword = None;
     let mut memory_search = None;
     let mut web_search_query: Option<String> = None;
+    let mut web_search_count = 0;
     let mut recall_line = None;
     let mut recall_offset = None;
     let mut recall_count = 0;
@@ -167,6 +181,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         let matched = recall::header_len(after_open, open_count >= 2)
             .map(|len| (DirectiveKind::Recall, len))
             .or_else(|| memory_header(after_open, open_count))
+            .or_else(|| sticker::header(after_open, open_count).map(|len| (DirectiveKind::Sticker, len)))
+            .or_else(|| web_search_header(after_open, open_count).map(|len| (DirectiveKind::WebSearch, len)))
             .or_else(|| match_directive_header(after_open));
         let Some((kind, header_len)) = matched else {
             body.append(raw, cursor..open_pos + open_len, &mut quotes);
@@ -208,6 +224,10 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 let closing = consume_closing_brackets(&after_header[end..], usize::MAX);
                 ("", payload_start + end + closing)
             }
+            DirectiveKind::Sticker => {
+                let (value, consumed) = sticker::payload(after_header, opening);
+                (value, payload_start + consumed)
+            }
             DirectiveKind::Remember | DirectiveKind::Forget | DirectiveKind::MemorySearch => {
                 let (body, closing) = memory_payload(after_header);
                 let next = payload_start + body.len() + closing.len();
@@ -230,12 +250,16 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 (&after_header[..end], payload_start + end + closing)
             }
             DirectiveKind::Status | DirectiveKind::WebSearch => {
-                let line_end = after_header.find('\n').unwrap_or(after_header.len());
+                let line_end = after_header.find(['\r', '\n']).unwrap_or(after_header.len());
                 let same_line = &after_header[..line_end];
                 if let Some(rel_close) = first_close_outside_memory(same_line) {
                     let payload = &same_line[..rel_close];
-                    let close_len = consume_closing_brackets(&after_header[rel_close..], 2);
+                    let brackets = if kind == DirectiveKind::WebSearch { usize::MAX } else { 2 };
+                    let close_len = consume_closing_brackets(&after_header[rel_close..], brackets);
                     (payload, payload_start + rel_close + close_len)
+                } else if kind == DirectiveKind::WebSearch {
+                    let (payload, closing) = memory_payload(after_header);
+                    (payload, payload_start + payload.len() + closing.len())
                 } else {
                     // Unclosed single-line directive — consume only up to newline so
                     // subsequent normal lines remain intact and no tag leaks.
@@ -257,6 +281,12 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 }
             }
             DirectiveKind::Status => {}
+            DirectiveKind::Sticker => {
+                if !had_leading_backtick && !seen_image_directive && !payload_raw.is_empty() {
+                    sticker_keyword = Some(payload_raw.to_owned());
+                    seen_image_directive = true;
+                }
+            }
             DirectiveKind::MemorySearch => {
                 if memory_search.is_none() {
                     memory_search = crate::memory::MemorySearch::parse(payload_raw);
@@ -289,8 +319,15 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 }
             }
             DirectiveKind::WebSearch => {
+                web_search_count += 1;
                 let payload = strip_memory_echoes(payload_raw);
-                if !payload.trim().is_empty() {
+                let closing = &raw[payload_start + payload_raw.len()..next_cursor];
+                if !had_leading_backtick
+                    && open_count == 2
+                    && matching_brackets(opening, closing)
+                    && after_open[..header_len].ends_with([':', '：'])
+                    && !payload.trim().is_empty()
+                {
                     // The search boundary must see all original clauses and control characters.
                     web_search_query = Some(
                         payload
@@ -302,13 +339,13 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 }
             }
             DirectiveKind::GenImage => {
-                if let Some(dir) = clean_image_directive(payload_raw, false) {
+                if let Some(dir) = clean_image_directive(payload_raw, false).filter(|_| sticker_keyword.is_none()) {
                     image_req = Some(dir);
                     seen_image_directive = true;
                 }
             }
             DirectiveKind::GenGif => {
-                if let Some(dir) = clean_image_directive(payload_raw, true) {
+                if let Some(dir) = clean_image_directive(payload_raw, true).filter(|_| sticker_keyword.is_none()) {
                     image_req = Some(dir);
                     seen_image_directive = true;
                 }
@@ -327,7 +364,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         let (correction, trailing_quote) =
             scrub_leaked_directives(&body.text[offset..], offset, &body.quotes[boundary..]);
         let boundary = before.replace_draft(correction);
-        if recall_count == 1 && image_req.is_none() && web_search_query.is_none() {
+        if recall_count == 1 && image_req.is_none() && sticker_keyword.is_none() && web_search_query.is_none() {
             recall = boundary;
         }
         (before, trailing_quote)
@@ -338,18 +375,21 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         silent: markers.silent
             && visible.text.is_empty()
             && post_image.text.is_empty()
-            && image_req.is_none(),
+            && image_req.is_none()
+            && sticker_keyword.is_none(),
         state: markers.state,
         checkin: markers.checkin,
         followup: markers.followup.filter(|_| {
-            !visible.text.is_empty() || !post_image.text.is_empty() || image_req.is_some()
+            !visible.text.is_empty() || !post_image.text.is_empty() || image_req.is_some() || sticker_keyword.is_some()
         }),
         visible,
         post_image,
         reaction_emoji: reaction,
-        image_quote_slot: image_quote_slot.filter(|_| image_req.is_some()),
+        reaction_quote_slot: image_quote_slot,
+        image_quote_slot: image_quote_slot.filter(|_| image_req.is_some() || sticker_keyword.is_some()),
         image_gen_request: image_req,
-        web_search_query,
+        sticker_keyword,
+        web_search_query: web_search_query.filter(|_| web_search_count == 1),
         memory_search,
         recall,
         remember,

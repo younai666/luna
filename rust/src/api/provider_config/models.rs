@@ -85,6 +85,7 @@ pub(super) fn load_provider_config(card_id: Option<String>) -> ProviderConfigDto
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "matches the existing Flutter configuration contract")]
 pub(super) fn save_provider_config(
     protocol: ApiProtocol,
     base_url: String,

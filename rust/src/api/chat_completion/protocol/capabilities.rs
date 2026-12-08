@@ -21,6 +21,7 @@ pub(super) enum Feature {
     Thinking,
     ThinkingConfig,
     Temperature,
+    Vision,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

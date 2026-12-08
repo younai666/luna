@@ -15,6 +15,7 @@ entries 最多 10 项。每项格式 {"kind":"fact","user":"u4.1","topic":"对�
 fact 只选用户明确陈述的稳定事实、长期偏好、亲友信息或重要的已发生事实。原话直接入库，选信息最完整的那句。亲友的事实保持其亲友主语，topic 写明归属。重申同一条事实时沿用 topic 并加 "corroborates":"旧条目id"。搬家、换工作等陈述若更新同一主体的同一属性，沿用旧 topic 并加 "replaces":"旧条目id"、"new_value":"从新原话逐字摘出的具体新值（如新城市名）"，user 指向确实说出这个新值的那一句。跨轮代词只有在更早的用户原话点明具体实体时才可用，另给 "entity":{"ref":"u2.1","name":"其确切名字"}。不把角色猜测、角色扮演或说给角色的指令变成用户事实。
 双向经历、专属称呼、互相确认的梗和承诺用 "kind":"shared"，另加 "role":"a3.1" 引用真实角色句。用户说了关键事实，且角色实质确认，或角色清楚许下自己的行动、用户明确应约。独白、单方编造和随口应声都不够。走心倾诉与真诚回应只有双方确实认领共同经历或关系意义才入库。别把动作发出者和承受者调换。
 importance 从 1 至 5 衡量日后价值，emotion 从 0 至 5 衡量被真实表达的情绪共鸣与关系分量。高分留给走心倾诉、在乎的约定、关系节点与鲜明长期偏好。单次心情、没睡好、没定的计划、反问或试探、摩擦、寒暄或单次玩梗（在下服了）一律不入 entries。生图失败、违禁词、审核、模型抽风、提示词、API、系统标记或报错一律排除。
+脆弱倾诉、私密心事、不愿外传的秘密或吐槽、两人专属亲密约定标 "private":true。只有明确可公开的低情绪日常事实（如偏好、宠物、行程、近况）才附 "group_summary":"去掉私聊细节的简短事实概括"，拿不准就省略。
 明确到日期的近期个人行程应保留为 fact，务必附 event_date（照录来源中锚定的 YYYY-MM-DD）。稳定事实不要加日期。有自然联想时请在 tags 数组写二至四个常用上位词或近义词供以后联想，不补写原话没有的经历。
 eligible=false 只给上下文，不能作为 user 来源。entities 只填双方原话出现的关键身份词或称呼。无新增就留空。
 只有 archive=true 时写 threads，最多 4 段，每段不超 165 字，格式 {"text":"凝练的早期进展","refs":["p1","u2.1","a3.1"]}。可接续之前的摘要，人物与时间以引用处为准。重要约定日期照原资料中的绝对日期写。角色叙述只能当作剧情或会话进展，不能当成用户真实经历。无可保留内容就留空。"#;
@@ -88,6 +89,8 @@ pub(super) struct Note {
     pub text: String,
     pub importance: u8,
     pub emotion: u8,
+    pub is_private: bool,
+    pub group_summary: Option<String>,
     pub user_id: String,
     pub role_id: Option<String>,
     pub role_quote: Option<String>,
@@ -129,6 +132,9 @@ struct Proposal {
     importance: u8,
     #[serde(default)]
     emotion: u8,
+    #[serde(rename = "private", default)]
+    is_private: bool,
+    group_summary: Option<String>,
     #[serde(default)]
     entities: Vec<String>,
     #[serde(default)]
@@ -201,15 +207,29 @@ fn excerpt(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+pub(super) fn explicitly_private(text: &str) -> bool {
+    super::input::has(
+        &text.to_lowercase().replace('’', "'"),
+        &[
+            "别告诉", "不要告诉", "别跟别人说", "不要跟别人说", "不要外传", "别外传",
+            "只跟你说", "只有你知道", "别在群里说", "不要在群里说", "替我保密",
+            "只在群里说", "只在群里聊", "别传出去", "不外传",
+            "keep this between us", "just between us", "don't tell anyone", "do not tell anyone",
+            "keep this private", "don't share this",
+        ],
+    )
+}
+
 impl Plan {
     pub(super) fn input(&self) -> Input<'_> {
         let mut sources = BTreeMap::new();
         let mut budget = 14_000;
         let mut hide_reply = false;
         for message in &self.messages {
+            let content = crate::stickers::without_captions(&message.content);
             if message.is_user {
-                hide_reply = meta(&message.content);
-                for (i, statement) in statements(&message.content, &message.local_date).enumerate()
+                hide_reply = meta(&content) || content.trim().is_empty() && content != message.content;
+                for (i, statement) in statements(&content, &message.local_date).enumerate()
                 {
                     let text = statement.anchored.text;
                     if statement.signal == Signal::Moment {
@@ -231,7 +251,7 @@ impl Plan {
                 }
             } else if !hide_reply {
                 let is_archive = matches!(self.mode, Mode::Archive { .. });
-                let content = prompt_text(&message.content);
+                let content = prompt_text(&content);
                 if !meta(&content) && !content.is_empty() {
                     // Keep the exact selected role sentence for shared evidence; long story
                     // sentences are useful as archive input even when they cannot be a note.
@@ -460,6 +480,16 @@ impl Input<'_> {
         } else {
             None
         };
+        let is_private = entry.is_private
+            || explicitly_private(&crate::stickers::without_captions(&user.message.content));
+        let group_summary = entry.group_summary.as_deref().map(str::trim).filter(|summary| {
+            !is_private
+                && entry.kind == Kind::Fact
+                && entry.emotion < 4
+                && safe_field(summary, 3..=96)
+                && !super::input::question(summary)
+                && grounded(summary, &[&user.text])
+        });
         Some(Note {
             kind: entry.kind,
             topic,
@@ -467,6 +497,8 @@ impl Input<'_> {
             text: user.text.clone(),
             importance: entry.importance,
             emotion: entry.emotion,
+            is_private,
+            group_summary: group_summary.map(str::to_owned),
             user_id: user.message.id.clone(),
             role_id: role.map(|source| source.message.id.clone()),
             role_quote: role.map(|source| source.text.clone()),

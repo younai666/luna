@@ -17,6 +17,12 @@ import 'package:luna/widgets/luna_page_route.dart';
 
 export 'package:luna/chat/luna_role_chat_actions.dart';
 
+typedef LunaGroupRoleActions = ({
+  Route<void> Function()? chatRoute,
+  int Function() memberCount,
+  Future<void> Function()? remove,
+});
+
 Future<void> _open(BuildContext context, Widget page) {
   HapticFeedback.selectionClick();
   return Navigator.of(context)
@@ -28,10 +34,12 @@ class RoleSettingsScreen extends StatefulWidget {
     super.key,
     required this.cardId,
     this.onClearChat,
+    this.groupActions,
   });
 
   final String cardId;
   final Future<void> Function()? onClearChat;
+  final LunaGroupRoleActions? groupActions;
 
   static const screenKey = Key('luna_role_settings');
   static const modelRowKey = Key('luna_role_settings_model');
@@ -46,6 +54,7 @@ class RoleSettingsScreen extends StatefulWidget {
 class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
   final _scroll = ScrollController();
   bool _clearing = false;
+  bool _removing = false;
 
   @override
   void dispose() {
@@ -83,6 +92,38 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
     }
   }
 
+  Future<void> _removeFromGroup() async {
+    final actions = widget.groupActions;
+    final remove = actions?.remove;
+    if (actions == null || remove == null || _removing) return;
+    if (actions.memberCount() <= 2) {
+      showLunaToast(context, '至少保留 2 位成员');
+      return;
+    }
+    setState(() => _removing = true);
+    try {
+      final name = LunaRustBridge.displayNameFor(widget.cardId);
+      final confirmed = await showLunaDestructiveConfirmation(
+        context,
+        title: '将「$name」移出群聊？',
+        confirmLabel: '移出',
+      );
+      if (!confirmed || !mounted) return;
+      if (actions.memberCount() <= 2) {
+        showLunaToast(context, '至少保留 2 位成员');
+        return;
+      }
+      await remove();
+      if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {
+      if (mounted) showLunaToast(context, '无法移出群聊', isError: true);
+    } finally {
+      if (mounted) setState(() => _removing = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final id = widget.cardId;
@@ -99,6 +140,7 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
             onBack: () => Navigator.maybePop(context),
           ),
           buildChildren: (context) {
+            final groupActions = widget.groupActions;
             final bool isLight =
                 LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
             final Color dangerColor = isLight
@@ -177,6 +219,41 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                     ),
                   ),
                 ),
+                if (groupActions != null &&
+                    (groupActions.chatRoute != null ||
+                        groupActions.remove != null)) ...[
+                  const SizedBox(height: 18),
+                  LiquidGlassCard(
+                    borderRadius: 24,
+                    child: Column(
+                      children: [
+                        if (groupActions.chatRoute case final open?)
+                          LunaSettingsRow(
+                            icon: (ink) => LunaGlyph.bubble(color: ink),
+                            title: '发消息',
+                            onTap: _removing
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    Navigator.of(context)
+                                        .pushReplacement<void, void>(open());
+                                  },
+                          ),
+                        if (groupActions.chatRoute != null &&
+                            groupActions.remove != null)
+                          const LunaGlassCardDivider(),
+                        if (groupActions.remove != null)
+                          LunaSettingsRow(
+                            icon: (ink) => LunaGlyph.minus(color: ink),
+                            title: '移出群聊',
+                            titleColor: LunaColors.warningOnGlass(context),
+                            showChevron: false,
+                            onTap: _removing ? null : _removeFromGroup,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ];
           },

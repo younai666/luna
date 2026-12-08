@@ -3,7 +3,10 @@ part of '../luna_chat_engine.dart';
 extension _LunaChatHistory on LunaChatEngine {
   void _evictCachedPhotos(List<LunaChatMessage> messages) {
     for (final LunaChatMessage message in messages) {
-      for (final LunaPickedPhoto photo in message.photos) {
+      for (final LunaPickedPhoto photo in [
+        ...message.photos,
+        if (message.sticker case final sticker?) sticker.firstFrame,
+      ]) {
         for (final key
             in _encodedPhotoCache.keys
                 .where((key) => key.$1 == photo.path)

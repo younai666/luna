@@ -172,9 +172,13 @@ impl ReplyPlan {
     }
 
     pub(super) fn finish(self, targets: &ReplyTargets<'_>) -> Delivery {
+        self.finish_with(|slot| targets.resolve(slot))
+    }
+
+    pub(super) fn finish_with<'a>(self, resolve: impl Fn(usize) -> Option<&'a str>) -> Delivery {
         let mut segment_quotes = Vec::<ReplySegmentQuoteDto>::new();
         let mut record_quote = |index, slot: Option<usize>| {
-            if let Some(id) = slot.and_then(|slot| targets.resolve(slot)) {
+            if let Some(id) = slot.and_then(&resolve) {
                 if segment_quotes.len() < ai_reply_quote::MAX_QUOTES_PER_REPLY
                     && !segment_quotes.iter().any(|q| q.message_id == id)
                 {

@@ -71,7 +71,7 @@ pub(super) fn authored_ranges(text: &str) -> Vec<Range<usize>> {
         return Vec::new();
     }
     if whole_block(text) {
-        return vec![0..text.len()];
+        return std::iter::once(0..text.len()).collect();
     }
     let mut ranges = Vec::new();
     let mut fence = Fence::default();

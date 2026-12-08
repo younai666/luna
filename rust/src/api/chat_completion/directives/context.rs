@@ -391,9 +391,7 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
     }
     fn bare_kind(line: &str) -> Option<BareMarker> {
         let line = line.trim().trim_start_matches('`');
-        let Some(&first) = line.as_bytes().first() else {
-            return None;
-        };
+        let &first = line.as_bytes().first()?;
         if !matches!(
             first.to_ascii_uppercase(),
             b'Q' | b'U' | b'P' | b'R' | b'L' | b'C'
@@ -421,13 +419,11 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             && (payload.is_some() || suffix.starts_with(CLOSE))
         {
             Some(BareMarker::Reaction)
-        } else if payload.is_some()
+        } else if (payload.is_some()
             && REQUEST_CONTEXT_TAGS
                 .iter()
-                .any(|tag| tag.eq_ignore_ascii_case(label))
-        {
-            Some(BareMarker::Context)
-        } else if label.eq_ignore_ascii_case(ai_reply_quote::INDEX_TAG)
+                .any(|tag| tag.eq_ignore_ascii_case(label)))
+            || (label.eq_ignore_ascii_case(ai_reply_quote::INDEX_TAG)
             && payload.is_some_and(|payload| {
                 let index = payload.trim().trim_end_matches(['`', ']', '】', '］']);
                 !index.is_empty()
@@ -435,7 +431,7 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
                     && index
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || matches!(byte, b'p' | b'P'))
-            })
+            }))
         {
             Some(BareMarker::Context)
         } else {

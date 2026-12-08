@@ -162,7 +162,10 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
       repaint: combined,
       isFastTransition: isActivelySliding,
       child: _EdgeSwipeBackHost(
-        canSwipeBack: () => isCurrent && !isFirst,
+        canSwipeBack: () =>
+            isCurrent &&
+            popDisposition == RoutePopDisposition.pop &&
+            !_reduceMotion,
         onDragStart: _handleEdgeDragStart,
         onDragUpdate: _handleEdgeDragUpdate,
         onDragEnd: _handleEdgeDragEnd,
@@ -250,7 +253,6 @@ class LunaRootRouteParallaxHost extends StatelessWidget {
       ),
       builder: (BuildContext context, Widget? content) {
         final double s = secondary.value.clamp(0.0, 1.0);
-        if (s <= 0.001) return content!;
         final double screenW = MediaQuery.sizeOf(context).width;
         final double shiftX = -s * screenW * 0.24;
         final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);

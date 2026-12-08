@@ -152,56 +152,81 @@ void main() {
     expect(quoted, ['ai', 'user']);
   });
 
-  testWidgets('an AI quote jumps past time separators to its distant source', (
-    tester,
-  ) async {
-    final start = DateTime(2026, 11, 5, 11);
-    int sentAt(int i) => start
-        .add(Duration(minutes: (i ~/ 11) * 22, seconds: 8 * (i % 11)))
-        .millisecondsSinceEpoch;
-    final history = [
-      for (int i = 0; i < 100; i++)
-        if (i == 33)
+  for (final group in [false, true]) {
+    testWidgets(
+      '${group ? 'a group member' : 'an AI'} quote jumps to its distant source',
+      (tester) async {
+        final start = DateTime(2026, 11, 5, 11);
+        int sentAt(int i) => start
+            .add(Duration(minutes: (i ~/ 11) * 22, seconds: 8 * (i % 11)))
+            .millisecondsSinceEpoch;
+        final history = [
+          for (int i = 0; i < 100; i++)
+            if (i == 33)
+              LunaChatMessage(
+                id: 'quoted-source',
+                text: '周末去哪里？',
+                sender: group ? LunaMessageSender.ai : LunaMessageSender.user,
+                senderCardId: group ? 'lin' : null,
+                senderName: group ? '林晚' : null,
+                sentAtMs: sentAt(i),
+              )
+            else
+              LunaChatMessage(
+                id: 'history-$i',
+                sender: i.isEven
+                    ? LunaMessageSender.ai
+                    : LunaMessageSender.user,
+                text: List.filled(
+                  i < 60 ? i % 12 + 1 : 1,
+                  '历史消息 $i',
+                ).join('\n'),
+                sentAtMs: sentAt(i),
+              ),
           LunaChatMessage(
-            id: 'quoted-user',
-            text: '周末去哪里？',
-            sender: LunaMessageSender.user,
-            sentAtMs: sentAt(i),
-          )
-        else
-          LunaChatMessage(
-            id: 'history-$i',
-            sender: i.isEven ? LunaMessageSender.ai : LunaMessageSender.user,
-            text: List.filled(i < 60 ? i % 12 + 1 : 1, '历史消息 $i').join('\n'),
-            sentAtMs: sentAt(i),
+            id: 'reply',
+            sender: LunaMessageSender.ai,
+            senderCardId: group ? 'yun' : null,
+            senderName: group ? '云' : null,
+            text: '记得带伞。',
+            replyToMessageId: 'quoted-source',
           ),
-      const LunaChatMessage(
-        id: 'reply',
-        sender: LunaMessageSender.ai,
-        text: '记得带伞。',
-        replyToMessageId: 'quoted-user',
-      ),
-    ];
-    await tester.pumpWidget(
-      MaterialApp(
-        home: LunaChatFeed(conversationId: 'chat', messages: history),
-      ),
+        ];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: LunaChatFeed(
+              conversationId: 'chat',
+              messages: history,
+              groupSpeakerFor: group
+                  ? (message) =>
+                        (name: message.senderName ?? '群友', avatarPath: '')
+                  : null,
+            ),
+          ),
+        );
+        final link = find.byKey(LunaChatFeed.replyLinkKey('reply'));
+        await tester.scrollUntilVisible(link, 335, maxScrolls: 60);
+        await tester.pumpAndSettle();
+        final sourceKey = group
+            ? LunaChatFeed.aiBubbleKey('quoted-source')
+            : LunaChatFeed.userBubbleKey('quoted-source');
+        expect(find.byKey(sourceKey), findsNothing);
+        if (group) expect(find.text('林晚: 周末去哪里？'), findsOneWidget);
+        await tester.tap(link);
+        final highlight = find.byKey(
+          LunaChatFeed.replyHighlightKey('quoted-source'),
+        );
+        for (int i = 0; i < 22 && highlight.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 30));
+        }
+        expect(highlight, findsOneWidget);
+        expect(tester.getCenter(highlight).dy, inInclusiveRange(100, 540));
+        await tester.pump(const Duration(milliseconds: 850));
+        expect(highlight, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
     );
-    final link = find.byKey(LunaChatFeed.replyLinkKey('reply'));
-    await tester.scrollUntilVisible(link, 335, maxScrolls: 60);
-    await tester.pumpAndSettle();
-    expect(find.byKey(LunaChatFeed.userBubbleKey('quoted-user')), findsNothing);
-    await tester.tap(link);
-    final highlight = find.byKey(LunaChatFeed.replyHighlightKey('quoted-user'));
-    for (int i = 0; i < 22 && highlight.evaluate().isEmpty; i++) {
-      await tester.pump(const Duration(milliseconds: 30));
-    }
-    expect(highlight, findsOneWidget);
-    expect(tester.getCenter(highlight).dy, inInclusiveRange(100, 540));
-    await tester.pump(const Duration(milliseconds: 850));
-    expect(highlight, findsNothing);
-    expect(tester.takeException(), isNull);
-  });
+  }
 
   testWidgets('photo context menu keeps Save and quotes a mini preview', (
     tester,

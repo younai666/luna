@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allowed_name`, `asset_url`, `check_with_fallback`, `client`, `decode_sha256_hex`, `digest_matches`, `digest_value`, `discard_partial`, `discover_latest_via_web`, `download_verified`, `download`, `fill_and_verify`, `is_allowed_asset_entry`, `is_trusted_asset_redirect`, `parse_checksum_entry`, `parse`, `probe_asset_size`, `read_asset_text`, `read_cache`, `refresh_releases`, `select_release`, `send_asset_request_async`, `transfer`, `uploaded`, `verify`, `version_number`, `write_cache`
+// These functions are ignored because they are not marked as `pub`: `allowed_name`, `asset_url`, `check_with_fallback`, `client`, `decode_sha256_hex`, `digest_matches`, `digest_value`, `discard_partial`, `discover_latest_via_web`, `download_verified`, `download`, `fill_and_verify`, `github_client`, `is_allowed_asset_entry`, `is_trusted_asset_redirect`, `parse_checksum_entry`, `parse`, `probe_asset_size`, `read_asset_text`, `read_cache`, `refresh_releases`, `select_release`, `send_asset_request_async`, `transfer`, `update_check_client`, `uploaded`, `verify`, `version_number`, `write_cache`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Asset`, `ReleaseCache`, `Release`, `Version`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `cmp`, `eq`, `fmt`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`

@@ -61,6 +61,23 @@ internal object LunaNativeBridge {
 
     private external fun nativeRegisterDetachedJob(storageDir: ByteArray, jobId: ByteArray): ByteArray
 
+    private external fun nativeExecuteGroupProactiveTick(
+        storageDir: ByteArray,
+        textVaultJson: ByteArray,
+        imageVaultJson: ByteArray,
+        groupId: ByteArray,
+        waveId: ByteArray,
+        nowMs: Long,
+        localOffsetMinutes: Int
+    ): ByteArray
+
+    private external fun nativeLoadGroupProactiveSchedule(
+        storageDir: ByteArray,
+        groupId: ByteArray,
+        nowMs: Long,
+        localOffsetMinutes: Int
+    ): ByteArray
+
     private external fun nativeStopDetachedJob(storageDir: ByteArray, jobId: ByteArray, error: ByteArray): ByteArray
 
     private external fun nativeListProactiveSchedules(
@@ -113,6 +130,25 @@ internal object LunaNativeBridge {
         val result = parseJsonObject(nativeRegisterDetachedJob(context.filesDir.path.toByteArray(), jobId.toByteArray()))
         check(result.getBoolean("ok")) { result.getString("error_message") }
         return result
+    }
+
+    fun executeGroupProactiveTick(context: Context, groupId: String, waveId: String): JSONObject {
+        val nowMs = System.currentTimeMillis()
+        return withVaultAndNative(context) { storageDir, textVault, imageVault ->
+            nativeExecuteGroupProactiveTick(
+                storageDir, textVault, imageVault, groupId.toByteArray(), waveId.toByteArray(),
+                nowMs, localOffsetMinutes(nowMs)
+            )
+        }
+    }
+
+    fun loadGroupProactiveSchedule(context: Context, groupId: String): JSONObject {
+        ensureLoaded()
+        val nowMs = System.currentTimeMillis()
+        return parseJsonObject(nativeLoadGroupProactiveSchedule(
+            context.filesDir.absolutePath.toByteArray(), groupId.toByteArray(),
+            nowMs, localOffsetMinutes(nowMs)
+        ))
     }
 
     fun stopDetachedJob(context: Context, jobId: String, error: String) {

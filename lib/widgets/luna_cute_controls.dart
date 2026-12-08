@@ -187,17 +187,23 @@ class LunaPageBackdrop extends StatelessWidget {
         : config.settingsBgImagePath;
     return LunaWallpaperAvailability(
       path: imagePath,
-      builder: (_, existingPath) =>
-          _buildBackground(body, baseColor: baseColor, imagePath: existingPath),
+      builder: (context, existingPath) => _buildBackground(
+        context,
+        body,
+        baseColor: baseColor,
+        imagePath: existingPath,
+      ),
     );
   }
 
   Widget _buildBackground(
+    BuildContext context,
     Widget body, {
     required Color baseColor,
     required String? imagePath,
   }) {
     final hasImage = imagePath != null;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: !hasImage && LunaColors.isLight(baseColor)
           ? lunaLightUiOverlayStyle
@@ -206,18 +212,20 @@ class LunaPageBackdrop extends StatelessWidget {
         solidColor: hasImage ? null : baseColor,
         adaptiveGlass: isChat || adaptiveGlass,
         child: AnimatedContainer(
-          duration: preview == null
+          duration: preview == null && !reduceMotion
               ? const Duration(milliseconds: 320)
               : Duration.zero,
-          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+          curve: LunaGlassMotion.ease,
           color: baseColor,
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 340),
-                switchInCurve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                switchOutCurve: Curves.easeOutCubic,
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 340),
+                switchInCurve: LunaGlassMotion.ease,
+                switchOutCurve: LunaGlassMotion.ease,
                 child: hasImage
                     ? Stack(
                         key: ValueKey<String>(imagePath),
@@ -880,6 +888,7 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
     final bool hasSelection =
         widget.selectedIndex >= 0 && widget.selectedIndex < count;
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final duration = LunaGlassMotion.shortDuration(context);
 
     return Container(
       height: widget.height,
@@ -909,12 +918,14 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
                 child: Semantics(
                   selected: selected,
                   button: true,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => widget.onSelected(i),
-                    child: Center(
-                      child: Text(
-                        widget.labels[i],
+                  child: LunaElasticPress(
+                    pressedScale: .95,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onSelected(i),
+                      child: AnimatedDefaultTextStyle(
+                        duration: duration,
+                        curve: LunaGlassMotion.ease,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -926,6 +937,7 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
                               ? FontWeight.w700
                               : FontWeight.w500,
                         ),
+                        child: Center(child: Text(widget.labels[i])),
                       ),
                     ),
                   ),
@@ -1780,8 +1792,10 @@ class LunaSettingsRow extends StatelessWidget {
     this.icon,
     this.leading,
     required this.title,
+    this.titleColor,
     this.subtitle,
     this.trailingText,
+    this.trailing,
     this.highlightValue = false,
     this.verticalPadding = 17,
     this.actions = const [],
@@ -1794,8 +1808,10 @@ class LunaSettingsRow extends StatelessWidget {
   final Widget Function(Color)? icon;
   final Widget? leading;
   final String title;
+  final Color? titleColor;
   final String? subtitle;
   final String? trailingText;
+  final Widget? trailing;
   final bool highlightValue;
   final double verticalPadding;
   final List<Widget> actions;
@@ -1847,7 +1863,9 @@ class LunaSettingsRow extends StatelessWidget {
                       leading ??
                           SizedBox(
                             width: 22,
-                            child: Center(child: icon!(foreground)),
+                            child: Center(
+                              child: icon!(titleColor ?? foreground),
+                            ),
                           ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -1860,7 +1878,7 @@ class LunaSettingsRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: foreground,
+                                color: titleColor ?? foreground,
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -1919,6 +1937,7 @@ class LunaSettingsRow extends StatelessWidget {
                             child: chevron,
                           ),
                       ],
+                      ?trailing,
                     ],
                   );
                 },

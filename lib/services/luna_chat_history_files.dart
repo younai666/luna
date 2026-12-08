@@ -24,6 +24,9 @@ bool _storedAi(Map<Object?, Object?> message) =>
 String? _storedReplyTurnId(Object? value) =>
     value is String && value.isNotEmpty ? value : null;
 
+String? _storedGroupId(Object? value) =>
+    value is String && value.isNotEmpty ? value : null;
+
 class _HistoryIndex {
   const _HistoryIndex(this.token, this.blocks);
 
@@ -163,9 +166,16 @@ _CommittedHistory? _readHistoryFile(File file) {
     final recoverOffsets =
         map[_unfinishedAiKey] == null || map[_recalledKey] == null;
     final messages = <String, List<LunaChatMessage>>{};
+    final groupConversationIds = {
+      for (final row in map['conversations'] as List)
+        if (row case {'id': final String id, 'groupId': final Object groupId}
+            when _storedGroupId(groupId) != null)
+          id.trim(),
+    };
     final validatedIds = map['uniqueMessageIds'] == true;
     var maxSequence = (map['messageSeq'] as num?)?.toInt() ?? 0;
     for (final MapEntry(:key, :value) in index.blocks.entries) {
+      final isGroup = groupConversationIds.contains(key);
       final blocks = <Uint8List?>[];
       final ids = <String>{};
       var duplicate = false;
@@ -183,10 +193,12 @@ _CommittedHistory? _readHistoryFile(File file) {
             for (final row in rows) {
               final id = row['id'] as String;
               if (!ids.add(id)) duplicate = true;
-              maxSequence = max(
-                maxSequence,
-                LunaChatStorage.messageSequence(id) ?? 0,
-              );
+              if (!isGroup) {
+                maxSequence = max(
+                  maxSequence,
+                  LunaChatStorage.messageSequence(id) ?? 0,
+                );
+              }
             }
           }
           if (!recover) continue;
@@ -210,13 +222,22 @@ _CommittedHistory? _readHistoryFile(File file) {
             recalled: [
               for (final (i, row) in rows.indexed)
                 if (row['recall'] != null &&
-                    LunaChatStorage._decodeMessage(row, () => null)!.isRecalled)
+                    LunaChatStorage._decodeMessage(
+                      row,
+                      () => null,
+                      isGroup: isGroup,
+                    )!.isRecalled)
                   i,
             ],
           );
         }
       }
-      messages[key] = _StoredMessages(blocks, value, uniqueIds: !duplicate);
+      messages[key] = _StoredMessages(
+        blocks,
+        value,
+        uniqueIds: !duplicate,
+        isGroup: isGroup,
+      );
     }
     map['messageSeq'] = maxSequence;
     return _CommittedHistory(
@@ -276,25 +297,29 @@ _CommittedHistory? _readHistory(String root) {
 }
 
 class _StoredMessages extends ListBase<LunaChatMessage> {
-  _StoredMessages(this._raw, List<_BlockRef> refs, {required this.uniqueIds})
-    : length = refs.isEmpty
-          ? 0
-          : (refs.length - 1) * _messagesPerBlock + refs.last.count,
-      _decoded = List.filled(_raw.length, null),
-      _deferred = [
-        for (final (block, ref) in refs.indexed)
-          for (final i in ref.deferred ?? const <int>[])
-            block * _messagesPerBlock + i,
-      ],
-      _recalled = [
-        for (final (block, ref) in refs.indexed)
-          for (final i in ref.recalled) block * _messagesPerBlock + i,
-      ],
-      _unfinishedAi = [
-        for (final (block, ref) in refs.indexed)
-          for (final offset in ref.unfinishedAi)
-            block * _messagesPerBlock + offset,
-      ];
+  _StoredMessages(
+    this._raw,
+    List<_BlockRef> refs, {
+    required this.uniqueIds,
+    required this.isGroup,
+  }) : length = refs.isEmpty
+           ? 0
+           : (refs.length - 1) * _messagesPerBlock + refs.last.count,
+       _decoded = List.filled(_raw.length, null),
+       _deferred = [
+         for (final (block, ref) in refs.indexed)
+           for (final i in ref.deferred ?? const <int>[])
+             block * _messagesPerBlock + i,
+       ],
+       _recalled = [
+         for (final (block, ref) in refs.indexed)
+           for (final i in ref.recalled) block * _messagesPerBlock + i,
+       ],
+       _unfinishedAi = [
+         for (final (block, ref) in refs.indexed)
+           for (final offset in ref.unfinishedAi)
+             block * _messagesPerBlock + offset,
+       ];
 
   final List<Uint8List?> _raw;
   final List<List<LunaChatMessage>?> _decoded;
@@ -302,6 +327,7 @@ class _StoredMessages extends ListBase<LunaChatMessage> {
   final List<int> _recalled;
   final List<int> _deferred;
   final bool uniqueIds;
+  final bool isGroup;
 
   @override
   final int length;
@@ -315,6 +341,7 @@ class _StoredMessages extends ListBase<LunaChatMessage> {
         LunaChatStorage._decodeMessage(
           entry,
           () => messages.lastOrNull ?? (first == 0 ? null : this[first - 1]),
+          isGroup: isGroup,
         )!,
       );
     }

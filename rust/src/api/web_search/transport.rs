@@ -4,11 +4,12 @@ use std::{
 };
 
 use reqwest::{redirect, Client};
+use ring::rand::{SecureRandom, SystemRandom};
 use url::Url;
 
 use crate::provider_endpoint::{loopback_or_public, ProviderDns, PublicWebDns};
 
-use super::{article_url_allowed, FailureKind, SEARCH_REQUEST_BUDGET};
+use super::{article_request_allowed, FailureKind, SEARCH_REQUEST_BUDGET};
 
 /// Bounded response reads; Baidu places some result cards after large inline assets.
 pub(super) const MAX_SEARCH_BODY_BYTES: usize = 512 * 1024;
@@ -35,7 +36,9 @@ const GATE_MARKERS: &[&str] = &[
 ];
 
 const ENGINE_HOSTS: &[&str] = &[
-    "search.bilibili.com",
+    "api.bilibili.com",
+    "search.brave.com",
+    "www.sogou.com",
     "search.yahoo.co.jp",
     "lite.duckduckgo.com",
     "cn.bing.com",
@@ -58,6 +61,7 @@ const ENGINE_HOSTS: &[&str] = &[
     "api.frankfurter.dev",
     "api.gdeltproject.org",
     "www.reddit.com",
+    "r.jina.ai",
 ];
 
 pub(super) fn search_client(articles: bool) -> Result<&'static Client, FailureKind> {
@@ -74,13 +78,14 @@ pub(super) fn search_client(articles: bool) -> Result<&'static Client, FailureKi
             let url = attempt.url();
             if attempt.previous().len() <= 3
                 && is_public_https(url)
-                && (articles && article_url_allowed(url)
+                && (articles && article_request_allowed(url)
                     || !articles
                         && url
                             .host_str()
                             .is_some_and(|host| ENGINE_HOSTS.contains(&host))
+                        && !sogou_gate_url(url)
                         && attempt.previous().first().is_some_and(|origin| {
-                            origin.host() == url.host()
+                            (origin.host() == url.host() && origin.host_str() != Some("r.jina.ai"))
                                 || (origin.host_str() == Some("cn.bing.com")
                                     && url.host_str() == Some("www.bing.com"))
                         }))
@@ -109,7 +114,54 @@ pub(super) fn is_public_https(url: &Url) -> bool {
         && url.password().is_none()
 }
 
-/// Calendar date in UTC+8 for requests without a device-local timestamp.
+fn sogou_gate_url(url: &Url) -> bool {
+    url.host_str() == Some("www.sogou.com") && url.path().starts_with("/antispider")
+}
+
+fn language_for(url: &Url) -> &'static str {
+    if url.host_str() == Some("search.brave.com") {
+        return if url
+            .query_pairs()
+            .any(|(key, value)| key == "q" && super::contains_cjk(&value))
+        {
+            "zh-CN,zh;q=0.9,en;q=0.8"
+        } else {
+            "en-US,en;q=0.9"
+        };
+    }
+    let is_chinese = url
+        .query_pairs()
+        .any(|(key, value)| matches!(key.as_ref(), "hl" | "setlang") && value.starts_with("zh"));
+    if !is_chinese
+        && matches!(
+            url.host_str(),
+            Some(
+                "www.bing.com"
+                    | "news.google.com"
+                    | "hn.algolia.com"
+                    | "en.wikipedia.org"
+                    | "export.arxiv.org"
+            )
+        )
+    {
+        "en-US,en;q=0.9"
+    } else {
+        "zh-CN,zh;q=0.9,en;q=0.8"
+    }
+}
+
+fn bilibili_cookie() -> Result<&'static str, FailureKind> {
+    static COOKIE: OnceLock<String> = OnceLock::new();
+    if let Some(cookie) = COOKIE.get() {
+        return Ok(cookie);
+    }
+    let mut bytes = [0; 8];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| FailureKind::SoftError)?;
+    Ok(COOKIE.get_or_init(|| format!("buvid3={:016X}infoc", u64::from_ne_bytes(bytes))))
+}
+
 pub(super) fn contains_gate_wall(body: &str) -> bool {
     let head = &body[..body.floor_char_boundary(body.len().min(32 * 1024))];
     let lower = head.to_ascii_lowercase();
@@ -126,6 +178,20 @@ pub(super) async fn fetch_bounded_text(
     fetch_text(url, user_agent, deadline, MAX_SEARCH_BODY_BYTES, false).await
 }
 
+pub(super) async fn fetch_reader(
+    raw_url: &str,
+    deadline: Instant,
+    limit: usize,
+) -> Result<String, FailureKind> {
+    if Url::parse(raw_url)
+        .ok()
+        .is_none_or(|url| url.host_str() != Some("r.jina.ai"))
+    {
+        return Err(FailureKind::SoftError);
+    }
+    fetch_text(raw_url, APP_UA, deadline, limit, false).await
+}
+
 pub(super) async fn fetch_text(
     raw_url: &str,
     user_agent: &str,
@@ -133,8 +199,30 @@ pub(super) async fn fetch_text(
     limit: usize,
     articles: bool,
 ) -> Result<String, FailureKind> {
+    fetch_response(raw_url, user_agent, deadline, limit, articles)
+        .await
+        .and_then(|(_, body)| body.ok_or(FailureKind::HardWall))
+}
+
+/// Missing content means the guarded request reached a verified challenge.
+pub(super) async fn fetch_article(
+    raw_url: &str,
+    deadline: Instant,
+    limit: usize,
+) -> Result<(Url, Option<String>), FailureKind> {
+    fetch_response(raw_url, BROWSER_UA, deadline, limit, true).await
+}
+
+async fn fetch_response(
+    raw_url: &str,
+    user_agent: &str,
+    deadline: Instant,
+    limit: usize,
+    articles: bool,
+) -> Result<(Url, Option<String>), FailureKind> {
     let url = Url::parse(raw_url).map_err(|_| FailureKind::SoftError)?;
     if !is_public_https(&url)
+        || (articles && !article_request_allowed(&url))
         || (!articles
             && !url
                 .host_str()
@@ -146,57 +234,91 @@ pub(super) async fn fetch_text(
     if remaining.is_zero() {
         return Err(FailureKind::SoftError);
     }
-    let language = if url.host_str().is_some_and(|host| {
-        matches!(
-            host,
-            "www.bing.com"
-                | "news.google.com"
-                | "hn.algolia.com"
-                | "en.wikipedia.org"
-                | "export.arxiv.org"
-        )
-    }) {
-        "en-US,en;q=0.9"
+    let language = language_for(&url);
+    let bilibili = !articles && url.host_str() == Some("api.bilibili.com");
+    let sogou = !articles && url.host_str() == Some("www.sogou.com");
+    let reader = !articles && url.host_str() == Some("r.jina.ai");
+    let accept = if articles {
+        "text/html, application/xhtml+xml;q=0.9, text/plain;q=0.8"
     } else {
-        "zh-CN,zh;q=0.9,en;q=0.8"
+        match url.host_str() {
+            Some("api.bilibili.com") => "application/json, text/javascript, */*;q=0.01",
+            Some("r.jina.ai") => "text/plain",
+            Some("www.sogou.com" | "search.brave.com") => "text/html, application/xhtml+xml;q=0.9, */*;q=0.8",
+            _ => "application/rss+xml, application/atom+xml, application/xml, application/json, text/html;q=0.9, */*;q=0.8",
+        }
     };
-    let mut response = search_client(articles)?
+    let mut request = search_client(articles)?
         .get(url)
         .timeout(remaining.min(SEARCH_REQUEST_BUDGET))
         .header("User-Agent", user_agent)
-        .header("Accept", if articles { "text/html, application/xhtml+xml;q=0.9" } else {
-            "application/rss+xml, application/atom+xml, application/xml, application/json, text/html;q=0.9, */*;q=0.8"
-        })
-        .header("Accept-Language", language)
-        .send()
-        .await
-        .map_err(|_| FailureKind::SoftError)?;
-    match response.status().as_u16() {
-        202 | 401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
-        200..=299 => (),
-        404 if !articles => return Ok(String::new()),
-        300..=399
-            if response
-                .headers()
-                .get("Location")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|location| location.contains("wappass.baidu.com")) =>
-        {
-            return Err(FailureKind::HardWall)
-        }
-        _ => return Err(FailureKind::SoftError),
+        .header("Accept", accept)
+        .header("Accept-Language", language);
+    if bilibili {
+        request = request
+            .header("Referer", "https://www.bilibili.com/")
+            .header("Cookie", bilibili_cookie()?);
     }
-    if articles
-        && response
+    if reader {
+        request = request.header("X-Timeout", "2");
+    }
+    let mut response = request.send().await.map_err(|_| FailureKind::SoftError)?;
+    let status = response.status().as_u16();
+    let effective_url = response.url().clone();
+    let article_wall_status = matches!(status, 403 | 412 | 429);
+    if articles {
+        if !(response.status().is_success() || article_wall_status) {
+            return Err(FailureKind::SoftError);
+        }
+        if response
+            .headers()
+            .get("cf-mitigated")
+            .is_some_and(|value| value == "challenge")
+        {
+            return Ok((effective_url, None));
+        }
+        let readable = response
             .headers()
             .get("Content-Type")
             .and_then(|value| value.to_str().ok())
-            .is_none_or(|value| {
-                !value.starts_with("text/html") && !value.starts_with("application/xhtml+xml")
-            })
-    {
-        return Err(FailureKind::SoftError);
+            .is_some_and(|value| {
+                matches!(
+                    value.split(';').next(),
+                    Some("text/html" | "application/xhtml+xml" | "text/plain")
+                )
+            });
+        if !readable {
+            return Err(FailureKind::SoftError);
+        }
+    } else {
+        match status {
+            202 | 401 | 403 | 412 | 429 | 451 => return Err(FailureKind::HardWall),
+            200..=299 => (),
+            404 => return Ok((effective_url, Some(String::new()))),
+            300..=399
+                if response
+                    .headers()
+                    .get("Location")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|location| {
+                        location.contains("wappass.baidu.com")
+                            || sogou
+                                && response
+                                    .url()
+                                    .join(location)
+                                    .is_ok_and(|url| sogou_gate_url(&url))
+                    }) =>
+            {
+                return Err(FailureKind::HardWall)
+            }
+            _ => return Err(FailureKind::SoftError),
+        }
     }
+    let limit = if articles && article_wall_status {
+        limit.min(32 * 1024)
+    } else {
+        limit
+    };
     let mut bytes = Vec::with_capacity(limit.min(8192));
     while let Some(chunk) = response.chunk().await.map_err(|_| FailureKind::SoftError)? {
         let keep = chunk.len().min(limit - bytes.len());
@@ -206,8 +328,57 @@ pub(super) async fn fetch_text(
         }
     }
     let body = String::from_utf8_lossy(&bytes).into_owned();
-    if contains_gate_wall(&body) {
-        return Err(FailureKind::HardWall);
+    if contains_gate_wall(&body) || sogou && body.contains("search.sogoucdn.com/anticaptcha/") {
+        return if articles {
+            Ok((effective_url, None))
+        } else {
+            Err(FailureKind::HardWall)
+        };
     }
-    Ok(body)
+    if articles && article_wall_status {
+        return Err(FailureKind::SoftError);
+    }
+    Ok((effective_url, Some(body)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn news_language_uses_edition_without_leaking_across_requests() {
+        let cases = [
+            ("https://www.bing.com/news/search?setlang=zh-hans", "zh-CN"),
+            ("https://www.bing.com/news/search?setlang=en-US", "en-US"),
+            ("https://news.google.com/rss/search?hl=zh-CN", "zh-CN"),
+            ("https://news.google.com/rss/search?hl=en-US", "en-US"),
+            ("https://search.brave.com/search?q=Rust+release", "en-US"),
+            (
+                "https://search.brave.com/search?q=%E8%8A%B1%E7%81%AF",
+                "zh-CN",
+            ),
+        ];
+        for (raw, expected) in cases {
+            let url = Url::parse(raw).unwrap();
+            assert!(language_for(&url).starts_with(expected), "{raw}");
+        }
+    }
+
+    #[test]
+    fn anonymous_cookie_is_process_local_and_sogou_gate_has_a_fixed_host() {
+        let cookie = bilibili_cookie().unwrap();
+        let identifier = cookie
+            .strip_prefix("buvid3=")
+            .unwrap()
+            .strip_suffix("infoc")
+            .unwrap();
+        assert!(identifier.len() == 16 && identifier.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(bilibili_cookie().unwrap(), cookie);
+        assert!(sogou_gate_url(
+            &Url::parse("https://www.sogou.com/antispider/").unwrap()
+        ));
+        assert!(!sogou_gate_url(
+            &Url::parse("https://example.org/antispider/").unwrap()
+        ));
+    }
 }

@@ -14,7 +14,7 @@ use super::store::{
     history, impression, recent_states, visible_threads, Activity, DbResult, Memory, Store,
     ROW_FIELDS,
 };
-use super::terms::{normalize, Keywords};
+use super::terms::{normalize, Keywords, Match};
 use super::timeline::{
     asks_about_recent_memory, recall_cue, timeline_quotes, DialogueQuotes, HistoryIntent, Timeline,
 };
@@ -22,6 +22,19 @@ use super::{now_ms, IMPRESSION_LIMIT, RECENT_QUERY_MESSAGES};
 
 const MAX_RECALL: usize = 5;
 const GAP: TimeDelta = TimeDelta::hours(3);
+
+mod group;
+pub(super) use group::group_excerpt;
+use group::recent_group_updates;
+pub(crate) use group::{group_dialogue_context, GroupDialogueContext};
+
+// Saved notes survive a history clear. A matching, explicitly recalled source
+// withdraws a group note. Join on both scope and message ID.
+pub(super) const UNWITHDRAWN_GROUP_NOTE: &str = "(m.source_scope='dm' OR NOT EXISTS(
+    SELECT 1 FROM memory_evidence e JOIN group_messages s
+        ON s.group_id=e.conversation_id AND s.message_id=e.message_id
+    WHERE e.card_id=m.card_id AND e.note_id=m.note_id
+        AND m.source_scope='group:'||e.conversation_id AND s.recalled=1))";
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct DialogueContext {
@@ -144,15 +157,24 @@ impl Store {
     ) -> DbResult<DialogueContext> {
         let mut conn = self.connect(deadline)?;
         let tx = conn.transaction()?;
-        let role: Option<(i64, i64)> = tx
-            .prepare_cached(
-                "SELECT cleared_at_ms,epoch FROM role_memory
-            WHERE card_id=?1 AND deleted=0",
-            )?
-            .query_row([card], |r| Ok((r.get(0)?, r.get(1)?)))
+        let role: Option<(i64, i64, bool)> = tx
+            .prepare_cached("SELECT cleared_at_ms,epoch,deleted FROM role_memory WHERE card_id=?1")?
+            .query_row([card], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
-        let Some((cutoff, epoch)) = role else {
+        if role.is_some_and(|(_, _, deleted)| deleted) {
             return Ok(DialogueContext::default());
+        }
+        let recent_group = recent_group_updates(
+            &tx,
+            card,
+            query.before_ms,
+            role.map_or(0, |(cutoff, _, _)| cutoff),
+        )?;
+        let Some((cutoff, epoch, _)) = role else {
+            return Ok(DialogueContext {
+                recent_background: recent_group,
+                ..DialogueContext::default()
+            });
         };
         let activity = Activity::read(&tx, card, today)?;
         let mut output = DialogueContext {
@@ -195,6 +217,7 @@ impl Store {
                     .map(|state| format!("用户近况：{}", clean(&state.text, 180))),
             );
         }
+        output.recent_background.extend(recent_group);
         if let Some(intent) = query.history {
             output.dialogue_quotes = timeline_quotes(
                 &tx,
@@ -219,6 +242,7 @@ impl Store {
         if !query.explicit {
             let mut pins = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
                 WHERE card_id=?1 AND pinned=1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                AND {UNWITHDRAWN_GROUP_NOTE}
                 ORDER BY importance DESC,updated_at_ms DESC LIMIT ?3"))?;
             let pin_count = if expression.is_empty() {
                 slots
@@ -226,7 +250,14 @@ impl Store {
                 slots.saturating_sub(2)
             };
             for row in pins.query_map(params![card, today, pin_count], Memory::read)? {
-                add_memory(&mut output.observations, &mut seen, &row?, &activity, today);
+                add_dm_memory(
+                    &tx,
+                    &mut output.observations,
+                    &mut seen,
+                    &row?,
+                    &activity,
+                    today,
+                )?;
             }
         }
         if query.explicit && !expression.is_empty() && output.dialogue_quotes.is_none() {
@@ -261,13 +292,14 @@ impl Store {
             let score_floor = ranked.first().map_or(0.0, |rank| rank.score * 0.56);
             let seed = ranked.first().map(|hit| &hit.note);
             for hit in ranked.iter().take_while(|hit| hit.score >= score_floor) {
-                if !add_memory(
+                if !add_dm_memory(
+                    &tx,
                     &mut output.observations,
                     &mut seen,
                     &hit.note,
                     &activity,
                     today,
-                ) {
+                )? {
                     continue;
                 }
                 if hit.precise && !hit.note.pinned && hit.state.cooled(query.before_ms) {
@@ -280,7 +312,14 @@ impl Store {
             if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
                 if let Some(note) = associated(&tx, &scope, seed, &activity, &seen)? {
                     if self.allow_association(card, epoch, &seed.topic) {
-                        add_memory(&mut output.observations, &mut seen, &note, &activity, today);
+                        add_dm_memory(
+                            &tx,
+                            &mut output.observations,
+                            &mut seen,
+                            &note,
+                            &activity,
+                            today,
+                        )?;
                     }
                 }
             }
@@ -288,12 +327,20 @@ impl Store {
         if output.observations.len() == prior && query.recent {
             let mut recent = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
                 WHERE card_id=?1 AND origin=2 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                AND {UNWITHDRAWN_GROUP_NOTE}
                 ORDER BY updated_at_ms DESC LIMIT ?3"))?;
             for row in recent.query_map(
                 params![card, today, limit.saturating_sub(prior).min(2)],
                 Memory::read,
             )? {
-                add_memory(&mut output.observations, &mut seen, &row?, &activity, today);
+                add_dm_memory(
+                    &tx,
+                    &mut output.observations,
+                    &mut seen,
+                    &row?,
+                    &activity,
+                    today,
+                )?;
             }
         }
         if !query.explicit && prior == output.observations.len() && !expression.is_empty() {
@@ -350,7 +397,7 @@ fn direct(
         "SELECT {ROW_FIELDS}
         FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
         WHERE memory_fts MATCH ?1 AND m.card_id=?2 AND m.retired=0 AND m.archived=0
-        AND (m.expires_on IS NULL OR m.expires_on>=?3)
+        AND (m.expires_on IS NULL OR m.expires_on>=?3) AND {UNWITHDRAWN_GROUP_NOTE}
         ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
     ))?;
     let mut hits = Vec::new();
@@ -361,34 +408,42 @@ fn direct(
             note.terms.split_ascii_whitespace(),
             query.explicit,
         );
-        let state = note.state(activity);
-        if matched.relevance == 0.0 || state.phase() == Phase::Dormant && !matched.precise {
-            continue;
-        }
-        let strength = if state.phase() == Phase::Dormant {
-            0.40
-        } else {
-            state.strength
-        };
-        let novelty = if query.explicit || note.pinned || state.cooled(query.before_ms) {
-            1.0
-        } else {
-            0.82
-        };
-        let salience = 0.76 + f64::from(note.salience()) * 0.06;
-        hits.push(Hit {
-            note,
-            state,
-            score: matched.relevance * (0.45 + 0.55 * strength) * salience * novelty,
-            precise: matched.precise,
-        });
+        hits.extend(rank_hit(note, matched, activity, query));
     }
+    sort_hits(&mut hits);
+    Ok(hits)
+}
+
+fn rank_hit(note: Memory, matched: Match, activity: &Activity, query: &RecallQuery) -> Option<Hit> {
+    let state = note.state(activity);
+    if matched.relevance == 0.0 || state.phase() == Phase::Dormant && !matched.precise {
+        return None;
+    }
+    let strength = if state.phase() == Phase::Dormant {
+        0.40
+    } else {
+        state.strength
+    };
+    let novelty = if query.explicit || note.pinned || state.cooled(query.before_ms) {
+        1.0
+    } else {
+        0.82
+    };
+    let salience = 0.76 + f64::from(note.salience()) * 0.06;
+    Some(Hit {
+        note,
+        state,
+        score: matched.relevance * (0.45 + 0.55 * strength) * salience * novelty,
+        precise: matched.precise,
+    })
+}
+
+fn sort_hits(hits: &mut [Hit]) {
     hits.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
             .then_with(|| b.note.updated_at.cmp(&a.note.updated_at))
     });
-    Ok(hits)
 }
 
 fn associated(
@@ -400,6 +455,7 @@ fn associated(
 ) -> DbResult<Option<Memory>> {
     let mut related = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
         AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 AND (m.expires_on IS NULL OR m.expires_on>=?4)
+        AND {UNWITHDRAWN_GROUP_NOTE}
         AND (m.topic=?3 OR m.note_id IN (
             SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
             WHERE a.card_id=?1 AND a.note_id=?2))
@@ -419,6 +475,7 @@ fn associated(
     Ok(None)
 }
 
+#[allow(clippy::too_many_arguments, reason = "explicit recall snapshot and cancellation inputs")]
 fn reinforce(
     conn: &mut Connection,
     card: &str,
@@ -447,7 +504,8 @@ fn reinforce(
     {
         let mut read = tx.prepare_cached(&format!(
             "SELECT {ROW_FIELDS} FROM memories m WHERE card_id=?1 AND note_id=?2
-            AND retired=0 AND archived=0 AND pinned=0 AND (expires_on IS NULL OR expires_on>=?3)"
+            AND retired=0 AND archived=0 AND pinned=0 AND (expires_on IS NULL OR expires_on>=?3)
+            AND {UNWITHDRAWN_GROUP_NOTE}"
         ))?;
         let mut update = tx.prepare_cached(
             "UPDATE memories SET strength=?3,strength_on=?4,
@@ -611,6 +669,26 @@ fn add(output: &mut Vec<String>, seen: &mut BTreeSet<String>, text: &str) -> boo
     }
 }
 
+fn add_dm_memory(
+    conn: &Connection,
+    output: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+    note: &Memory,
+    activity: &Activity,
+    today: &str,
+) -> DbResult<bool> {
+    if !add_memory(output, seen, note, activity, today) {
+        return Ok(false);
+    }
+    if let Some(label) = source_citation(conn, &note.source_scope)? {
+        output
+            .last_mut()
+            .unwrap()
+            .insert_str(0, &format!("{label} "));
+    }
+    Ok(true)
+}
+
 fn add_memory(
     output: &mut Vec<String>,
     seen: &mut BTreeSet<String>,
@@ -633,4 +711,24 @@ fn add_memory(
         output.last_mut().unwrap().push_str(&format!("（{hint}）"));
     }
     true
+}
+
+pub(super) fn group_citation(name: &str) -> String {
+    let name = clean(name, 64);
+    if name.is_empty() {
+        "[群聊]".into()
+    } else {
+        format!("[群聊·{name}]")
+    }
+}
+
+pub(super) fn source_citation(conn: &Connection, source: &str) -> DbResult<Option<String>> {
+    let Some(group) = source.strip_prefix("group:") else {
+        return Ok(None);
+    };
+    let name: Option<String> = conn
+        .prepare_cached("SELECT name FROM chat_groups WHERE group_id=?1")?
+        .query_row([group], |r| r.get(0))
+        .optional()?;
+    Ok(Some(group_citation(name.as_deref().unwrap_or_default())))
 }

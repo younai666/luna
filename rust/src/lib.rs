@@ -11,3 +11,4 @@ mod proactive_engine;
 mod proactive_tests;
 mod provider_endpoint;
 mod request_tasks;
+mod stickers;

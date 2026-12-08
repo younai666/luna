@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
@@ -13,6 +13,7 @@ import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_composer_drawer.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
@@ -42,27 +43,20 @@ typedef _ChatFeedView = ({
   bool restored,
 });
 
-class _LunaChatScreenState extends State<LunaChatScreen> {
+class _LunaChatScreenState extends State<LunaChatScreen>
+    with SingleTickerProviderStateMixin, LunaComposerLayout<LunaChatScreen> {
   static const double _topButtonSize = 46.0;
   static const double _topHorizontalInset = 16.0;
   static const double _topVerticalOffset = 10.0;
 
-  final GlobalKey<LiquidGlassInputBarState> _inputBarKey =
-      GlobalKey<LiquidGlassInputBarState>();
   final TextEditingController _composerController = TextEditingController();
-  final ValueNotifier<double> _inputBarVisibleHeight = ValueNotifier<double>(
-    56.0,
-  );
-
   late final ValueNotifier<_ChatFeedView> _feedView;
   LunaChatMessage? _renderedReplySource;
   bool _renderedCanSend = false;
   List<LunaPickedPhoto> _renderedPhotos = const [];
   String? _composerScope;
   bool _editedBeforeRestore = false;
-  bool _isPhotoMenuOpen = false;
   bool _leftChat = false;
-
   LunaComposerDrafts get _composerDrafts => widget.engine.composerDrafts;
   LunaComposerDraft? get _composerDraft =>
       _composerScope == null ? null : _composerDrafts[_composerScope!];
@@ -104,7 +98,6 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
       widget.engine.leaveRoleChat(widget.cardId, fromDispose: true);
     }
     _composerController.dispose();
-    _inputBarVisibleHeight.dispose();
     _feedView.dispose();
     super.dispose();
   }
@@ -160,7 +153,6 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     if (_composerScope == scope) return;
     unawaited(_composerDrafts.flush());
     _composerScope = scope;
-    _inputBarKey.currentState?.closeMenu();
     final LunaComposerDraft? draft = _composerDraft;
     if (keepText) {
       _updateComposer(draft?.quoteId, _composerPhotos);
@@ -191,24 +183,12 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     widget.engine.updateMergeTyping(text, cardId: widget.cardId);
   }
 
-  void _handleInputBarHeightChanged(double height) {
-    if ((_inputBarVisibleHeight.value - height).abs() > 0.5) {
-      _inputBarVisibleHeight.value = height;
-    }
-  }
-
-  void _dismissCanvasFocusAndMenu() {
-    FocusManager.instance.primaryFocus?.unfocus();
-    _inputBarKey.currentState?.closeMenu();
-  }
-
   void _quoteMessage(String id) {
     if (widget.engine.quoteSourceFor(widget.cardId, id) == null) return;
-    _inputBarKey.currentState?.closeMenu();
     if (_composerDraft?.quoteId != id) {
       setState(() => _updateComposer(id, _composerPhotos));
     }
-    _inputBarKey.currentState?.focusComposer();
+    focusComposer();
   }
 
   void _cancelQuote() {
@@ -217,10 +197,16 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     unawaited(_composerDrafts.flush());
   }
 
-  Future<void> _attachComposerPhoto() async {
+  Future<void> _attachComposerPhoto({bool capture = false}) async {
     final String? scope = _composerScope;
     if (scope == null) return;
-    await widget.engine.attachComposerPhoto(scope);
+    final attached = await widget.engine.attachComposerPhoto(
+      scope,
+      capture: capture,
+    );
+    if (mounted && attached && composerDrawer == LunaComposerDrawer.more) {
+      closeComposer();
+    }
   }
 
   void _removeComposerPhoto(LunaPickedPhoto photo) {
@@ -268,7 +254,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
 
   void _openRoleSettings() {
     unawaited(_composerDrafts.flush());
-    _dismissCanvasFocusAndMenu();
+    closeComposer();
     Navigator.of(context).push<void>(
       LunaGlassPageRoute<void>(
         builder: (_) => RoleSettingsScreen(
@@ -291,9 +277,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
       widget.engine.leaveRoleChat(widget.cardId);
       return;
     }
-    if (_isPhotoMenuOpen) {
-      _inputBarKey.currentState?.closeMenu();
-    }
+    closeComposer();
   }
 
   @override
@@ -305,7 +289,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
     final photos = _renderedPhotos = _composerPhotos;
 
     return PopScope<Object?>(
-      canPop: !_isPhotoMenuOpen,
+      canPop: composerDrawer == LunaComposerDrawer.closed,
       onPopInvokedWithResult: _handleBackInvoked,
       child: Scaffold(
         key: LunaChatScreen.screenKey,
@@ -326,7 +310,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                     child: RepaintBoundary(
                       child: GestureDetector(
                         behavior: HitTestBehavior.translucent,
-                        onTap: _dismissCanvasFocusAndMenu,
+                        onTap: closeComposer,
                         child: _ConversationDisplayName(
                           cardId: widget.cardId,
                           builder: (context, name) =>
@@ -348,7 +332,8 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                                         ),
                                   replyPreviewVisible: replySource != null,
                                   inputBarHeightListenable:
-                                      _inputBarVisibleHeight,
+                                      inputBarVisibleHeight,
+                                  drawerHeightListenable: drawerHeight,
                                   suppressNextEntranceAnimation: feed.restored,
                                 ),
                               ),
@@ -362,33 +347,46 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                     left: 0.0,
                     right: 0.0,
                     bottom: 0.0,
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: _KeyboardAwareInputBarSlot(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560.0),
-                          child: LiquidGlassInputBar(
-                            key: _inputBarKey,
-                            controller: _composerController,
-                            onChanged: _handleComposerTextChanged,
-                            onSubmit: canSend ? _handleSend : null,
-                            photos: photos,
-                            onAttachPhoto: _attachComposerPhoto,
-                            onRemovePhoto: _removeComposerPhoto,
-                            onClearDraft: _composerScope == null
-                                ? null
-                                : _clearComposer,
-                            replySource: replySource,
-                            onCancelReply: _cancelQuote,
-                            onMenuOpenChanged: (open) {
-                              if (_isPhotoMenuOpen != open) {
-                                setState(() => _isPhotoMenuOpen = open);
-                              }
+                    child: LunaKeyboardAwareInputBarSlot(
+                      drawerHeight: drawerHeight,
+                      panelLayoutHeight: panelLayoutHeight,
+                      panel: IgnorePointer(
+                        ignoring: !composerDrawer.isPanel,
+                        child: ExcludeSemantics(
+                          excluding: !composerDrawer.isPanel,
+                          child: LunaComposerPanel(
+                            drawer: visiblePanel,
+                            onAlbum: _attachComposerPhoto,
+                            onCamera: () => _attachComposerPhoto(capture: true),
+                            onManageStickers: openStickerLibrary,
+                            onSticker: (item) {
+                              HapticFeedback.lightImpact();
+                              unawaited(
+                                widget.engine.sendSticker(widget.cardId, item),
+                              );
                             },
-                            onVisibleHeightChanged:
-                                _handleInputBarHeightChanged,
                           ),
                         ),
+                      ),
+                      child: LiquidGlassInputBar(
+                        controller: _composerController,
+                        focusNode: composerFocus,
+                        onChanged: _handleComposerTextChanged,
+                        onSubmit: canSend ? _handleSend : null,
+                        photos: photos,
+                        onMore: toggleMore,
+                        onStickers: toggleStickers,
+                        onComposerTap: focusComposer,
+                        moreOpen: composerDrawer == LunaComposerDrawer.more,
+                        stickersOpen:
+                            composerDrawer == LunaComposerDrawer.stickers,
+                        onRemovePhoto: _removeComposerPhoto,
+                        onClearDraft: _composerScope == null
+                            ? null
+                            : _clearComposer,
+                        replySource: replySource,
+                        onCancelReply: _cancelQuote,
+                        onVisibleHeightChanged: updateInputBarHeight,
                       ),
                     ),
                   ),
@@ -405,7 +403,7 @@ class _LunaChatScreenState extends State<LunaChatScreen> {
                       motion: LiquidButtonMotion.dropletSquish,
                       semanticsLabel: '返回',
                       onTap: () {
-                        _dismissCanvasFocusAndMenu();
+                        closeComposer();
                         Navigator.of(context).pop();
                       },
                       child: LunaGlyph.backArrow(size: 20.0, color: glassInk),
@@ -531,24 +529,4 @@ class _ConversationDisplayNameState extends State<_ConversationDisplayName> {
 
   @override
   Widget build(BuildContext context) => widget.builder(context, _name);
-}
-
-class _KeyboardAwareInputBarSlot extends StatelessWidget {
-  const _KeyboardAwareInputBarSlot({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final double safeBottom = MediaQuery.paddingOf(context).bottom;
-    final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-    final double bottomSpacing = math.max(
-      safeBottom + 20.0,
-      keyboardInset + 12.0,
-    );
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16.0, 0.0, 16.0, bottomSpacing),
-      child: child,
-    );
-  }
 }

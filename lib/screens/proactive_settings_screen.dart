@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_background_bridge.dart';
+import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -12,6 +15,7 @@ import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_glass_switch.dart';
+import 'package:luna/widgets/luna_group_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
 /// Settings for 「特殊 → AI主动发消息」.
@@ -30,6 +34,8 @@ class ProactiveSettingsScreen extends StatefulWidget {
 
   static Key roleSwitchKey(String cardId) =>
       ValueKey<String>('luna_proactive_role_switch_$cardId');
+  static Key groupSwitchKey(String groupId) =>
+      ValueKey<String>('luna_proactive_group_switch_$groupId');
 
   @override
   State<ProactiveSettingsScreen> createState() =>
@@ -51,6 +57,9 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
   int _statusRefreshGeneration = 0;
   bool _enhancedKeepalive = false;
   final Set<String> _busyCardIds = <String>{};
+  final _busyGroupIds = <String>{};
+  List<GroupDetailsDto> _groups = const [];
+  final _groupConfigs = <String, ProactiveGroupConfigDto>{};
   bool _togglingKeepalive = false;
 
   @override
@@ -79,7 +88,62 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
     await Future.wait<void>(<Future<void>>[
       LunaRustBridge.loadProactiveConfigs().then((_) {}),
       _refreshSystemStatuses(),
+      _loadGroups(),
     ]);
+  }
+
+  Future<void> _loadGroups() async {
+    await LunaRustBridge.ensureInitialized();
+    if (!mounted || !LunaRustBridge.hasMemoryStorage) return;
+    try {
+      final (summaries, configs) = await (
+        LunaGroupBridge.list(),
+        LunaGroupBridge.proactiveConfigs(clock.now()),
+      ).wait;
+      final details = await Future.wait(
+        summaries.map((group) => LunaGroupBridge.details(group.groupId)),
+      );
+      if (!mounted) return;
+      setState(() {
+        _groups = details;
+        _groupConfigs.addEntries(
+          configs.map((config) => MapEntry(config.groupId, config)),
+        );
+      });
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+    }
+  }
+
+  Future<void> _toggleGroup(String id, bool enabled) async {
+    if (!_busyGroupIds.add(id)) return;
+    setState(() {});
+    var saved = false;
+    try {
+      final config = await LunaGroupBridge.setProactiveEnabled(
+        id,
+        enabled,
+        clock.now(),
+      );
+      saved = true;
+      if (mounted) setState(() => _groupConfigs[id] = config);
+      await LunaBackgroundBridge.syncGroupProactiveSchedule(id);
+      if (!enabled) await LunaBackgroundBridge.clearGroupNotification(id);
+      if (enabled &&
+          mounted &&
+          !_notifStatus.granted &&
+          _notifStatus.canRequest) {
+        await LunaBackgroundBridge.requestNotificationPermission();
+        await _refreshSystemStatuses();
+      }
+    } catch (_) {
+      if (mounted) {
+        showLunaToast(context, saved ? '群聊排期暂未同步' : '设置未保存，请重试', isError: true);
+      }
+    } finally {
+      _busyGroupIds.remove(id);
+      if (mounted) setState(() {});
+    }
   }
 
   Future<void> _refreshSystemStatuses() async {
@@ -281,6 +345,89 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                     },
               );
             },
+          ),
+          LunaGlassReveal(
+            child: _groups.isEmpty
+                ? null
+                : Column(
+                    children: [
+                      const SizedBox(height: 18),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                          child: Text(
+                            '群聊',
+                            style: TextStyle(
+                              color: pageInk.withValues(alpha: .62),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      LiquidGlassCard(
+                        borderRadius: 26,
+                        rimIntensity: .60,
+                        frostStrength: .40,
+                        rimAngleRad: -.32,
+                        child: Column(
+                          children: [
+                            for (final (index, details) in _groups.indexed) ...[
+                              if (index > 0) const LunaGlassCardDivider(),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 13,
+                                ),
+                                child: Row(
+                                  children: [
+                                    LunaGroupAvatar(
+                                      members: details.members,
+                                      size: 36,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        details.group.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: glassInk,
+                                          fontSize: 15.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    LunaGlassSwitch(
+                                      key:
+                                          ProactiveSettingsScreen.groupSwitchKey(
+                                            details.group.groupId,
+                                          ),
+                                      value:
+                                          _groupConfigs[details.group.groupId]
+                                              ?.enabled ==
+                                          true,
+                                      enabled: !_busyGroupIds.contains(
+                                        details.group.groupId,
+                                      ),
+                                      semanticsLabel:
+                                          '${details.group.name} 主动发消息',
+                                      onChanged: (next) => _toggleGroup(
+                                        details.group.groupId,
+                                        next,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
           ),
           const SizedBox(height: 18.0),
           Padding(

@@ -63,7 +63,7 @@ pub(super) fn save_character_card(
     set_active: bool,
 ) -> Result<PersonaLibraryDto, String> {
     let mut clean = sanitize_character_card(card);
-    update_state(|guard| {
+    let (library, previous) = update_state(|guard| {
         ensure_character_cards_locked(guard);
 
         if clean.id.is_empty() {
@@ -76,9 +76,11 @@ pub(super) fn save_character_card(
             return Err("此角色卡正在清理".into());
         }
 
-        if let Some(existing) = guard.character_cards.iter_mut().find(|c| c.id == clean.id) {
+        let previous = if let Some(existing) = guard.character_cards.iter_mut().find(|c| c.id == clean.id) {
+            let previous = crate::api::group_chat::character_persona_hash(existing);
             clean.is_default = existing.is_default;
             *existing = clean.clone();
+            Some(previous)
         } else {
             clean.is_default = false;
             let mut template = guard
@@ -96,18 +98,21 @@ pub(super) fn save_character_card(
             }
             guard.models_by_card.insert(clean.id.clone(), template);
             guard.character_cards.push(clean.clone());
-        }
+            None
+        };
 
         if set_active {
             guard.active_character_id = clean.id.clone();
         }
         sync_legacy_persona_locked(guard);
 
-        Ok(PersonaLibraryDto {
+        Ok((PersonaLibraryDto {
             active_card_id: guard.active_character_id.clone(),
             cards: guard.character_cards.clone(),
-        })
-    })
+        }, previous))
+    })?;
+    crate::api::group_chat::refresh_character_persona(&clean.id, previous.as_deref())?;
+    Ok(library)
 }
 
 pub(super) fn select_active_character_card(card_id: String) -> Result<PersonaLibraryDto, String> {
@@ -402,6 +407,18 @@ pub(super) fn compile_character_system_prompt(
     card: &CharacterCardDto,
     chat_format: bool,
 ) -> String {
+    let mut sections = character_card_sections(card);
+    sections.push(String::from(
+        "\n<chat_guidelines>\n你就是角色卡里的人。用自己的称呼、用词和口吻接话，关系、态度和边界以角色卡为准。\n引用里的 source:\"assistant\" 是你自己说的话或发的图，source:\"user\" 是对方说的话或发的图。接话前分清谁说了哪句。",
+    ));
+    if chat_format {
+        sections.push(DEFAULT_IMMERSIVE_PROMPT.to_owned());
+    }
+    sections.push(String::from("</chat_guidelines>"));
+    sections.join("\n")
+}
+
+pub(crate) fn character_card_sections(card: &CharacterCardDto) -> Vec<String> {
     let mut sections = vec![String::from("<character_card>")];
     for (tag, value) in [
         ("name", &card.name),
@@ -415,12 +432,6 @@ pub(super) fn compile_character_system_prompt(
             sections.push(format!("<{tag}>{value}</{tag}>"));
         }
     }
-    sections.push(String::from(
-        "</character_card>\n\n<chat_guidelines>\n你就是角色卡里的人。用自己的称呼、用词和口吻接话，关系、态度和边界以角色卡为准。\n引用里的 source:\"assistant\" 是你自己说的话或发的图，source:\"user\" 是对方说的话或发的图。接话前分清谁说了哪句。",
-    ));
-    if chat_format {
-        sections.push(DEFAULT_IMMERSIVE_PROMPT.to_owned());
-    }
-    sections.push(String::from("</chat_guidelines>"));
-    sections.join("\n")
+    sections.push("</character_card>".into());
+    sections
 }

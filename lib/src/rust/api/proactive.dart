@@ -5,13 +5,15 @@
 
 import '../frb_generated.dart';
 import 'chat_completion.dart';
+import 'group_chat.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'reply_delivery.dart';
+import 'stickers.dart';
 
 // These functions are ignored because they are not marked as `pub`: `to_config_dto`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<ProactiveRoleConfigDto> loadProactiveRoleConfig({
   required String cardId,
@@ -19,6 +21,46 @@ Future<ProactiveRoleConfigDto> loadProactiveRoleConfig({
   required int localOffsetMinutes,
 }) => RustLib.instance.api.crateApiProactiveLoadProactiveRoleConfig(
   cardId: cardId,
+  nowMs: nowMs,
+  localOffsetMinutes: localOffsetMinutes,
+);
+
+Future<List<ProactiveGroupConfigDto>> listProactiveGroupConfigs({
+  required PlatformInt64 nowMs,
+  required int localOffsetMinutes,
+}) => RustLib.instance.api.crateApiProactiveListProactiveGroupConfigs(
+  nowMs: nowMs,
+  localOffsetMinutes: localOffsetMinutes,
+);
+
+Future<ProactiveGroupConfigDto> loadProactiveGroupConfig({
+  required String groupId,
+  required PlatformInt64 nowMs,
+  required int localOffsetMinutes,
+}) => RustLib.instance.api.crateApiProactiveLoadProactiveGroupConfig(
+  groupId: groupId,
+  nowMs: nowMs,
+  localOffsetMinutes: localOffsetMinutes,
+);
+
+Future<ProactiveGroupConfigDto> setGroupProactiveEnabled({
+  required String groupId,
+  required bool enabled,
+  required PlatformInt64 nowMs,
+  required int localOffsetMinutes,
+}) => RustLib.instance.api.crateApiProactiveSetGroupProactiveEnabled(
+  groupId: groupId,
+  enabled: enabled,
+  nowMs: nowMs,
+  localOffsetMinutes: localOffsetMinutes,
+);
+
+Future<ProactiveGroupConfigDto> recordGroupProactiveActivity({
+  required String groupId,
+  required PlatformInt64 nowMs,
+  required int localOffsetMinutes,
+}) => RustLib.instance.api.crateApiProactiveRecordGroupProactiveActivity(
+  groupId: groupId,
   nowMs: nowMs,
   localOffsetMinutes: localOffsetMinutes,
 );
@@ -91,6 +133,11 @@ Future<List<DetachedJobStatusDto>> listActiveDetachedJobs() =>
 /// Durable background completion event produced by Kotlin/Rust headless workers
 /// (`detached_reply`, `detached_image`, `proactive`, `quick_reply`) for atomic merge by Flutter.
 class BackgroundInboxEventDto {
+  final GroupMessageDto? groupMessage;
+  final GroupMessageDto? groupReactionMessage;
+  final String? groupWaveId;
+  final String? groupTypingName;
+  final PlatformInt64? groupNextStepAtMs;
   final List<ReplyDeliveryTiming>? deliveryTiming;
   final bool? silentCompletion;
   final int? followupDelaySec;
@@ -112,6 +159,7 @@ class BackgroundInboxEventDto {
   final RecallDirectiveDto? recallDirective;
   final ReplyTypingRhythm typingRhythm;
   final String? generatedImagePath;
+  final StickerMediaDto? sticker;
   final String? generatedImageMime;
   final bool generatedImageIsSpriteSheet;
   final PlatformInt64 createdAtMs;
@@ -120,6 +168,11 @@ class BackgroundInboxEventDto {
   final String errorMessage;
 
   const BackgroundInboxEventDto({
+    this.groupMessage,
+    this.groupReactionMessage,
+    this.groupWaveId,
+    this.groupTypingName,
+    this.groupNextStepAtMs,
     this.deliveryTiming,
     this.silentCompletion,
     this.followupDelaySec,
@@ -141,6 +194,7 @@ class BackgroundInboxEventDto {
     this.recallDirective,
     required this.typingRhythm,
     this.generatedImagePath,
+    this.sticker,
     this.generatedImageMime,
     required this.generatedImageIsSpriteSheet,
     required this.createdAtMs,
@@ -151,6 +205,11 @@ class BackgroundInboxEventDto {
 
   @override
   int get hashCode =>
+      groupMessage.hashCode ^
+      groupReactionMessage.hashCode ^
+      groupWaveId.hashCode ^
+      groupTypingName.hashCode ^
+      groupNextStepAtMs.hashCode ^
       deliveryTiming.hashCode ^
       silentCompletion.hashCode ^
       followupDelaySec.hashCode ^
@@ -172,6 +231,7 @@ class BackgroundInboxEventDto {
       recallDirective.hashCode ^
       typingRhythm.hashCode ^
       generatedImagePath.hashCode ^
+      sticker.hashCode ^
       generatedImageMime.hashCode ^
       generatedImageIsSpriteSheet.hashCode ^
       createdAtMs.hashCode ^
@@ -184,6 +244,11 @@ class BackgroundInboxEventDto {
       identical(this, other) ||
       other is BackgroundInboxEventDto &&
           runtimeType == other.runtimeType &&
+          groupMessage == other.groupMessage &&
+          groupReactionMessage == other.groupReactionMessage &&
+          groupWaveId == other.groupWaveId &&
+          groupTypingName == other.groupTypingName &&
+          groupNextStepAtMs == other.groupNextStepAtMs &&
           deliveryTiming == other.deliveryTiming &&
           silentCompletion == other.silentCompletion &&
           followupDelaySec == other.followupDelaySec &&
@@ -205,6 +270,7 @@ class BackgroundInboxEventDto {
           recallDirective == other.recallDirective &&
           typingRhythm == other.typingRhythm &&
           generatedImagePath == other.generatedImagePath &&
+          sticker == other.sticker &&
           generatedImageMime == other.generatedImageMime &&
           generatedImageIsSpriteSheet == other.generatedImageIsSpriteSheet &&
           createdAtMs == other.createdAtMs &&
@@ -311,6 +377,69 @@ class LiveCharacterStateDto {
           attention == other.attention &&
           emotionStrength == other.emotionStrength &&
           updatedAtMs == other.updatedAtMs;
+}
+
+class ProactiveGroupConfigDto {
+  final String groupId;
+  final bool enabled;
+  final int dailyTargetWaves;
+  final int unreadBackoffLimit;
+  final int consecutiveUnread;
+  final int sentTodayCount;
+  final bool pausedForUnread;
+  final PlatformInt64? nextWakeAtMs;
+  final PlatformInt64? lastProactiveAtMs;
+  final String? activeWaveId;
+  final String? typingName;
+  final PlatformInt64? nextStepAtMs;
+
+  const ProactiveGroupConfigDto({
+    required this.groupId,
+    required this.enabled,
+    required this.dailyTargetWaves,
+    required this.unreadBackoffLimit,
+    required this.consecutiveUnread,
+    required this.sentTodayCount,
+    required this.pausedForUnread,
+    this.nextWakeAtMs,
+    this.lastProactiveAtMs,
+    this.activeWaveId,
+    this.typingName,
+    this.nextStepAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      groupId.hashCode ^
+      enabled.hashCode ^
+      dailyTargetWaves.hashCode ^
+      unreadBackoffLimit.hashCode ^
+      consecutiveUnread.hashCode ^
+      sentTodayCount.hashCode ^
+      pausedForUnread.hashCode ^
+      nextWakeAtMs.hashCode ^
+      lastProactiveAtMs.hashCode ^
+      activeWaveId.hashCode ^
+      typingName.hashCode ^
+      nextStepAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProactiveGroupConfigDto &&
+          runtimeType == other.runtimeType &&
+          groupId == other.groupId &&
+          enabled == other.enabled &&
+          dailyTargetWaves == other.dailyTargetWaves &&
+          unreadBackoffLimit == other.unreadBackoffLimit &&
+          consecutiveUnread == other.consecutiveUnread &&
+          sentTodayCount == other.sentTodayCount &&
+          pausedForUnread == other.pausedForUnread &&
+          nextWakeAtMs == other.nextWakeAtMs &&
+          lastProactiveAtMs == other.lastProactiveAtMs &&
+          activeWaveId == other.activeWaveId &&
+          typingName == other.typingName &&
+          nextStepAtMs == other.nextStepAtMs;
 }
 
 /// Per-role proactive messaging configuration & status (pure local BYOK, default OFF).

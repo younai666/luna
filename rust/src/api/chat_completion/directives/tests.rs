@@ -3,6 +3,64 @@ use crate::api::chat_completion::{ChatTimeContextDto, ReplyTypingRhythm};
 use super::*;
 
 #[test]
+fn web_search_echoes_are_hidden_and_only_one_complete_command_can_route() {
+    let standalone = extract_silent_directives("【【WEB SEARCH：奶蛙是什么梗】】");
+    assert_eq!(standalone.web_search_query.as_deref(), Some("奶蛙是什么梗"));
+    assert!(!standalone.has_delivery());
+
+    for raw in [
+        "第一句\n[[WEB_SEARCH:奶蛙\n下一句",
+        "第一句\n[[WEB_SEARCH 奶蛙]]\n下一句",
+        "第一句\n[[WEB_SEARCH]]\n下一句",
+        "第一句\n[[WEB_SEA:奶蛙]]\n下一句",
+        "第一句\n[[WEB_]]\n下一句",
+        "第一句\nWEB_SEARCH:奶蛙\n下一句",
+        "第一句\n`[[WEB_SEARCH:奶蛙]]`\n下一句",
+        "第一句\n[[WEB_SEARCH:奶蛙]][[WEB_SEARCH:其他]]\n下一句",
+    ] {
+        assert_eq!(
+            sanitize_assistant_history_content(raw),
+            "第一句\n下一句",
+            "{raw}"
+        );
+        assert!(
+            extract_silent_directives(raw).web_search_query.is_none(),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn stickers_split_delivery_but_return_no_protocol_text() {
+    let leading = extract_silent_directives("［［STICKER：猫猫白眼］］\n喏，看我的表情。");
+    assert_eq!(leading.sticker_keyword.as_deref(), Some("猫猫白眼"));
+    assert!(leading.visible.text.is_empty());
+    assert_eq!(leading.post_image.text, "喏，看我的表情。");
+    let trailing = extract_silent_directives("我忍住了。\n[[STICKER:熊猫偷笑]]");
+    assert_eq!(trailing.sticker_keyword.as_deref(), Some("熊猫偷笑"));
+    assert_eq!(trailing.visible.text, "我忍住了。");
+    assert!(trailing.post_image.text.is_empty());
+    let pure = extract_silent_directives("[[STICKER:冷笑话]]");
+    assert!(pure.has_delivery());
+    assert!(!pure.has_visible_text());
+    for malformed in [
+        "前[STICKER:猫咪]后",
+        "前`[[STICKER:猫咪]]`后",
+        "前[[STICKER:猫咪\n后",
+        "前\nSTICKER:猫咪\n后",
+        "前[[STI\n后",
+    ] {
+        let parsed = extract_silent_directives(malformed);
+        assert!(parsed.sticker_keyword.is_none(), "{malformed}");
+        assert!(!sanitize_assistant_history_content(malformed).contains("STI"));
+    }
+    assert_eq!(
+        sanitize_assistant_history_content("前[[STICKER:猫咪]]后"),
+        "前\n后"
+    );
+}
+
+#[test]
 fn reactions_require_one_fully_qualified_unicode_emoji() {
     for emoji in ["👍", "❤️", "👍🏽", "🧑🏾‍🚀", "👨‍👩‍👧‍👦", "🇯🇵", "1️⃣", "👩🏼‍❤️‍💋‍👨🏿"]
     {
@@ -307,7 +365,11 @@ fn remember_only_extracts_two_valid_actions_and_hides_every_echo() {
     ] {
         let parsed = extract_silent_directives(invalid);
         assert!(parsed.remember.is_empty(), "{invalid}");
-        assert!(parsed.visible.text.is_empty(), "{invalid}: {}", parsed.visible.text);
+        assert!(
+            parsed.visible.text.is_empty(),
+            "{invalid}: {}",
+            parsed.visible.text
+        );
     }
 }
 

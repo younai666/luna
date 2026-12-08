@@ -5,6 +5,7 @@ typedef LunaComposerDraft = ({
   String text,
   String? quoteId,
   List<LunaPickedPhoto> photos,
+  List<LunaMentionRange> mentions,
 });
 
 /// Autosave keeps typing off the history writer. History acknowledges a sent
@@ -26,6 +27,7 @@ class LunaComposerDrafts {
 
   static String chatScope(String id) => 'chat/$id';
   static String roleScope(String id) => 'role/$id';
+  static String groupScope(String id) => 'group/$id';
   static String _mergedDraftPrefix(String id) => 'merged/$id/';
 
   Map<String, int> get sentRevisions => Map.unmodifiable(_sent);
@@ -133,15 +135,29 @@ class LunaComposerDrafts {
       }
       final text = value['text'] is String ? value['text'] as String : '';
       final savedQuote = value['quoteId'];
+      final quoteChatId =
+          chatId ??
+          (scope.startsWith('role/')
+              ? history?.conversations
+                    .where(
+                      (chat) =>
+                          !chat.isGroup &&
+                          chat.characterCardId == scope.substring(5),
+                    )
+                    .firstOrNull
+                    ?.id
+              : null);
+      final isGroup = scope.startsWith('group/');
       final quote =
           savedQuote is String &&
-              (history?.messagesByConversation[chatId]?.any(
-                    (message) =>
-                        message.id == savedQuote &&
-                        !message.isRecalled &&
-                        !message.replyDeferred,
-                  ) ??
-                  false)
+              (isGroup ||
+                  (history?.messagesByConversation[quoteChatId]?.any(
+                        (message) =>
+                            message.id == savedQuote &&
+                            !message.isRecalled &&
+                            !message.replyDeferred,
+                      ) ??
+                      false))
           ? savedQuote
           : null;
       if (quote != savedQuote) _dirty = true;
@@ -151,6 +167,7 @@ class LunaComposerDrafts {
         text: text,
         quoteId: quote,
         photos: List.unmodifiable(photos),
+        mentions: isGroup ? _readMentions(value['mentions'], text) : const [],
       );
     }
   }
@@ -160,8 +177,11 @@ class LunaComposerDrafts {
     required String text,
     required String? quoteId,
     required List<LunaPickedPhoto> photos,
+    List<LunaMentionRange>? mentions,
   }) {
     final old = this[scope];
+    final ranges =
+        mentions ?? (old?.text == text ? old?.mentions : null) ?? const [];
     if (text.isEmpty && quoteId == null && photos.isEmpty) {
       if (old != null) {
         _entries.remove(scope);
@@ -173,7 +193,8 @@ class LunaComposerDrafts {
     }
     if (old?.text == text &&
         old?.quoteId == quoteId &&
-        listEquals(old?.photos, photos)) {
+        listEquals(old?.photos, photos) &&
+        listEquals(old?.mentions, ranges)) {
       return;
     }
     if (old != null) {
@@ -184,6 +205,7 @@ class LunaComposerDrafts {
       text: text,
       quoteId: quoteId,
       photos: List.unmodifiable(photos),
+      mentions: List.unmodifiable(ranges),
     );
     _dirty = true;
     _debounce?.cancel();
@@ -229,6 +251,11 @@ class LunaComposerDrafts {
     return flush();
   }
 
+  Future<void> forgetGroup(String groupId) {
+    update(groupScope(groupId), text: '', quoteId: null, photos: const []);
+    return flush();
+  }
+
   /// Keep both draft scopes on disk until the merged history is committed.
   /// After an interruption, restore selects the scopes in the durable history.
   Future<void> commitConversationMerge(
@@ -256,6 +283,7 @@ class LunaComposerDrafts {
                 merged.remappedMessageIdsBySource[sourceId]?[draft.quoteId] ??
                 draft.quoteId,
             photos: draft.photos,
+            mentions: const [],
           );
         }
       }
@@ -325,11 +353,43 @@ class LunaComposerDrafts {
                 if (_ownedName(dir, photo) case final name?)
                   {'file': name, 'name': photo.name},
             ],
+          if (draft.mentions.isNotEmpty)
+            'mentions': [
+              for (final mention in draft.mentions)
+                {
+                  'start': mention.start,
+                  'end': mention.end,
+                  'cardId': mention.cardId,
+                },
+            ],
         },
     });
     await file.parent.create(recursive: true);
     await next.writeAsBytes(bytes, flush: true);
     await next.rename(file.path);
+  }
+
+  static List<LunaMentionRange> _readMentions(Object? saved, String text) {
+    if (saved is! List) return const [];
+    final ranges = <LunaMentionRange>[];
+    var previousEnd = 0;
+    for (final value in saved) {
+      if (value
+          case {
+            'start': final int start,
+            'end': final int end,
+            'cardId': final String? id,
+          }
+          when start >= previousEnd &&
+              end > start + 2 &&
+              end <= text.length &&
+              text[start] == '@' &&
+              text[end - 1] == ' ') {
+        ranges.add((start: start, end: end, cardId: id));
+        previousEnd = end;
+      }
+    }
+    return List.unmodifiable(ranges);
   }
 
   Future<LunaPickedPhoto> stagePhoto(LunaPickedPhoto photo) {

@@ -136,6 +136,56 @@ double _contrast(Color foreground, Color background) {
 }
 
 void main() {
+  testWidgets('status pill resizes while the group is still typing', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    String? typing = '林晚 正在输入';
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            update = setState;
+            return Center(
+              child: LunaTopStatusLiquidPill(
+                displayName: '橡树群',
+                isTyping: typing != null,
+                typingText: typing,
+                accentColor: Theme.of(context).colorScheme.primary,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    final pill = find.byType(LunaTopStatusLiquidPill);
+    final singleWidth = tester.getSize(pill).width;
+    update(() => typing = '林晚等2人正在输入');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(tester.getSize(pill).width, greaterThan(singleWidth));
+    expect(find.bySemanticsLabel('林晚等2人正在输入'), findsOneWidget);
+    expect(find.text('林晚 正在输入'), findsOneWidget);
+
+    final long = '${List.filled(20, '很长的昵称').join()}等4人正在输入';
+    update(() => typing = long);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(tester.getSize(pill).width, 236.0);
+    expect(find.text(long), findsOneWidget);
+    expect(find.bySemanticsLabel(long), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    update(() => typing = null);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.getSize(pill).width, lessThan(236.0));
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(find.text('橡树群'), findsOneWidget);
+    expect(find.text(long), findsNothing);
+    semantics.dispose();
+  });
+
   testWidgets('status pill width follows live system text scaling', (
     tester,
   ) async {
@@ -179,7 +229,10 @@ void main() {
     }
     expect(lunaDefaultAppearance.chatBgColor, LunaColors.warmIvoryArgb);
     expect(lunaDefaultAppearance.settingsBgColor, LunaColors.warmIvoryArgb);
-    expect(lunaDefaultAppearance.userBubbleColor, LunaColors.defaultUserBubbleArgb);
+    expect(
+      lunaDefaultAppearance.userBubbleColor,
+      LunaColors.defaultUserBubbleArgb,
+    );
     expect(lunaDefaultAppearance.aiBubbleColor, LunaColors.defaultAiBubbleArgb);
   });
 
@@ -204,7 +257,7 @@ void main() {
 
       for (final (chatColor, settingsColor, arrowColor) in [
         (LunaColors.warmIvoryArgb, 0xFF000000, LunaColors.pureBlack),
-        (0xFF000000, LunaColors.warmIvoryArgb, LunaColors.pureWhite),
+        (0xFF000000, LunaColors.warmIvoryArgb, LunaColors.pureBlack),
       ]) {
         LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
           presetId: lunaDefaultAppearance.presetId,
@@ -290,6 +343,19 @@ void main() {
       );
       expect(_selected(tester, _choice('homeBackground', dark)), isTrue);
       expect(api.writes.length, 2);
+      expect(api.persisted.chatBgColor, dark);
+
+      await _tap(tester, _choice('accent'));
+      final accentPlane = find.byKey(_plane);
+      await tester.tapAt(tester.getTopLeft(accentPlane) + const Offset(41, 36));
+      await tester.pumpAndSettle();
+      final previewAccent = tester
+          .widget<LunaSendButtonFace>(find.byType(LunaSendButtonFace))
+          .accent;
+      expect(previewAccent, isNot(Color(lunaDefaultAppearance.accentColor)));
+      expect(api.writes, hasLength(2));
+      await _tap(tester, find.byKey(_apply));
+      expect(api.persisted.accentColor, previewAccent.toARGB32());
       expect(api.persisted.chatBgColor, dark);
 
       // Simulate restoring a palette from the previous version.

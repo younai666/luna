@@ -17,6 +17,8 @@ const CHAT: &str = "chat_50";
 const MAX_RECALL: usize = 5;
 const LIMIT: u32 = 200_000;
 
+mod group_recall;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -56,6 +58,7 @@ fn exchange(turn: u32, text: &str, local_date: &str) -> Vec<MemoryHistoryMessage
             sent_at_ms: 10_000 * i64::from(turn) + i as i64,
             local_date: local_date.to_owned(),
             local_minute: None,
+            sticker_sha256: None,
         })
         .collect()
 }
@@ -462,6 +465,7 @@ fn dialogue_positions_use_exact_local_windows_then_fall_back() {
             sent_at_ms: at.timestamp_millis(),
             local_date: at.date_naive().to_string(),
             local_minute: Some(at.hour() * 60 + at.minute()),
+            sticker_sha256: None,
         }
     };
     let write = |chat, card, messages: Vec<MemoryHistoryMessageDto>| {
@@ -774,6 +778,54 @@ fn entry(
 ) -> Value {
     json!({"kind":kind,"user":format!("u{user}.1"),"role":role.map(|role| format!("a{role}.1")),
         "topic":topic,"importance":importance,"emotion":emotion})
+}
+
+#[test]
+fn private_observer_only_shares_affirmatively_classified_daily_facts() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let user_messages = [
+        "我经常在早餐时喝焙茶。",
+        "我每天骑车上班。这件事只跟你说。",
+        "我有一只叫白露的猫。",
+        "我每个周末都会去练陶艺。",
+    ];
+    let messages = user_messages.iter().enumerate().flat_map(|(i, text)| {
+        exchange(i as u32 + 1, text, TODAY)
+    }).collect();
+    append(&store, CHAT, CARD, messages, 40_100);
+    let mut entries = Vec::new();
+    for (i, (topic, summary, emotion)) in [
+        ("早餐焙茶", "用户早餐常喝焙茶。", 1),
+        ("骑车上班", "用户骑车上班。", 1),
+        ("宠物白露", "用户的猫叫白露。", 0),
+        ("周末陶艺", "用户周末练陶艺。", 4),
+    ].into_iter().enumerate() {
+        let mut item = entry("fact", (i as u32) * 2 + 1, topic, 4, emotion, None);
+        item["group_summary"] = json!(summary);
+        if i == 2 {
+            item["private"] = json!(true);
+        }
+        entries.push(item);
+    }
+    batch(&store, &incremental(&store, CHAT, TODAY), json!(entries), json!([]));
+    store.read_with(|db| {
+        let mut stmt = db.prepare("SELECT is_private,group_summary FROM memories ORDER BY source_at_ms")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(rows, [(false, Some("用户早餐常喝焙茶。".into())), (true, None), (true, None), (false, None)]);
+        Ok(())
+    }).unwrap();
+
+    // A same-day privacy correction revokes an earlier shareable summary.
+    append(&store, CHAT, CARD, exchange(5, user_messages[0], TODAY), 50_100);
+    let mut correction = entry("fact", 9, "早餐焙茶", 4, 1, None);
+    correction["private"] = json!(true);
+    batch(&store, &incremental(&store, CHAT, TODAY), json!([correction]), json!([]));
+    store.read_with(|db| {
+        assert!(db.query_row("SELECT is_private=1 AND group_summary IS NULL FROM memories WHERE content=?1", [user_messages[0]], |r| r.get::<_, bool>(0))?);
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
@@ -1526,6 +1578,7 @@ async fn live_memory_api_evaluation() {
                 consecutive_reactions: 0,
                 last_recall_at_ms: None,
                 user_turns_since_recall: None,
+                ..Default::default()
             },
             None,
             None,
@@ -1962,6 +2015,61 @@ fn reinforcement_write_failure_does_not_discard_a_hit() {
         .context(CARD, None, 0, TODAY, "你还记得绯红琉璃风铃吗？")
         .unwrap();
     assert!(ctx.observations.iter().any(|s| s.contains("绯红琉璃风铃")));
+}
+
+#[test]
+fn release_v10_upgrade_keeps_chat_index_and_saved_memory_on_reopen() {
+    let fixture = Fixture::new();
+    let db = rusqlite::Connection::open(fixture.0.join("memory.sqlite3")).unwrap();
+    for sql in [
+        include_str!("store/history.sql"),
+        include_str!("store/records.sql"),
+        include_str!("store/schema_v6.sql"),
+        include_str!("store/history_visibility.sql"),
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    db.execute_batch(
+        "ALTER TABLE memories ADD COLUMN event_on TEXT;
+         ALTER TABLE portrait_sources ADD COLUMN faded_at_reflection INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE character_live_states ADD COLUMN context_json TEXT;
+         INSERT INTO role_memory(card_id,migrated) VALUES('moon',1);
+         INSERT INTO conversations(conversation_id,card_id,indexed_count,last_message_id)
+             VALUES('chat_50','moon',1,'old');
+         INSERT INTO chat_messages(conversation_id,position,message_id,is_user,starts_turn,content,
+             image_count,recalled,sent_at_ms,local_date,searchable,terms)
+             VALUES('chat_50',0,'old',1,1,'我养了一只猫',1,0,1,'2026-12-04','我养了一只猫','cat');
+         INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,importance,
+             pinned,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+             VALUES('moon','pet',0,0,'猫','我养了一只猫','我养了一只猫','cat',4,1,1,1,1,
+                 '2026-12-04','2026-12-04');
+         INSERT INTO memory_evidence VALUES('moon','pet','chat_50','old');
+         PRAGMA user_version=10;",
+    ).unwrap();
+    drop(db);
+
+    for _ in 0..2 {
+        let store = fixture.open();
+        let checkpoint = store.checkpoint(CHAT, CARD).unwrap();
+        assert_eq!(checkpoint.indexed_count, 1);
+        assert_eq!(checkpoint.last_message_id, "old");
+        store.read_with(|db| {
+            let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+            assert_eq!(version, super::SCHEMA_VERSION);
+            let row: (String, i64, String, bool) = db.query_row(
+                "SELECT s.content,s.image_count,m.source_scope,m.is_private
+                 FROM memory_fts f JOIN memories m ON m.row_id=f.rowid
+                 JOIN memory_evidence e USING(card_id,note_id)
+                 JOIN chat_messages s USING(conversation_id,message_id)
+                 WHERE memory_fts MATCH 'cat' AND m.pinned=1 AND s.row_id IN
+                    (SELECT rowid FROM chat_fts WHERE chat_fts MATCH 'cat')",
+                [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+            )?;
+            assert_eq!(row, ("我养了一只猫".into(), 1, "dm".into(), false));
+            assert_eq!(db.pragma_query_value(None, "quick_check", |r| r.get::<_, String>(0))?, "ok");
+            Ok(())
+        }).unwrap();
+    }
 }
 
 #[test]

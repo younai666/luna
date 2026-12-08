@@ -8,8 +8,10 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'provider_config.dart';
+import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chat_system_with_card`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `update_runtime_context`, `within_image_budget`
+// These functions are ignored because they are not marked as `pub`: `chat_system_with_stickers`, `chat`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `label`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `sticker_vision_provider`, `update_runtime_context`, `within_image_budget`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StickerVisionProvider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Sends a real chat completion request to the configured provider using the active
@@ -50,16 +52,21 @@ class ChatImageInput {
 
   /// Prepared image in the private spool for a detached job.
   final String? filePath;
+  final bool? isSticker;
 
   const ChatImageInput({
     required this.mimeType,
     required this.base64Data,
     this.filePath,
+    this.isSticker,
   });
 
   @override
   int get hashCode =>
-      mimeType.hashCode ^ base64Data.hashCode ^ filePath.hashCode;
+      mimeType.hashCode ^
+      base64Data.hashCode ^
+      filePath.hashCode ^
+      isSticker.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -68,7 +75,8 @@ class ChatImageInput {
           runtimeType == other.runtimeType &&
           mimeType == other.mimeType &&
           base64Data == other.base64Data &&
-          filePath == other.filePath;
+          filePath == other.filePath &&
+          isSticker == other.isSticker;
 }
 
 class ChatInteractionContextDto {
@@ -82,12 +90,26 @@ class ChatInteractionContextDto {
   /// Includes the current turn. Absent when the current turn contains photos.
   final int? userTurnsSinceRecall;
 
+  /// Stickers actually sent in this batch, with history-owned paths.
+  final List<StickerMediaDto>? currentStickers;
+
+  /// The sticker in the immediately preceding delivered assistant turn.
+  final String? previousAiStickerId;
+  final String? stickerFeedbackMessageId;
+
+  /// Optional group-level collision filter, unused by private chats.
+  final List<String>? excludedStickerIds;
+
   const ChatInteractionContextDto({
     this.shortFollowup,
     this.singleUserMessageId,
     required this.consecutiveReactions,
     this.lastRecallAtMs,
     this.userTurnsSinceRecall,
+    this.currentStickers,
+    this.previousAiStickerId,
+    this.stickerFeedbackMessageId,
+    this.excludedStickerIds,
   });
 
   static Future<ChatInteractionContextDto> default_() => RustLib.instance.api
@@ -99,7 +121,11 @@ class ChatInteractionContextDto {
       singleUserMessageId.hashCode ^
       consecutiveReactions.hashCode ^
       lastRecallAtMs.hashCode ^
-      userTurnsSinceRecall.hashCode;
+      userTurnsSinceRecall.hashCode ^
+      currentStickers.hashCode ^
+      previousAiStickerId.hashCode ^
+      stickerFeedbackMessageId.hashCode ^
+      excludedStickerIds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -110,7 +136,11 @@ class ChatInteractionContextDto {
           singleUserMessageId == other.singleUserMessageId &&
           consecutiveReactions == other.consecutiveReactions &&
           lastRecallAtMs == other.lastRecallAtMs &&
-          userTurnsSinceRecall == other.userTurnsSinceRecall;
+          userTurnsSinceRecall == other.userTurnsSinceRecall &&
+          currentStickers == other.currentStickers &&
+          previousAiStickerId == other.previousAiStickerId &&
+          stickerFeedbackMessageId == other.stickerFeedbackMessageId &&
+          excludedStickerIds == other.excludedStickerIds;
 }
 
 class ChatMessageTimeInput {
@@ -159,6 +189,7 @@ class ChatReplyResultDto {
 
   /// Optional silent autonomous photo / img2img / GIF request optimized by the text LLM.
   final ImageGenDirectiveDto? imageGenRequest;
+  final StickerMediaDto? sticker;
   final RecallDirectiveDto? recallDirective;
 
   /// First-bubble compatibility for older callers.
@@ -183,6 +214,7 @@ class ChatReplyResultDto {
     this.reactionEmoji,
     required this.silentCompletion,
     this.imageGenRequest,
+    this.sticker,
     this.recallDirective,
     this.replyToMessageId,
     this.segmentQuotes,
@@ -207,6 +239,7 @@ class ChatReplyResultDto {
       reactionEmoji.hashCode ^
       silentCompletion.hashCode ^
       imageGenRequest.hashCode ^
+      sticker.hashCode ^
       recallDirective.hashCode ^
       replyToMessageId.hashCode ^
       segmentQuotes.hashCode ^
@@ -233,6 +266,7 @@ class ChatReplyResultDto {
           reactionEmoji == other.reactionEmoji &&
           silentCompletion == other.silentCompletion &&
           imageGenRequest == other.imageGenRequest &&
+          sticker == other.sticker &&
           recallDirective == other.recallDirective &&
           replyToMessageId == other.replyToMessageId &&
           segmentQuotes == other.segmentQuotes &&

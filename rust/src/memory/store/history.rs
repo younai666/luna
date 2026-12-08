@@ -70,12 +70,13 @@ pub(super) struct Indexed {
 }
 
 pub(super) fn index_message(text: &str, local_date: &str, authorized: bool) -> Indexed {
+    let text = crate::stickers::without_captions(text);
     let mut raw = Vec::new();
     let mut anchored = Vec::new();
     let mut expiry = None;
     let mut moment = None;
     if authorized {
-        for statement in statements(text, local_date) {
+        for statement in statements(&text, local_date) {
             if statement.signal == Signal::Moment {
                 moment = Some(statement.anchored.text.chars().take(MAX_NOTE).collect());
             } else if !ambiguous(statement.raw) {
@@ -203,6 +204,9 @@ impl Store {
             let mut insert = tx.prepare_cached("INSERT INTO chat_messages(conversation_id,position,message_id,
                 is_user,starts_turn,content,image_count,recalled,sent_at_ms,local_date,searchable,terms,expires_on,local_minute)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)")?;
+            let mut link_sticker = tx.prepare_cached(
+                "INSERT INTO sticker_history_media(conversation_id,message_id,sha256) VALUES(?1,?2,?3)",
+            )?;
             let mut add_state = tx.prepare_cached("INSERT INTO recent_states(card_id,conversation_id,message_id,content,expires_at_ms)
                 VALUES(?1,?2,?3,?4,?5)")?;
             let appended = !indexed.is_empty();
@@ -211,12 +215,16 @@ impl Store {
                 let starts_turn = message.is_user && !message.recalled && !prior_user;
                 insert.execute(params![conversation,current.indexed,message.id,message.is_user,starts_turn,if message.recalled { "" } else { &message.content },
                     message.images,message.recalled,message.sent_at_ms,message.local_date,data.words,data.terms,data.expires_on,message.local_minute])?;
+                if let Some(hash) = message.sticker_sha256.as_deref().filter(|_| !message.recalled) {
+                    link_sticker.execute(params![conversation,message.id,hash])?;
+                }
                 if !message.is_user && !message.recalled && !message.content.is_empty() {
                     Store::record_checkin_delivery(tx, &card, &message.content, message.sent_at_ms, &message.local_date)?;
                 }
                 if message.is_user && !message.recalled && (cutoff == 0 || message.sent_at_ms > cutoff) {
                     tx.execute("INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id)
-                        SELECT card_id,note_id,?3,?4 FROM memories WHERE card_id=?1 AND origin=2 AND source_at_ms=?2 AND source_at_ms>0",
+                        SELECT card_id,note_id,?3,?4 FROM memories WHERE card_id=?1 AND origin=2
+                        AND source_scope='dm' AND source_at_ms=?2 AND source_at_ms>0",
                         params![card,message.sent_at_ms,conversation,message.id])?;
                     if message.local_date.is_empty() {
                         days.extend(utc_day(message.sent_at_ms));
@@ -275,7 +283,7 @@ impl Store {
                 if let Some(pos) = position {
                     updated = true;
                     tx.execute("DELETE FROM recent_states WHERE conversation_id=?1 AND message_id=?2",params![conversation,id])?;
-                    tx.execute("UPDATE memories SET retired=2,pending=0,updated_at_ms=?4 WHERE card_id=?1 AND retired=0
+                    tx.execute("UPDATE memories SET retired=2,pending=0,updated_at_ms=?4 WHERE card_id=?1 AND retired=0 AND source_scope='dm'
                         AND origin<>1 AND pinned=0 AND (note_id IN (SELECT note_id FROM memory_evidence WHERE card_id=?1
                         AND conversation_id=?2 AND message_id=?3) OR (origin=2 AND source_at_ms IN (SELECT sent_at_ms
                         FROM chat_messages WHERE conversation_id=?2 AND message_id=?3 AND is_user=1 AND sent_at_ms>0)))",
@@ -402,7 +410,7 @@ fn retire_replaced_history(
     at: i64,
 ) -> DbResult<()> {
     let count = tx.execute("UPDATE memories SET retired=2,pending=0,updated_at_ms=?3
-        WHERE card_id=?1 AND retired=0 AND pinned=0 AND origin<>1 AND (
+        WHERE card_id=?1 AND retired=0 AND pinned=0 AND origin<>1 AND source_scope='dm' AND (
             EXISTS(SELECT 1 FROM memory_evidence e WHERE e.card_id=?1 AND e.note_id=memories.note_id
                 AND e.conversation_id=?2)
             OR (origin=2 AND source_at_ms>0 AND EXISTS(SELECT 1 FROM chat_messages m

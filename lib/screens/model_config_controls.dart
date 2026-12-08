@@ -1,66 +1,348 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_icons.dart';
 
-enum ModelDropletMode { closed, pickPrimary, catalog }
-
-mixin ModelDropletState<T extends StatefulWidget> on State<T>, TickerProvider {
+mixin ModelPickerState<T extends StatefulWidget> on State<T>, TickerProvider {
   @protected
-  late final dropletController = AnimationController.unbounded(vsync: this);
-  ModelDropletMode _mode = ModelDropletMode.closed;
-  ModelDropletMode _renderedMode = ModelDropletMode.pickPrimary;
+  late final modelPickerMotion = AnimationController(vsync: this);
+  bool _modelPickerOpen = false;
 
   @protected
-  ModelDropletMode get dropletMode => _mode;
-  @protected
-  ModelDropletMode get renderedDropletMode => _renderedMode;
-  @protected
-  bool get isDropletOpen => _mode != ModelDropletMode.closed;
+  bool get isModelPickerOpen => _modelPickerOpen;
 
   @protected
-  void toggleDroplet(ModelDropletMode target) {
+  void toggleModelPicker() {
     HapticFeedback.selectionClick();
     FocusManager.instance.primaryFocus?.unfocus();
-    if (_mode == target) {
-      closeDroplet();
-      return;
-    }
-    if (_renderedMode != target && dropletController.value > .002) {
-      setState(() => _mode = target);
-      _animate(0).then((_) {
-        if (!mounted || _mode != target) return;
-        setState(() => _renderedMode = target);
-        _animate(1);
-      });
-      return;
-    }
-    setState(() {
-      _mode = target;
-      _renderedMode = target;
-    });
-    _animate(1);
+    setModelPickerOpen(!isModelPickerOpen);
   }
 
   @protected
-  void closeDroplet() {
-    if (!isDropletOpen) return;
-    setState(() => _mode = ModelDropletMode.closed);
-    _animate(0);
+  void setModelPickerOpen(bool open) {
+    if (_modelPickerOpen == open) return;
+    setState(() => _modelPickerOpen = open);
+    LunaGlassMotion.settle(
+      modelPickerMotion,
+      open ? 1 : 0,
+      reverse: !open,
+      disableAnimations: MediaQuery.disableAnimationsOf(context),
+    );
   }
-
-  Future<void> _animate(double target) => LunaGlassMotion.settle(
-    dropletController,
-    target,
-    disableAnimations: MediaQuery.disableAnimationsOf(context),
-  );
 
   @override
   void dispose() {
-    dropletController.dispose();
+    modelPickerMotion.dispose();
     super.dispose();
+  }
+}
+
+class LunaModelPicker extends StatelessWidget {
+  const LunaModelPicker({
+    super.key,
+    required this.rowKey,
+    required this.motion,
+    required this.expanded,
+    required this.primaryModel,
+    required this.models,
+    required this.accent,
+    required this.onToggle,
+    required this.onSelect,
+    required this.onDelete,
+    this.onFetch,
+    this.onAdd,
+    this.filledGlyph = false,
+  });
+
+  static const panelKey = Key('luna_model_picker_panel');
+  static const fetchKey = Key('luna_model_picker_fetch');
+  static const addKey = Key('luna_model_picker_add');
+
+  final Key rowKey;
+  final Animation<double> motion;
+  final bool expanded;
+  final String primaryModel;
+  final List<ModelCatalogEntry> models;
+  final Color accent;
+  final VoidCallback onToggle;
+  final ValueChanged<String>? onSelect;
+  final ValueChanged<String>? onDelete;
+  final VoidCallback? onFetch;
+  final VoidCallback? onAdd;
+  final bool filledGlyph;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        expanded: expanded,
+        child: LunaSettingsRow(
+          rowKey: rowKey,
+          title: '选择模型',
+          trailingText: primaryModel.isEmpty ? '未选择' : primaryModel,
+          highlightValue: primaryModel.isNotEmpty,
+          icon: (color) => LunaGlyph.sparkleStar(
+            size: 19.5,
+            color: color,
+            filled: filledGlyph,
+          ),
+          chevronProgress: motion,
+          onTap: onToggle,
+        ),
+      ),
+      AnimatedBuilder(
+        animation: motion,
+        builder: (context, child) =>
+            motion.isDismissed && !expanded ? const SizedBox.shrink() : child!,
+        child: SizeTransition(
+          sizeFactor: motion,
+          alignment: Alignment.topCenter,
+          child: IgnorePointer(
+            ignoring: !expanded,
+            child: ExcludeSemantics(
+              excluding: !expanded,
+              child: ExcludeFocus(
+                excluding: !expanded,
+                child: FadeTransition(
+                  opacity: motion,
+                  child: RepaintBoundary(child: _buildPanel(context)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildPanel(BuildContext context) {
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final duration = LunaGlassMotion.shortDuration(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      child: Material(
+        key: panelKey,
+        color: foreground.withValues(alpha: .065),
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: AnimatedSize(
+          duration: duration,
+          curve: LunaGlassMotion.ease,
+          alignment: Alignment.topCenter,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (models.isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: ListView.separated(
+                    primary: false,
+                    shrinkWrap: true,
+                    padding: EdgeInsets.zero,
+                    physics: const BouncingScrollPhysics(),
+                    itemCount: models.length,
+                    separatorBuilder: (_, _) => const LunaGlassCardDivider(),
+                    itemBuilder: (_, index) =>
+                        _modelRow(models[index], foreground, duration),
+                  ),
+                ),
+              if (models.isEmpty)
+                LunaSettingsRow(
+                  rowKey: fetchKey,
+                  icon: (color) => LunaGlyph.refresh(color: color),
+                  title: '获取模型',
+                  showChevron: false,
+                  verticalPadding: 12,
+                  onTap: onFetch,
+                ),
+              if (onAdd != null) ...[
+                const LunaGlassCardDivider(),
+                LunaSettingsRow(
+                  rowKey: addKey,
+                  icon: (color) => LunaGlyph.plus(size: 15, color: color),
+                  title: '手动添加',
+                  showChevron: false,
+                  verticalPadding: 12,
+                  onTap: onAdd,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _modelRow(ModelCatalogEntry model, Color ink, Duration duration) {
+    final selected = model.id == primaryModel;
+    return Semantics(
+      key: ValueKey(model.id),
+      selected: selected,
+      child: LunaSettingsRow(
+        title: model.id,
+        verticalPadding: 3,
+        leading: SizedBox.square(
+          dimension: 22,
+          child: AnimatedScale(
+            duration: duration,
+            curve: LunaGlassMotion.ease,
+            scale: selected ? 1 : .75,
+            child: AnimatedOpacity(
+              duration: duration,
+              opacity: selected ? 1 : 0,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: accent,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    width: .65,
+                    color: ink.withValues(alpha: .28),
+                  ),
+                ),
+                child: Center(
+                  child: LunaGlyph.check(
+                    size: 13,
+                    color: LunaColors.onFill(accent),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        showChevron: false,
+        onTap: onSelect == null ? null : () => onSelect!(model.id),
+        actions: [
+          Semantics(
+            button: true,
+            label: '移除 ${model.id}',
+            child: LunaElasticPress(
+              enabled: onDelete != null,
+              pressedScale: .91,
+              child: InkResponse(
+                containedInkWell: true,
+                onTap: onDelete == null ? null : () => onDelete!(model.id),
+                child: Center(
+                  child: LunaGlyph.trash(
+                    size: 16,
+                    color: ink.withValues(alpha: .73),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class LunaModelNetworkActions extends StatelessWidget {
+  const LunaModelNetworkActions({
+    super.key,
+    required this.fetchKey,
+    required this.testKey,
+    required this.fetching,
+    required this.testing,
+    required this.onFetch,
+    required this.onTest,
+  });
+
+  final Key fetchKey;
+  final Key testKey;
+  final bool fetching;
+  final bool testing;
+  final VoidCallback? onFetch;
+  final VoidCallback? onTest;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = LunaBackdropStyle.glassForegroundOf(context);
+    return Row(
+      children: [
+        Expanded(
+          child: _action(
+            context,
+            key: fetchKey,
+            label: fetching ? '获取中…' : '获取模型',
+            busy: fetching,
+            rimAngle: -.86,
+            icon: LunaGlyph.refresh(color: ink, size: 18),
+            onTap: onFetch,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _action(
+            context,
+            key: testKey,
+            label: testing ? '测试中…' : '测试连接',
+            busy: testing,
+            rimAngle: .38,
+            icon: LunaGlyph.pulseBolt(color: ink, size: 18),
+            onTap: onTest,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _action(
+    BuildContext context, {
+    required Key key,
+    required String label,
+    required bool busy,
+    required double rimAngle,
+    required Widget icon,
+    required VoidCallback? onTap,
+  }) {
+    final duration = LunaGlassMotion.shortDuration(context);
+    return LiquidGlassCard(
+      key: key,
+      borderRadius: 24,
+      rimIntensity: .64,
+      frostStrength: .36,
+      rimAngleRad: rimAngle,
+      interactive: onTap != null,
+      onTap: onTap,
+      semanticsLabel: label,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 15),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          AnimatedScale(
+            duration: duration,
+            curve: LunaGlassMotion.ease,
+            scale: busy ? .82 : 1,
+            child: icon,
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: AnimatedSwitcher(
+              duration: duration,
+              switchInCurve: LunaGlassMotion.ease,
+              switchOutCurve: LunaGlassMotion.ease,
+              child: Text(
+                label,
+                key: ValueKey(label),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: LunaBackdropStyle.glassForegroundOf(context),
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

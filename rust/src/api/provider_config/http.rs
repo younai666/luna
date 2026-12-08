@@ -136,9 +136,9 @@ fn invalid_endpoint(msg: &str) -> EndpointValidationDto {
 }
 
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn block_on_http<F: Future>(fut: F) -> F::Output
+pub(crate) fn block_on_http<F>(fut: F) -> F::Output
 where
-    F: Send,
+    F: Future + Send,
     F::Output: Send,
 {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();

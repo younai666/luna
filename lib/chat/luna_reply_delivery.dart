@@ -116,11 +116,13 @@ extension _LunaReplyDelivery on LunaChatEngine {
     String? imageQuoteId,
     String? reactionEmoji,
     LunaPickedPhoto? photo,
+    LunaStickerAttachment? sticker,
     List<({String text, String? quoteId})> postImageSegments = const [],
   }) {
     LunaChatMessage stage({
       String text = '',
       LunaPickedPhoto? photo,
+      LunaStickerAttachment? sticker,
       String? replyTo,
       ({String text, int atMs})? recall,
     }) => LunaChatMessage(
@@ -128,6 +130,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
       sender: LunaMessageSender.ai,
       text: text,
       photos: photo == null ? const [] : [photo],
+      sticker: sticker,
       replyToMessageId: replyTo,
       recall: recall,
       replyGroupId: turn.id,
@@ -144,6 +147,8 @@ extension _LunaReplyDelivery on LunaChatEngine {
         stage(text: segment.text, replyTo: validQuote(segment.quoteId)),
       ],
       if (photo != null) stage(photo: photo, replyTo: validQuote(imageQuoteId)),
+      if (sticker != null)
+        stage(sticker: sticker, replyTo: validQuote(imageQuoteId)),
       for (final segment in postImageSegments)
         stage(text: segment.text, replyTo: validQuote(segment.quoteId)),
     ];
@@ -272,6 +277,21 @@ extension _LunaReplyDelivery on LunaChatEngine {
         );
       }
       final saved = _saveReplyMessages(conversationId, current);
+      if (delivered.sticker?.stickerId case final id?
+          when !turn.stagedFromInbox && LunaRustBridge.hasMemoryStorage) {
+        runLunaDetached(
+          saved.then((committed) async {
+            if (committed) {
+              await recordStickerDelivery(
+                cardId: session.cardId,
+                stickerId: id,
+                sentAtMs: PlatformInt64Util.from(sentAtMs),
+              );
+            }
+          }),
+          LunaEvent.storageFailed,
+        );
+      }
       if (turn.checkinDelivery == delivered.text) {
         runLunaDetached(
           saved.then((committed) async {

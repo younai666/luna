@@ -243,23 +243,33 @@ impl Store {
 
             if let Some(cid) = &out.conversation_id {
                 let mut stmt = tx.prepare_cached(
-                    "SELECT is_user, content, sent_at_ms
+                    "SELECT is_user, content, sent_at_ms, sticker.sha256
                      FROM chat_messages m
-                     WHERE conversation_id=?1 AND recalled=0 AND (?3=0 OR sent_at_ms>?3) AND sent_at_ms<=?4
+                     LEFT JOIN sticker_history_media sticker USING(conversation_id,message_id)
+                     WHERE m.conversation_id=?1 AND recalled=0 AND (?3=0 OR sent_at_ms>?3) AND sent_at_ms<=?4
                      AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id)
                      ORDER BY position DESC LIMIT ?2",
                 )?;
                 let mut turns = stmt
                     .query_map(params![cid, max_turns as i64,cutoff,before_ms], |r| {
-                        Ok(StoredChatTurn {
+                        Ok((StoredChatTurn {
                             is_user: r.get(0)?,
                             content: r.get(1)?,
                             sent_at_ms: r.get(2)?,
-                        })
+                        }, r.get::<_, Option<String>>(3)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
                 turns.reverse();
-                out.recent_turns = turns;
+                for (mut turn, hash) in turns {
+                    if let Some(hash) = hash {
+                        if !turn.content.is_empty() {
+                            turn.content.push('\n');
+                        }
+                        let description = crate::stickers::description(&tx, &hash)?;
+                        turn.content.push_str(&crate::stickers::caption(description.as_deref()));
+                    }
+                    out.recent_turns.push(turn);
+                }
             }
             Ok(out)
     }

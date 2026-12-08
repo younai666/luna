@@ -80,7 +80,7 @@ fn meaningful(term: &str) -> bool {
         )
 }
 
-pub(super) fn terms(text: &str) -> BTreeSet<String> {
+pub(crate) fn terms(text: &str) -> BTreeSet<String> {
     let mut result = BTreeSet::new();
     add_terms(text, &mut result);
     result
@@ -119,7 +119,7 @@ fn add_terms(text: &str, result: &mut BTreeSet<String>) {
     }
 }
 
-pub(super) fn index(texts: &[&str]) -> String {
+pub(crate) fn index(texts: &[&str]) -> String {
     let mut tokens = BTreeSet::new();
     for text in texts {
         add_terms(text, &mut tokens);
@@ -155,6 +155,14 @@ impl Keywords {
     }
 
     pub fn expression(&self) -> String {
+        self.query_terms()
+            .into_iter()
+            .map(|term| format!("\"{term}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    }
+
+    pub fn query_terms(&self) -> Vec<&str> {
         let mut seen = BTreeSet::new();
         let mut tokens = Vec::new();
         for ((_, words), limit) in self.0.iter().zip([24, 12, 8, 6]) {
@@ -163,10 +171,10 @@ impl Keywords {
                     .iter()
                     .filter(|term| seen.insert(*term))
                     .take(limit)
-                    .map(|term| format!("\"{term}\"")),
+                    .map(String::as_str),
             );
         }
-        tokens.join(" OR ")
+        tokens
     }
 
     pub fn grade(&self, text: &str, explicit: bool) -> Match {

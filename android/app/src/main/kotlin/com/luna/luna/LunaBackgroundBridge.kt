@@ -62,6 +62,37 @@ internal class LunaBackgroundBridge(
                     result.success(LunaForegroundState.consumePendingDeepLink())
                 }
 
+                "setActiveForegroundGroup" -> {
+                    val groupId = (call.arguments as? String)?.takeIf { it.isNotBlank() }
+                    LunaForegroundState.activeGroupId = groupId
+                    if (groupId != null) LunaNotificationManager.clearGroupNotification(activity, groupId)
+                    result.success(null)
+                }
+
+                "clearGroupNotification" -> {
+                    val groupId = call.arguments as? String
+                    if (!groupId.isNullOrBlank()) LunaNotificationManager.clearGroupNotification(activity, groupId)
+                    result.success(null)
+                }
+
+                "consumeGroupDeepLink" -> result.success(LunaForegroundState.consumePendingGroupDeepLink())
+
+                "syncGroupProactiveSchedule" -> {
+                    val groupId = call.arguments as? String
+                    if (groupId.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing groupId.", null)
+                        return@setMethodCallHandler
+                    }
+                    tasks.executeIo(tasks.vaultExecutor) {
+                        try {
+                            LunaProactiveScheduler.reconcileGroupSchedule(activity.applicationContext, groupId)
+                            tasks.postSuccess(result, null)
+                        } catch (error: Exception) {
+                            tasks.postError(result, "GROUP_SCHEDULE_FAILED", "Unable to refresh group wake schedule.")
+                        }
+                    }
+                }
+
                 "submitDetachedJob" -> {
                     val jobId = call.argument<String>("jobId")
                     val payload = call.argument<ByteArray>("payload")

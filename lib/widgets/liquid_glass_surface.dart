@@ -868,7 +868,9 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
   }
 
   void _animatePress(bool pressed) {
-    if (!_tickersEnabled || !_isAppActive) {
+    if (!_tickersEnabled ||
+        !_isAppActive ||
+        MediaQuery.disableAnimationsOf(context)) {
       _pressController.value = pressed ? 1.0 : 0.0;
       return;
     }
@@ -878,8 +880,9 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
         pressed ? _pressSpring : _releaseSpring,
         start,
         pressed ? 1.0 : 0.0,
-        pressed ? 2.2 : -1.8,
+        _pressController.velocity,
         tolerance: _springTolerance,
+        snapToEnd: true,
       ),
     );
   }
@@ -891,7 +894,9 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
 
   void _handleTap() {
     HapticFeedback.selectionClick();
-    if (_tickersEnabled && _isAppActive) {
+    if (_tickersEnabled &&
+        _isAppActive &&
+        !MediaQuery.disableAnimationsOf(context)) {
       _impulseController.forward(from: 0.0);
     }
     widget.onTap();
@@ -1100,14 +1105,19 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
   }
 
   void _animatePress(bool pressed) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pressController.value = pressed ? 1 : 0;
+      return;
+    }
     final double start = _pressController.value.clamp(-0.18, 1.15);
     _pressController.animateWith(
       SpringSimulation(
         pressed ? _pressSpring : _releaseSpring,
         start,
         pressed ? 1.0 : 0.0,
-        pressed ? 1.8 : -1.5,
+        _pressController.velocity,
         tolerance: _springTolerance,
+        snapToEnd: true,
       ),
     );
   }
@@ -1206,7 +1216,9 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
         },
         onTapUp: (_) {
           _animatePress(false);
-          _rippleController.forward(from: 0.0);
+          if (!MediaQuery.disableAnimationsOf(context)) {
+            _rippleController.forward(from: 0.0);
+          }
         },
         onTapCancel: () => _animatePress(false),
         onTap: widget.onTap == null

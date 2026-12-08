@@ -1,8 +1,11 @@
 use super::{
-    extract_attr, public_result_url,
+    extract_attr,
+    parsers::{class_is, display_date, element_content, opening_tags, publication_date},
+    public_result_url,
     ranking::{normalize_title_key, social_content_key},
-    unwrap_search_link, SocialPlatform, WebSearchHit,
+    unwrap_search_link, FailureKind, SocialPlatform, WebSearchHit,
 };
+use serde_json::Value;
 
 /// Parses RSS 2.0 item entries from Bing and Google News.
 pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> Vec<WebSearchHit> {
@@ -21,7 +24,7 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
         cursor = item_start + rel_end + "</item>".len();
 
         let title = extract_xml_tag(block, "title")
-            .map(|s| clean_snippet(&s, 140))
+            .map(|s| clean_snippet(s, 140))
             .unwrap_or_default();
         let raw_desc = extract_xml_tag(block, "description")
             .map(|s| clean_snippet(&decode_xml_entities(s), 300))
@@ -37,7 +40,8 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
         let url = extract_xml_tag(block, "link")
             .map(|s| decode_xml_entities(s.trim()))
             .unwrap_or_default();
-        let pub_date = extract_xml_tag(block, "pubDate").and_then(compact_rss_date);
+        let pub_date =
+            extract_xml_tag(block, "pubDate").and_then(|value| compact_rss_date(value, source));
 
         if !title.is_empty() || !snippet.is_empty() {
             results.push(WebSearchHit {
@@ -55,10 +59,15 @@ pub(crate) fn parse_rss_items(xml: &str, source: &'static str, limit: usize) -> 
     results
 }
 
-fn compact_rss_date(raw: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc2822(raw.trim())
-        .ok()
-        .map(|date| date.date_naive().to_string())
+fn compact_rss_date(raw: &str, source: &str) -> Option<String> {
+    let date = chrono::DateTime::parse_from_rfc2822(raw.trim()).ok()?;
+    let day = if matches!(source, "bing_news_zh" | "google_news_rss_zh") {
+        date.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600)?)
+            .date_naive()
+    } else {
+        date.date_naive()
+    };
+    Some(day.to_string())
 }
 
 /// Parses 360 Search HTML (`li class="res-list"`) distilled from `free-search-mcp/so360.rs`.
@@ -114,47 +123,177 @@ pub(crate) fn parse_so360_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     results
 }
 
-/// Search result cards are server-rendered on Bilibili's public search page.
-pub(super) fn parse_bilibili_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
-    if limit == 0 {
-        return Vec::new();
+pub(super) fn parse_bilibili_json(
+    raw: &str,
+    limit: usize,
+    published_between: Option<(u64, u64)>,
+) -> Result<Vec<WebSearchHit>, FailureKind> {
+    let body: Value = serde_json::from_str(raw).map_err(|_| FailureKind::SoftError)?;
+    match body["code"].as_i64() {
+        Some(0) => {}
+        Some(-101 | -352 | -412 | -509 | -799) => return Err(FailureKind::HardWall),
+        _ => return Err(FailureKind::SoftError),
     }
-    let mut hits = Vec::new();
-    for (start, _) in html.match_indices("<h3 class=\"bili-video-card__info--tit\"") {
-        let before = &html[..start];
-        let Some(anchor) = before.rfind("<a ") else {
-            continue;
-        };
-        let Some(url) = extract_attr(&html[anchor..start], "href") else {
-            continue;
-        };
-        let Some(url) = public_result_url(&unwrap_search_link(&url)) else {
-            continue;
-        };
-        if !matches!(
-            social_content_key(&url),
-            Some((SocialPlatform::Bilibili, _))
-        ) {
-            continue;
-        }
-        let Some(title) = extract_tag_inner_between(&html[start..], "<h3", "</h3>") else {
-            continue;
-        };
-        let title = clean_snippet(title, 140);
-        if !title.is_empty() {
-            hits.push(WebSearchHit {
-                title,
-                snippet: String::new(),
-                url: url.into(),
-                pub_date: None,
-                source: "bilibili",
+    Ok(body["data"]["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            if item["type"].as_str().is_some_and(|kind| kind != "video") {
+                return None;
+            }
+            let published_at = item["pubdate"].as_u64().filter(|date| *date > 0);
+            if published_between.is_some_and(|(begin, end)| {
+                published_at.is_none_or(|date| !(begin..=end).contains(&date))
+            }) {
+                return None;
+            }
+            let canonical_id = item["bvid"].as_str().filter(|id| {
+                id.starts_with("BV")
+                    && id.len() == 12
+                    && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
             });
-        }
-        if hits.len() >= limit {
-            break;
-        }
-    }
-    hits
+            let linked_id = item["arcurl"]
+                .as_str()
+                .and_then(|raw| public_result_url(&unwrap_search_link(raw)))
+                .filter(|url| url.path().starts_with("/video/"))
+                .and_then(|url| {
+                    let (platform, id) = social_content_key(&url)?;
+                    (platform == SocialPlatform::Bilibili).then(|| id.to_owned())
+                });
+            let id = canonical_id.or(linked_id.as_deref())?;
+            let url = format!("https://www.bilibili.com/video/{id}/");
+            let title = clean_snippet(item["title"].as_str()?, 140);
+            if title.is_empty() {
+                return None;
+            }
+            let description = clean_snippet(item["description"].as_str().unwrap_or_default(), 300);
+            let author = clean_snippet(item["author"].as_str().unwrap_or_default(), 60);
+            let snippet = match (author.is_empty(), description.is_empty()) {
+                (true, _) => description,
+                (_, true) => format!("UP主 {author}"),
+                _ => format!("UP主 {author} · {description}"),
+            };
+            let pub_date = published_at
+                .and_then(|date| i64::try_from(date).ok())
+                .and_then(|date| date.checked_add(8 * 3600))
+                .and_then(|date| chrono::DateTime::from_timestamp(date, 0))
+                .map(|date| date.date_naive().to_string());
+            Some(WebSearchHit {
+                title,
+                snippet,
+                url,
+                pub_date,
+                source: "bilibili_json",
+            })
+        })
+        .take(limit)
+        .collect())
+}
+
+/// Brave's organic result markup is keyed by data-type="web".
+pub(super) fn parse_brave_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
+    opening_tags(html, "div")
+        .filter_map(|(start, tag)| {
+            (extract_attr(tag, "data-type").as_deref() == Some("web"))
+                .then(|| element_content(html, start, tag, "div"))
+                .flatten()
+        })
+        .filter_map(|card| {
+            let (title, url) = opening_tags(card, "a").find_map(|(start, tag)| {
+                let content = element_content(card, start, tag, "a")?;
+                let title = element_with_class(content, "div", "title")
+                    .or_else(|| element_with_class(content, "div", "search-snippet-title"))?;
+                let href = extract_attr(tag, "href")?;
+                let url = public_result_url(&unwrap_search_link(&href))?;
+                Some((clean_snippet(title, 140), url))
+            })?;
+            if title.is_empty() {
+                return None;
+            }
+            let snippet = element_with_class(card, "div", "snippet-description")
+                .or_else(|| element_with_class(card, "div", "content"))
+                .map(|text| clean_snippet(text, 300))
+                .unwrap_or_default();
+            Some(WebSearchHit {
+                title,
+                pub_date: publication_date(card, &snippet),
+                snippet,
+                url: url.into(),
+                source: "brave_html",
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
+pub(super) fn parse_sogou_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
+    opening_tags(html, "div")
+        .filter_map(|(start, tag)| {
+            let rich = class_is(tag, "vrwrap");
+            if !rich && !class_is(tag, "rb") {
+                return None;
+            }
+            let card = element_content(html, start, tag, "div")?;
+            if rich && opening_tags(card, "div").any(|(_, tag)| class_is(tag, "special-wrap")) {
+                return None;
+            }
+            let heading = element_with_class(card, "h3", if rich { "vr-title" } else { "pt" })?;
+            let (link_start, link_tag) = opening_tags(heading, "a").next()?;
+            let title = clean_snippet(element_content(heading, link_start, link_tag, "a")?, 140);
+            if title.is_empty() {
+                return None;
+            }
+            let href = extract_attr(link_tag, "href")?;
+            let url = if href.starts_with("/link?url=") {
+                let direct = extract_attr(link_tag, "data-url")
+                    .or_else(|| extract_attr(tag, "data-url"))
+                    .or_else(|| {
+                        opening_tags(card, "a")
+                            .chain(opening_tags(card, "div"))
+                            .find_map(|(_, inner)| extract_attr(inner, "data-url"))
+                    });
+                if let Some(raw) = direct {
+                    public_result_url(&unwrap_search_link(&raw))
+                } else {
+                    public_result_url(&format!("https://www.sogou.com{href}"))
+                }
+            } else {
+                public_result_url(&unwrap_search_link(&href))
+            }?;
+            let snippet = if rich {
+                element_with_class(card, "div", "attribute-centent")
+                    .or_else(|| element_with_class(card, "div", "space-txt"))
+            } else {
+                element_with_class(card, "div", "ft")
+            }
+            .map(|text| clean_snippet(text, 300))
+            .unwrap_or_default();
+            let pub_date = element_with_class(card, "span", "cite-date")
+                .or_else(|| extract_tag_inner_between(card, "<cite", "</cite>"))
+                .and_then(|text| {
+                    let text = clean_snippet(text, 100);
+                    display_date(text.trim_start_matches('-').trim())
+                        .or_else(|| text.split_whitespace().find_map(display_date))
+                });
+            Some(WebSearchHit {
+                title,
+                snippet,
+                url: url.into(),
+                pub_date,
+                source: "sogou_html",
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
+fn element_with_class<'a>(html: &'a str, element: &'static str, class: &str) -> Option<&'a str> {
+    opening_tags(html, element).find_map(|(start, tag)| {
+        class_is(tag, class)
+            .then(|| element_content(html, start, tag, element))
+            .flatten()
+    })
 }
 
 /// Parses Yahoo! JAPAN organic Google-indexed HTML (`sw-Card Algo`, with `sw-CardBase` fallback).
@@ -322,4 +461,95 @@ pub(in crate::api) fn decode_xml_entities(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chinese_news_feeds_use_the_edition_calendar_at_midnight() {
+        let rss = "<item><title>最新消息</title><link>https://example.org/news</link><pubDate>Mon, 07 Dec 2026 18:00:00 GMT</pubDate></item>";
+        for source in ["bing_news_zh", "google_news_rss_zh"] {
+            assert_eq!(
+                parse_rss_items(rss, source, 1)[0].pub_date.as_deref(),
+                Some("2026-12-08")
+            );
+        }
+        assert_eq!(
+            parse_rss_items(rss, "bing_news", 1)[0].pub_date.as_deref(),
+            Some("2026-12-07")
+        );
+    }
+
+    #[test]
+    fn brave_selects_organic_cards_and_the_heading_destination() {
+        let html = r#"
+        <div data-type="ads"><a href="https://example.org/ad"><div class="title">Ad</div></a></div>
+        <div class='snippet' data-type='web'>
+          <a href='https://example.org/aux'>Aux</a><a href='https://example.org/doc?a=1&amp;b=2'>
+            <div class='sitename-container'>example.org</div><div class='title search-snippet-title'>Rust release</div>
+          </a>
+          <div class='content'>Release notes with a <strong>stable</strong> build.</div>
+        </div>
+        <div data-type="web"><a href="http://127.0.0.1/"><div class="title">Private</div></a></div>"#;
+        let hits = parse_brave_html(html, 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Rust release");
+        assert_eq!(hits[0].snippet, "Release notes with a stable build.");
+        assert_eq!(hits[0].url, "https://example.org/doc?a=1&b=2");
+        assert!(parse_brave_html(html, 0).is_empty());
+    }
+
+    #[test]
+    fn sogou_parses_standard_and_rich_results_without_special_widgets() {
+        let html = r#"
+        <div class="rb"><h3 class="pt"><a href="/link?url=opaque" data-url="https://example.org/report">报道</a></h3>
+          <div class="ft">第一条摘要</div><cite>来源 - 2026-12-7</cite>
+        </div>
+        <div class="vrwrap"><div class="special-wrap"><h3 class="vr-title"><a href="https://example.org/widget">聚合卡</a></h3></div></div>
+        <div class="vrwrap"><h3 class="vr-title"><a href="//example.org/next">第二条</a></h3>
+          <div class="attribute-centent">第二条摘要</div><span class='cite-date'>2026-12-08</span>
+        </div>"#;
+        let hits = parse_sogou_html(html, 10);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://example.org/report");
+        assert_eq!(hits[0].pub_date.as_deref(), Some("2026-12-07"));
+        assert_eq!(hits[1].snippet, "第二条摘要");
+        assert_eq!(hits[1].pub_date.as_deref(), Some("2026-12-08"));
+    }
+
+    #[test]
+    fn bilibili_json_normalizes_public_video_citations_and_reports_walls() {
+        let t = chrono::DateTime::parse_from_rfc3339("2026-12-07T19:00:00Z")
+            .unwrap()
+            .timestamp() as u64;
+        let body = serde_json::json!({"code":0,"data":{"result":[
+            {"type":"video","title":"自制<em>花灯</em>", "bvid":"BV1234567890", "arcurl":"http://www.bilibili.com/video/av1234567890/?spm_id_from=333", "pubdate": t, "description":"制作全过程", "author":"示例用户"},
+            {"type":"video","title":"仿冒链接", "arcurl":"https://bilibili.com.example.org/video/BV1234567890/"},
+            {"type":"video","title":"列表", "arcurl":"https://search.bilibili.com/all?keyword=花灯"},
+            {"type":"video","title":"仅有BVID", "bvid":"BV14MWC6FEr9"}
+        ]}});
+        let body = body.to_string();
+        let hits = parse_bilibili_json(&body, 10, None).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].url, "https://www.bilibili.com/video/BV1234567890/");
+        assert_eq!(hits[0].pub_date.as_deref(), Some("2026-12-08"));
+        assert!(hits[0].snippet.contains("制作全过程"));
+        assert_eq!(hits[1].url, "https://www.bilibili.com/video/BV14MWC6FEr9/");
+        let in_range = parse_bilibili_json(&body, 10, Some((t, t + 3600))).unwrap();
+        assert_eq!(in_range.len(), 1);
+        assert_eq!(in_range[0].url, hits[0].url);
+        assert!(parse_bilibili_json(&body, 10, Some((t + 1, t + 3600)))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            parse_bilibili_json(r#"{"code":-412}"#, 10, None),
+            Err(FailureKind::HardWall)
+        );
+        assert_eq!(
+            parse_bilibili_json("unreadable", 10, None),
+            Err(FailureKind::SoftError)
+        );
+    }
 }

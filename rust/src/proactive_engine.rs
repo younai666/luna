@@ -694,6 +694,7 @@ impl ProactiveTickOutcome {
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "keep the private proactive prompt contract explicit")]
 fn build_stage2_prompt(
     card: &CharacterCardDto,
     role_ctx: &RoleProactiveContext,

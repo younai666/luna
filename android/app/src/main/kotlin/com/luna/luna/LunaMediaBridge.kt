@@ -3,6 +3,7 @@ package com.luna.luna
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -20,6 +21,8 @@ import android.system.Os
 import android.util.Base64
 import android.util.Base64InputStream
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
@@ -37,7 +40,11 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         private const val REQ_PICK_PHOTO = 4102
         private const val REQ_SAVE_PHOTO = 4103
         private const val REQ_EXPORT_LOG = 4104
+        private const val REQ_CAPTURE_PHOTO = 4106
+        private const val REQ_IMPORT_STICKERS = 4107
+        private const val REQ_MEDIA_PERMISSION = 4108
         private const val PICKED_PHOTOS_DIR = "picked_photos"
+        private const val CAMERA_DIR = "luna_camera"
         private const val BACKGROUNDS_DIR = "luna_backgrounds"
         private const val MAX_PHOTO_BYTES = 48L * 1024L * 1024L
         private const val MAX_CACHE_TOTAL_BYTES = 128L * 1024L * 1024L
@@ -61,25 +68,101 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         )
     }
 
-    private var pendingPhotoResult: MethodChannel.Result? = null
+    private enum class Acquisition(val requestCode: Int) {
+        PHOTO(REQ_PICK_PHOTO), CAMERA(REQ_CAPTURE_PHOTO), STICKERS(REQ_IMPORT_STICKERS)
+    }
+
+    private data class StickerOptions(val known: List<String>, val remaining: Int, val ai: Boolean)
+    private data class SharedStickers(val id: Int, val uris: List<Uri>)
+    private data class MediaRequest(
+        val operation: Acquisition,
+        val result: MethodChannel.Result,
+        val stickers: StickerOptions? = null,
+    )
+
+    private var pendingMedia: MediaRequest? = null
+    private var pendingCapture: Pair<File, Uri>? = null
     private var pendingPhotoSave: Pair<String, MethodChannel.Result>? = null
     private var pendingLogExport: Pair<ByteArray, MethodChannel.Result>? = null
 
     private val fileSequence = AtomicInteger(0)
+    private val stickerFiles = LunaStickerFiles(activity, MAX_PHOTO_BYTES)
+    private var channel: MethodChannel? = null
+    private val pendingShares = ArrayDeque<SharedStickers>()
+    private var shareSequence = 0
+
+    fun acceptShareIntent(intent: Intent): Boolean {
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
+        val uris = try {
+            buildSet {
+                val clips = intent.clipData
+                if (clips != null) {
+                    for (index in 0 until clips.itemCount) {
+                        clips.getItemAt(index).uri?.takeIf { it.scheme == "content" }?.let(::add)
+                    }
+                }
+                val extras = if (action == Intent.ACTION_SEND_MULTIPLE) {
+                    IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else {
+                    listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+                }
+                extras.filterIsInstance<Uri>().filterTo(this) { it.scheme == "content" }
+            }.toList()
+        } catch (_: RuntimeException) {
+            emptyList()
+        }
+        pendingShares.addLast(SharedStickers(++shareSequence, uris))
+        channel?.invokeMethod("sharedStickersAvailable", null)
+        return true
+    }
 
     fun configure(flutterEngine: FlutterEngine) {
-        MethodChannel(
+        val mediaChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             MEDIA_CHANNEL
-        ).setMethodCallHandler { call, result ->
+        )
+        channel = mediaChannel
+        mediaChannel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "pickPhoto" -> {
-                    if (pendingPhotoResult != null) {
-                        result.error("ALREADY_ACTIVE", "Photo picker is already open.", null)
-                        return@setMethodCallHandler
+                "pickPhoto" -> beginMedia(
+                    MediaRequest(Acquisition.PHOTO, result),
+                    requirePermission = call.argument<Boolean>("requireGalleryPermission") == true,
+                )
+                "capturePhoto" -> beginMedia(MediaRequest(Acquisition.CAMERA, result))
+                "pendingSharedStickers" -> result.success(pendingShares.firstOrNull()?.id)
+                "dismissSharedStickers" -> {
+                    val id = call.argument<Int>("shareId")
+                    pendingShares.removeAll { it.id == id }
+                    result.success(null)
+                }
+                "importStickers", "savePhotoAsSticker", "importSharedStickers" -> {
+                    val options = StickerOptions(
+                        call.argument<List<String>>("knownSha256") ?: emptyList(),
+                        (call.argument<Int>("remaining") ?: 0).coerceIn(0, 200),
+                        call.argument<String>("scope") == "ai",
+                    )
+                    if (call.method == "importStickers") {
+                        beginMedia(MediaRequest(Acquisition.STICKERS, result, options))
+                    } else if (call.method == "importSharedStickers") {
+                        val share = pendingShares.firstOrNull { it.id == call.argument<Int>("shareId") }
+                        if (share == null || share.uris.isEmpty()) {
+                            result.error("STICKER_IMPORT_FAILED", "No readable shared image.", null)
+                        } else {
+                            runStickerImport(result) {
+                                stickerFiles.importPhotos(share.uris, options.known, options.remaining, options.ai)
+                            }
+                        }
+                    } else {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "Missing photo path.", null)
+                        } else {
+                            runStickerImport(result) {
+                                stickerFiles.savePhoto(resolveAllowedMediaFile(path), options.known, options.remaining)
+                            }
+                        }
                     }
-                    pendingPhotoResult = result
-                    launchPhotoPicker()
                 }
                 "encodePhotoForVision", "encodePhotoSlicesForVision" -> {
                     val path = call.argument<String>("path")
@@ -166,10 +249,11 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
     }
 
     fun interruptPicker() {
-        pendingPhotoResult?.let { callback ->
-            pendingPhotoResult = null
-            callback.success(null)
+        pendingMedia?.let { request ->
+            pendingMedia = null
+            request.result.success(null)
         }
+        releaseCapture()?.delete()
     }
 
     fun interruptExports() {
@@ -256,6 +340,10 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                 if (photoDir.isDirectory) {
                     prunePickedPhotosCache(photoDir, keepFile = null)
                 }
+                val cutoff = System.currentTimeMillis() - MAX_CACHE_AGE_MS
+                File(activity.cacheDir, CAMERA_DIR).listFiles()?.forEach { file ->
+                    if (file.lastModified() < cutoff) file.delete()
+                }
                 // A recreated Activity may still have a writer for either directory.
                 synchronized(backgroundLock) {
                     File(activity.filesDir, BACKGROUNDS_DIR).listFiles()?.forEach { file ->
@@ -271,6 +359,82 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
     }
 
+    private fun beginMedia(request: MediaRequest, requirePermission: Boolean = true) {
+        if (pendingMedia != null) {
+            request.result.error("ALREADY_ACTIVE", "A media picker is already open.", null)
+            return
+        }
+        pendingMedia = request
+        val permissions = permissionsFor(request.operation)
+        if (requirePermission && !hasMediaPermission(permissions)) {
+            activity.requestPermissions(permissions, REQ_MEDIA_PERMISSION)
+        } else {
+            launchMedia(request.operation)
+        }
+    }
+
+    private fun permissionsFor(operation: Acquisition): Array<String> = when {
+        operation == Acquisition.CAMERA -> arrayOf(Manifest.permission.CAMERA)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        )
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    private fun hasMediaPermission(permissions: Array<String>): Boolean =
+        permissions.any { activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    private fun launchMedia(operation: Acquisition) {
+        try {
+            when (operation) {
+                Acquisition.PHOTO -> launchPhotoPicker()
+                Acquisition.CAMERA -> launchCamera()
+                Acquisition.STICKERS -> activity.startActivityForResult(
+                    Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        type = "image/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    },
+                    operation.requestCode,
+                )
+            }
+        } catch (error: Exception) {
+            releaseCapture()?.delete()
+            failPendingMedia(
+                if (operation == Acquisition.CAMERA) "CAMERA_UNAVAILABLE" else "PICKER_UNAVAILABLE",
+                error.message ?: "Unable to open media activity.",
+            )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchCamera() {
+        val dir = File(activity.cacheDir, CAMERA_DIR).apply { mkdirs() }
+        val file = File.createTempFile("capture_", ".jpg", dir)
+        val uri = try {
+            FileProvider.getUriForFile(activity, "${activity.packageName}.updates", file)
+        } catch (error: IllegalArgumentException) {
+            file.delete()
+            throw error
+        }
+        pendingCapture = file to uri
+        activity.startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            clipData = ClipData.newRawUri("Luna camera", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }, REQ_CAPTURE_PHOTO)
+    }
+
+    private fun releaseCapture(): File? {
+        val (file, uri) = pendingCapture ?: return null
+        pendingCapture = null
+        activity.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        return file
+    }
+
+    @Suppress("DEPRECATION")
     private fun launchPhotoPicker() {
         val primaryIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply {
@@ -281,22 +445,10 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
 
         try {
-            @Suppress("DEPRECATION")
             activity.startActivityForResult(primaryIntent, REQ_PICK_PHOTO)
         } catch (e: ActivityNotFoundException) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                try {
-                    @Suppress("DEPRECATION")
-                    activity.startActivityForResult(createFallbackGetContentIntent(), REQ_PICK_PHOTO)
-                    return
-                } catch (fallbackErr: Exception) {
-                    failPendingPhoto("PICKER_UNAVAILABLE", "No photo picker available.")
-                    return
-                }
-            }
-            failPendingPhoto("PICKER_UNAVAILABLE", "No photo picker available.")
-        } catch (e: Exception) {
-            failPendingPhoto("PICKER_UNAVAILABLE", "Unable to open photo picker.")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) throw e
+            activity.startActivityForResult(createFallbackGetContentIntent(), REQ_PICK_PHOTO)
         }
     }
 
@@ -307,13 +459,27 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
     }
 
-    private fun failPendingPhoto(code: String, message: String) {
-        val callback = pendingPhotoResult ?: return
-        pendingPhotoResult = null
-        callback.error(code, message, null)
+    private fun failPendingMedia(code: String, message: String) {
+        val request = pendingMedia ?: return
+        pendingMedia = null
+        request.result.error(code, message, null)
     }
 
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode == REQ_MEDIA_PERMISSION) {
+            val request = pendingMedia ?: return
+            if (hasMediaPermission(permissionsFor(request.operation))) {
+                launchMedia(request.operation)
+            } else {
+                val code = if (request.operation == Acquisition.CAMERA) {
+                    "CAMERA_PERMISSION_DENIED"
+                } else {
+                    "GALLERY_PERMISSION_DENIED"
+                }
+                failPendingMedia(code, "Media permission denied.")
+            }
+            return
+        }
         if (requestCode != REQ_SAVE_PHOTO) return
         val (path, callback) = pendingPhotoSave ?: return
         pendingPhotoSave = null
@@ -328,9 +494,9 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         val file = File(rawPath).canonicalFile
         val picked = File(activity.cacheDir.canonicalFile, PICKED_PHOTOS_DIR)
         val inAllowedRoot = file.path.startsWith(picked.path + File.separator) ||
-            (!cacheOnly && file.path.startsWith(
-                File(activity.filesDir, "luna_chat_media").canonicalPath + File.separator
-            ))
+            (!cacheOnly && listOf("luna_chat_media", "luna_group_media").any { directory ->
+                file.path.startsWith(File(activity.filesDir, directory).canonicalPath + File.separator)
+            })
         require(file.isFile && inAllowedRoot) {
             "Access denied for photo path."
         }
@@ -434,29 +600,57 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
             }
             return
         }
-        if (requestCode != REQ_PICK_PHOTO) return
-
-        val callback = pendingPhotoResult ?: return
-        pendingPhotoResult = null
-
-        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
-        if (uri == null) {
-            callback.success(null)
+        val request = pendingMedia ?: return
+        if (requestCode != request.operation.requestCode) return
+        pendingMedia = null
+        val captureUri = pendingCapture?.second
+        val capture = if (request.operation == Acquisition.CAMERA) releaseCapture() else null
+        if (resultCode != Activity.RESULT_OK) {
+            capture?.delete()
+            request.result.success(null)
+            return
+        }
+        if (request.operation == Acquisition.STICKERS) {
+            val uris = buildSet<Uri> {
+                data?.data?.let { add(it) }
+                data?.clipData?.let { clips ->
+                    for (index in 0 until clips.itemCount) clips.getItemAt(index).uri?.let { add(it) }
+                }
+            }
+            if (uris.isEmpty()) {
+                request.result.success(null)
+            } else {
+                val options = checkNotNull(request.stickers)
+                runStickerImport(request.result) {
+                    stickerFiles.importPhotos(uris.toList(), options.known, options.remaining, options.ai)
+                }
+            }
             return
         }
 
+        val uri = if (request.operation == Acquisition.CAMERA) captureUri else data?.data
+        if (uri == null) {
+            request.result.error("COPY_FAILED", "The selected photo is unavailable.", null)
+            return
+        }
         tasks.executeIo(tasks.mediaExecutor) {
             try {
-                val picked = copyUriToCache(uri)
-                tasks.postSuccess(
-                    callback,
-                    mapOf(
-                        "path" to picked.first.absolutePath,
-                        "name" to picked.second
-                    )
-                )
+                val (file, name) = copyUriToCache(uri)
+                tasks.postSuccess(request.result, mapOf("path" to file.absolutePath, "name" to name))
             } catch (e: Exception) {
-                tasks.postError(callback, "COPY_FAILED", e.message ?: "Failed to import photo.")
+                tasks.postError(request.result, "COPY_FAILED", e.message ?: "Failed to import photo.")
+            } finally {
+                capture?.delete()
+            }
+        }
+    }
+
+    private fun runStickerImport(result: MethodChannel.Result, load: () -> Map<String, Any>) {
+        tasks.executeIo(tasks.mediaExecutor) {
+            try {
+                tasks.postSuccess(result, load())
+            } catch (error: Exception) {
+                tasks.postError(result, "STICKER_IMPORT_FAILED", error.message ?: "Unable to import stickers.")
             }
         }
     }

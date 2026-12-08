@@ -62,6 +62,7 @@ pub struct MemoryHistoryMessageDto {
     pub sent_at_ms: i64,
     pub local_date: String,
     pub local_minute: Option<u32>,
+    pub sticker_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -139,8 +139,9 @@ extension _LunaReplyQueue on LunaChatEngine {
 
   ChatInteractionContextDto _replyInteractionContext(
     List<LunaChatMessage> history,
-    _LunaReplyTurn turn,
-  ) {
+    _LunaReplyTurn turn, {
+    required List<StickerMediaDto> currentStickers,
+  }) {
     int? lastRecall;
     int turnsSinceRecall = 0;
     int currentBubbles = 0;
@@ -150,6 +151,22 @@ extension _LunaReplyQueue on LunaChatEngine {
     bool countReactions = true;
     bool inUserTurn = false;
     String? previousGroup;
+    String? feedbackMessageId;
+    String? previousAiStickerId;
+    // Only the immediately preceding reply can earn feedback. A later
+    // unrelated conversation about likes or dislikes cannot affect its image.
+    for (final message in history.reversed) {
+      if (message.replyTurnId == turn.id && message.isUser) {
+        feedbackMessageId ??= message.id;
+        continue;
+      }
+      if (feedbackMessageId == null || message.replyDeferred) continue;
+      if (message.isUser) break;
+      if (message.sticker?.stickerId case final id? when !message.isRecalled) {
+        previousAiStickerId = id;
+        break;
+      }
+    }
     for (final message in history.reversed) {
       if (!message.isUser) {
         lastRecall ??= message.recall?.atMs;
@@ -160,7 +177,7 @@ extension _LunaReplyQueue on LunaChatEngine {
       if (isCurrent) {
         currentBubbles++;
         currentMessageId = message.id;
-        currentHasPhotos |= message.hasPhotos;
+        currentHasPhotos |= message.visualAttachmentCount > 0;
       }
       final group = message.replyTurnId ?? message.replyGroupId;
       if (inUserTurn &&
@@ -183,6 +200,9 @@ extension _LunaReplyQueue on LunaChatEngine {
       consecutiveReactions: consecutiveReactions,
       lastRecallAtMs: lastRecall,
       userTurnsSinceRecall: currentHasPhotos ? null : turnsSinceRecall,
+      currentStickers: currentStickers.isEmpty ? null : currentStickers,
+      previousAiStickerId: previousAiStickerId,
+      stickerFeedbackMessageId: feedbackMessageId,
     );
   }
 
@@ -334,14 +354,16 @@ extension _LunaReplyQueue on LunaChatEngine {
               turn,
               sentAtMs: LunaChatEngine._epochMs(),
               characters: user.text.runes.length,
-              photos: user.photos.length,
+              photos: user.visualAttachmentCount,
               gap: null,
             );
             if (!_isCurrentReply(turn)) return;
           }
-          final reply = _buildSimulatedReply(
-            LunaOutgoingMessage(text: user.text, photos: user.photos),
-          );
+          final reply = user.hasSticker
+              ? '收到你的表情包啦。'
+              : _buildSimulatedReply(
+                  LunaOutgoingMessage(text: user.text, photos: user.photos),
+                );
           _stageReply(turn, [(text: reply, quoteId: null)]);
         }
       }

@@ -48,6 +48,8 @@ app.*.map.json
 
 # Android / Gradle
 android/.gradle/
+/android/build/
+/android/app/build/
 android/local.properties
 android/key.properties
 *.p12

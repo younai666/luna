@@ -148,6 +148,9 @@ pub(super) fn scrub_leaked_directives(
             continue;
         }
         let quote = pending.take().flatten();
+        if super::sticker::bare_command(trimmed) || super::syntax::bare_web_search_command(trimmed) {
+            continue;
+        }
         // Drop lines that are purely a fake image placeholder (e.g. `[用户发送了一张图片]`).
         let unwrapped = trimmed
             .trim_matches('`')

@@ -2,7 +2,7 @@ mod history;
 mod maintenance;
 mod migration;
 #[cfg(test)]
-pub(crate) use migration::SCHEMA_VERSION;
+pub(crate) use migration::{remove_group_memory_schema_for_test, remove_group_social_schema_for_test, SCHEMA_VERSION};
 mod proactive;
 mod records;
 
@@ -31,11 +31,13 @@ pub(crate) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 
+type RecentAssociations = std::collections::HashMap<(String, i64, String), Instant>;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Store {
     path: Arc<PathBuf>,
     idle: Arc<Mutex<Vec<Connection>>>,
-    associations: Arc<Mutex<std::collections::HashMap<(String, i64, String), Instant>>>,
+    associations: Arc<Mutex<RecentAssociations>>,
 }
 
 pub(super) struct Lease<'a> {
@@ -130,6 +132,26 @@ impl Store {
         read: impl FnOnce(&Connection) -> DbResult<T>,
     ) -> DbResult<T> {
         let conn = self.connect(None)?;
+        read(&conn)
+    }
+
+    pub(crate) fn data_dir(&self) -> &std::path::Path {
+        self.path.parent().expect("memory database parent directory")
+    }
+
+    pub(crate) fn read_current_with_deadline<T>(
+        deadline: Instant,
+        read: impl FnOnce(&Connection) -> DbResult<T>,
+    ) -> DbResult<T> {
+        Self::current_with_deadline(Some(deadline))?.read_with_deadline(deadline, read)
+    }
+
+    pub(crate) fn read_with_deadline<T>(
+        &self,
+        deadline: Instant,
+        read: impl FnOnce(&Connection) -> DbResult<T>,
+    ) -> DbResult<T> {
+        let conn = self.connect(Some(deadline))?;
         read(&conn)
     }
 

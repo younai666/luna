@@ -1,0 +1,1228 @@
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use super::*;
+use crate::api::chat_completion::{group_directive_draft, group_wire_prefix};
+use crate::api::provider_config::{ApiProtocol, CharacterCardDto};
+use crate::background_inbox::unique_id;
+use crate::living_timeline::{Availability, CharacterCondition, Energy};
+use crate::memory::{now_ms, SCHEMA_VERSION};
+
+fn members() -> Vec<GroupMemberDto> {
+    (0..10)
+        .map(|index| GroupMemberDto {
+            card_id: format!("card_{index}"),
+            nickname: format!("群友{index}"),
+            role_summary: "会拍照也会修自行车".into(),
+            joined_at_ms: 1,
+            last_spoke_at_ms: None,
+        })
+        .collect()
+}
+
+pub(super) fn message(
+    id: &str,
+    sender: Option<&str>,
+    name: &str,
+    content: &str,
+) -> GroupMessageDto {
+    GroupMessageDto {
+        position: 0,
+        message_id: id.into(),
+        sender_card_id: sender.map(str::to_owned),
+        sender_name: name.into(),
+        content: content.into(),
+        mentioned_card_ids: vec![],
+        is_mention_all: false,
+        is_system_event: false,
+        mentions_user: false,
+        mention_tags: None,
+        reactions: vec![],
+        sticker_id: None,
+        sticker_desc: None,
+        sticker: None,
+        photo_count: 0,
+        reply_to_message_id: None,
+        sent_at_ms: 1_796_663_400_000,
+        local_date: "2026-12-08".into(),
+        local_offset_minutes: 540,
+        recalled: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "fixture for policy and caller-controlled eligibility")]
+fn select<'a>(
+    id: &'a str,
+    user: &'a GroupMessageDto,
+    quote: Option<&'a GroupMessageDto>,
+    members: &'a [GroupMemberDto],
+    minute: u16,
+    density: u32,
+    condition: impl Fn(usize) -> CharacterCondition,
+    configured: impl Fn(usize) -> bool,
+) -> director::Preselection<'a> {
+    director::Preselection::new(
+        director::TurnContext {
+            turn_id: id,
+            user,
+            quote,
+            history: &[],
+            now: user.sent_at_ms,
+            minute,
+            density,
+            event: None,
+        },
+        members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| director::Eligible {
+                member,
+                condition: condition(index),
+                configured: configured(index),
+                social_weight: 0,
+                awake: true,
+            }),
+    )
+}
+
+#[tokio::test]
+async fn ten_person_daily_and_hot_turns_are_ranked_and_capped() {
+    let members = members();
+    let daily = message("daily", None, "我", "我下班之后想做饭");
+    let mut saw_single = false;
+    let mut saw_pair = false;
+    for n in 0..40 {
+        let id = format!("turn_{n}");
+        let selection = select(
+            &id,
+            &daily,
+            None,
+            &members,
+            800,
+            1,
+            |_| CharacterCondition::default(),
+            |i| i != 0,
+        );
+        let candidate_payload: serde_json::Value =
+            serde_json::from_str(&selection.director_input()).unwrap();
+        assert_eq!(candidate_payload["candidates"].as_array().unwrap().len(), 6);
+        let plan = selection
+            .schedule(director::DEADLINE, async |_, _| None)
+            .await;
+        assert!((1..=3).contains(&plan.speakers.len()));
+        assert!(plan
+            .speakers
+            .iter()
+            .all(|speaker| speaker.card_id != "card_0"));
+        saw_single |= plan.speakers.len() == 1;
+        saw_pair |= plan.speakers.len() == 2;
+    }
+    assert!(saw_single && saw_pair);
+    let mut hot = message("hot", None, "我", "这也太离谱了，笑死！！");
+    hot.photo_count = 1;
+    let selection = select(
+        "hot",
+        &hot,
+        None,
+        &members,
+        820,
+        2,
+        |_| CharacterCondition::default(),
+        |_| true,
+    );
+    let plan = selection.schedule(director::DEADLINE, async |_, _| Some(
+        r#"{"mode":"respond","speakers":[{"n":1},{"n":1},{"n":2,"after":1},{"n":3,"after":2},{"n":4,"after":3},{"n":5,"after":4},{"n":8}],"reactions":[{"n":1,"emoji":"😂"},{"n":5,"emoji":"text"},{"n":6,"emoji":"👍"}]}"#.into()
+    )).await;
+    assert_eq!(plan.speakers.len(), 4);
+    assert_eq!(
+        plan.speakers
+            .iter()
+            .filter(|speaker| speaker.after_card_id.is_some())
+            .count(),
+        2
+    );
+    assert!(plan
+        .speakers
+        .windows(2)
+        .all(|pair| pair[0].not_before_ms < pair[1].not_before_ms));
+    assert_eq!(plan.reactions.len(), 1);
+    assert_eq!(plan.reactions[0].emoji, "👍");
+    assert!(plan
+        .speakers
+        .iter()
+        .all(|speaker| speaker.card_id != plan.reactions[0].card_id));
+}
+
+#[tokio::test]
+async fn named_and_quoted_turns_skip_the_director_even_when_target_is_busy() {
+    let members = members();
+    let mut user = message("named", None, "我", "你那边方便吗？");
+    user.mentioned_card_ids = vec!["card_3".into()];
+    let expect_direct = |index| {
+        if index == 3 {
+            CharacterCondition {
+                availability: Availability::Busy,
+                energy: Energy::Low,
+                ..CharacterCondition::default()
+            }
+        } else {
+            CharacterCondition::default()
+        }
+    };
+    let plan = select(
+        "mention",
+        &user,
+        None,
+        &members,
+        90,
+        20,
+        expect_direct,
+        |_| true,
+    )
+    .schedule(director::DEADLINE, async |_, _| {
+        panic!("target must skip the provider")
+    })
+    .await;
+    assert_eq!(plan.speakers.len(), 1);
+    assert_eq!(plan.speakers[0].card_id, "card_3");
+    assert!(plan.speakers[0].not_before_ms > user.sent_at_ms);
+    user.mentioned_card_ids.clear();
+    let quote = message("old", Some("card_3"), "群友3", "你好");
+    let plan = select(
+        "quoted",
+        &user,
+        Some(&quote),
+        &members,
+        800,
+        0,
+        expect_direct,
+        |_| true,
+    )
+    .schedule(director::DEADLINE, async |_, _| {
+        panic!("quoted target must skip the provider")
+    })
+    .await;
+    assert_eq!(plan.speakers[0].card_id, "card_3");
+    let fallback = select(
+        "no-key",
+        &user,
+        Some(&quote),
+        &members,
+        800,
+        0,
+        expect_direct,
+        |index| index != 3,
+    )
+    .schedule(director::DEADLINE, async |_, _| None)
+    .await;
+    assert!(fallback
+        .speakers
+        .iter()
+        .all(|speaker| speaker.card_id != "card_3"));
+}
+
+#[tokio::test]
+async fn everyone_has_two_waves_and_busy_members_wait() {
+    let members = members();
+    let mut user = message("all", None, "我", "说一下你们今晚想吃什么");
+    user.is_mention_all = true;
+    let selection = select(
+        "all-wave",
+        &user,
+        None,
+        &members,
+        810,
+        3,
+        |i| CharacterCondition {
+            availability: if i == 5 {
+                Availability::Busy
+            } else {
+                Availability::Available
+            },
+            ..CharacterCondition::default()
+        },
+        |i| i <= 5,
+    );
+    let plan = selection.schedule(director::DEADLINE, async |_, _| Some(
+        r#"{"mode":"respond","speakers":[{"n":1},{"n":2},{"n":3},{"n":4},{"n":6}],"late_lurker":6}"#.into()
+    )).await;
+    let (first, later): (Vec<_>, Vec<_>) = plan
+        .speakers
+        .iter()
+        .partition(|speaker| speaker.wave == GroupReplyWave::First);
+    assert!((3..=4).contains(&first.len()));
+    assert!((1..=2).contains(&later.len()));
+    assert!(first
+        .iter()
+        .all(|speaker| !speaker.brief && speaker.card_id != "card_5"));
+    assert!(later.iter().all(
+        |speaker| speaker.brief && speaker.not_before_ms > first.last().unwrap().not_before_ms
+    ));
+    let busy = later
+        .iter()
+        .find(|speaker| speaker.card_id == "card_5")
+        .unwrap();
+    assert!(busy.not_before_ms >= user.sent_at_ms + 27_000);
+}
+
+#[tokio::test]
+async fn deep_night_goes_quiet_and_bad_json_or_timeout_falls_back() {
+    let members = members();
+    let farewell = message("night", None, "我", "晚安！");
+    let plan = select(
+        "night",
+        &farewell,
+        None,
+        &members,
+        100,
+        0,
+        |_| director::clock_condition(100),
+        |_| true,
+    )
+    .schedule(director::DEADLINE, async |_, _| {
+        panic!("night closing skips the director")
+    })
+    .await;
+    assert_eq!(plan.mode, GroupTurnMode::Silent);
+    assert!(plan.speakers.is_empty() && plan.reactions.is_empty());
+    let reaction = select(
+        "end",
+        &farewell,
+        None,
+        &members,
+        800,
+        0,
+        |_| CharacterCondition::default(),
+        |_| true,
+    )
+    .schedule(director::DEADLINE, async |_, _| {
+        Some(
+            r#"{"mode":"react_only","reactions":[{"n":1,"emoji":"👍"},{"n":2,"emoji":"👍"}]}"#
+                .into(),
+        )
+    })
+    .await;
+    assert_eq!(reaction.mode, GroupTurnMode::ReactOnly);
+    assert_eq!(reaction.reactions.len(), 1);
+    let chat = message("hot", None, "我", "我真要笑死了！！");
+    let selection = select(
+        "same-fallback",
+        &chat,
+        None,
+        &members,
+        800,
+        2,
+        |_| CharacterCondition::default(),
+        |_| true,
+    );
+    let fallback = selection
+        .schedule(director::DEADLINE, async |_, _| None)
+        .await;
+    let bad = selection
+        .schedule(director::DEADLINE, async |_, _| Some("bad json".into()))
+        .await;
+    let timed_out = tokio::time::timeout(
+        Duration::from_secs(1),
+        selection.schedule(Duration::from_millis(16), async |_, _| {
+            std::future::pending().await
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fallback, bad);
+    assert_eq!(fallback, timed_out);
+    assert!((2..=4).contains(&fallback.speakers.len()));
+}
+
+fn prompt_fixture() -> (CharacterCardDto, GroupDetailsDto, GroupSpeakerPlanDto) {
+    let card = CharacterCardDto {
+        id: "card_0".into(),
+        name: "林晚".into(),
+        character_setting: "修复旧地图。".into(),
+        scene: "港边阁楼".into(),
+        marks: "私有备注".into(),
+        ..CharacterCardDto::default()
+    };
+    let mut members = members();
+    members[0].nickname = "晚晚".into();
+    members[1].role_summary = "很长".repeat(32);
+    (
+        card,
+        GroupDetailsDto {
+            group: GroupSummaryDto {
+                group_id: "group_test".into(),
+                name: "旧港口".into(),
+                announcement: "周五见".into(),
+                created_at_ms: 0,
+                updated_at_ms: 1,
+                member_count: 10,
+                user_group_nickname: String::new(),
+            },
+            members,
+            effective_user_name: "我".into(),
+        },
+        GroupSpeakerPlanDto {
+            card_id: "card_0".into(),
+            after_card_id: None,
+            wave: GroupReplyWave::First,
+            not_before_ms: 0,
+            brief: false,
+            intent: "接梗".into(),
+        },
+    )
+}
+
+#[test]
+fn nickname_scope_and_group_mention_spans_use_exact_labels() {
+    assert_eq!(storage::preferred_user_name("", ""), "你");
+    assert_eq!(storage::preferred_user_name("", "林间"), "林间");
+    assert_eq!(storage::preferred_user_name("白茶", "林间"), "白茶");
+    let (_, mut group, _) = prompt_fixture();
+    group.effective_user_name = "白茶".into();
+    group.members[1].nickname = "小鱼".into();
+    group.members[2].nickname = "小鱼干".into();
+    group.members[3].nickname = "同名".into();
+    group.members[4].nickname = "同名".into();
+    let raw = "🤣@小鱼干，＠小鱼 @白茶 @你 @同名 @小鱼干多 @晚晚 a@小鱼";
+    let tags = social::mentions(raw, "card_0", &group);
+    let expected = ["@小鱼干", "＠小鱼", "@白茶", "@你"];
+    assert_eq!(tags.iter().map(|tag| tag.label.as_str()).collect::<Vec<_>>(), expected);
+    assert_eq!(social::mentioned_cards(&tags), ["card_2", "card_1"]);
+    assert_eq!(tags[0].start, 2);
+    assert!(tags[2].is_user && tags[3].is_user);
+    let utf16 = raw.encode_utf16().collect::<Vec<_>>();
+    for tag in tags {
+        assert_eq!(String::from_utf16(&utf16[tag.start as usize..tag.end as usize]).unwrap(), tag.label);
+    }
+}
+
+#[test]
+fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
+    let (card, group, speaker) = prompt_fixture();
+    let user = message("user", None, "你", "周五见啦");
+    let peer = message("peer", Some("card_1"), "群友1", "你带伞啊");
+    let mut event = message("event", None, "你", "你将群名改成了今天热搜 https://www.example.org/");
+    event.is_system_event = true;
+    let rows = [user.clone(), peer, event.clone()];
+    let prompt = formatter::format(&card, &group, &rows, formatter::Current {
+        speaker: &speaker, local_offset_minutes: event.local_offset_minutes, is_system_event: true, quoted: None, live: None,
+        now: event.sent_at_ms, condition: CharacterCondition::default(),
+        sticker_allowed: false, recall_allowed: false, photos: vec![], bubbles: 1,
+        memory: Default::default(),
+    });
+    assert!(prompt.turns.last().unwrap().content.contains("[群动态 | 2026-12-08 "));
+    assert_eq!(prompt.quote_ids, ["peer", "user"]);
+    let pieces = group_directive_draft("[[QREF:1]]\n@群友1 多谢提醒")
+        .pieces(false, &prompt.quote_ids, false);
+    assert_eq!(pieces[0].reply_to.as_deref(), Some("peer"));
+    assert!(!pieces[0].content.contains("QREF"));
+    assert!(formatter::user_search_turns(&rows, "event", &group).is_empty());
+    let turns = formatter::user_search_turns(&rows, "user", &group);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].content, "周五见啦");
+}
+
+#[tokio::test]
+async fn foreground_events_schedule_one_small_awake_wave() {
+    let members = members();
+    for (event, max) in [(social::Event::Invite, 3), (social::Event::Settings, 2), (social::Event::Pat, 1)] {
+        let mut trigger = message("event", None, "你", "群资料变了");
+        trigger.is_system_event = true;
+        trigger.mentioned_card_ids = vec!["card_1".into()];
+        let selection = director::Preselection::new(director::TurnContext {
+            turn_id: "event-turn", user: &trigger, quote: None, history: &[],
+            now: trigger.sent_at_ms, minute: 14*60, density: 0, event: Some(event),
+        }, members.iter().enumerate().map(|(index, member)| director::Eligible {
+            member, condition: CharacterCondition::default(), configured: index != 2,
+            social_weight: 0, awake: index != 0,
+        }));
+        let plan = selection.schedule(Duration::from_millis(10), async |_, _| panic!("local event needs no director call")).await;
+        assert!((1..=max).contains(&plan.speakers.len()));
+        assert!(plan.speakers.iter().all(|speaker| speaker.brief && speaker.card_id != "card_0" && speaker.card_id != "card_2"));
+        assert!(plan.reactions.is_empty() && plan.late_lurker.is_none());
+        if event == social::Event::Pat {
+            assert_eq!(plan.speakers[0].card_id, "card_1");
+        }
+    }
+}
+
+#[test]
+fn v14_groups_gain_user_nickname_events_and_older_author_filtered_search() {
+    let temp = Temp::new();
+    let group = "group_test";
+    {
+        let store = Store::at(&temp.0).unwrap();
+        store.write_with(|db| {
+            seed(db)?;
+            storage::insert(db, group, "old", message("late", Some("card_0"), "原昵称", "老街稀有纸地图"))?;
+            storage::insert(db, group, "old", message("peer", Some("card_1"), "同群", "老街稀有纸地图"))?;
+            crate::memory::remove_group_social_schema_for_test(db)?;
+            db.pragma_update(None, "user_version", 14)?;
+            Ok(())
+        }).unwrap();
+    }
+    let store = Store::at(&temp.0).unwrap();
+    let info = storage::set_user_nickname(&store, group, "  白茶  ").unwrap();
+    assert_eq!(info.group.user_group_nickname, "白茶");
+    assert_eq!(info.effective_user_name, "白茶");
+    let event = execution::update_group(&store, group, "老街稀有纸地图".into(), "公告".into(), 540).unwrap().event.unwrap();
+    assert!(event.is_system_event && event.content.starts_with("白茶修改群名"));
+    let pat = execution::pat(&store, group, "card_0", 540).unwrap();
+    assert!(pat.is_system_event);
+    assert_eq!(pat.content, "白茶拍了拍“晚晚”");
+    assert!(execution::pat(&store, group, "card_0", 540).is_err());
+    assert!(execution::remove_members(&store, group, vec!["card_0".into()], 540).is_err());
+    store.write_with(|db| {
+        for i in 0..205 {
+            storage::insert(db, group, "newer", message(&format!("m{i}"), Some("card_1"), "同群", "已经走啦"))?;
+        }
+        let page = storage::page(db, group, None, 200)?;
+        let hits = storage::search_filtered(db, group, "稀有纸地图", Some("card_0"), 40)?;
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].position < page[0].position);
+        assert_eq!(hits[0].sender_name, "原昵称");
+        assert_eq!(hits[0].message_id, "late");
+        assert!(!hits[0].is_system_event);
+        assert_eq!(storage::search_filtered(db, group, "", Some("card_0"), 10)?.len(), 1);
+        assert_eq!(storage::search(db, group, "稀有纸地图", 40)?.len(), 2);
+        assert_eq!(storage::active(db, group)?.unwrap().user_id, pat.message_id);
+        assert!(storage::unfinished_plan(db, group)?.is_none());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn group_style_and_participation_drift_then_persona_update_reanchors() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    let group = "group_test";
+    let at = 1_800_000_000_000;
+    let before = CharacterCardDto { id: "card_0".into(), name: "旧名字".into(), ..Default::default() };
+    let after = CharacterCardDto { remark_name: "新备注".into(), description: "喜欢即兴接梗".into(), ..before.clone() };
+    let old_hash = social::persona_hash(&before);
+    assert_ne!(old_hash, social::persona_hash(&after));
+    store.save_note("card_0", None, "我喜欢骑车", 5, true, "2026-12-08", at).unwrap();
+    store.write_with(|db| {
+        seed(db)?;
+        social::refresh_persona(db, &before, None, at)?;
+        storage::insert(db, group, "old", message("historical", Some("card_0"), "旧名字", "我到了"))?;
+        db.execute_batch("INSERT INTO character_daily_plans(card_id,local_date,slots_json,generated_at_ms)
+           VALUES('card_0','2026-12-08','[]',10);
+           INSERT INTO character_live_states(card_id) VALUES('card_0');
+           INSERT INTO sticker_history_labels(sha256,emotion,vibe,description,tags)
+           VALUES('style','开心','二次元','我笑了','[]');
+           UPDATE chat_group_members SET turns_seen=5 WHERE card_id='card_0';")?;
+        let neutral = social::activity_weights(db, group, at)?;
+        assert_eq!(neutral["card_0"], 0);
+        assert!(neutral["card_1"] > neutral["card_0"], "unseen newcomers get a small boost");
+        for pass in 0..12 {
+            social::record_participation(db, group, "card_0", at + pass, 0.70)?;
+            social::record_style(db, group, "card_0", "style", at + pass)?;
+        }
+        let active = social::activity_weights(db, group, at + 13)?;
+        let weight = social::style_weights(db, group, "card_0", at + 13)?["二次元"];
+        assert!((0.1..0.65).contains(&weight));
+        assert!(active["card_0"] > 0);
+        let future = at + 30*24*60*60_000;
+        assert!(social::activity_weights(db, group, future)?["card_0"] < active["card_0"]);
+        assert!(social::style_weights(db, group, "card_0", future)?["二次元"] < 0.02);
+
+        social::refresh_persona(db, &after, Some(&old_hash), at + 14)?;
+        let details = storage::details(db, group)?;
+        assert_eq!(details.members[0].nickname, "新备注");
+        assert_eq!(details.members[0].role_summary, "喜欢即兴接梗");
+        assert!(social::style_weights(db, group, "card_0", at + 14)?["二次元"] < weight / 2.0);
+        let stored: (String, f64) = db.query_row("SELECT persona_hash,participation_ema FROM chat_group_members WHERE group_id=?1 AND card_id='card_0'", [group], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        assert_eq!(stored.0, social::persona_hash(&after));
+        assert!((0.5..0.58).contains(&stored.1));
+        assert_eq!(db.query_row("SELECT count(*) FROM character_daily_plans", [], |row| row.get::<_, u32>(0))?, 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM character_live_states", [], |row| row.get::<_, u32>(0))?, 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM memories WHERE card_id='card_0'", [], |row| row.get::<_, u32>(0))?, 1);
+        assert_eq!(storage::message(db, group, "historical")?.unwrap().sender_name, "旧名字");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn planned_reactions_target_peer_media_and_commit_at_most_once() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    let group = "group_test";
+    store.write_with(|db| {
+        seed(db)?;
+        let mut peer = message("photo", Some("card_1"), "同群", "");
+        peer.photo_count = 1;
+        storage::insert(db, group, "earlier", peer)?;
+        Ok(())
+    }).unwrap();
+    let user = execution::append(&store, group, GroupUserMessageInput {
+        message_id: "new".into(), sender_name: "我".into(), content: "真好看".into(),
+        mentioned_card_ids: vec![], is_mention_all: false, sticker: None,
+        photo_count: 0, reply_to_message_id: None, local_offset_minutes: 540,
+    }).unwrap();
+    store.write_with(|db| {
+        let turn = storage::active(db, group)?.unwrap();
+        let reaction = GroupReactionDto { card_id: "card_0".into(), emoji: "👀".into(), message_id: Some("photo".into()) };
+        let plan = storage::set_plan(db, group, GroupTurnPlanDto {
+            turn_id: turn.id.clone(), user_message_id: user.message_id.clone(), mode: GroupTurnMode::ReactOnly,
+            speakers: vec![], reactions: vec![reaction.clone()], late_lurker: None,
+            ai_sticker_budget: 1, merged_user_message_ids: None,
+        })?;
+        assert_eq!(plan.reactions.as_slice(), std::slice::from_ref(&reaction));
+        assert!(storage::message(db, group, "photo")?.unwrap().reactions.is_empty());
+        assert!(storage::apply_reaction(db, group, "old", reaction.clone())?.is_none());
+        let row = storage::apply_reaction(db, group, &turn.id, reaction.clone())?.unwrap();
+        assert_eq!(row.reactions[0].emoji, "👀");
+        assert_eq!(row.reactions[0].card_id, "card_0");
+        assert!(storage::unfinished_plan(db, group)?.unwrap().reactions.is_empty());
+        assert!(storage::apply_reaction(db, group, &turn.id, reaction)?.is_none());
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
+    let (card, mut group, mut speaker) = prompt_fixture();
+    group.effective_user_name = "远舟".into();
+    let mut sticker = message("sticker", Some("card_2"), "群友2", "");
+    sticker.sticker_id = Some("img".into());
+    sticker.sticker_desc = Some("偷笑的小猫".into());
+    let own = message(
+        "own",
+        Some("card_0"),
+        "晚晚",
+        "<think>隐私推理</think>我到港边了。\n[[STICKER:海鸥]]\n[[REMEMBER:隐私记忆]]",
+    );
+    let user = message("latest", None, "我", "那我也去");
+    let rows = [
+        message("orphan", Some("card_0"), "晚晚", "孤立助手"),
+        message("old", None, "我", "明天见"),
+        message(
+            "other",
+            Some("card_1"),
+            "群友1",
+            "<thinking>朋友秘密</thinking>好",
+        ),
+        own,
+        sticker,
+        user.clone(),
+    ];
+    let make = |group: &GroupDetailsDto, speaker: &GroupSpeakerPlanDto, now, sticker_allowed, memory| {
+        formatter::format(
+            &card,
+            group,
+            &rows,
+            formatter::Current {
+                speaker,
+                local_offset_minutes: user.local_offset_minutes,
+                is_system_event: false,
+                quoted: None,
+                now,
+                live: None,
+                condition: director::clock_condition(if sticker_allowed { 12 } else { 800 }),
+                sticker_allowed,
+                recall_allowed: false,
+                photos: vec![],
+                bubbles: 2,
+                memory,
+            },
+        )
+    };
+    let first = make(&group, &speaker, user.sent_at_ms, true, Default::default());
+    group.members.reverse();
+    group.group.updated_at_ms += 1_000;
+    group.members[0].last_spoke_at_ms = Some(9_000);
+    speaker.intent = "不同的瞬态意图".into();
+    let temp = Temp::new();
+    let store = Store::at(&temp.0).unwrap();
+    store.ensure_role("card_0").unwrap();
+    let memory = store.write_with(|db| {
+        seed(db)?;
+        db.execute_batch("INSERT INTO group_lore VALUES('group_test','l1','周五的旧地图成为接头暗号',3);
+           INSERT INTO group_member_relations VALUES('group_test','card_0','card_1','接梗快，会给台阶',3);
+           INSERT INTO group_member_relations VALUES('group_test','card_1','card_0','别人的视角',3);
+           INSERT INTO group_member_relations VALUES('group_test','card_0','ex_member','已离群的印象',3);")?;
+        db.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,importance,
+               strength_on,evidence_on,created_at_ms,updated_at_ms,source_at_ms,source_scope)
+           VALUES('card_0','m1',0,0,'赤狐星云','用户喜欢看赤狐星云。','用户喜欢看赤狐星云',
+               ?1,4,'2026-12-08','2026-12-08',1,1,1,'group:group_test')",
+            [crate::memory::terms::index(&["用户喜欢看赤狐星云。", "赤狐星云"])])?;
+        let query = crate::memory::RecallQuery::new(false, [("赤狐星云", None)]);
+        storage::social_context(db, "group_test", "card_0", "2026-12-08", &query)
+    }).unwrap();
+    let next = make(&group, &speaker, user.sent_at_ms + 71_000, false, memory);
+    assert_eq!(first.system.as_bytes(), next.system.as_bytes());
+    assert_ne!(first.tail, next.tail);
+    assert!(next.tail.contains("周五的旧地图成为接头暗号"));
+    assert!(next.tail.contains("接梗快，会给台阶"));
+    assert!(next.tail.contains("用户喜欢看赤狐星云"));
+    assert!(next.tail.contains("远舟") && !next.system.contains("远舟"));
+    assert!(!next.tail.contains("别人的视角") && !next.tail.contains("已离群的印象"));
+    assert_eq!(first.turns, next.turns);
+    assert_eq!(
+        first
+            .turns
+            .iter()
+            .map(|turn| turn.role.as_str())
+            .collect::<Vec<_>>(),
+        ["user", "assistant", "user"]
+    );
+    assert!(first.turns[0].content.contains("| 我]: 明天见"));
+    assert!(first.turns[0].content.contains("| 群友1]: 好"));
+    assert_eq!(first.turns[1].content, "我到港边了。");
+    assert!(first.turns[2]
+        .content
+        .contains("| 群友2]: [表情包: 偷笑的小猫]"));
+    assert!(first
+        .turns
+        .iter()
+        .all(|turn| turn.images.is_empty() && !turn.content.contains("隐私")));
+    assert!(first.system.find("修复旧地图").unwrap() < first.system.find("周五见").unwrap());
+    assert!(!first.system.contains("私有备注") && !first.system.contains("2026-12-08"));
+    assert!(!first.system.contains(&"很长".repeat(22)));
+    assert!(first.system.contains("[[WEB_SEARCH:"));
+    let grounded = crate::api::chat_completion::update_runtime_context(Some(&next.tail), |context| {
+        context.insert("search_results".into(), "公开索引证据".into());
+    });
+    for protocol in [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic, ApiProtocol::Gemini] {
+        assert_eq!(
+            group_wire_prefix(protocol, &first.system, &first.turns, &first.tail),
+            group_wire_prefix(protocol, &next.system, &next.turns, &next.tail),
+        );
+        assert_eq!(
+            group_wire_prefix(protocol, &next.system, &next.turns, &next.tail),
+            group_wire_prefix(protocol, &next.system, &next.turns, &grounded),
+        );
+    }
+    assert!(grounded.contains("公开索引证据") && grounded.contains("周五的旧地图"));
+    let next_trigger = formatter::format(
+        &card,
+        &group,
+        &rows[1..4],
+        formatter::Current {
+            speaker: &speaker,
+            local_offset_minutes: user.local_offset_minutes,
+            is_system_event: false,
+            quoted: None,
+            now: user.sent_at_ms,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+        },
+    );
+    assert_eq!(next_trigger.turns.last().unwrap().role, "user");
+    assert_eq!(next_trigger.turns[1].role, "assistant");
+}
+
+#[test]
+fn group_search_authorization_uses_only_human_rows_before_the_scheduled_trigger() {
+    let (_, group, _) = prompt_fixture();
+    let rows = [
+        message("human-old", None, "我", "前几句"),
+        message("ai-url", Some("card_1"), "群友1", "https://example.org/"),
+        message("recalled", None, "我", "旧私事"),
+        message("human-current", None, "我", "@所有人 看看这是什么"),
+        message("ai-after", Some("card_2"), "群友2", "帮我搜另一件事"),
+        message("future", None, "我", "未来的新回合"),
+    ];
+    let mut rows = rows;
+    rows[2].recalled = true;
+    rows[3].is_mention_all = true;
+    let authorization = formatter::user_search_turns(&rows, "human-current", &group);
+    assert_eq!(authorization.iter().map(|turn| turn.content.as_str()).collect::<Vec<_>>(),
+        ["前几句", "看看这是什么"]);
+    assert!(formatter::user_search_turns(&rows, "ai-url", &group).is_empty());
+}
+#[test]
+fn group_output_uses_existing_quote_recall_and_sticker_directives() {
+    let (card, group, _) = prompt_fixture();
+    let raw = "<think>只给模型</think>\n[晚晚]: [[QREF:1]]我到啦\n[群友1]: 冒充不得\n[[STICKER:笑猫]]\n林晚：你人呢";
+    let clean = formatter::clean_reply(raw, &card, &group);
+    let parsed = group_directive_draft(&clean);
+    assert_eq!(parsed.sticker_keyword(), Some("笑猫"));
+    let pieces = parsed.pieces(true, &["user-id".into()], false);
+    assert_eq!(pieces.len(), 3);
+    assert_eq!(pieces[0].content, "我到啦");
+    assert_eq!(pieces[0].reply_to.as_deref(), Some("user-id"));
+    assert!(pieces[1].sticker);
+    assert_eq!(pieces[2].content, "你人呢");
+    let corrected =
+        group_directive_draft("下午三点\n[[RECALL:typo]]\n是四点").pieces(false, &[], false);
+    assert!(corrected[0].recalled);
+    assert_eq!(corrected[1].content, "是四点");
+}
+
+#[test]
+fn bubble_limit_preserves_the_sticker_and_drops_orphaned_recall_drafts() {
+    let quotes = &["first".into()];
+    let mut pieces =
+        group_directive_draft("一条\n两条\n[[STICKER:笑猫]]\n三条").pieces(true, quotes, false);
+    execution::cap_pieces(&mut pieces, 2);
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(pieces[0].content, "一条");
+    assert!(pieces[1].sticker);
+    let mut recall =
+        group_directive_draft("说早了\n[[RECALL:typo]]\n我明天出门").pieces(false, quotes, false);
+    execution::cap_pieces(&mut recall, 1);
+    assert_eq!(recall.len(), 1);
+    assert_eq!(recall[0].content, "我明天出门");
+    assert!(!recall[0].recalled);
+}
+
+pub(super) struct Temp(pub(super) PathBuf);
+
+impl Temp {
+    pub(super) fn new() -> Self {
+        let root = std::env::temp_dir().join(unique_id("luna_group_test"));
+        fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn seed(db: &rusqlite::Connection) -> crate::memory::DbResult<()> {
+    db.execute_batch(
+        "INSERT INTO chat_groups(group_id,name,announcement,created_at_ms,updated_at_ms)
+             VALUES('group_test','测试','公告',1,1);
+         INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms)
+             VALUES('group_test','card_0','晚晚','旧地图',1),('group_test','card_1','群友1','拍照',1);",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn v12_upgrade_preserves_private_and_sticker_rows_and_can_reopen() {
+    let root = Temp::new();
+    let schema = |db: &rusqlite::Connection| -> crate::memory::DbResult<Vec<(String, String)>> {
+        let mut stmt = db.prepare("SELECT name,sql FROM sqlite_master WHERE name IN
+            ('conversations','stickers','stickers_order','ai_stickers_fts') ORDER BY name")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let before = {
+        let store = Store::at(&root.0).unwrap();
+        store.write_with(|db| {
+            crate::memory::remove_group_memory_schema_for_test(db)?;
+            db.execute_batch(
+                "DROP TABLE group_active_turns; DROP TABLE group_messages; DROP TABLE group_messages_fts;
+                 DROP VIEW group_messages_search_content;
+                 DROP TABLE chat_group_members; DROP TABLE chat_groups;
+                 PRAGMA user_version=12;
+                 INSERT INTO role_memory(card_id,migrated) VALUES('keep',1);
+                 INSERT INTO conversations(conversation_id,card_id) VALUES('private','keep');
+                 INSERT INTO stickers(sticker_id,file_path,thumb_path,mime_type,is_animated,width,height,sha256,
+                 sort_order,created_at_ms,library_scope,description,use_count)
+                 VALUES('a','a.gif','a.png','image/gif',1,64,48,printf('%064d',1),0,1,'ai','偷笑',2);
+                 INSERT INTO ai_stickers_fts VALUES('a','偷笑');
+                 INSERT INTO role_sticker_pocket(card_id,sticker_id,affinity) VALUES('keep','a',0.9);"
+            )?;
+            schema(db)
+        }).unwrap()
+    };
+    for _ in 0..2 {
+        let store = Store::at(&root.0).unwrap();
+        store
+            .read_with(|db| {
+                assert_eq!(
+                    db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+                    SCHEMA_VERSION
+                );
+                assert_eq!(schema(db)?, before);
+                assert_eq!(
+                    db.query_row(
+                        "SELECT card_id FROM conversations WHERE conversation_id='private'",
+                        [],
+                        |r| r.get::<_, String>(0)
+                    )?,
+                    "keep"
+                );
+                let stored: (String, u32) = db.query_row(
+                    "SELECT description,use_count FROM stickers WHERE sticker_id='a'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                assert_eq!(stored, ("偷笑".into(), 2));
+                assert_eq!(
+                    db.query_row(
+                        "SELECT count(*) FROM ai_stickers_fts WHERE ai_stickers_fts MATCH '偷笑'",
+                        [],
+                        |r| r.get::<_, u32>(0)
+                    )?,
+                    1
+                );
+                assert_eq!(
+                    db.query_row(
+                        "SELECT count(*) FROM role_sticker_pocket WHERE sticker_id='a'",
+                        [],
+                        |r| r.get::<_, u32>(0)
+                    )?,
+                    1
+                );
+                assert!(storage::list(db)?.is_empty());
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn v13_upgrade_preserves_group_history_and_defaults_existing_notes_to_dm() {
+    let root = Temp::new();
+    {
+        let store = Store::at(&root.0).unwrap();
+        store.save_note("card_0", None, "周末去观鸟", 4, true, "2026-12-08", 10).unwrap();
+        store.write_with(|db| {
+            seed(db)?;
+            storage::insert(db, "group_test", "turn", message("kept", None, "我", "今天去观鸟"))?;
+            crate::memory::remove_group_memory_schema_for_test(db)?;
+            db.pragma_update(None, "user_version", 13)?;
+            Ok(())
+        }).unwrap();
+    }
+    for _ in 0..2 {
+        let store = Store::at(&root.0).unwrap();
+        store.read_with(|db| {
+            assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?, SCHEMA_VERSION);
+            let memory = db.query_row("SELECT source_scope,is_private,group_summary,pinned FROM memories", [], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, bool>(3)?))
+            })?;
+            assert_eq!(memory, ("dm".into(), false, None, true));
+            assert_eq!(db.query_row("SELECT observed_position FROM chat_groups", [], |r| r.get::<_, i64>(0))?, 0);
+            assert_eq!(storage::details(db, "group_test")?.members.len(), 2);
+            assert_eq!(storage::search(db, "group_test", "观鸟", 10)?[0].message_id, "kept");
+            Ok(())
+        }).unwrap();
+        assert_eq!(store.vault("card_0", "晚晚", "2026-12-08").unwrap().entries[0].content, "周末去观鸟");
+    }
+}
+
+#[test]
+fn clearing_group_history_detaches_evidence_without_reviving_withdrawn_notes() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    store.ensure_role("card_0").unwrap();
+    store.write_with(|db| {
+        seed(db)?;
+        storage::insert(db, "group_test", "turn", message("withdrawn", None, "我", "已撤回事实"))?;
+        db.execute_batch("UPDATE group_messages SET recalled=1 WHERE message_id='withdrawn';
+           INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,importance,
+               strength_on,evidence_on,created_at_ms,updated_at_ms,source_at_ms,source_scope)
+           VALUES('card_0','group-note',0,0,'测试','已撤回事实','已撤回事实','',3,
+               '2026-12-08','2026-12-08',1,1,1,'group:group_test'),
+               ('card_0','private-note',0,0,'测试','私聊事实','私聊事实','',3,
+               '2026-12-08','2026-12-08',1,1,1,'dm');
+           INSERT INTO memory_evidence VALUES('card_0','group-note','group_test','withdrawn'),
+               ('card_0','private-note','group_test','withdrawn');")?;
+        storage::clear(db, "group_test", false)?;
+        let flags = db.query_row("SELECT m.retired,count(e.message_id) FROM memories m
+           LEFT JOIN memory_evidence e USING(card_id,note_id) WHERE m.note_id='group-note'", [], |r| {
+            Ok((r.get::<_, u8>(0)?, r.get::<_, u8>(1)?))
+        })?;
+        assert_eq!(flags, (2, 0));
+        assert_eq!(db.query_row("SELECT count(*) FROM memory_evidence WHERE note_id='private-note'", [], |r| r.get::<_, u32>(0))?, 1);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn deleting_character_keeps_historical_name_fts_and_group_media_scoped() {
+    let root = Temp::new();
+    let core = root.0.join("luna_core");
+    let store = Store::at(&core).unwrap();
+    let library = root.0.join("luna_stickers");
+    let private = root.0.join("luna_chat_media");
+    fs::create_dir_all(&library).unwrap();
+    fs::create_dir_all(&private).unwrap();
+    let gif = library.join("sample.gif");
+    let frame = library.join("sample.png");
+    fs::write(&gif, b"GIF89a").unwrap();
+    fs::write(&frame, [137, 80, 78, 71, 13, 10, 26, 10]).unwrap();
+    let private_image = private.join("picture.jpg");
+    fs::write(&private_image, b"private image").unwrap();
+    let archived = crate::stickers::archive_group(
+        StickerMediaDto {
+            sticker_id: Some("library-item".into()),
+            file_path: gif.to_string_lossy().into(),
+            thumb_path: frame.to_string_lossy().into(),
+            mime_type: "image/gif".into(),
+            is_animated: true,
+            width: 24,
+            height: 32,
+            sha256: "c".repeat(64),
+            description: Some("偷笑的小猫".into()),
+        },
+        &core,
+        "group_test",
+        true,
+    )
+    .unwrap();
+    let archived_path = PathBuf::from(&archived.file_path);
+    store
+        .write_with(|db| {
+            seed(db)?;
+            db.execute_batch("INSERT INTO group_lore VALUES('group_test','lore','共同去过海边',4);
+                INSERT INTO group_member_relations VALUES('group_test','card_1','card_0','很擅长接话',4);
+                UPDATE chat_groups SET observed_position=2 WHERE group_id='group_test';")?;
+            let mut historical = message("posted", Some("card_0"), "晚晚", "青柠可乐");
+            historical.sticker_id = archived.sticker_id.clone();
+            historical.sticker_desc = archived.description.clone();
+            historical.sticker = Some(archived);
+            storage::insert(db, "group_test", "turn", historical)?;
+        let recalled = message("recalled", Some("card_1"), "群友1", "撤回私密信息");
+            storage::insert(db, "group_test", "turn", recalled)?;
+        db.execute("UPDATE group_messages SET recalled=1 WHERE message_id='recalled'", [])?;
+        db.execute("INSERT INTO group_messages_fts(group_messages_fts,rank) VALUES('integrity-check',1)", [])?;
+            Ok(())
+        })
+        .unwrap();
+    store.delete_role("card_0").unwrap();
+    store
+        .read_with(|db| {
+            assert_eq!(storage::details(db, "group_test")?.members.len(), 1);
+            let history = storage::search(db, "group_test", "青柠可乐", 20)?;
+            assert_eq!(history[0].sender_card_id.as_deref(), Some("card_0"));
+            assert_eq!(history[0].sender_name, "晚晚");
+            assert!(storage::search(db, "group_test", "撤回私密信息", 20)?.is_empty());
+            assert_eq!(storage::page(db, "group_test", Some(2), 20)?.len(), 1);
+            assert_eq!(db.query_row("SELECT count(*) FROM group_member_relations", [], |r| r.get::<_, u32>(0))?, 0);
+            Ok(())
+        })
+        .unwrap();
+    assert!(archived_path.is_file());
+    execution::clear(&store, "group_test", false).unwrap();
+    store.read_with(|db| {
+        let state = db.query_row("SELECT observed_position,observation_epoch FROM chat_groups WHERE group_id='group_test'", [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        assert_eq!(state, (0, 1));
+        Ok(())
+    }).unwrap();
+    assert!(!archived_path.exists());
+    assert!(gif.is_file() && private_image.is_file());
+    assert!(store
+        .read_with(|db| storage::search(db, "group_test", "青柠可乐", 20))
+        .unwrap()
+        .is_empty());
+    execution::clear(&store, "group_test", true).unwrap();
+    assert!(store.read_with(storage::list).unwrap().is_empty());
+    store.read_with(|db| {
+        assert_eq!(db.query_row("SELECT count(*) FROM group_lore", [], |r| r.get::<_, u32>(0))?, 0);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn replay_does_not_revive_an_old_turn_and_sticker_cooldown_is_group_scoped() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    let input = |id: &str| GroupUserMessageInput {
+        message_id: id.into(),
+        sender_name: "我".into(),
+        content: "这样发".into(),
+        mentioned_card_ids: vec!["card_0".into(), "unknown".into(), "card_0".into()],
+        is_mention_all: false,
+        sticker: None,
+        photo_count: 0,
+        reply_to_message_id: None,
+        local_offset_minutes: 480,
+    };
+    store
+        .write_with(|db| {
+            seed(db)?;
+            let at = now_ms();
+            let (first, new) =
+                storage::begin(db, "group_test", input("first"), |_| unreachable!(), at)?;
+            assert!(new);
+            let (repeat, new) =
+                storage::begin(db, "group_test", input("first"), |_| unreachable!(), at)?;
+            assert_eq!(first.id, repeat.id);
+            assert!(!new);
+            assert_eq!(
+                storage::message(db, "group_test", "first")?
+                    .unwrap()
+                    .mentioned_card_ids,
+                ["card_0"]
+            );
+            let (next, _) =
+                storage::begin(db, "group_test", input("next"), |_| unreachable!(), at)?;
+            assert_ne!(first.id, next.id);
+            assert!(
+                storage::begin(db, "group_test", input("first"), |_| unreachable!(), at).is_err()
+            );
+            for (group, id, turn, elapsed) in [
+                ("group_test", "fresh", next.id.as_str(), 1_000),
+                ("group_test", "older", first.id.as_str(), 60_000),
+                ("other_group", "others", next.id.as_str(), 1_000),
+            ] {
+                let mut row = message(id, Some("card_0"), "晚晚", "");
+                row.sticker_id = Some(id.into());
+                row.sent_at_ms = at - elapsed;
+                storage::insert(db, group, turn, row)?;
+            }
+            let (used, excluded) = storage::sticker_context(db, "group_test", &next.id, 1)?;
+            assert_eq!((used, excluded), (1, vec!["fresh".into(), "older".into()]));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn user_bubble_commits_before_scheduling_and_reuses_the_same_turn() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    store.write_with(|db| seed(db)).unwrap();
+    let input = GroupUserMessageInput {
+        message_id: "gmsg_immediate".into(),
+        sender_name: "我".into(),
+        content: "@所有人 晚安".into(),
+        mentioned_card_ids: vec!["card_0".into()],
+        is_mention_all: true,
+        sticker: None,
+        photo_count: 1,
+        reply_to_message_id: None,
+        local_offset_minutes: 540,
+    };
+    let row = execution::append(&store, "group_test", input.clone()).unwrap();
+    let active = store
+        .read_with(|db| storage::active(db, "group_test"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.message_id, active.user_id);
+    assert_eq!(row.mentioned_card_ids, ["card_0"]);
+    assert!(row.is_mention_all);
+    assert_eq!(row.photo_count, 1);
+    assert!(active.plan.is_none());
+    assert_eq!(
+        row,
+        execution::append(&store, "group_test", input.clone()).unwrap()
+    );
+    let plan = execution::plan(store.clone(), "group_test".into(), input)
+        .await
+        .unwrap();
+    assert_eq!(plan.turn_id, active.id);
+    let messages = store
+        .read_with(|db| storage::page(db, "group_test", None, 10))
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+}
+
+#[test]
+fn sticker_cooldown_uses_five_previous_turns_and_allows_one_exact_encore() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    store
+        .write_with(|db| {
+            seed(db)?;
+            for i in 0..7 {
+                let turn = format!("turn_{i}");
+                let mut user = message(&format!("ask_{i}"), None, "我", "继续");
+                user.sticker_id = Some(format!("user_{i}"));
+                storage::insert(db, "group_test", &turn, user)?;
+                let mut ai = message(&format!("reply_{i}"), Some("card_0"), "晚晚", "");
+                ai.sticker_id = Some(format!("image_{i}"));
+                storage::insert(db, "group_test", &turn, ai)?;
+            }
+            let mut second = message("second", Some("card_1"), "群友1", "");
+            second.sticker_id = Some("last".into());
+            storage::insert(db, "group_test", "turn_6", second)?;
+
+            let (used, cooling) = storage::sticker_context(db, "group_test", "turn_6", 2)?;
+            assert_eq!(used, 2);
+            assert!(!cooling.contains(&"image_0".into()));
+            assert!(cooling.contains(&"image_1".into()));
+            assert!(cooling.contains(&"user_6".into()));
+            assert!(cooling.contains(&"last".into()));
+            let (used, encore) = storage::sticker_context(db, "group_test", "turn_6", 3)?;
+            assert_eq!(used, 2);
+            assert_eq!(cooling.len(), encore.len() + 1);
+            assert!(!encore.contains(&"last".into()));
+            assert!(encore.contains(&"image_6".into()));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn merged_burst_keeps_earlier_rounds_in_sticker_cooldown() {
+    let root = Temp::new();
+    let store = Store::at(&root.0).unwrap();
+    store
+        .write_with(|db| {
+            let group = "group_test";
+            seed(db)?;
+            for i in 0..6 {
+                let turn = format!("turn_{i}");
+                let user = message(&format!("ask_{i}"), None, "我", "之前消息");
+                storage::insert(db, group, &turn, user)?;
+                let mut ai = message(&format!("reply_{i}"), Some("card_0"), "晚晚", "");
+                ai.sticker_id = Some(format!("image_{i}"));
+                storage::insert(db, group, &turn, ai)?;
+            }
+            let mut earlier = Vec::new();
+            for i in 0..6 {
+                let id = format!("burst_{i}");
+                let row = message(&id, None, "我", "连发青梅");
+                storage::insert(db, group, &format!("pending_{i}"), row)?;
+                earlier.push(id);
+            }
+            let input = GroupUserMessageInput {
+                message_id: "anchor".into(),
+                sender_name: "我".into(),
+                content: "最后一条".into(),
+                mentioned_card_ids: vec![],
+                is_mention_all: false,
+                sticker: None,
+                photo_count: 0,
+                reply_to_message_id: None,
+                local_offset_minutes: 540,
+            };
+            let (turn, _) = storage::begin(db, group, input.clone(), |_| unreachable!(), now_ms())?;
+            let mut candidates = earlier.clone();
+            candidates.push("ask_4".into());
+            let plan = storage::set_plan(
+                db,
+                group,
+                GroupTurnPlanDto {
+                    turn_id: turn.id.clone(),
+                    user_message_id: turn.user_id,
+                    mode: GroupTurnMode::Silent,
+                    speakers: Vec::new(),
+                    reactions: Vec::new(),
+                    late_lurker: None,
+                    ai_sticker_budget: 1,
+                    merged_user_message_ids: Some(candidates),
+                },
+            )?;
+            assert_eq!(plan.merged_user_message_ids, Some(earlier));
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM group_messages WHERE group_id=?1 AND turn_id=?2",
+                    rusqlite::params![group, turn.id],
+                    |row| row.get::<_, usize>(0)
+                )?,
+                7
+            );
+            assert_eq!(
+                storage::sticker_context(db, group, &turn.id, 1)?,
+                (0, (1..=5).map(|i| format!("image_{i}")).collect())
+            );
+            assert_eq!(storage::search(db, group, "青梅", 10)?.len(), 6);
+            let stale = GroupUserMessageInput {
+                message_id: "burst_0".into(),
+                ..input
+            };
+            assert!(storage::begin(db, group, stale, |_| unreachable!(), now_ms()).is_err());
+            Ok(())
+        })
+        .unwrap();
+}

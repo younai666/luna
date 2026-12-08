@@ -22,6 +22,16 @@ class LunaDirectiveSanitizer {
     caseSensitive: false,
   );
 
+  static final _stickerDirective = RegExp(
+    r'`?[\[【［]+[ \t]*(?:STICKER[ \t]*[:：]|STI(?:C(?:K(?:E(?:R)?)?)?)?(?=[ \t\]】］\r\n]|$))[^\r\n\]】］]*[\]】］]*`?|^[ \t`]*STICKER[ \t]*[:：][^\r\n]*',
+    caseSensitive: false,
+    multiLine: true,
+  );
+  static final _stickerCaption = RegExp(r'\[表情包(?:[:：][^\]\r\n]*)?\]');
+
+  static String withoutStickerCaptions(String text) =>
+      text.replaceAll(_stickerCaption, '');
+
   static final RegExp _replyOrContextStart = RegExp(
     r'\x60?[\[【［]+[ \t]*(?:LUNA_CONTEXT|REPLY_QUOTE)[ \t]*(?:[:：]|(?=\{))|^[ \t\x60]*LUNA_CONTEXT[ \t]*[:：]',
     caseSensitive: false,
@@ -379,7 +389,8 @@ class LunaDirectiveSanitizer {
   static String restoreAssistantText(String raw) =>
       _storedDirectiveSyntax.hasMatch(raw)
       ? _stripMemoryDirectives(
-          stripRecallDirectives(stripRequestContext(raw)),
+          stripRecallDirectives(stripRequestContext(raw))
+              .replaceAll(_stickerDirective, ''),
           lookupOnly: true,
         )
       : raw;
@@ -499,7 +510,9 @@ class LunaDirectiveSanitizer {
         _closedOrStartMediaDirective,
         isRequestContext: false,
       );
-      cleaned = afterMedia.replaceAll(_inlineFakeMediaPlaceholderRegex, '');
+      cleaned = afterMedia
+          .replaceAll(_stickerDirective, '')
+          .replaceAll(_inlineFakeMediaPlaceholderRegex, '');
     }
 
     final preserveLayout =

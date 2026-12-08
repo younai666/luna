@@ -13,14 +13,19 @@ import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
+import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/proactive.dart' as rust_proactive;
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
+import 'package:luna/src/rust/api/stickers.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show PlatformInt64Util;
 
 part 'chat/luna_background_sync.dart';
 part 'chat/luna_chat_dispatch.dart';
@@ -93,6 +98,7 @@ class LunaChatEngine extends ChangeNotifier {
   final Map<String, List<LunaChatMessage>> _messagesByConversation =
       <String, List<LunaChatMessage>>{};
   final LunaComposerDrafts _composerDrafts = LunaComposerDrafts();
+  late final LunaGroupChats groupChats = LunaGroupChats(_composerDrafts);
   final Map<String, bool> _queuedMaintenance = {};
   final Set<String> _maintaining = {};
   final _memoryIndexing = <String, Future<List<LunaChatMessage>?>>{};
@@ -198,6 +204,7 @@ class LunaChatEngine extends ChangeNotifier {
 
   void handleLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    groupChats.setForeground(_foreground);
     if (!_foreground) _invalidateFollowupView();
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
@@ -234,6 +241,14 @@ class LunaChatEngine extends ChangeNotifier {
     if (!_disposed) unawaited(_handleNativeDetachedJobUpdated(job));
   }
 
+  void handleNativeGroupProactiveUpdated(String groupId) {
+    if (_disposed) return;
+    runLunaDetached(() async {
+      await syncBackgroundInbox();
+      if (!_disposed) await groupChats.refreshProactiveTyping(groupId);
+    }(), LunaEvent.backgroundFailed);
+  }
+
   Future<void> _handleNativeDetachedJobUpdated(
     LunaNativeDetachedJob job,
   ) async {
@@ -254,16 +269,25 @@ class LunaChatEngine extends ChangeNotifier {
   LunaConversationSummary? conversationForCard(String cardId) {
     final String defaultId = LunaRustBridge.defaultCharacterCardId;
     for (final conv in _conversations) {
-      if (conv.characterCardIdOr(defaultId) == cardId) return conv;
+      if (!conv.isGroup && conv.characterCardIdOr(defaultId) == cardId) {
+        return conv;
+      }
     }
     return null;
   }
 
   String composerScopeForCard(String cardId) {
     final conv = conversationForCard(cardId);
-    return conv != null
-        ? LunaComposerDrafts.chatScope(conv.id)
-        : LunaComposerDrafts.roleScope(cardId);
+    final role = LunaComposerDrafts.roleScope(cardId);
+    if (conv == null) return role;
+    final chat = LunaComposerDrafts.chatScope(conv.id);
+    // A sticker or pin can create a conversation without consuming its draft.
+    if (_composerDrafts[chat] == null &&
+        (_composerDrafts[role] != null ||
+            _composerPickTokenByScope.containsKey(role))) {
+      return role;
+    }
+    return chat;
   }
 
   String? draftPreviewForCard(String cardId) {
@@ -278,7 +302,7 @@ class LunaChatEngine extends ChangeNotifier {
   LunaConversationSummary? _conversation(String? id) {
     if (id == null) return null;
     for (final conv in _conversations) {
-      if (conv.id == id) return conv;
+      if (!conv.isGroup && conv.id == id) return conv;
     }
     return null;
   }
@@ -344,21 +368,28 @@ class LunaChatEngine extends ChangeNotifier {
     return true;
   }
 
-  Future<void> attachComposerPhoto(String scope) async {
-    if (_disposed || !_historyHydrated || _historyLoadFailed) return;
+  Future<bool> attachComposerPhoto(String scope, {bool capture = false}) async {
+    if (_disposed ||
+        !_historyHydrated ||
+        _historyLoadFailed ||
+        _composerPickTokenByScope.containsKey(scope)) {
+      return false;
+    }
     final int token = ++_composerPickToken;
     _composerPickTokenByScope[scope] = token;
     try {
-      final picked = await LunaPhotoPicker.pickPhoto();
+      final picked = capture
+          ? await LunaPhotoPicker.capturePhoto()
+          : await LunaPhotoPicker.pickPhoto(requireGalleryPermission: true);
       if (_disposed ||
           picked == null ||
           _composerPickTokenByScope[scope] != token) {
-        return;
+        return false;
       }
       final staged = await _composerDrafts.stagePhoto(picked);
       if (_disposed || _composerPickTokenByScope[scope] != token) {
         await _composerDrafts.discardStagedPhoto(staged);
-        return;
+        return false;
       }
       final draft = _composerDrafts[scope];
       _composerDrafts.update(
@@ -369,11 +400,22 @@ class LunaChatEngine extends ChangeNotifier {
       );
       _emit();
       unawaited(_composerDrafts.flush());
-    } catch (_) {
-      LunaDiagnostics.record(LunaEvent.storageFailed);
-      if (!_disposed && _composerPickTokenByScope[scope] == token) {
-        onToast?.call('暂时无法添加这张图片', isError: true);
+      return true;
+    } catch (error) {
+      final code = error is PlatformException ? error.code : null;
+      final message = switch (code) {
+        'CAMERA_PERMISSION_DENIED' => '未允许使用相机',
+        'GALLERY_PERMISSION_DENIED' => '未允许访问相册',
+        'CAMERA_UNAVAILABLE' => '相机不可用',
+        _ => '暂时无法添加这张图片',
+      };
+      if (code == null || !code.endsWith('_PERMISSION_DENIED')) {
+        LunaDiagnostics.record(LunaEvent.storageFailed);
       }
+      if (!_disposed && _composerPickTokenByScope[scope] == token) {
+        onToast?.call(message, isError: true);
+      }
+      return false;
     } finally {
       if (_composerPickTokenByScope[scope] == token) {
         _composerPickTokenByScope.remove(scope);
@@ -716,10 +758,59 @@ class LunaChatEngine extends ChangeNotifier {
     required LunaOutgoingMessage message,
     required List<LunaPickedPhoto> photos,
     required String? quoteId,
+  }) => _sendUserMessage(
+    cardId: cardId,
+    draftScope: scope,
+    text: message.text,
+    photos: photos,
+    quoteId: quoteId,
+  );
+
+  Future<void> sendSticker(String cardId, StickerDto sticker) async {
+    if (_disposed || !_historyHydrated || _historyLoadFailed) return;
+    final previousId = conversationForCard(cardId)?.id;
+    final targetId = previousId ?? 'chat_${++_conversationSeq}';
+    bool sent = false;
+    try {
+      final attachment = await LunaStickerLibrary.user.archiveForChat(
+        sticker,
+        targetId,
+      );
+      if (_disposed ||
+          _openCardId != cardId ||
+          (previousId != null &&
+              previousId != conversationForCard(cardId)?.id)) {
+        return;
+      }
+      sent = _sendUserMessage(
+        cardId: cardId,
+        sticker: attachment,
+        reservedConversationId: targetId,
+      );
+    } on FileSystemException {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      if (!_disposed && _openCardId == cardId) {
+        onToast?.call('无法发送表情包', isError: true);
+      }
+    } finally {
+      if (!sent && previousId == null) {
+        await LunaChatStorage.deleteConversationMedia(targetId);
+      }
+    }
+  }
+
+  bool _sendUserMessage({
+    required String cardId,
+    String? draftScope,
+    String text = '',
+    List<LunaPickedPhoto> photos = const [],
+    String? quoteId,
+    LunaStickerAttachment? sticker,
+    String? reservedConversationId,
   }) {
     if (!_historyHydrated || _historyLoadFailed) return false;
-    final String trimmedText = message.text.trim();
-    if (trimmedText.isEmpty && photos.isEmpty) return false;
+    final String trimmedText = text.trim();
+    if (trimmedText.isEmpty && photos.isEmpty && sticker == null) return false;
 
     final card = LunaRustBridge.characterCard(cardId);
     if (card == null) {
@@ -734,7 +825,9 @@ class LunaChatEngine extends ChangeNotifier {
             .isNotEmpty;
 
     final String singleLine = trimmedText.replaceAll('\n', ' ').trim();
-    final String titleSource = singleLine.isNotEmpty ? singleLine : '图片对话';
+    final String titleSource = singleLine.isNotEmpty
+        ? singleLine
+        : (sticker == null ? '图片对话' : '表情包');
     final titleRunes = titleSource.runes.take(27).toList(growable: false);
     final String summaryTitle = titleRunes.length > 26
         ? '${String.fromCharCodes(titleRunes.take(26))}…'
@@ -742,7 +835,9 @@ class LunaChatEngine extends ChangeNotifier {
 
     final existingConv = conversationForCard(card.id);
     final String targetConversationId =
-        existingConv?.id ?? 'chat_${_conversationSeq + 1}';
+        existingConv?.id ??
+        reservedConversationId ??
+        'chat_${++_conversationSeq}';
     final String userMessageId = 'msg_${++_messageSeq}';
     final validQuoteId = quoteSourceFor(card.id, quoteId)?.id;
     final current =
@@ -777,6 +872,7 @@ class LunaChatEngine extends ChangeNotifier {
       sender: LunaMessageSender.user,
       text: trimmedText,
       photos: photos,
+      sticker: sticker,
       sentAtMs: sentAt.millisecondsSinceEpoch,
       sentAtOffsetMinutes: sentAt.timeZoneOffset.inMinutes,
       localDate: sentAt.toIso8601String().substring(0, 10),
@@ -789,10 +885,11 @@ class LunaChatEngine extends ChangeNotifier {
       replyState: LunaReplyState.pending,
     );
 
-    final sentRevision = _composerDrafts.markSent(scope);
+    final sentRevision = draftScope == null
+        ? null
+        : _composerDrafts.markSent(draftScope);
     _activeCardId = card.id;
     if (existingConv == null) {
-      _conversationSeq++;
       _activeConversationId = targetConversationId;
       _conversationEntryMessageId = userMessageId;
       _conversations.insert(
@@ -843,7 +940,9 @@ class LunaChatEngine extends ChangeNotifier {
     if (sentRevision != null) {
       runLunaDetached(
         saved.then((committed) async {
-          if (committed) await _composerDrafts.confirmSent(scope, sentRevision);
+          if (committed) {
+            await _composerDrafts.confirmSent(draftScope!, sentRevision);
+          }
         }),
         LunaEvent.storageFailed,
       );
@@ -873,8 +972,8 @@ class LunaChatEngine extends ChangeNotifier {
           (n, m) => n + m.text.runes.length,
         ),
         photos: earlierInTurn.fold(
-          photos.length,
-          (n, m) => n + m.photos.length,
+          userMessage.visualAttachmentCount,
+          (n, m) => n + m.visualAttachmentCount,
         ),
         gap: previous == null
             ? null
@@ -889,6 +988,7 @@ class LunaChatEngine extends ChangeNotifier {
   void dispose() {
     _endFollowupChain();
     _disposed = true;
+    groupChats.dispose();
     unawaited(_composerDrafts.flush());
     if (identical(
       LunaRustBridge.syncHistoryBeforeMemoryRefresh,

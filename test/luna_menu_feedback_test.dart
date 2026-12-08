@@ -1,17 +1,15 @@
-import 'dart:ui' show SemanticsAction;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_diagnostics.dart';
-import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_photo_actions.dart';
 
 Color _sendFill(WidgetTester tester) {
   final disk = tester.widget<Container>(
@@ -28,6 +26,41 @@ Finder _glyph(LunaGlyph glyph) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('photo capsule keeps its actions on one line and retracts', (
+    tester,
+  ) async {
+    const photoKey = Key('photo-menu-anchor');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: LunaPhotoActions(
+              path: 'fixture.jpg',
+              onReply: () {},
+              child: const SizedBox.square(key: photoKey, dimension: 150),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.longPressAt(tester.getCenter(find.byKey(photoKey)));
+    await tester.pumpAndSettle();
+    final save = find.text('存为表情包');
+    expect(
+      tester.getSize(save).width,
+      greaterThan(tester.getSize(find.text('保存')).width),
+    );
+    expect(
+      tester.getSize(save).height,
+      closeTo(tester.getSize(find.text('引用')).height, .1),
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(save, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(save, findsNothing);
+  });
+
   testWidgets('header toasts keep their text layout and anchor during entry', (
     tester,
   ) async {
@@ -160,204 +193,76 @@ void main() {
     }
   });
 
-  testWidgets(
-    'send tint eases both ways and switches direction without jumping',
-    (tester) async {
-      final controller = TextEditingController();
-      addTearDown(controller.dispose);
-      final sent = <LunaOutgoingMessage>[];
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildLunaTheme(),
-          home: Scaffold(
-            body: Align(
-              alignment: Alignment.bottomCenter,
-              child: LiquidGlassInputBar(
-                controller: controller,
-                onSend: sent.add,
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final send = find.byKey(LiquidGlassInputBar.sendButtonKey);
-      final arrow = find.descendant(
-        of: send,
-        matching: _glyph(const LunaGlyph.upArrow()),
-      );
-      final idle = _sendFill(tester);
-      final idleGlyph = tester.widget<LunaGlyph>(arrow).color;
-      final tappable = tester.widget<GestureDetector>(
-        find.descendant(of: send, matching: find.byType(GestureDetector)),
-      );
-      expect(tappable.onTap, isNull);
-
-      controller.text = 'Ready';
-      await tester.pump();
-      expect(_sendFill(tester), idle);
-      expect(tester.widget<LunaGlyph>(arrow).color, idleGlyph);
-      await tester.pump(const Duration(milliseconds: 48));
-      final halfway = _sendFill(tester);
-      expect(halfway, allOf(isNot(idle), isNot(LunaColors.sakuraPink)));
-      expect(
-        tester.widget<LunaGlyph>(arrow).color,
-        allOf(isNot(idleGlyph), isNot(LunaColors.pureWhite)),
-      );
-
-      controller.clear();
-      await tester.pump();
-      expect(_sendFill(tester), halfway);
-      await tester.pump(const Duration(milliseconds: 48));
-      final fading = _sendFill(tester);
-      expect(fading, allOf(isNot(halfway), isNot(idle)));
-      controller.text = 'Send this';
-      await tester.pump();
-      expect(_sendFill(tester), fading);
-      await tester.pumpAndSettle();
-      expect(_sendFill(tester), LunaColors.sakuraPink);
-
-      await tester.tap(send);
-      await tester.pump();
-      expect(sent.single.text, 'Send this');
-      expect(_sendFill(tester), LunaColors.sakuraPink);
-      await tester.tap(send);
-      expect(sent, hasLength(1));
-      await tester.pump(const Duration(milliseconds: 48));
-      expect(
-        _sendFill(tester),
-        allOf(isNot(LunaColors.sakuraPink), isNot(idle)),
-      );
-      await tester.pumpAndSettle();
-      expect(_sendFill(tester), idle);
-      expect(tester.widget<LunaGlyph>(arrow).color, idleGlyph);
-    },
-  );
-  testWidgets('empty send leaves the composer menu open', (tester) async {
-    final controller = TextEditingController();
-    addTearDown(controller.dispose);
-    final sent = <LunaOutgoingMessage>[];
-    const photo = LunaPickedPhoto(path: '', name: 'Lantern');
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildLunaTheme(),
-        home: Scaffold(
-          body: Align(
-            alignment: Alignment.bottomCenter,
-            child: LiquidGlassInputBar(
-              controller: controller,
-              onSend: sent.add,
-              onPhotoPickRequested: () async => photo,
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    bool sendEnabled() => tester
-        .getSemantics(find.bySemanticsLabel('发送消息'))
-        .getSemanticsData()
-        .hasAction(SemanticsAction.tap);
-
-    final more = find.byKey(LiquidGlassInputBar.plusButtonKey);
-    final send = find.byKey(LiquidGlassInputBar.sendButtonKey);
-    final pickPhoto = find.byKey(LiquidGlassInputBar.photoActionKey);
-    expect(sendEnabled(), isFalse);
-    await tester.tap(more);
-    await tester.pumpAndSettle();
-    expect(pickPhoto.hitTestable(), findsOneWidget);
-
-    controller.text = ' \n ';
-    await tester.pumpAndSettle();
-    expect(sendEnabled(), isFalse);
-    await tester.tapAt(tester.getCenter(send));
-    await tester.pumpAndSettle();
-    expect(pickPhoto.hitTestable(), findsOneWidget);
-    expect(sent, isEmpty);
-
-    final idle = _sendFill(tester);
-    await tester.tap(pickPhoto);
-    await tester.pump();
-    expect(sendEnabled(), isTrue);
-    expect(_sendFill(tester), idle);
-    await tester.pumpAndSettle();
-    expect(_sendFill(tester), LunaColors.sakuraPink);
-    await tester.tap(send);
-    await tester.pump();
-    expect(sendEnabled(), isFalse);
-    expect(_sendFill(tester), LunaColors.sakuraPink);
-    await tester.pumpAndSettle();
-    expect(_sendFill(tester), idle);
-    expect(sent.single.photos, [photo]);
-    expect(sent.single.text, isEmpty);
-    expect(sendEnabled(), isFalse);
-
-    controller.text = 'Lantern';
-    await tester.pump();
-    expect(sendEnabled(), isTrue);
-    await tester.tap(send);
-    await tester.pumpAndSettle();
-    expect(sent.last.text, 'Lantern');
-    expect(sendEnabled(), isFalse);
-  });
-
-  testWidgets('light composer keeps the empty and enabled send arrow legible', (
+  testWidgets('the plus and send faces reverse their morph without a jump', (
     tester,
   ) async {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
     final sent = <LunaOutgoingMessage>[];
-    const ivory = Color(LunaColors.warmIvoryArgb);
+    var opened = 0;
     await tester.pumpWidget(
       MaterialApp(
         theme: buildLunaTheme(),
         home: Scaffold(
-          backgroundColor: ivory,
-          body: LunaBackdropStyle(
-            solidColor: ivory,
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: LiquidGlassInputBar(
-                controller: controller,
-                onSend: sent.add,
-              ),
-            ),
+          bottomNavigationBar: LiquidGlassInputBar(
+            controller: controller,
+            onSend: sent.add,
+            onMore: () => opened++,
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
+    final plus = find.byKey(LiquidGlassInputBar.plusButtonKey);
     final send = find.byKey(LiquidGlassInputBar.sendButtonKey);
-    final arrow = find.descendant(
-      of: send,
-      matching: _glyph(const LunaGlyph.upArrow()),
+    final face = find.byType(LunaSendButtonFace);
+    double opacity() => face.evaluate().isEmpty
+        ? 0
+        : tester
+              .widget<Opacity>(
+                find.ancestor(of: face, matching: find.byType(Opacity)).last,
+              )
+              .opacity;
+
+    expect(plus, findsOneWidget);
+    expect(send, findsNothing);
+    controller.text = ' Ready ';
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 48));
+    final halfway = opacity();
+    expect(halfway, inExclusiveRange(0, 1));
+
+    controller.clear();
+    await tester.pump();
+    expect(opacity(), closeTo(halfway, .01));
+    await tester.pump(const Duration(milliseconds: 48));
+    final fading = opacity();
+    expect(fading, inExclusiveRange(0, halfway));
+    controller.text = 'Lantern';
+    await tester.pump();
+    expect(opacity(), closeTo(fading, .01));
+    await tester.pumpAndSettle();
+
+    final fill = _sendFill(tester);
+    final arrow = tester.widget<LunaGlyph>(
+      find.descendant(of: face, matching: _glyph(const LunaGlyph.upArrow())),
     );
-    void expectDarkLegibleArrow() {
-      final fill = _sendFill(tester);
-      final ink = Color.alphaBlend(
-        tester.widget<LunaGlyph>(arrow).color!,
-        fill,
-      );
-      expect(
-        (fill.computeLuminance() + .05) / (ink.computeLuminance() + .05),
-        greaterThan(4.5),
-      );
-    }
-
-    final idle = _sendFill(tester);
-    expectDarkLegibleArrow();
-    await tester.tap(send);
+    expect(arrow.color, LunaColors.onFill(fill));
+    await tester.longPress(send);
+    expect(opened, 1);
     expect(sent, isEmpty);
-
-    await tester.enterText(find.byType(TextField), 'Ready');
-    await tester.pumpAndSettle();
-    expect(_sendFill(tester), LunaColors.sakuraPink);
-    expectDarkLegibleArrow();
     await tester.tap(send);
-    expect(sent.single.text, 'Ready');
+    await tester.pump();
+    expect(sent.single.text, 'Lantern');
+    expect(opacity(), 1);
+    expect(send, findsNothing);
+
+    controller.text = '   ';
     await tester.pumpAndSettle();
-    expect(_sendFill(tester), idle);
+    expect(face, findsNothing);
+    await tester.tap(plus);
+    expect(opened, 2);
+    expect(sent, hasLength(1));
   });
 
   testWidgets('About Luna has one settings entry and retains the sheet', (

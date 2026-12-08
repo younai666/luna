@@ -111,7 +111,7 @@ class LunaPickedPhoto {
   int get hashCode => Object.hash(path, name);
 }
 
-/// Bridges Flutter photo selection to Android's zero-permission native Photo Picker.
+/// Bridges Flutter photo selection and capture to Android.
 class LunaPhotoPicker {
   const LunaPhotoPicker._();
 
@@ -122,12 +122,27 @@ class LunaPhotoPicker {
   /// Opens the Android system Photo Picker and returns the picked photo, or
   /// `null` if the user cancels, a pick is already active, or the platform
   /// channel is unavailable (e.g. unit tests).
-  static Future<LunaPickedPhoto?> pickPhoto() async {
+  static Future<LunaPickedPhoto?> pickPhoto({
+    bool requireGalleryPermission = false,
+  }) => _acquirePhoto(
+    'pickPhoto',
+    requireGalleryPermission: requireGalleryPermission,
+  );
+
+  static Future<LunaPickedPhoto?> capturePhoto() =>
+      _acquirePhoto('capturePhoto');
+
+  static Future<LunaPickedPhoto?> _acquirePhoto(
+    String method, {
+    bool requireGalleryPermission = false,
+  }) async {
     if (_isPicking) return null;
     _isPicking = true;
     try {
       final Map<Object?, Object?>? raw = await _channel
-          .invokeMapMethod<Object?, Object?>('pickPhoto');
+          .invokeMapMethod<Object?, Object?>(method, {
+            if (requireGalleryPermission) 'requireGalleryPermission': true,
+          });
       if (raw == null) return null;
 
       final Object? rawPath = raw['path'];
@@ -141,7 +156,8 @@ class LunaPhotoPicker {
       return LunaPickedPhoto(path: rawPath, name: sanitizedName);
     } on MissingPluginException {
       return null;
-    } catch (_) {
+    } on PlatformException {
+      if (requireGalleryPermission || method == 'capturePhoto') rethrow;
       return null;
     } finally {
       _isPicking = false;

@@ -30,6 +30,38 @@ class LunaColors {
 
   static Color onFill(Color fill) => isLight(fill) ? pureBlack : pureWhite;
 
+  static Color accentOnGlass(BuildContext context, Color accent) {
+    final surface =
+        LunaBackdropStyle.solidColorOf(context) ??
+        Theme.of(context).colorScheme.surface;
+    return accentOnFill(accent, surface);
+  }
+
+  static Color accentOnFill(Color accent, Color surface) {
+    final luminance = surface.computeLuminance() + .05;
+    bool readable(Color color) {
+      final ink = color.computeLuminance() + .05;
+      return (ink > luminance ? ink / luminance : luminance / ink) >= 4.5;
+    }
+
+    if (readable(accent)) return accent;
+    final ink = onFill(surface);
+    var low = 0.0;
+    var high = 1.0;
+    for (var i = 0; i < 8; i++) {
+      final blend = (low + high) / 2;
+      if (readable(Color.lerp(accent, ink, blend)!)) {
+        high = blend;
+      } else {
+        low = blend;
+      }
+    }
+    return Color.lerp(accent, ink, high)!;
+  }
+
+  static Color warningOnGlass(BuildContext context) =>
+      accentOnGlass(context, Theme.of(context).colorScheme.error);
+
   static Color bubbleBorder(Color fill, {required bool isUser}) => isLight(fill)
       ? const Color(0x28000000)
       : isUser

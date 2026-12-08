@@ -371,9 +371,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
           ? null
           : () => _clearBackgroundImage(isChat: isChat),
       onSwatch: (color) => _save(field.withColor(_saved, color)),
-      onPalette: field == _ColorField.accent
-          ? null
-          : (anchor) => _openPalette(anchor, field),
+      onPalette: (anchor) => _openPalette(anchor, field),
     );
     return path == null
         ? row(false)

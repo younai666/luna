@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::api::character_memory::{CharacterMemoryVaultDto, MemoryActivation, MemoryEntryDto};
@@ -6,6 +8,7 @@ use super::{background, changed, recent_states, valid_day, Activity, DbResult, S
 use crate::memory::commands::{ForgetTarget, RememberNote};
 use crate::memory::input::{subject_boundary, MAX_NOTE};
 use crate::memory::lifecycle::{Phase, State};
+use crate::memory::observer::explicitly_private;
 use crate::memory::terms::{index, normalize};
 use crate::memory::{now_ms, IMPRESSION_LIMIT};
 
@@ -13,7 +16,8 @@ pub(in crate::memory) const ROW_FIELDS: &str =
     "m.note_id,m.kind,m.origin,m.topic,m.subject,m.content,
     m.normalized,m.terms,m.importance,m.emotion,m.pinned,m.archived,m.retired,m.expires_on,
     m.created_at_ms,m.updated_at_ms,m.strength,m.strength_on,m.evidence_count,
-    m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first";
+    m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first,
+    m.source_scope,m.is_private,m.group_summary";
 
 #[derive(Debug)]
 pub(in crate::memory) struct Memory {
@@ -39,6 +43,9 @@ pub(in crate::memory) struct Memory {
     pub pending: bool,
     pub role_quote: Option<String>,
     pub role_first: bool,
+    pub source_scope: String,
+    pub is_private: bool,
+    pub group_summary: Option<String>,
 }
 
 impl Memory {
@@ -70,6 +77,9 @@ impl Memory {
             pending: row.get(21)?,
             role_quote: row.get(22)?,
             role_first: row.get(23)?,
+            source_scope: row.get(24)?,
+            is_private: row.get(25)?,
+            group_summary: row.get(26)?,
         })
     }
 
@@ -237,6 +247,29 @@ pub(super) fn revisions(conn: &Connection, card: &str, at: i64) -> DbResult<()> 
 }
 
 impl Store {
+    pub(crate) fn detach_group_evidence(conn: &Connection, group: &str, at: i64) -> DbResult<()> {
+        let mut retire = conn.prepare_cached(
+            "UPDATE memories AS m SET retired=2,pending=0,updated_at_ms=?2
+             WHERE source_scope='group:'||?1 AND retired=0 AND EXISTS (
+                SELECT 1 FROM memory_evidence e JOIN group_messages s
+                ON s.group_id=e.conversation_id AND s.message_id=e.message_id
+                WHERE e.card_id=m.card_id AND e.note_id=m.note_id AND s.group_id=?1 AND s.recalled=1)
+             RETURNING card_id",
+        )?;
+        let cards = retire.query_map(params![group, at], |row| row.get::<_, String>(0))?
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        for card in cards {
+            changed(conn, &card, at)?;
+        }
+        conn.execute(
+            "DELETE FROM memory_evidence AS e WHERE e.conversation_id=?1 AND EXISTS (
+                SELECT 1 FROM memories m WHERE m.card_id=e.card_id AND m.note_id=e.note_id
+                AND m.source_scope='group:'||?1)",
+            [group],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn count_entries(&self, card: &str) -> DbResult<u32> {
         Ok(self.connect(None)?.query_row(
             "SELECT count(*) FROM memories WHERE card_id=?1",
@@ -321,6 +354,8 @@ impl Store {
                 let terms = index(&[text,subject,role.as_deref().unwrap_or("")]);
                 tx.execute("UPDATE memories SET content=?3,subject=?4,normalized=?5,terms=?6,importance=?7,
                     topic=CASE WHEN origin=1 AND topic LIKE 'manual:%' THEN 'manual:'||?5 ELSE topic END,
+                    group_summary=CASE WHEN content=?3 THEN group_summary END,
+                    is_private=is_private OR (source_scope<>'dm' AND content<>?3),
                     pinned=?8,archived=archived AND NOT ?8,updated_at_ms=?9,pending=1
                     WHERE card_id=?1 AND note_id=?2",params![card,key,text,subject,normalized,terms,importance,pinned,at])?;
                 tx.execute("DELETE FROM memory_entities WHERE card_id=?1 AND note_id=?2 AND instr(?3,entity)=0",
@@ -328,7 +363,7 @@ impl Store {
                 tx.execute("UPDATE role_memory SET impression='' WHERE card_id=?1 AND manual_impression=0
                     AND EXISTS(SELECT 1 FROM portrait_sources WHERE card_id=?1 AND note_id=?2)",params![card,key])?;
             } else {
-                if tx.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND normalized=?2 AND retired=0
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND normalized=?2 AND retired=0 AND source_scope='dm'
                     AND (expires_on IS NULL OR expires_on>=?3))", params![card,normalized,today], |row| row.get::<_, bool>(0))? {
                     return Ok(());
                 }
@@ -353,6 +388,7 @@ impl Store {
         valid_day(today)?;
         self.ensure_role(card)?;
         let at = now_ms();
+        let private_request = explicitly_private(&crate::stickers::without_captions(request_text));
         self.write(request, |tx| {
             let cutoff: i64 = tx.query_row("SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0", [card], |row| row.get(0))?;
             if cutoff != 0 && source_at <= cutoff {
@@ -362,15 +398,22 @@ impl Store {
             for note in notes.into_iter().filter_map(|note| note.grounded(request_text, today)) {
                 let normalized = normalize(&note.fact);
                 let subject = subject_boundary(&note.fact).unwrap_or_default();
-                let existing: Option<(String, String, i64, bool, u8)> = tx.query_row(
-                    "SELECT note_id,normalized,source_at_ms,pinned,origin FROM memories
-                     WHERE card_id=?1 AND retired=0 AND kind=0
+                let mut is_private = private_request;
+                let existing: Option<(String, String, i64, bool, u8, bool)> = tx.query_row(
+                    "SELECT note_id,normalized,source_at_ms,pinned,origin,is_private FROM memories
+                     WHERE card_id=?1 AND retired=0 AND kind=0 AND source_scope='dm'
                      AND ((topic=?2 AND subject=?3) OR normalized=?4)
                      ORDER BY topic=?2 DESC,source_at_ms DESC LIMIT 1",
                     params![card,note.topic,subject,normalized],
-                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+                    |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
                 ).optional()?;
-                if let Some((old_id, old_key, old_at, pinned, origin)) = existing {
+                if let Some((old_id, old_key, old_at, pinned, origin, old_private)) = existing {
+                    is_private |= old_private;
+                    if private_request && !old_private && old_key == normalized {
+                        tx.execute("UPDATE memories SET is_private=1,group_summary=NULL WHERE card_id=?1 AND note_id=?2",
+                            params![card,old_id])?;
+                        wrote = true;
+                    }
                     if pinned || origin == 1 || old_at > source_at {
                         continue;
                     }
@@ -392,10 +435,10 @@ impl Store {
                 }
                 let id = id()?;
                 tx.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,
-                    terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,expires_on)
-                    VALUES(?1,?2,0,2,?3,?4,?5,?6,?7,5,?8,?9,?8,?10,?10,?11)", params![
+                    terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,expires_on,is_private)
+                    VALUES(?1,?2,0,2,?3,?4,?5,?6,?7,5,?8,?9,?8,?10,?10,?11,?12)", params![
                     card,id,note.topic,subject,note.fact,normalized,note.request_terms(request_text),
-                    source_at,at,today,note.expires_on])?;
+                    source_at,at,today,note.expires_on,is_private])?;
                 link_at(tx, card, &id, source_at)?;
                 wrote = true;
             }
@@ -428,20 +471,25 @@ impl Store {
                 WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_at_ms<=?2
                 AND (m.expires_on IS NULL OR m.expires_on>=?3)"
             ))?;
-            let mut matched = None;
+            let mut matched: Vec<Memory> = Vec::new();
             for record in query.query_map(params![card, source_at, today], Memory::read)? {
                 let record = record?;
                 if target.matches(&record.topic) || target.matches(&record.wire_text()) {
-                    if matched.replace(record).is_some() {
-                        matched = None;
+                    if matched.first().is_some_and(|first| {
+                        first.kind != record.kind || first.normalized != record.normalized
+                    }) {
+                        matched.clear();
                         break;
                     }
+                    matched.push(record);
                 }
             }
             let at = now_ms();
             let background = super::history::forget_background(tx, card, target)?;
-            if let Some(note) = matched {
-                set_visibility(tx, card, &note.id, false, true, today, at)?;
+            if !matched.is_empty() {
+                for note in matched {
+                    set_visibility(tx, card, &note.id, false, true, today, at)?;
+                }
                 Ok(true)
             } else if background {
                 revisions(tx, card, at)?;
@@ -530,6 +578,9 @@ impl Store {
             delete_contents(tx, card)?;
             tx.execute("DELETE FROM conversations WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM character_daily_plans WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM role_sticker_taste WHERE card_id=?1", [card])?;
+            tx.execute("DELETE FROM role_sticker_pocket WHERE card_id=?1", [card])?;
+            crate::api::group_chat::remove_card_memberships(tx, card)?;
             tx.execute("DELETE FROM character_live_states WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM proactive_role_state WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM detached_jobs WHERE card_id=?1", [card])?;
@@ -567,7 +618,7 @@ fn set_visibility(
 fn link_explicit_source(conn: &Connection, card: &str, id: &str) -> DbResult<()> {
     let at = conn
         .query_row(
-            "SELECT source_at_ms FROM memories WHERE card_id=?1 AND note_id=?2 AND origin=2",
+            "SELECT source_at_ms FROM memories WHERE card_id=?1 AND note_id=?2 AND origin=2 AND source_scope='dm'",
             params![card, id],
             |row| row.get(0),
         )

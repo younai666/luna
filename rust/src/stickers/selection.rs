@@ -1,0 +1,390 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::api::provider_config::CharacterCardDto;
+use crate::api::stickers::StickerMediaDto;
+use crate::memory::{now_ms, terms, DbResult, Store};
+use crate::proactive_engine::secure_random_u64;
+
+use super::{decode_sticker, COLUMNS};
+
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 24 * 60 * MINUTE;
+const MIN_SCORE: f64 = 3.5;
+
+const VIBES: &[(&str, &[&str])] = &[
+    (
+        "软萌猫狗",
+        &[
+            "软萌", "猫狗", "猫咪", "小猫", "萌宠", "小狗", "可爱", "cute", "kitten", "puppy",
+        ],
+    ),
+    (
+        "抽象熊猫头",
+        &["熊猫", "抽象", "无厘头", "沙雕", "absurd", "panda"],
+    ),
+    ("二次元", &["二次元", "动漫", "漫画", "anime", "manga"]),
+    (
+        "冷淡极简",
+        &["极简", "冷淡", "克制", "冷幽默", "minimal", "deadpan"],
+    ),
+    (
+        "阴阳怪气",
+        &["阴阳", "毒舌", "嘴硬", "反讽", "sarcas", "snark"],
+    ),
+    ("土味", &["土味", "俗气", "乡土", "cheesy", "corny"]),
+    (
+        "真人影视梗",
+        &["真人", "影视", "电影", "剧照", "live-action", "movie"],
+    ),
+];
+
+pub(super) fn category(value: &str) -> &'static str {
+    let value = value.to_lowercase();
+    if let Some((name, _)) = VIBES.iter().find(|(name, _)| value.contains(name)) {
+        return name;
+    }
+    VIBES
+        .iter()
+        .find(|(_, cues)| cues.iter().any(|cue| value.contains(cue)))
+        .map_or("其他", |(name, _)| name)
+}
+
+#[derive(Debug)]
+pub(super) struct Taste {
+    pub preferred: BTreeSet<String>,
+    pub avoid: BTreeSet<String>,
+    pub tendency: f64,
+}
+
+fn mentions(text: &str, cues: &[&str]) -> bool {
+    cues.iter().any(|cue| text.contains(cue))
+}
+
+pub(crate) fn playful_context(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    !mentions(
+        &lower,
+        &[
+            "别存",
+            "别收藏",
+            "别偷",
+            "不要存",
+            "别再发",
+            "严肃点",
+            "请认真",
+            "求救",
+            "去世",
+            "don't save",
+            "don't use",
+            "be serious",
+            "passed away",
+        ],
+    )
+}
+
+fn derive_taste(card: &CharacterCardDto) -> Taste {
+    let persona = format!(
+        "{}\n{}\n{}",
+        card.description, card.character_setting, card.chat_style
+    )
+    .to_lowercase();
+    let cold = mentions(
+        &persona,
+        &[
+            "高冷",
+            "寡言",
+            "不苟言笑",
+            "冷淡",
+            "serious",
+            "aloof",
+            "stoic",
+        ],
+    );
+    let playful = mentions(
+        &persona,
+        &["活泼", "俏皮", "爱开玩笑", "搞怪", "斗图", "playful"],
+    );
+    let soft = mentions(&persona, &["温柔", "软萌", "可爱", "gentle", "sweet"]);
+    let mut preferred = BTreeSet::new();
+    let mut avoid = BTreeSet::new();
+    for clause in persona.split(['。', '！', '？', '；', '，', '.', ';', ',', '\n']) {
+        let explicit_avoid = mentions(
+            clause,
+            &[
+                "不喜欢",
+                "讨厌",
+                "反感",
+                "不用",
+                "从不",
+                "不发",
+                "avoid",
+                "dislike",
+                "hate",
+            ],
+        );
+        for (vibe, cues) in VIBES {
+            if mentions(clause, cues) {
+                if explicit_avoid {
+                    avoid.insert((*vibe).to_owned());
+                } else {
+                    preferred.insert((*vibe).to_owned());
+                }
+            }
+        }
+    }
+    if cold {
+        preferred.insert("冷淡极简".to_owned());
+        for vibe in ["土味", "抽象熊猫头"] {
+            if !preferred.contains(vibe) {
+                avoid.insert(vibe.to_owned());
+            }
+        }
+    }
+    if soft && !cold {
+        preferred.insert("软萌猫狗".to_owned());
+    }
+    preferred.retain(|vibe| !avoid.contains(vibe));
+    let tendency = if cold {
+        0.48
+    } else if playful {
+        0.88
+    } else {
+        0.68
+    };
+    Taste {
+        preferred,
+        avoid,
+        tendency,
+    }
+}
+
+pub(super) fn taste(store: &Store, card: &CharacterCardDto) -> DbResult<Taste> {
+    let existing = store.read_with(|conn| {
+        Ok(conn.query_row(
+            "SELECT preferred_vibes,avoid_vibes,usage_tendency FROM role_sticker_taste WHERE card_id=?1",
+            [&card.id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?)),
+        ).optional()?)
+    })?;
+    if let Some((preferred, avoid, tendency)) = existing {
+        return Ok(Taste {
+            preferred: serde_json::from_str(&preferred)?,
+            avoid: serde_json::from_str(&avoid)?,
+            tendency,
+        });
+    }
+    let taste = derive_taste(card);
+    store.write_with(|tx| {
+        tx.execute(
+            "INSERT OR IGNORE INTO role_sticker_taste(card_id,preferred_vibes,avoid_vibes,
+                 usage_tendency,updated_at_ms) VALUES(?1,?2,?3,?4,?5)",
+            params![
+                card.id,
+                serde_json::to_string(&taste.preferred)?,
+                serde_json::to_string(&taste.avoid)?,
+                taste.tendency,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    })?;
+    Ok(taste)
+}
+
+pub(crate) fn retrieve(
+    store: &Store,
+    card: &CharacterCardDto,
+    keyword: &str,
+    excluded: &[String],
+) -> DbResult<Option<StickerMediaDto>> {
+    retrieve_with_style(store, card, keyword, excluded, &BTreeMap::new())
+}
+
+pub(crate) fn retrieve_with_style(
+    store: &Store, card: &CharacterCardDto, keyword: &str, excluded: &[String],
+    style: &BTreeMap<String, f64>,
+) -> DbResult<Option<StickerMediaDto>> {
+    let taste = taste(store, card)?;
+    let matches =
+        store.read_with(|conn| rank(conn, &card.id, &taste, keyword, excluded, now_ms(), style))?;
+    let sum = matches.iter().map(|(score, _)| *score).sum::<f64>();
+    let mut draw = random_unit() * sum;
+    for (score, item) in matches {
+        draw -= score;
+        if draw <= 0.0 {
+            return Ok(Some(item));
+        }
+    }
+    Ok(None)
+}
+
+fn rank(
+    conn: &Connection,
+    card: &str,
+    taste: &Taste,
+    keyword: &str,
+    excluded: &[String],
+    now: i64,
+    style: &BTreeMap<String, f64>,
+) -> DbResult<Vec<(f64, StickerMediaDto)>> {
+    let tokens = terms::terms(keyword);
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+    // terms() emits only alphanumerics. Quote each FTS term as a literal.
+    let expression = tokens
+        .iter()
+        .map(|token| format!("\"{token}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    let qualified = COLUMNS
+        .split(',')
+        .map(|column| format!("s.{}", column.trim()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut query = conn.prepare_cached(&format!(
+        "SELECT {qualified},s.vibe,ai_stickers_fts.terms,coalesce(p.affinity,0),
+            p.stolen_at_ms,p.last_sent_at_ms
+         FROM ai_stickers_fts JOIN stickers s ON s.rowid=ai_stickers_fts.rowid
+         LEFT JOIN role_sticker_pocket p ON p.sticker_id=s.sticker_id AND p.card_id=?2
+         WHERE ai_stickers_fts MATCH ?1 ORDER BY bm25(ai_stickers_fts),s.sticker_id",
+    ))?;
+    let mut rows = query.query(params![expression, card])?;
+    let mut scored = Vec::new();
+    while let Some(row) = rows.next()? {
+        let sticker = decode_sticker(row)?;
+        let vibe: String = row.get(11)?;
+        if taste.avoid.contains(&vibe) || excluded.contains(&sticker.sticker_id) {
+            continue;
+        }
+        let sent: Option<i64> = row.get(15)?;
+        if sent.is_some_and(|at| now - at < 45 * MINUTE) {
+            continue;
+        }
+        let indexed: String = row.get(12)?;
+        let matching = indexed
+            .split(' ')
+            .filter(|term| tokens.contains(*term))
+            .count();
+        let coverage = matching as f64 / tokens.len() as f64;
+        // Require semantic relevance even for a favorite or a freshly stolen image.
+        let lexical = 5.0 * coverage + 0.4 * matching.min(6) as f64;
+        if lexical < MIN_SCORE {
+            continue;
+        }
+        let affinity: f64 = row.get(13)?;
+        let stolen: Option<i64> = row.get(14)?;
+        let freshness = stolen.map_or(0.0, |at| {
+            1.65 * (1.0 - (now - at).max(0) as f64 / (2 * DAY) as f64).max(0.0)
+        });
+        let cooldown = sent.map_or(0.0, |at| {
+            (1.0 - (now - at) as f64 / (12 * 60 * MINUTE) as f64).max(0.0)
+        });
+        let score = lexical + affinity + freshness + f64::from(taste.preferred.contains(&vibe))
+            + style.get(&vibe).copied().unwrap_or_default() - cooldown;
+        if score >= MIN_SCORE {
+            scored.push((score, sticker.media()));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(3);
+    Ok(scored)
+}
+
+pub(super) fn random_unit() -> f64 {
+    (secure_random_u64() >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+pub(crate) fn record_delivery(conn: &Connection, card: &str, id: &str, at: i64) -> DbResult<()> {
+    let changed = conn.execute(
+        "INSERT INTO role_sticker_pocket(card_id,sticker_id,affinity,last_sent_at_ms)
+         SELECT ?1,sticker_id,0.1,?3 FROM stickers WHERE sticker_id=?2 AND library_scope='ai'
+         ON CONFLICT(card_id,sticker_id) DO UPDATE SET last_sent_at_ms=excluded.last_sent_at_ms
+         WHERE last_sent_at_ms IS NULL OR last_sent_at_ms<excluded.last_sent_at_ms",
+        params![card, id, at],
+    )?;
+    if changed > 0 {
+        conn.execute(
+            "UPDATE stickers SET use_count=use_count+1,last_used_at_ms=max(coalesce(last_used_at_ms,0),?2)
+             WHERE sticker_id=?1 AND library_scope='ai'",
+            params![id,at],
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO sticker_history_labels(sha256,emotion,vibe,description,tags)
+             SELECT sha256,emotion,vibe,description,tags FROM stickers
+             WHERE sticker_id=?1 AND tagged_at_ms IS NOT NULL",
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn feedback(
+    store: &Store,
+    card: &str,
+    id: &str,
+    message_id: &str,
+    text: &str,
+    replied_with_sticker: bool,
+) -> DbResult<()> {
+    let text = text.to_lowercase();
+    let delta = if mentions(
+        &text,
+        &[
+            "别发",
+            "不喜欢",
+            "难看",
+            "不好笑",
+            "别用",
+            "stop sending",
+            "don't like",
+        ],
+    ) {
+        -0.45
+    } else if mentions(
+        &text,
+        &[
+            "哈哈",
+            "笑死",
+            "好可爱",
+            "喜欢这张",
+            "有梗",
+            "lmao",
+            "lol",
+            "😂",
+            "🤣",
+        ],
+    ) {
+        0.25
+    } else if replied_with_sticker {
+        0.12
+    } else {
+        return Ok(());
+    };
+    store.write_with(|tx| {
+        tx.execute(
+            "UPDATE role_sticker_pocket SET affinity=max(-1.5,min(2.0,affinity+?4)),last_feedback_message_id=?3
+             WHERE card_id=?1 AND sticker_id=?2 AND last_feedback_message_id IS NOT ?3
+               AND last_sent_at_ms>?5",
+            params![card,id,message_id,delta,now_ms()-DAY],
+        )?;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+pub(super) fn ranked_ids(
+    conn: &Connection,
+    card: &CharacterCardDto,
+    keyword: &str,
+    excluded: &[String],
+    now: i64,
+) -> Vec<String> {
+    rank(conn, &card.id, &derive_taste(card), keyword, excluded, now, &BTreeMap::new())
+        .unwrap()
+        .into_iter()
+        .map(|(_, item)| item.sticker_id.unwrap())
+        .collect()
+}

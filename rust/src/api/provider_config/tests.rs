@@ -13,6 +13,176 @@ use super::character::{SCENE_WRITER_SYSTEM_PROMPT, active_card_ref, active_chara
 use super::image::image_request_config;
 
 #[test]
+fn group_api_commits_in_plan_order_and_cancels_an_in_flight_old_reply() {
+    let _lock = STATE_TEST_LOCK.lock().unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(assert_group_api_commit_order());
+}
+
+async fn assert_group_api_commit_order() {
+    use crate::api::group_chat::*;
+    use crate::memory::Store;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let old_dir = storage_dir_clone();
+    let old_state = state_mutex().lock().unwrap().clone();
+    let old_keys = std::mem::take(&mut *key_pool(false).lock().unwrap());
+    let root = std::env::temp_dir().join(crate::background_inbox::unique_id("group_provider_test"));
+    init_storage(root.to_string_lossy().into_owned()).unwrap();
+    assert!(get_user_nickname().is_empty());
+    assert_eq!(set_user_nickname(" 白茶 ".into()).unwrap(), "白茶");
+    let stored: Value = serde_json::from_slice(&fs::read(root.join(CONFIG_SUBDIR).join(STATE_FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(stored["user_nickname"], "白茶");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (pending, pending_call) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut payloads: Vec<Value> = Vec::new();
+        let responses = [
+            r#"{"mode":"respond","speakers":[{"n":1},{"n":2,"after":1}]}"#,
+            "前一位先回了",
+            "[[QREF:1]]后一位接梗",
+            "",
+        ];
+        for (index, content) in responses.into_iter().enumerate() {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).await.unwrap();
+            payloads.push(serde_json::from_slice(&bytes).unwrap());
+            if index == 3 {
+                pending.send(()).unwrap();
+                // The client drops the connection when the next user turn wins.
+                let mut extra = Vec::new();
+                reader.read_to_end(&mut extra).await.unwrap();
+                return payloads;
+            }
+            let body = serde_json::json!({"choices":[{"message":{"content":content}}]}).to_string();
+            let wire = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            reader.get_mut().write_all(wire.as_bytes()).await.unwrap();
+        }
+        payloads
+    });
+    let primary = default_character_card_id();
+    let second = "card_group_runner".to_owned();
+    let no_key = "card_group_no_key".to_owned();
+    set_runtime_model_keys(false, vec!["local-only".into()], vec!["synthetic-local-key".into()], None);
+    for (id, name) in [(&second, "小楼"), (&no_key, "没有模型的角色")] {
+        save_character_card(CharacterCardDto {
+            id: id.clone(), name: name.into(), is_default: false, ..CharacterCardDto::default()
+        }, false).unwrap();
+    }
+    for card in [&primary, &second, &no_key] {
+        save_provider_config(ApiProtocol::OpenAiCompatible, base.clone(), "fixture-text".into(), vec![],
+            16_384, 8_000, ReasoningEffort::Low, Some(card.clone()),
+            if card == &no_key { None } else { Some("local-only".into()) },
+        ).unwrap();
+    }
+    let member = |id: &String| GroupMemberInput {
+        card_id: id.clone(), nickname: format!("群内{id}"), role_summary: String::new(),
+    };
+    assert!(create_chat_group("只有一人".into(), String::new(), vec![member(&primary)]).is_err());
+    let group = create_chat_group("群聊验收".into(), "周五出发".into(), vec![member(&primary), member(&second)]).unwrap().group.group_id;
+    assert_eq!(load_chat_group(group.clone()).unwrap().effective_user_name, "白茶");
+    assert_eq!(set_group_user_nickname(group.clone(), "小茶".into()).unwrap().effective_user_name, "小茶");
+    assert_eq!(add_chat_group_member(group.clone(), member(&no_key)).unwrap().group.member_count, 3);
+    assert!(add_chat_group_member(group.clone(), member(&no_key)).is_err());
+    assert!(remove_chat_group_member(group.clone(), no_key.clone()).unwrap().members.iter().all(|member| member.card_id != no_key));
+    add_chat_group_member(group.clone(), member(&no_key)).unwrap();
+    assert_eq!(update_chat_group(group.clone(), "群聊 A".into(), "周五出发".into()).unwrap().group.name, "群聊 A");
+    assert_eq!(list_chat_groups().unwrap().len(), 1);
+
+    let input = |id: &str, content: &str, mentions: Vec<String>| GroupUserMessageInput {
+        message_id: id.into(), sender_name: "我".into(), content: content.into(), mentioned_card_ids: mentions,
+        is_mention_all: false, sticker: None, photo_count: 0, reply_to_message_id: None, local_offset_minutes: 540,
+    };
+    let first = plan_group_turn(group.clone(), input("hello", "救命这也太离谱了！", vec![])).await.unwrap();
+    assert_eq!(load_active_group_plan(group.clone()).unwrap().as_ref(), Some(&first));
+    assert_eq!(first.speakers.len(), 2);
+    assert!(first.speakers.iter().all(|member| member.card_id != no_key));
+    assert_eq!(first.speakers[1].after_card_id.as_ref(), Some(&first.speakers[0].card_id));
+    let earlier = first.speakers[0].card_id.clone();
+    let later = first.speakers[1].card_id.clone();
+    assert_eq!(generate_group_reply(group.clone(), first.turn_id.clone(), later.clone(), vec![])
+        .await.unwrap().status, GroupReplyStatus::Waiting);
+    let one = generate_group_reply(group.clone(), first.turn_id.clone(), earlier.clone(), vec![]).await.unwrap();
+    assert_eq!(one.status, GroupReplyStatus::Sent);
+    assert_eq!(plan_group_turn(group.clone(), input("hello", "重试", vec![])).await.unwrap(), first);
+    let replay = generate_group_reply(group.clone(), first.turn_id.clone(), earlier, vec![]).await.unwrap();
+    assert_eq!(replay, one);
+    let two = generate_group_reply(group.clone(), first.turn_id.clone(), later, vec![]).await.unwrap();
+    assert_eq!(two.messages[0].reply_to_message_id.as_deref(), Some(one.messages[0].message_id.as_str()));
+    let history = list_group_messages(group.clone(), None, 80).unwrap();
+    assert_eq!(history.len(), 3);
+
+    let waiting = plan_group_turn(group.clone(), input("in_flight", "这句话问你", vec![primary.clone()])).await.unwrap();
+    let old = tokio::spawn(generate_group_reply(group.clone(), waiting.turn_id, primary.clone(), vec![]));
+    tokio::time::timeout(Duration::from_secs(2), pending_call).await.unwrap().unwrap();
+    let next = plan_group_turn(group.clone(), input("new", "这句才是问题", vec![primary])).await.unwrap();
+    assert_eq!(next.speakers.len(), 1);
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), old).await.unwrap().unwrap().unwrap().status, GroupReplyStatus::Superseded);
+    let wires = tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+    assert_eq!(wires[0]["max_tokens"], 160);
+    assert_eq!(wires[0]["reasoning_effort"], "none");
+    assert_eq!(wires[0]["enable_thinking"], false);
+    assert_eq!(wires[1]["reasoning_effort"], "low");
+    let system = wires[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("<user_identity>用户昵称（资料）：\"白茶\"</user_identity>"));
+    assert!(!system.contains("小茶"));
+    let linked = wires[2]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(linked.contains("前一位先回了") && linked.contains("LUNA_CONTEXT"));
+    assert!(linked.contains("小茶"));
+    assert_eq!(list_group_messages(group.clone(), None, 80).unwrap().len(), 5);
+    let sqlite = Store::current().unwrap();
+    sqlite.read_with(|db| {
+        let counts: (u32, u32, u32) = db.query_row(
+            "SELECT (SELECT count(*) FROM character_live_states),
+                    (SELECT count(*) FROM character_daily_plans),
+                    (SELECT count(*) FROM conversations)", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        )?;
+        assert_eq!(counts, (0, 0, 0));
+        Ok(())
+    }).unwrap();
+    delete_character_card(second.clone()).unwrap();
+    assert_eq!(load_chat_group(group.clone()).unwrap().members.len(), 2);
+    assert!(list_group_messages(group.clone(), None, 80).unwrap().iter()
+        .any(|message| message.sender_card_id.as_ref() == Some(&second)));
+    let mut additions = vec![];
+    for (id, name) in [("join_a", "阿泽"), ("join_b", "墨墨")] {
+        let library = save_character_card(CharacterCardDto { id: id.into(), name: name.into(), ..CharacterCardDto::default() }, false).unwrap();
+        let card = library.cards.iter().find(|card| card.id == id).unwrap();
+        additions.push(GroupMemberInput { card_id: card.id.clone(), nickname: String::new(), role_summary: String::new() });
+    }
+    let invitation = add_chat_group_members_with_event(group.clone(), additions, 540).unwrap();
+    let event = invitation.event.unwrap();
+    assert_eq!(event.content, "小茶邀请“阿泽”、“墨墨”加入了群聊");
+    assert_eq!(load_pending_group_trigger(group.clone()).unwrap().unwrap().message_id, event.message_id);
+    let left = remove_chat_group_members_with_event(group.clone(), vec!["join_a".into(), "join_b".into()], 540).unwrap();
+    assert_eq!(left.details.members.len(), 2);
+    assert_eq!(left.event.unwrap().content, "“阿泽”、“墨墨”离开了群聊");
+    delete_chat_group(group).unwrap();
+
+    *state_mutex().lock().unwrap() = old_state;
+    *STORAGE_DIR.lock().unwrap() = old_dir;
+    *key_pool(false).lock().unwrap() = old_keys;
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn scene_writer_distinguishes_a_draft_from_an_alternative() {
     let mut request = SceneDraftRequestDto {
         card_id: None,
@@ -412,8 +582,10 @@ fn migrates_and_isolates_card_models_and_key_bindings() {
 #[test]
 fn stored_credentials_are_limited_to_their_origin() {
     let _lock = STATE_TEST_LOCK.lock().unwrap();
-    let mut state = CardModels::default();
-    state.base_url = "https://text.example/v1".into();
+    let mut state = CardModels {
+        base_url: "https://text.example/v1".into(),
+        ..CardModels::default()
+    };
     state.image_provider.base_url = "https://image.example/v1".into();
     let previous_text = std::mem::take(&mut *key_pool(false).lock().unwrap());
     let previous_image = std::mem::take(&mut *key_pool(true).lock().unwrap());

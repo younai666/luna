@@ -57,6 +57,9 @@ class MainActivity : FlutterActivity() {
         LunaForegroundState.activeRoleCardId?.let { activeId ->
             LunaNotificationManager.clearRoleNotification(this, activeId)
         }
+        LunaForegroundState.activeGroupId?.let { groupId ->
+            LunaNotificationManager.clearGroupNotification(this, groupId)
+        }
     }
 
     override fun onStop() {
@@ -77,6 +80,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         LunaForegroundState.isAppInForeground = false
+        LunaForegroundState.activeGroupId = null
         providerVpnObserver?.close()
         providerVpnObserver = null
         tasks.isActivityDestroyed = true
@@ -110,6 +114,20 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent?, isWarmLaunch: Boolean) {
+        if (intent != null && media.acceptShareIntent(intent)) {
+            // The bridge owns the URI references until the destination is chosen.
+            // Consuming the activity intent prevents opening the picker again on recreation.
+            setIntent(Intent(Intent.ACTION_MAIN))
+            return
+        }
+        val groupId = intent?.getStringExtra(LunaNotificationManager.EXTRA_DEEP_LINK_GROUP_ID)
+            ?: intent?.data?.takeIf { it.scheme == "luna" && it.host == "group" }?.lastPathSegment
+        if (!groupId.isNullOrBlank()) {
+            LunaNotificationManager.clearGroupNotification(this, groupId)
+            LunaForegroundState.setPendingGroupDeepLink(groupId)
+            setIntent(Intent(Intent.ACTION_MAIN))
+            return
+        }
         val cardId = extractDeepLinkCardId(intent) ?: return
         LunaNotificationManager.clearRoleNotification(this, cardId)
         if (isWarmLaunch) {

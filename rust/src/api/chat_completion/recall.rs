@@ -257,6 +257,7 @@ mod tests {
             consecutive_reactions: 0,
             last_recall_at_ms: None,
             user_turns_since_recall: Some(1),
+            ..Default::default()
         };
         assert!(window_open(&context, 0));
         context.user_turns_since_recall = None;

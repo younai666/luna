@@ -15,12 +15,16 @@ class LunaCharacterAvatar extends StatelessWidget {
     required this.displayName,
     this.avatarPath = '',
     this.size = 50.0,
+    this.cornerRadius,
+    this.adaptiveMonogram = false,
   });
 
   final String cardId;
   final String displayName;
   final String avatarPath;
   final double size;
+  final double? cornerRadius;
+  final bool adaptiveMonogram;
 
   static const List<(Color, Color)> _darkPalettes = <(Color, Color)>[
     (Color(0xFF42324B), Color(0xFF282032)),
@@ -61,6 +65,8 @@ class LunaCharacterAvatar extends StatelessWidget {
         LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
     final Color ink = LunaBackdropStyle.glassForegroundOf(context);
     final Color borderColor = ink.withValues(alpha: isLight ? 0.14 : 0.18);
+    final radius = cornerRadius;
+    final borderWidth = radius == null ? .75 : .5;
 
     return LunaWallpaperAvailability(
       path: avatarPath,
@@ -76,20 +82,31 @@ class LunaCharacterAvatar extends StatelessWidget {
                 cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
                     .round()
                     .clamp(64, 512),
-                errorBuilder: (_, _, _) => _monogram(isLight, ink),
+                errorBuilder: (context, _, _) =>
+                    _monogram(context, isLight, ink),
               )
-            : _monogram(isLight, ink);
+            : _monogram(context, isLight, ink);
 
         return SizedBox.square(
           dimension: size,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: borderColor, width: 0.75),
+              shape: radius == null ? BoxShape.circle : BoxShape.rectangle,
+              borderRadius: radius == null
+                  ? null
+                  : BorderRadius.circular(radius),
+              border: Border.all(color: borderColor, width: borderWidth),
             ),
             child: Padding(
-              padding: const EdgeInsets.all(0.75),
-              child: ClipOval(child: content),
+              padding: EdgeInsets.all(borderWidth),
+              child: radius == null
+                  ? ClipOval(child: content)
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        (radius - borderWidth).clamp(0.0, radius),
+                      ),
+                      child: content,
+                    ),
             ),
           ),
         );
@@ -97,10 +114,16 @@ class LunaCharacterAvatar extends StatelessWidget {
     );
   }
 
-  Widget _monogram(bool isLight, Color ink) {
+  Widget _monogram(BuildContext context, bool isLight, Color ink) {
     final int idx = _paletteIndex(cardId.isEmpty ? displayName : cardId);
-    final (Color top, Color bottom) =
-        isLight ? _lightPalettes[idx] : _darkPalettes[idx];
+    final (Color top, Color bottom) = adaptiveMonogram
+        ? _adaptivePalette(context, idx)
+        : isLight
+        ? _lightPalettes[idx]
+        : _darkPalettes[idx];
+    final foreground = adaptiveMonogram
+        ? LunaColors.onFill(Color.lerp(top, bottom, .5)!)
+        : ink.withValues(alpha: isLight ? 0.86 : 0.94);
     final String initial = _initialOf(displayName);
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -115,13 +138,23 @@ class LunaCharacterAvatar extends StatelessWidget {
           initial,
           maxLines: 1,
           style: TextStyle(
-            color: ink.withValues(alpha: isLight ? 0.86 : 0.94),
+            color: foreground,
             fontSize: size * 0.42,
             fontWeight: FontWeight.w700,
             height: 1.0,
           ),
         ),
       ),
+    );
+  }
+
+  (Color, Color) _adaptivePalette(BuildContext context, int index) {
+    final scheme = Theme.of(context).colorScheme;
+    final surface = LunaBackdropStyle.solidColorOf(context) ?? scheme.surface;
+    final tint = .12 + index * .022;
+    return (
+      Color.alphaBlend(scheme.primary.withValues(alpha: tint), surface),
+      Color.alphaBlend(scheme.primary.withValues(alpha: tint + .06), surface),
     );
   }
 }

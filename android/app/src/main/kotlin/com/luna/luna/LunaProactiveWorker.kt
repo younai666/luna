@@ -2,10 +2,13 @@ package com.luna.luna
 
 import android.content.Context
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 internal class LunaProactiveWorker(
     appContext: Context,
@@ -14,17 +17,27 @@ internal class LunaProactiveWorker(
     companion object {
         private const val TAG = "LunaProactiveWorker"
         const val KEY_CARD_ID = "card_id"
+        const val KEY_GROUP_ID = "group_id"
         private const val WAKELOCK_TIMEOUT_MS = 120_000L
+        private const val GROUP_WORK_BUDGET_MS = 105_000L
+        private val runningGroups = ConcurrentHashMap.newKeySet<String>()
+
+        fun isGroupRunning(groupId: String): Boolean = runningGroups.contains(groupId)
     }
 
     override fun doWork(): Result {
         val cardId = inputData.getString(KEY_CARD_ID)
-        if (cardId.isNullOrBlank()) return Result.failure()
+        val groupId = inputData.getString(KEY_GROUP_ID)
+        if (cardId.isNullOrBlank() == groupId.isNullOrBlank()) return Result.failure()
 
         if (!LunaVaultAccess.isUserUnlocked(applicationContext)) {
             return Result.retry()
         }
+        if (groupId != null && groupId.isNotBlank()) return doGroupWork(groupId)
+        return doRoleWork(checkNotNull(cardId))
+    }
 
+    private fun doRoleWork(cardId: String): Result {
         val pm = applicationContext.getSystemService(PowerManager::class.java)
         val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "luna:proactive_$cardId")
         wakeLock?.setReferenceCounted(false)
@@ -88,6 +101,63 @@ internal class LunaProactiveWorker(
             } catch (_: Throwable) {
                 // Ignore.
             }
+        }
+    }
+
+    private fun doGroupWork(groupId: String): Result {
+        if (!runningGroups.add(groupId)) return Result.retry()
+        val context = applicationContext
+        val pm = context.getSystemService(PowerManager::class.java)
+        val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "luna:group_proactive")
+        val finishBy = SystemClock.elapsedRealtime() + GROUP_WORK_BUDGET_MS
+        try {
+            wakeLock?.setReferenceCounted(false)
+            wakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+            var waveId = ""
+            var stepAt = 0L
+            while (!isStopped) {
+                val waitMs = (stepAt - System.currentTimeMillis()).coerceAtLeast(0)
+                if (waitMs + SystemClock.elapsedRealtime() >= finishBy) break
+                if (waitMs > 0) Thread.sleep(waitMs)
+                if (isStopped) break
+                val timeLeft = finishBy - SystemClock.elapsedRealtime()
+                if (timeLeft <= 0) break
+                val future = LunaNativeBridge.boundedDispatcher.submit(Callable {
+                    LunaNativeBridge.executeGroupProactiveTick(context, groupId, waveId)
+                })
+                val response = try {
+                    future.get(timeLeft, TimeUnit.MILLISECONDS)
+                } finally {
+                    if (!future.isDone) future.cancel(true)
+                }
+                if (!response.optBoolean("ok")) {
+                    Log.w(TAG, "Group proactive tick failed for $groupId")
+                    return Result.retry()
+                }
+                LunaForegroundState.emitGroupProactiveUpdated(groupId)
+                if (response.optBoolean("notification_worthy")) {
+                    LunaNotificationManager.deliverGroupMessage(context, groupId, response).join()
+                }
+                stepAt = response.optNullableLong("next_step_at_ms") ?: break
+                waveId = response.optText("wave_id")
+                if (waveId.isBlank()) break
+            }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return Result.retry()
+        } catch (error: Exception) {
+            Log.w(TAG, "Group proactive worker failed for $groupId", error)
+            return Result.retry()
+        } finally {
+            if (wakeLock?.isHeld == true) wakeLock.release()
+            runningGroups.remove(groupId)
+        }
+        return try {
+            LunaProactiveScheduler.reconcileGroupSchedule(context, groupId)
+            Result.success()
+        } catch (error: Exception) {
+            Log.w(TAG, "Group proactive reschedule failed for $groupId", error)
+            Result.retry()
         }
     }
 }

@@ -1,0 +1,864 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:clock/clock.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show PlatformInt64, PlatformInt64Util;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:luna/luna_chat_engine.dart';
+import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/luna_chat_list_screen.dart';
+import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_group_chats.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_typing_rhythm.dart';
+import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
+import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/api/proactive.dart';
+import 'package:luna/src/rust/api/reply_delivery.dart';
+import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/luna_chat_feed.dart';
+
+import 'support/luna_test_io.dart';
+
+const _oak = 'group_oak';
+const _pine = 'group_pine';
+const _names = {'lin': '林晚', 'yun': '云', 'yu': '雨', 'xia': '夏'};
+
+int get _now => clock.now().millisecondsSinceEpoch;
+PlatformInt64 _int64(int value) => PlatformInt64Util.from(value);
+
+GroupMessageDto _row(
+  String id,
+  int position,
+  String text, {
+  String? card,
+  bool system = false,
+  bool mentionsUser = false,
+  List<String> mentions = const [],
+  List<GroupReactionDto> reactions = const [],
+}) => GroupMessageDto(
+  position: _int64(position),
+  messageId: id,
+  senderName: _names[card] ?? '我',
+  senderCardId: card,
+  content: text,
+  mentionedCardIds: mentions,
+  isMentionAll: false,
+  isSystemEvent: system,
+  mentionsUser: mentionsUser,
+  reactions: reactions,
+  photoCount: 0,
+  sentAtMs: _int64(_now),
+  localDate: '2026-12-08',
+  localOffsetMinutes: 540,
+  recalled: false,
+);
+
+typedef _Call = ({String group, String turn, String card, int request});
+
+class _GroupApi extends RustLibApi {
+  final rows = <String, List<GroupMessageDto>>{};
+  final scheduled = <({String group, String user, List<String> merged})>[];
+  final prepared = <_Call>[];
+  final committed =
+      <({String group, String turn, String card, int index, int at})>[];
+  final observations = <({String group, bool flush, int replies})>[];
+  final canceled = <int>[];
+  final reacted = <({String target, int at})>[];
+  var requestSequence = 0;
+  bool planReactions = false;
+  String? reactionTarget;
+  String? lateCard;
+  List<String> Function(String) speakers = (_) => ['lin', 'yun'];
+  Future<void> Function(_Call)? beforePrepare;
+  List<String> Function(String card)? mentions;
+  GroupSpeakerPlanDto? promoted;
+  String? proactiveTyping;
+  List<GroupMessageDto> history(String id) => rows.putIfAbsent(id, () => []);
+
+  @override
+  Future<ProactiveGroupConfigDto> crateApiProactiveLoadProactiveGroupConfig({
+    required String groupId,
+    required PlatformInt64 nowMs,
+    required int localOffsetMinutes,
+  }) async => ProactiveGroupConfigDto(
+    groupId: groupId,
+    enabled: true,
+    dailyTargetWaves: 3,
+    unreadBackoffLimit: 3,
+    consecutiveUnread: 0,
+    sentTodayCount: 1,
+    pausedForUnread: false,
+    typingName: proactiveTyping,
+  );
+
+  @override
+  Future<List<GroupMessageDto>> crateApiGroupChatLoadGroupMessagesById({
+    required String groupId,
+    required List<String> messageIds,
+  }) async =>
+      history(groupId)
+          .where((row) => messageIds.contains(row.messageId))
+          .toList();
+
+  @override
+  Future<GroupUnreadDto> crateApiGroupChatLoadGroupUnread({
+    required String groupId,
+    String? readThroughMessageId,
+  }) async {
+    final rows = history(groupId);
+    final seen = rows.lastIndexWhere(
+      (row) => row.messageId == readThroughMessageId,
+    );
+    final unread = rows
+        .skip(seen + 1)
+        .where((row) => row.senderCardId != null && !row.recalled);
+    return GroupUnreadDto(
+      firstMessageId: unread.firstOrNull?.messageId,
+      mentionsUser: unread.any((row) => row.mentionsUser),
+    );
+  }
+
+  @override
+  Future<GroupMessageDto?> crateApiGroupChatLoadPendingGroupTrigger({
+    required String groupId,
+  }) async => null;
+
+  @override
+  Future<GroupMessageDto> crateApiGroupChatPatGroupMember({
+    required String groupId,
+    required String cardId,
+    required int localOffsetMinutes,
+  }) async {
+    final feed = history(groupId);
+    final row = _row(
+      'pat-${feed.length + 1}',
+      feed.length + 1,
+      '你拍了拍“${_names[cardId]}”',
+      system: true,
+    );
+    feed.add(row);
+    return row;
+  }
+
+  @override
+  int crateApiLunaCoreStartLunaRequest() => ++requestSequence;
+
+  @override
+  void crateApiLunaCoreCancelLunaRequest({required int id}) => canceled.add(id);
+
+  @override
+  Future<void> crateApiGroupChatObserveGroupMemory({
+    required String groupId,
+    required bool flush,
+  }) async {
+    observations.add((
+      group: groupId,
+      flush: flush,
+      replies: history(groupId).where((row) => row.senderCardId != null).length,
+    ));
+  }
+
+  @override
+  Future<List<GroupMessageDto>> crateApiGroupChatListGroupMessages({
+    required String groupId,
+    PlatformInt64? beforePosition,
+    required int limit,
+  }) async => List.of(history(groupId));
+
+  @override
+  Future<void> crateApiGroupChatClearChatGroupHistory({
+    required String groupId,
+  }) async {
+    history(groupId).clear();
+  }
+
+  @override
+  Future<GroupMessageDto> crateApiGroupChatAppendGroupUserMessage({
+    required String groupId,
+    required GroupUserMessageInput message,
+  }) async {
+    final feed = history(groupId);
+    final row = _row(message.messageId, feed.length + 1, message.content);
+    feed.add(row);
+    return row;
+  }
+
+  @override
+  Future<GroupScheduledTurnDto> crateApiGroupChatScheduleGroupTurn({
+    required String groupId,
+    required String userMessageId,
+    required List<String> mergedUserMessageIds,
+    required int requestId,
+  }) async {
+    scheduled.add((
+      group: groupId,
+      user: userMessageId,
+      merged: mergedUserMessageIds,
+    ));
+    final feed = history(groupId);
+    final index = feed.indexWhere((row) => row.messageId == userMessageId);
+    final ids = speakers(feed[index].content);
+    final reactions = [
+      if (planReactions)
+        GroupReactionDto(
+          cardId: 'xia',
+          emoji: '😂',
+          messageId: reactionTarget ?? userMessageId,
+        ),
+    ];
+    final user = feed[index];
+    return GroupScheduledTurnDto(
+      userMessage: user,
+      plan: GroupTurnPlanDto(
+        turnId: userMessageId,
+        userMessageId: userMessageId,
+        mode: ids.isEmpty ? GroupTurnMode.reactOnly : GroupTurnMode.respond,
+        speakers: [
+          for (final (i, card) in ids.indexed)
+            GroupSpeakerPlanDto(
+              cardId: card,
+              afterCardId: i == 0 ? null : ids[i - 1],
+              wave: card == lateCard
+                  ? GroupReplyWave.later
+                  : GroupReplyWave.first,
+              notBeforeMs: _int64(_now),
+              brief: card == lateCard,
+              intent: '接话',
+            ),
+        ],
+        reactions: reactions,
+        lateLurker: ids.contains(lateCard) ? lateCard : null,
+        aiStickerBudget: 1,
+      ),
+    );
+  }
+
+  @override
+  Future<GroupMessageDto?> crateApiGroupChatApplyGroupReaction({
+    required String groupId,
+    required String turnId,
+    required GroupReactionDto reaction,
+    required int requestId,
+  }) async {
+    final feed = history(groupId);
+    final target = reaction.messageId!;
+    final index = feed.indexWhere((row) => row.messageId == target);
+    final previous = feed[index];
+    reacted.add((target: target, at: _now));
+    return feed[index] = _row(
+      target,
+      previous.position.toInt(),
+      previous.content,
+      card: previous.senderCardId,
+      reactions: [reaction],
+    );
+  }
+
+  @override
+  Future<GroupPreparedReplyDto> crateApiGroupChatPrepareGroupReply({
+    required String groupId,
+    required String turnId,
+    required String cardId,
+    required List<ChatImageInput> currentPhotos,
+    required int requestId,
+  }) async {
+    final call = (
+      group: groupId,
+      turn: turnId,
+      card: cardId,
+      request: requestId,
+    );
+    prepared.add(call);
+    await beforePrepare?.call(call);
+    return GroupPreparedReplyDto(
+      status: GroupReplyStatus.sent,
+      messages: [
+        for (var index = 0; index < (cardId == 'lin' ? 2 : 1); index++)
+          _row('$turnId-$cardId-$index', 0, '接着说这一句', card: cardId),
+      ],
+      nextMessageIndex: 0,
+      completed: false,
+      attention: ReplyAttention.engaged,
+      rhythm: ReplyTypingRhythm.steady,
+    );
+  }
+
+  @override
+  Future<GroupReplyResultDto> crateApiGroupChatDeliverGroupReply({
+    required String groupId,
+    required String turnId,
+    required String cardId,
+    required int messageIndex,
+    required int requestId,
+  }) async {
+    committed.add((
+      group: groupId,
+      turn: turnId,
+      card: cardId,
+      index: messageIndex,
+      at: _now,
+    ));
+    final feed = history(groupId);
+    final row = _row(
+      '$turnId-$cardId-$messageIndex',
+      feed.length + 1,
+      '接着说这一句',
+      card: cardId,
+      mentions: mentions?.call(cardId) ?? const [],
+    );
+    feed.add(row);
+    return GroupReplyResultDto(status: GroupReplyStatus.sent, messages: [row]);
+  }
+
+  @override
+  Future<GroupSpeakerPlanDto?> crateApiGroupChatNextGroupMentionSpeaker({
+    required String groupId,
+    required String turnId,
+    required String cardId,
+  }) async => promoted;
+
+  @override
+  PlatformInt64 crateApiReplyDeliveryReplyReadingMs({
+    required ReplyAttention attention,
+    required int characters,
+    required int photos,
+  }) => _int64(LunaLocalCadence.readingMs(attention, characters, photos));
+
+  @override
+  List<ReplyDeliveryTiming> crateApiReplyDeliveryPlanReplyDelivery({
+    required List<ReplyDeliveryBubble> bubbles,
+    required ReplyAttention attention,
+    required ReplyTypingRhythm rhythm,
+    required PlatformInt64 readyToTypeMs,
+    required PlatformInt64 resultReadyMs,
+    required PlatformInt64 notBeforeMs,
+    required bool creditRequestTime,
+  }) => LunaLocalCadence.plan(
+    bubbles: bubbles,
+    attention: attention,
+    rhythm: rhythm,
+    readyToTypeMs: readyToTypeMs.toInt(),
+    resultReadyMs: resultReadyMs.toInt(),
+    notBeforeMs: notBeforeMs.toInt(),
+    creditRequestTime: creditRequestTime,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Future<void> _open(
+  WidgetTester tester,
+  LunaGroupChats chats,
+  String group,
+) async {
+  chats.updateDetails(
+    GroupDetailsDto(
+      group: GroupSummaryDto(
+        groupId: group,
+        name: group,
+        announcement: '',
+        userGroupNickname: '',
+        createdAtMs: _int64(_now),
+        updatedAtMs: _int64(_now),
+        memberCount: _names.length,
+      ),
+      members: [
+        for (final name in _names.entries)
+          GroupMemberDto(
+            cardId: name.key,
+            nickname: name.value,
+            roleSummary: '',
+            joinedAtMs: _int64(_now),
+          ),
+      ],
+      effectiveUserName: '你',
+    ),
+  );
+  unawaited(chats.open(group));
+  await pumpUntilIo(tester, () => chats.isReady(group));
+}
+
+Future<void> _send(
+  WidgetTester tester,
+  LunaGroupChats chats,
+  String id,
+  String text,
+) async {
+  bool? submitted;
+  unawaited(
+    chats
+        .send(id, LunaOutgoingMessage(text: text))
+        .then((sent) => submitted = sent),
+  );
+  await pumpUntilIo(tester, () => submitted != null);
+  expect(submitted, isTrue);
+}
+
+Future<void> _advance(
+  WidgetTester tester,
+  bool Function() ready, {
+  int limit = 15000,
+}) async {
+  for (var elapsed = 0; elapsed < limit && !ready(); elapsed += 100) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  expect(
+    ready(),
+    isTrue,
+    reason: 'Group delivery did not reach the expected phase',
+  );
+}
+
+Future<List<LunaChatMessage>> _snapshot(
+  WidgetTester tester,
+  String group,
+) async {
+  List<LunaChatMessage>? stored;
+  unawaited(
+    LunaGroupBridge.loadCachedMessages(group).then((value) => stored = value),
+  );
+  await pumpUntilIo(tester, () => stored != null);
+  bool mediaWritten = false;
+  unawaited(
+    LunaChatStorage.waitForMediaWritesForTest().then(
+      (_) => mediaWritten = true,
+    ),
+  );
+  await pumpUntilIo(tester, () => mediaWritten);
+  return stored!;
+}
+
+void main() {
+  late LunaGroupChats chats;
+  late _GroupApi api;
+
+  setUp(() {
+    final root = Directory.systemTemp.createTempSync('luna_g3_dispatch_');
+    LunaChatStorage.storageDirOverride = root.path;
+    api = _GroupApi();
+    chats = LunaGroupChats(LunaComposerDrafts());
+    final resetNative = LunaRustBridge.useMockMemoryApi(api);
+    addTearDown(() async {
+      chats.dispose();
+      resetNative();
+      LunaChatStorage.resetForTest();
+      await root.delete(recursive: true);
+    });
+  });
+
+  testWidgets('the draft prefix uses the current accent on both surfaces', (
+    tester,
+  ) async {
+    final saved = LunaRustBridge.appearanceConfig.value;
+    addTearDown(() => LunaRustBridge.appearanceConfig.value = saved);
+    for (final (canvas, accent) in [
+      (const Color(LunaColors.warmIvoryArgb), const Color(0xFF84E3B0)),
+      (LunaColors.pureBlack, const Color(0xFF609DFB)),
+    ]) {
+      LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
+        presetId: saved.presetId,
+        accentColor: accent.toARGB32(),
+        chatBgColor: saved.chatBgColor,
+        chatBgImagePath: saved.chatBgImagePath,
+        settingsBgColor: canvas.toARGB32(),
+        settingsBgImagePath: '',
+        userBubbleColor: saved.userBubbleColor,
+        aiBubbleColor: saved.aiBubbleColor,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: LunaChatListScreen(
+            conversations: const [],
+            messagesByConversation: const {},
+            draftPreviewFor: (_) => '未发出的草稿',
+            onOpenRole: (_) {},
+            onCreateRole: () {},
+            onTogglePinRole: (_) {},
+            onClearRoleChat: (_) async {},
+            onDeleteRole: (_) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = find.byWidgetPredicate(
+        (widget) =>
+            widget is Text && widget.textSpan?.toPlainText() == '[草稿] 未发出的草稿',
+      );
+      final TextSpan span = tester.widget<Text>(row).textSpan! as TextSpan;
+      expect(
+        (span.children!.first as TextSpan).style!.color,
+        LunaColors.accentOnFill(accent, canvas),
+      );
+    }
+  });
+
+  testWidgets(
+    'group proactive inbox preserves unread mention and deduplicates takeover',
+    (tester) async {
+      final first = _row('old', 1, '之前聊过', card: 'lin');
+      api.history(_oak).add(first);
+      final engine = LunaChatEngine();
+      addTearDown(engine.dispose);
+      final groups = engine.groupChats;
+      await _open(tester, groups, _oak);
+      groups.close(_oak);
+
+      final mention = _row(
+        'p-one',
+        2,
+        '@你 看看',
+        card: 'lin',
+        mentionsUser: true,
+      );
+      final regular = _row('p-two', 3, '刚好看到', card: 'yun');
+      final followup = _row('p-three', 4, '我也来了', card: 'yu');
+      api.history(_oak).addAll([mention, regular]);
+      BackgroundInboxEventDto event(GroupMessageDto row, [String? suffix]) =>
+          BackgroundInboxEventDto(
+            seq: row.position,
+            eventId: 'event-${row.messageId}${suffix ?? ''}',
+            kind: 'group_proactive',
+            cardId: row.senderCardId!,
+            conversationId: _oak,
+            aiSegments: const [],
+            postImageSegments: const [],
+            segmentQuotes: const [],
+            typingRhythm: ReplyTypingRhythm.steady,
+            generatedImageIsSpriteSheet: false,
+            createdAtMs: row.sentAtMs,
+            localOffsetMinutes: 540,
+            ok: true,
+            errorMessage: '',
+            groupMessage: row,
+          );
+      final one = event(mention);
+      final two = event(regular);
+      var inbox = [one, one, two];
+      final acked = <String>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => inbox;
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          acked.addAll(ids);
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+      Future<void> sync() async {
+        var done = false;
+        unawaited(engine.syncBackgroundInbox().then((_) => done = true));
+        await pumpUntilIo(tester, () => done);
+      }
+
+      await sync();
+      expect(acked, [one.eventId, two.eventId]);
+      expect(engine.conversations, isEmpty);
+      expect(groups.entries.single.latest?.messageId, regular.messageId);
+      expect(groups.entries.single.hasUnreadMention, isTrue);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: LunaChatListScreen(
+            conversations: const [],
+            messagesByConversation: const {},
+            draftPreviewFor: (_) => null,
+            onOpenRole: (_) {},
+            onCreateRole: () {},
+            onTogglePinRole: (_) {},
+            onClearRoleChat: (_) async {},
+            onDeleteRole: (_) async {},
+            groups: groups.entries,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('[有人@我] 云: 刚好看到', findRichText: true), findsOneWidget);
+
+      await _open(tester, groups, _oak);
+      expect(groups.entryUnreadMessageFor(_oak), mention.messageId);
+      expect(groups.entries.single.hasUnreadMention, isFalse);
+      api.proactiveTyping = '雨';
+      await groups.refreshProactiveTyping(_oak);
+      expect(groups.typingTextFor(_oak), '雨 正在输入');
+      api.history(_oak).add(followup);
+      inbox = [one, event(regular, '-replayed'), event(followup)];
+      await sync();
+      final messages = groups.messagesFor(_oak);
+      expect(messages.map((message) => message.id), [
+        'old',
+        'p-one',
+        'p-two',
+        'p-three',
+      ]);
+      expect(
+        (await _snapshot(tester, _oak)).map((message) => message.id),
+        messages.map((message) => message.id),
+      );
+      expect(groups.entries.single.hasUnread, isFalse);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildLunaTheme(),
+          home: Scaffold(
+            body: LunaChatFeed(
+              conversationId: _oak,
+              messages: messages,
+              firstUnreadMessageId: groups.entryUnreadMessageFor(_oak),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final marker = tester.getRect(find.text('以下为新消息'));
+      expect(
+        marker.bottom,
+        lessThanOrEqualTo(
+          tester
+              .getRect(find.byKey(LunaChatFeed.aiBubbleKey(mention.messageId)))
+              .top,
+        ),
+      );
+      expect(
+        marker.top,
+        greaterThan(
+          tester
+              .getRect(find.byKey(LunaChatFeed.aiBubbleKey(first.messageId)))
+              .bottom,
+        ),
+      );
+      groups.close(_oak);
+      expect(groups.entryUnreadMessageFor(_oak), isNull);
+      expect(groups.typingTextFor(_oak), isNull);
+    },
+  );
+
+  testWidgets('one merged plan delivers its chain off-route and sets unread', (
+    tester,
+  ) async {
+    await _open(tester, chats, _oak);
+    api.planReactions = true;
+    final observedTyping = <String?>{};
+    List<(String, int)>? firstRoleCommits;
+    chats.addListener(() => observedTyping.add(chats.typingTextFor(_oak)));
+    api.beforePrepare = (call) async {
+      if (call.card == 'yun') {
+        firstRoleCommits = api.committed
+            .map((item) => (item.card, item.index))
+            .toList();
+      }
+    };
+    await _send(tester, chats, _oak, '第一句');
+    await tester.pump(const Duration(seconds: 1));
+    await _send(tester, chats, _oak, '第二句');
+    final (first, second) = (api.history(_oak).first, api.history(_oak).last);
+    await tester.pump(const Duration(milliseconds: 1800));
+    chats.noteComposerEdit(_oak);
+    await tester.pump(const Duration(milliseconds: 1499));
+    expect(api.scheduled, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(api.scheduled.single.merged, [first.messageId]);
+    expect(api.scheduled.single.user, second.messageId);
+    final scheduledAt = _now;
+    expect(chats.messagesFor(_oak).last.groupReactions, isEmpty);
+
+    chats.close(_oak);
+    await _advance(tester, () => api.committed.length == 3);
+    await _advance(tester, () => api.reacted.isNotEmpty);
+    expect(api.reacted.single.target, second.messageId);
+    expect(api.reacted.single.at - scheduledAt, inInclusiveRange(2000, 6100));
+    expect(firstRoleCommits, [('lin', 0), ('lin', 1)]);
+    expect(
+      api.committed.last.at - api.committed[1].at,
+      greaterThanOrEqualTo(1200),
+    );
+    expect(observedTyping, contains('林晚等2人正在输入'));
+    expect(chats.typingTextFor(_oak), isNull);
+    expect(chats.entries.single.latest?.senderName, '云');
+    expect(chats.entries.single.hasUnread, isTrue);
+    final saved = await _snapshot(tester, _oak);
+    expect(saved.where((message) => !message.isUser).length, 3);
+    expect(saved[1].groupReactions, {'xia': '😂'});
+    await pumpUntilIo(tester, () => api.observations.length == 2);
+    expect(api.observations, [
+      (group: _oak, flush: true, replies: 0),
+      (group: _oak, flush: true, replies: 3),
+    ]);
+  });
+
+  testWidgets(
+    'interjection cancels a request and an undelivered segment, then skips a failed role',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.speakers = (text) => switch (text) {
+        '请等一下' => ['lin'],
+        '换个话题' => ['lin', 'yu'],
+        _ => ['yun'],
+      };
+      final inFlight = Completer<void>();
+      api.beforePrepare = (call) async {
+        final anchor = api
+            .history(call.group)
+            .firstWhere((row) => row.messageId == call.turn);
+        if (anchor.content == '请等一下') await inFlight.future;
+        if (call.card == 'yu') throw StateError('fixture 429');
+      };
+
+      await _send(tester, chats, _oak, '请等一下');
+      await _advance(tester, () => api.prepared.length == 1);
+      final first = api.prepared.single;
+      final epoch = chats.turnEpochFor(_oak);
+      expect(chats.typingTextFor(_oak), '林晚 正在输入');
+      chats.noteComposerEdit(_oak);
+      expect(chats.turnEpochFor(_oak), epoch);
+      expect(api.canceled, isNot(contains(first.request)));
+
+      await _send(tester, chats, _oak, '换个话题');
+      expect(chats.turnEpochFor(_oak), epoch + 1);
+      expect(api.canceled, contains(first.request));
+      expect(chats.typingTextFor(_oak), isNull);
+      inFlight.complete();
+      await _advance(tester, () => api.committed.isNotEmpty);
+      final partial = api.committed.single;
+      expect(partial.turn, isNot(first.turn));
+      expect(partial.index, 0);
+
+      api.speakers = (_) => ['yu', 'yun'];
+      await _send(tester, chats, _oak, '我先说一句');
+      expect(chats.turnEpochFor(_oak), epoch + 2);
+      await _advance(tester, () => api.committed.length == 2);
+      expect(api.committed.map((item) => (item.card, item.index)), [
+        ('lin', 0),
+        ('yun', 0),
+      ]);
+      expect(api.prepared.last.card, 'yun');
+      expect(chats.typingTextFor(_oak), isNull);
+      expect(
+        (await _snapshot(tester, _oak)).map((message) => message.id),
+        contains('${partial.turn}-lin-0'),
+      );
+    },
+  );
+
+  testWidgets('pat replaces the active epoch and cools down for five seconds', (
+    tester,
+  ) async {
+    await _open(tester, chats, _oak);
+    api.speakers = (_) => ['lin'];
+    final blocked = Completer<void>();
+    api.beforePrepare = (call) async {
+      if (!call.turn.startsWith('pat-')) await blocked.future;
+    };
+    await _send(tester, chats, _oak, '还在生成');
+    await _advance(tester, () => api.prepared.isNotEmpty);
+    final original = api.prepared.single;
+    final epoch = chats.turnEpochFor(_oak);
+    final pat = chats.pat(_oak, 'lin');
+    expect(pat, isNotNull);
+    await pat;
+    expect(chats.pat(_oak, 'lin'), isNull);
+    expect(chats.turnEpochFor(_oak), epoch + 1);
+    expect(api.canceled, contains(original.request));
+    expect(chats.messagesFor(_oak).last.isSystemEvent, isTrue);
+    expect(chats.messagesFor(_oak).last.isUser, isFalse);
+    blocked.complete();
+    await tester.pump(const Duration(milliseconds: 620));
+    expect(api.scheduled.last.user, startsWith('pat-'));
+    expect(api.scheduled.last.merged, isEmpty);
+    await _advance(tester, () => api.committed.length == 2);
+    expect(api.committed.every((row) => row.turn.startsWith('pat-')), isTrue);
+    await _snapshot(tester, _oak);
+    await tester.pump(const Duration(seconds: 5));
+    final secondPat = chats.pat(_oak, 'yun');
+    expect(secondPat, isNotNull);
+    await secondPat;
+    expect(chats.messagesFor(_oak).last.isSystemEvent, isTrue);
+    await _advance(tester, () => api.committed.length == 4);
+    await _snapshot(tester, _oak);
+  });
+
+  testWidgets(
+    'promotion runs an awake mention next and reactions reach an AI row',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.speakers = (_) => ['lin', 'yun'];
+      api.mentions = (card) => card == 'lin' ? ['yu'] : [];
+      api.promoted = GroupSpeakerPlanDto(
+        cardId: 'yu',
+        afterCardId: 'lin',
+        wave: GroupReplyWave.first,
+        notBeforeMs: _int64(_now),
+        brief: true,
+        intent: '接自己的点名',
+      );
+      await _send(tester, chats, _oak, '来接梗');
+      await _advance(tester, () => api.committed.length == 4, limit: 25000);
+      expect(api.prepared.map((item) => item.card), ['lin', 'yu', 'yun']);
+      final oldAi = api.history(_oak).last.messageId;
+      api.planReactions = true;
+      api.reactionTarget = oldAi;
+      api.speakers = (_) => [];
+      await _send(tester, chats, _oak, '正好说到上一句');
+      await _advance(tester, () => api.reacted.isNotEmpty);
+      expect(api.reacted.single.target, oldAi);
+      expect(
+        chats
+            .messagesFor(_oak)
+            .firstWhere((row) => row.id == oldAi)
+            .groupReactions,
+        {'xia': '😂'},
+      );
+      expect(chats.messagesFor(_oak).last.groupReactions, isEmpty);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'late replies wait for foreground and clearing another group cancels only its own epoch',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.lateCard = 'yu';
+      api.speakers = (_) => ['yun', 'yu'];
+      await _send(tester, chats, _oak, '橡树');
+      await _advance(tester, () => api.committed.length == 1);
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      expect(api.observations.single, (group: _oak, flush: false, replies: 1));
+      chats.close(_oak);
+      await _snapshot(tester, _oak);
+
+      await _open(tester, chats, _pine);
+      await _send(tester, chats, _pine, '松树');
+      await _advance(tester, () => api.committed.length == 2);
+      final pineEpoch = chats.turnEpochFor(_pine);
+      await _snapshot(tester, _pine);
+      bool cleared = false;
+      unawaited(chats.clear(_pine).then((_) => cleared = true));
+      await pumpUntilIo(tester, () => cleared);
+      expect(chats.turnEpochFor(_pine), pineEpoch + 1);
+      chats.setForeground(false);
+      await tester.pump(const Duration(seconds: 91));
+      expect(api.prepared.map((call) => (call.group, call.card)), [
+        (_oak, 'yun'),
+        (_pine, 'yun'),
+      ]);
+
+      chats.setForeground(true);
+      await _advance(tester, () => api.committed.length == 3);
+      expect((api.committed.last.group, api.committed.last.card), (_oak, 'yu'));
+      expect(
+        api.committed.last.at - api.committed.first.at,
+        greaterThanOrEqualTo(30000),
+      );
+      final oak = chats.entries.singleWhere(
+        (entry) => entry.details.group.groupId == _oak,
+      );
+      expect(oak.hasUnread, isTrue);
+      expect(chats.messagesFor(_pine), isEmpty);
+      expect(api.history(_pine), isEmpty);
+      await _snapshot(tester, _oak);
+      var pinned = false;
+      unawaited(chats.togglePin(_oak).then((_) => pinned = true));
+      await pumpUntilIo(tester, () => pinned);
+    },
+  );
+}

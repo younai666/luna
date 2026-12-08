@@ -338,6 +338,7 @@ class MemoryHistoryMessageDto {
   final PlatformInt64 sentAtMs;
   final String localDate;
   final int? localMinute;
+  final String? stickerSha256;
 
   const MemoryHistoryMessageDto({
     required this.id,
@@ -348,6 +349,7 @@ class MemoryHistoryMessageDto {
     required this.sentAtMs,
     required this.localDate,
     this.localMinute,
+    this.stickerSha256,
   });
 
   @override
@@ -359,7 +361,8 @@ class MemoryHistoryMessageDto {
       recalled.hashCode ^
       sentAtMs.hashCode ^
       localDate.hashCode ^
-      localMinute.hashCode;
+      localMinute.hashCode ^
+      stickerSha256.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -373,7 +376,8 @@ class MemoryHistoryMessageDto {
           recalled == other.recalled &&
           sentAtMs == other.sentAtMs &&
           localDate == other.localDate &&
-          localMinute == other.localMinute;
+          localMinute == other.localMinute &&
+          stickerSha256 == other.stickerSha256;
 }
 
 class MemoryHistorySyncDto {

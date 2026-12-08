@@ -28,11 +28,41 @@ class LunaGlyph extends StatelessWidget {
     Color color = LunaColors.pureWhite,
   }) : this._(_drawPlus, size: size, color: color, key: key);
 
+  const LunaGlyph.minus({Key? key, double size = 18, Color? color})
+    : this._(_drawMinus, size: size, color: color, key: key);
+
+  const LunaGlyph.everyone({Key? key, double size = 22, Color? color})
+    : this._(_drawEveryone, size: size, color: color, key: key);
+
   const LunaGlyph.upArrow({
     Key? key,
     double size = 18.0,
     Color color = LunaColors.pureWhite,
   }) : this._(_drawUpArrow, size: size, color: color, key: key);
+
+  const LunaGlyph.downArrow({Key? key, double size = 18, Color? color})
+    : this._(_drawUpArrow, size: size, color: color, variant: true, key: key);
+
+  const LunaGlyph.search({Key? key, double size = 20, Color? color})
+    : this._(_drawSearch, size: size, color: color, key: key);
+
+  const LunaGlyph.voiceWave({Key? key, double size = 24, Color? color})
+    : this._(_drawVoiceWave, size: size, color: color, key: key);
+
+  const LunaGlyph.sticker({Key? key, double size = 21, Color? color})
+    : this._(_drawSticker, size: size, color: color, key: key);
+
+  const LunaGlyph.keyboard({Key? key, double size = 21, Color? color})
+    : this._(_drawKeyboard, size: size, color: color, key: key);
+
+  const LunaGlyph.handset({Key? key, double size = 22, Color? color})
+    : this._(_drawHandset, size: size, color: color, key: key);
+
+  const LunaGlyph.album({Key? key, double size = 28, Color? color})
+    : this._(_drawAlbum, size: size, color: color, key: key);
+
+  const LunaGlyph.selectTiles({Key? key, double size = 20, Color? color})
+    : this._(_drawSelectTiles, size: size, color: color, key: key);
 
   const LunaGlyph.photo({
     Key? key,
@@ -304,29 +334,17 @@ class LunaGlyph extends StatelessWidget {
          variant: expanded,
        );
 
-  const LunaGlyph.proactive({
-    Key? key,
-    double size = 20.0,
-    Color? color,
-  }) : this._(_drawProactive, size: size, color: color, key: key);
+  const LunaGlyph.proactive({Key? key, double size = 20.0, Color? color})
+    : this._(_drawProactive, size: size, color: color, key: key);
 
-  const LunaGlyph.scene({
-    Key? key,
-    double size = 19.0,
-    Color? color,
-  }) : this._(_drawScene, size: size, color: color, key: key);
+  const LunaGlyph.scene({Key? key, double size = 19.0, Color? color})
+    : this._(_drawScene, size: size, color: color, key: key);
 
-  const LunaGlyph.bell({
-    Key? key,
-    double size = 19.0,
-    Color? color,
-  }) : this._(_drawBell, size: size, color: color, key: key);
+  const LunaGlyph.bell({Key? key, double size = 19.0, Color? color})
+    : this._(_drawBell, size: size, color: color, key: key);
 
-  const LunaGlyph.battery({
-    Key? key,
-    double size = 19.0,
-    Color? color,
-  }) : this._(_drawBattery, size: size, color: color, key: key);
+  const LunaGlyph.battery({Key? key, double size = 19.0, Color? color})
+    : this._(_drawBattery, size: size, color: color, key: key);
 
   @visibleForTesting
   bool drawsSameGlyph(LunaGlyph other) => _draw == other._draw;
@@ -398,7 +416,41 @@ void _drawPlus(Canvas canvas, Size size, Color color, bool _) {
   canvas.drawLine(Offset(cx, cy - arm), Offset(cx, cy + arm), paint);
 }
 
-void _drawUpArrow(Canvas canvas, Size size, Color color, bool _) {
+void _drawMinus(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  canvas.drawLine(
+    Offset(w * .15, w * .5),
+    Offset(w * .85, w * .5),
+    _stroke(color, w * .18, cap: StrokeCap.round),
+  );
+}
+
+void _drawEveryone(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final fill = _fill(color);
+  canvas.drawCircle(Offset(w * .41, w * .30), w * .156, fill);
+  canvas.drawCircle(Offset(w * .75, w * .36), w * .113, fill);
+  final main = Path()
+    ..moveTo(w * .12, w * .76)
+    ..cubicTo(w * .12, w * .45, w * .70, w * .45, w * .70, w * .76)
+    ..quadraticBezierTo(w * .70, w * .86, w * .58, w * .86)
+    ..lineTo(w * .24, w * .86)
+    ..quadraticBezierTo(w * .12, w * .86, w * .12, w * .76);
+  final side = Path()
+    ..moveTo(w * .67, w * .55)
+    ..quadraticBezierTo(w * .94, w * .51, w * .94, w * .75)
+    ..quadraticBezierTo(w * .94, w * .82, w * .78, w * .82)
+    ..quadraticBezierTo(w * .78, w * .65, w * .67, w * .55);
+  canvas.drawPath(main, fill);
+  canvas.drawPath(side, fill);
+}
+
+void _drawUpArrow(Canvas canvas, Size size, Color color, bool down) {
+  canvas.save();
+  if (down) {
+    canvas.translate(size.width, size.height);
+    canvas.rotate(math.pi);
+  }
   final Paint paint = _stroke(
     color,
     size.width * 0.18,
@@ -419,6 +471,145 @@ void _drawUpArrow(Canvas canvas, Size size, Color color, bool _) {
     ..lineTo(cx, topY)
     ..lineTo(cx + wingX, wingY);
   canvas.drawPath(arrow, paint);
+  canvas.restore();
+}
+
+void _drawSearch(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final paint = _stroke(color, w * .135, cap: StrokeCap.round);
+  canvas.drawCircle(Offset(w * .42, w * .42), w * .26, paint);
+  canvas.drawLine(Offset(w * .61, w * .61), Offset(w * .85, w * .85), paint);
+}
+
+void _drawVoiceWave(Canvas canvas, Size size, Color color, bool _) {
+  const halfHeights = [.108, .36, .225, .102];
+  final w = size.width;
+  final middle = size.height * .5;
+  final paint = _stroke(color, w * .115, cap: StrokeCap.round);
+  for (final (index, height) in halfHeights.indexed) {
+    final x = w * (.5 + (index - 1.5) * .245);
+    final extent = w * height;
+    canvas.drawLine(
+      Offset(x, middle - extent),
+      Offset(x, middle + extent),
+      paint,
+    );
+  }
+}
+
+void _drawSticker(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final paint = _stroke(
+    color,
+    w * .105,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawCircle(Offset(w * .50, w * .50), w * .39, paint);
+  canvas.drawCircle(Offset(w * .36, w * .42), w * .061, _fill(color));
+  canvas.drawCircle(Offset(w * .64, w * .42), w * .061, _fill(color));
+  canvas.drawPath(
+    Path()
+      ..moveTo(w * .34, w * .61)
+      ..quadraticBezierTo(w * .50, w * .77, w * .66, w * .61),
+    paint,
+  );
+}
+
+void _drawKeyboard(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final paint = _stroke(
+    color,
+    w * .10,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * .08, w * .19, w * .84, w * .62),
+      Radius.circular(w * .16),
+    ),
+    paint,
+  );
+  for (final x in [.29, .50, .71]) {
+    canvas.drawCircle(Offset(w * x, w * .41), w * .054, _fill(color));
+  }
+  canvas.drawLine(Offset(w * .34, w * .61), Offset(w * .66, w * .61), paint);
+}
+
+void _drawHandset(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final paint = _stroke(
+    color,
+    w * .108,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  final phone = Path()
+    ..moveTo(w * .25, w * .12)
+    ..quadraticBezierTo(w * .18, w * .10, w * .13, w * .20)
+    ..cubicTo(w * .01, w * .49, w * .50, w * .99, w * .80, w * .87)
+    ..quadraticBezierTo(w * .91, w * .83, w * .88, w * .75)
+    ..lineTo(w * .70, w * .61)
+    ..quadraticBezierTo(w * .65, w * .57, w * .60, w * .63)
+    ..lineTo(w * .54, w * .68)
+    ..quadraticBezierTo(w * .39, w * .60, w * .32, w * .45)
+    ..lineTo(w * .38, w * .39)
+    ..quadraticBezierTo(w * .44, w * .34, w * .40, w * .28)
+    ..close();
+  canvas.drawPath(phone, paint);
+}
+
+void _drawSelectTiles(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final paint = _stroke(
+    color,
+    w * .098,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  for (final (x, y) in [(.12, .12), (.58, .12), (.12, .58)]) {
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * x, w * y, w * .30, w * .30),
+        Radius.circular(w * .10),
+      ),
+      paint,
+    );
+  }
+  canvas.drawPath(
+    Path()
+      ..moveTo(w * .59, w * .76)
+      ..lineTo(w * .69, w * .87)
+      ..lineTo(w * .90, w * .62),
+    paint,
+  );
+}
+
+void _drawAlbum(Canvas canvas, Size size, Color color, bool _) {
+  final w = size.width;
+  final h = size.height;
+  final paint = _stroke(
+    color,
+    w * .12,
+    cap: StrokeCap.round,
+    join: StrokeJoin.round,
+  );
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+      Rect.fromLTWH(w * .15, h * .18, w * .70, h * .64),
+      Radius.circular(w * .16),
+    ),
+    paint,
+  );
+  final hills = Path()
+    ..moveTo(w * .205, h * .755)
+    ..cubicTo(w * .29, h * .66, w * .36, h * .52, w * .43, h * .54)
+    ..quadraticBezierTo(w * .49, h * .55, w * .55, h * .65)
+    ..quadraticBezierTo(w * .62, h * .55, w * .68, h * .61)
+    ..lineTo(w * .795, h * .755);
+  canvas.drawPath(hills, paint);
+  canvas.drawCircle(Offset(w * .66, h * .38), w * .066, _fill(color));
 }
 
 void _drawPhoto(Canvas canvas, Size size, Color color, bool _) {

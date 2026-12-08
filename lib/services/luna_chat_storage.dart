@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show PlatformException;
 
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/models/luna_group_mentions.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
 import 'package:luna/services/luna_photo_picker.dart';
@@ -17,6 +18,8 @@ import 'package:luna/src/rust/api/reply_delivery.dart';
 
 part 'luna_composer_drafts.dart';
 part 'luna_chat_history_files.dart';
+
+typedef LunaGroupListPreference = ({bool pinned, String? readThrough});
 
 /// Immutable snapshot of all persisted Luna conversations, messages, reactions,
 /// and media references.
@@ -75,8 +78,11 @@ class LunaChatStorage {
 
   static const String _coreSubdir = 'luna_core';
   static const String _mediaSubdir = 'luna_chat_media';
+  static const String _groupMediaSubdir = 'luna_group_media';
   static const String _avatarsSubdir = 'luna_avatars';
   static const String _historyFileName = 'chat_history.json';
+  static const String _groupHistorySubdir = 'group_history';
+  static final RegExp _groupIdSegment = RegExp(r'^[a-z0-9][a-z0-9_-]{0,95}$');
   static final RegExp _unsafePathCharacter = RegExp(r'[^a-zA-Z0-9._-]');
   static final RegExp _pathSeparator = RegExp(r'[/\\]');
   static final RegExp _avatarExt = RegExp(r'\.[a-zA-Z0-9]{1,8}$');
@@ -90,6 +96,7 @@ class LunaChatStorage {
   static LunaChatHistorySnapshot? _pendingSnapshot;
   static bool _discardBackup = false;
   static Future<void>? _mediaOperations;
+  static final _groupOperations = <String, Future<void>>{};
 
   /// Test-only storage root override so unit/widget tests can verify real
   /// disk roundtrip persistence & deletion cleanly in a temporary directory.
@@ -101,6 +108,11 @@ class LunaChatStorage {
 
   @visibleForTesting
   static int decodedMessageBlocksForTest = 0;
+
+  @visibleForTesting
+  static Future<void> waitForMediaWritesForTest() async {
+    await _mediaOperations;
+  }
 
   @visibleForTesting
   static void resetForTest() {
@@ -115,6 +127,7 @@ class LunaChatStorage {
     _pendingSnapshot = null;
     _discardBackup = false;
     _mediaOperations = null;
+    _groupOperations.clear();
   }
 
   static Future<String?> _resolveStorageDir() async {
@@ -219,7 +232,12 @@ class LunaChatStorage {
     var nextConvSeq = snapshot.conversationSeq;
     var nextMsgSeq = snapshot.messageSeq;
     final Map<String, List<LunaConversationSummary>> byCard = {};
+    final groupIds = <String>{};
     for (final conv in snapshot.conversations) {
+      if (conv.isGroup) {
+        groupIds.add(conv.id);
+        continue;
+      }
       final String cardId = conv.characterCardIdOr(defaultCardId);
       (byCard[cardId] ??= <LunaConversationSummary>[]).add(conv);
       nextConvSeq = max(
@@ -237,8 +255,10 @@ class LunaChatStorage {
     var changed =
         nextConvSeq != snapshot.conversationSeq ||
         nextMsgSeq != snapshot.messageSeq;
-    final List<LunaConversationSummary> consolidatedConvs = [];
-    final Map<String, List<LunaChatMessage>> consolidatedMsgs = {};
+    final consolidatedById = <String, LunaConversationSummary>{};
+    final consolidatedMsgs = <String, List<LunaChatMessage>>{
+      for (final id in groupIds) id: ?snapshot.messagesByConversation[id],
+    };
     final Map<String, List<String>> mergedSourcesByTarget = {};
     final Map<String, String> remappedConvId = {};
     final remappedMessageIdsBySource = <String, Map<String, String>>{};
@@ -286,7 +306,7 @@ class LunaChatStorage {
             ? only.copyWith(characterCardId: cardId, isArchived: false)
             : only;
         if (normalized != only) changed = true;
-        consolidatedConvs.add(normalized);
+        consolidatedById[normalized.id] = normalized;
         final messages = snapshot.messagesByConversation[only.id];
         consolidatedMsgs[normalized.id] =
             messages is _StoredMessages && messages.uniqueIds
@@ -318,7 +338,10 @@ class LunaChatStorage {
         return b.origIndex.compareTo(a.origIndex);
       });
 
-      final String mergedId = 'chat_${++nextConvSeq}';
+      String mergedId;
+      do {
+        mergedId = 'chat_${++nextConvSeq}';
+      } while (groupIds.contains(mergedId));
       final bool isPinned = group.any((c) => c.isPinned);
       final List<LunaChatMessage> mergedMessages = [];
       final Set<String> usedMessageIds = {};
@@ -331,15 +354,12 @@ class LunaChatStorage {
       }
 
       final newestConv = indexed.last.conv;
-      consolidatedConvs.add(
-        LunaConversationSummary(
-          id: mergedId,
-          title: newestConv.title,
-          characterCardId: cardId,
-          isPinned: isPinned,
-          isArchived: false,
-          hasUnread: group.any((c) => c.hasUnread),
-        ),
+      consolidatedById[mergedId] = LunaConversationSummary(
+        id: mergedId,
+        title: newestConv.title,
+        characterCardId: cardId,
+        isPinned: isPinned,
+        hasUnread: group.any((c) => c.hasUnread),
       );
       consolidatedMsgs[mergedId] = List<LunaChatMessage>.unmodifiable(
         mergedMessages,
@@ -353,11 +373,16 @@ class LunaChatStorage {
               snapshot.activeConversationId);
     if (nextActive != snapshot.activeConversationId) changed = true;
 
+    final emittedIds = <String>{};
     return LunaChatMergeResult(
       snapshot: LunaChatHistorySnapshot(
-        conversations: List<LunaConversationSummary>.unmodifiable(
-          consolidatedConvs,
-        ),
+        conversations: List<LunaConversationSummary>.unmodifiable([
+          for (final conversation in snapshot.conversations)
+            if (emittedIds.add(
+              remappedConvId[conversation.id] ?? conversation.id,
+            ))
+              consolidatedById[remappedConvId[conversation.id]] ?? conversation,
+        ]),
         messagesByConversation: Map<String, List<LunaChatMessage>>.unmodifiable(
           consolidatedMsgs,
         ),
@@ -407,6 +432,17 @@ class LunaChatStorage {
       sender: message.sender,
       text: message.text,
       photos: message.photos,
+      sticker: message.sticker,
+      senderCardId: message.senderCardId,
+      senderName: message.senderName,
+      mentionedCardIds: message.mentionedCardIds,
+      isMentionAll: message.isMentionAll,
+      mentionsUser: message.mentionsUser,
+      groupMentionRanges: message.groupMentionRanges,
+      isSystemEvent: message.isSystemEvent,
+      groupPosition: message.groupPosition,
+      groupReactions: message.groupReactions,
+      groupRecalled: message.groupRecalled,
       reactionEmoji: message.reactionEmoji,
       sentAtMs: message.sentAtMs,
       sentAtOffsetMinutes: message.sentAtOffsetMinutes,
@@ -432,6 +468,63 @@ class LunaChatStorage {
     return _queueMediaOperation(
       () => _persistConversationPhotos(conversationId, photos),
     );
+  }
+
+  static Future<LunaStickerAttachment> persistConversationSticker({
+    required String conversationId,
+    required String filePath,
+    required String thumbPath,
+    required String sha256,
+    String? mimeType,
+    String? stickerId,
+    String? description,
+    required bool isAnimated,
+    required int width,
+    required int height,
+  }) => _queueMediaOperation(() async {
+    final dir = await _resolveStorageDir();
+    if (dir == null) throw StateError('Chat media storage unavailable.');
+    final media = await _conversationMediaDir(
+      dir,
+      conversationId,
+    ).create(recursive: true);
+    final prefix =
+        '${media.path}${Platform.pathSeparator}sticker_${_sanitizeSegment(sha256)}';
+    final extension = _avatarExt.firstMatch(filePath)?.group(0) ?? '.img';
+    final image = await _copyStickerFile(filePath, '$prefix$extension');
+    final thumbnail = await _copyStickerFile(thumbPath, '$prefix.thumb.png');
+    return LunaStickerAttachment(
+      filePath: image,
+      thumbPath: thumbnail,
+      isAnimated: isAnimated,
+      width: width,
+      height: height,
+      sha256: sha256,
+      mimeType: mimeType,
+      stickerId: stickerId,
+      description: description,
+    );
+  });
+
+  static Future<String> _copyStickerFile(
+    String source,
+    String destination,
+  ) async {
+    if (!await File(destination).exists()) {
+      final temporary = File('$destination.tmp');
+      try {
+        await File(source).copy(temporary.path);
+        await temporary.rename(destination);
+      } on FileSystemException {
+        try {
+          await temporary.delete();
+        } on PathNotFoundException {
+          // The copy can fail before creating its target.
+        }
+        rethrow;
+      }
+    }
+    return destination;
   }
 
   static Future<T> _queueMediaOperation<T>(Future<T> Function() run) {
@@ -461,11 +554,141 @@ class LunaChatStorage {
     final String? storageDir = await _resolveStorageDir();
     if (storageDir == null) throw StateError('Chat media storage unavailable.');
 
-    final mediaDir = await _conversationMediaDir(
-      storageDir,
-      conversationId,
-    ).create(recursive: true);
+    return _persistOwnedPhotos(
+      _conversationMediaDir(storageDir, conversationId),
+      photos,
+    );
+  }
 
+  /// Copies local photos into the same group-owned directory as Rust stickers.
+  static Future<List<LunaPickedPhoto>> persistGroupPhotos(
+    String groupId,
+    List<LunaPickedPhoto> photos, {
+    String? messageId,
+  }) async {
+    _requireGroupId(groupId);
+    if (photos.isEmpty) return photos;
+    final root = await _resolveStorageDir();
+    if (root == null) throw StateError('Group media storage unavailable.');
+    final directory = _joinHistoryPath(
+      _joinHistoryPath(root, _groupMediaSubdir),
+      groupId,
+    );
+    if (messageId == null) {
+      return _persistOwnedPhotos(Directory(directory), photos);
+    }
+    _requireGroupId(messageId);
+    final owned = Directory(_joinHistoryPath(directory, messageId));
+    final saved = await _persistOwnedPhotos(owned, photos);
+    final manifest = File(_joinHistoryPath(owned.path, 'photos.json'));
+    final temp = File('${manifest.path}.tmp');
+    await temp.writeAsString(
+      jsonEncode([
+        for (final photo in saved)
+          {'file': photo.path.split(_pathSeparator).last, 'name': photo.name},
+      ]),
+      flush: true,
+    );
+    await temp.rename(manifest.path);
+    return saved;
+  }
+
+  /// A commit can survive a process stop before the mirrored feed is written.
+  static Future<List<LunaPickedPhoto>> loadGroupPhotos(
+    String groupId,
+    String messageId,
+  ) async {
+    _requireGroupId(groupId);
+    // Only G2 clients create message-owned photo directories. Older rows use
+    // the previous snapshot and have no independent photo manifest.
+    if (!_groupIdSegment.hasMatch(messageId)) return const [];
+    final root = await _resolveStorageDir();
+    if (root == null) return const [];
+    final path = _joinHistoryPath(
+      _joinHistoryPath(_joinHistoryPath(root, _groupMediaSubdir), groupId),
+      messageId,
+    );
+    final String source;
+    try {
+      source = await File(_joinHistoryPath(path, 'photos.json')).readAsString();
+    } on PathNotFoundException {
+      return const [];
+    }
+    return [
+      for (final item in jsonDecode(source) as List)
+        if (item case {'file': final String leaf, 'name': final String name}
+            when _sanitizeSegment(leaf) == leaf)
+          LunaPickedPhoto(path: _joinHistoryPath(path, leaf), name: name),
+    ];
+  }
+
+  static Future<void> discardGroupPhotos(
+    String groupId,
+    String messageId,
+  ) async {
+    _requireGroupId(groupId);
+    _requireGroupId(messageId);
+    final root = await _resolveStorageDir();
+    if (root == null) return;
+    final path = _joinHistoryPath(
+      _joinHistoryPath(_joinHistoryPath(root, _groupMediaSubdir), groupId),
+      messageId,
+    );
+    try {
+      await Directory(path).delete(recursive: true);
+    } on PathNotFoundException {
+      // The source copy can fail before the directory is created.
+    }
+  }
+
+  static Future<Map<String, LunaGroupListPreference>>
+  loadGroupListPreferences() async {
+    final root = await _resolveStorageDir();
+    if (root == null) return {};
+    final String source;
+    try {
+      source = await _groupListFile(root).readAsString();
+    } on PathNotFoundException {
+      return {};
+    }
+    return {
+      for (final MapEntry(:key, :value)
+          in (jsonDecode(source) as Map<String, dynamic>).entries)
+        if (value is Map)
+          key: (
+            pinned: value['pinned'] == true,
+            readThrough: value['readThrough'] as String?,
+          ),
+    };
+  }
+
+  static Future<void> saveGroupListPreferences(
+    Map<String, LunaGroupListPreference> preferences,
+  ) {
+    final snapshot = jsonEncode({
+      for (final MapEntry(:key, :value) in preferences.entries)
+        key: {'pinned': value.pinned, 'readThrough': ?value.readThrough},
+    });
+    return _queueMediaOperation(() async {
+      final root = await _resolveStorageDir();
+      if (root == null) return;
+      final file = _groupListFile(root);
+      await file.parent.create(recursive: true);
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(snapshot, flush: true);
+      await temp.rename(file.path);
+    });
+  }
+
+  static File _groupListFile(String root) => File(
+    _joinHistoryPath(_joinHistoryPath(root, _coreSubdir), 'group_list.json'),
+  );
+
+  static Future<List<LunaPickedPhoto>> _persistOwnedPhotos(
+    Directory mediaDir,
+    List<LunaPickedPhoto> photos,
+  ) async {
+    await mediaDir.create(recursive: true);
     final String mediaDirPrefix = '${mediaDir.path}${Platform.pathSeparator}';
     final List<LunaPickedPhoto> result = <LunaPickedPhoto>[];
     final created = <File>[];
@@ -508,6 +731,110 @@ class LunaChatStorage {
       return Future<LunaChatHistorySnapshot?>.value();
     }
     return _reader ??= _loadWhenIdle().whenComplete(() => _reader = null);
+  }
+
+  /// Loads the local message snapshot for a SQLite-owned group.
+  static Future<List<LunaChatMessage>> loadGroupMessages(String groupId) =>
+      _withGroupHistory(
+        groupId,
+        (path) => Isolate.run(() => _readGroupMessages(path)),
+      );
+
+  /// Replaces a group's local message snapshot in its own commit.
+  static Future<void> saveGroupMessages(
+    String groupId,
+    List<LunaChatMessage> messages,
+  ) {
+    final snapshot = List<LunaChatMessage>.unmodifiable(messages);
+    return _withGroupHistory(
+      groupId,
+      (path) => Isolate.run(() => _writeGroupMessages(path, snapshot)),
+    );
+  }
+
+  /// Clears the Flutter snapshot. Rust owns group metadata and archived media.
+  static Future<void> clearGroupMessages(String groupId) =>
+      _withGroupHistory(groupId, (path) async {
+        for (final file in [File('$path.tmp'), File(path)]) {
+          try {
+            await file.delete();
+          } on PathNotFoundException {
+            // Clearing an already absent snapshot is idempotent.
+          }
+        }
+      });
+
+  static Future<T> _withGroupHistory<T>(
+    String groupId,
+    Future<T> Function(String path) operation,
+  ) async {
+    _requireGroupId(groupId);
+    final previous = _groupOperations[groupId];
+    final result = () async {
+      if (previous != null) await previous;
+      final storageDir = await _resolveStorageDir();
+      if (storageDir == null) throw StateError('Group history unavailable.');
+      final directory = _joinHistoryPath(
+        _historyFile(storageDir).parent.path,
+        _groupHistorySubdir,
+      );
+      return operation(_joinHistoryPath(directory, 'group_$groupId.json'));
+    }();
+    late final Future<void> tail;
+    void release() {
+      if (identical(_groupOperations[groupId], tail)) {
+        _groupOperations.remove(groupId);
+      }
+    }
+
+    tail = result.then<void>(
+      (_) => release(),
+      onError: (Object _, StackTrace _) => release(),
+    );
+    _groupOperations[groupId] = tail;
+    return result;
+  }
+
+  static void _requireGroupId(String groupId) {
+    if (!_groupIdSegment.hasMatch(groupId)) {
+      throw ArgumentError.value(groupId, 'groupId', 'Invalid group ID.');
+    }
+  }
+
+  static List<LunaChatMessage> _readGroupMessages(String path) {
+    final Uint8List bytes;
+    try {
+      bytes = File(path).readAsBytesSync();
+    } on PathNotFoundException {
+      return const [];
+    }
+    if (_historyDecoder.convert(bytes) case {
+      'version': 1,
+      'messages': final List<Object?> rows,
+    }) {
+      return List.unmodifiable([
+        for (final row in rows)
+          _decodeMessage(row, () => null, isGroup: true) ??
+              (throw const FormatException('Invalid group message.')),
+      ]);
+    }
+    throw const FormatException('Invalid group history snapshot.');
+  }
+
+  static void _writeGroupMessages(String path, List<LunaChatMessage> messages) {
+    final bytes = JsonUtf8Encoder(
+      null,
+      _encodeHistoryValue,
+    ).convert({'version': 1, 'messages': messages});
+    final temporary = File('$path.tmp');
+    temporary.parent.createSync(recursive: true);
+    try {
+      temporary.writeAsBytesSync(bytes, flush: true);
+      temporary.renameSync(path);
+    } catch (_) {
+      _discardObsolete([temporary]);
+      rethrow;
+    }
   }
 
   /// History rows eligible for the memory index, in their original order.
@@ -682,19 +1009,26 @@ class LunaChatStorage {
       try {
         final String ownedMediaRoot = await mediaRoot.resolveSymbolicLinks();
         final String rootPrefix = '$ownedMediaRoot${Platform.pathSeparator}';
-        for (final LunaChatMessage message in deletedMessages) {
-          for (final LunaPickedPhoto photo in message.photos) {
-            if (photo.path.isEmpty) continue;
-            try {
-              final File file = File(photo.path);
-              if (!await file.exists()) continue;
-              final String resolved = await file.resolveSymbolicLinks();
-              if (resolved.startsWith(rootPrefix)) {
-                await file.delete();
-              }
-            } on FileSystemException {
-              // Ignore already-deleted files.
+        final paths = <String>{
+          for (final message in deletedMessages) ...[
+            for (final photo in message.photos) photo.path,
+            if (message.sticker case final sticker?) ...[
+              sticker.filePath,
+              sticker.thumbPath,
+            ],
+          ],
+        };
+        for (final path in paths) {
+          if (path.isEmpty) continue;
+          try {
+            final file = File(path);
+            if (!await file.exists()) continue;
+            final resolved = await file.resolveSymbolicLinks();
+            if (resolved.startsWith(rootPrefix)) {
+              await file.delete();
             }
+          } on FileSystemException {
+            // Ignore already-deleted files.
           }
         }
       } on FileSystemException {
@@ -733,16 +1067,34 @@ class LunaChatStorage {
   static Object _encodeHistoryValue(Object? value) => switch (value) {
     LunaConversationSummary c => {
       'id': c.id,
-      'title': c.title,
+      if (c.groupId case final groupId?)
+        'groupId': groupId
+      else
+        'title': c.title,
       'isPinned': c.isPinned,
       'isArchived': c.isArchived,
       if (c.hasUnread) 'hasUnread': true,
-      if (c.characterCardId != null) 'characterCardId': c.characterCardId,
+      if (!c.isGroup && c.characterCardId != null)
+        'characterCardId': c.characterCardId,
     },
     LunaChatMessage m => {
       'id': m.id,
-      'sender': m.isUser ? 'user' : 'ai',
+      'sender': m.sender.name,
       'text': m.text,
+      'senderCardId': ?m.senderCardId,
+      'senderName': ?m.senderName,
+      if (m.mentionedCardIds.isNotEmpty) 'mentionedCardIds': m.mentionedCardIds,
+      if (m.isMentionAll) 'isMentionAll': true,
+      if (m.mentionsUser) 'mentionsUser': true,
+      if (m.groupMentionRanges.isNotEmpty)
+        'groupMentionRanges': [
+          for (final range in m.groupMentionRanges)
+            {'start': range.start, 'end': range.end, 'cardId': range.cardId},
+        ],
+      if (m.isSystemEvent) 'isSystemEvent': true,
+      'groupPosition': ?m.groupPosition,
+      if (m.groupReactions.isNotEmpty) 'groupReactions': m.groupReactions,
+      if (m.groupRecalled) 'groupRecalled': true,
       if (m.sentAtMs != null) 'sentAtMs': m.sentAtMs,
       if (m.sentAtOffsetMinutes != null)
         'sentAtOffsetMinutes': m.sentAtOffsetMinutes,
@@ -770,8 +1122,20 @@ class LunaChatStorage {
       if (m.reactionEmoji != null && m.reactionEmoji!.trim().isNotEmpty)
         'reactionEmoji': m.reactionEmoji,
       if (m.photos.isNotEmpty) 'photos': m.photos,
+      if (m.sticker != null) 'sticker': m.sticker,
     },
     LunaPickedPhoto p => {'path': p.path, 'name': p.name},
+    LunaStickerAttachment sticker => {
+      'filePath': sticker.filePath,
+      'thumbPath': sticker.thumbPath,
+      'isAnimated': sticker.isAnimated,
+      'width': sticker.width,
+      'height': sticker.height,
+      'sha256': ?sticker.sha256,
+      'mimeType': ?sticker.mimeType,
+      'stickerId': ?sticker.stickerId,
+      'description': ?sticker.description,
+    },
     _ => throw JsonUnsupportedObjectError(value),
   };
 
@@ -782,22 +1146,28 @@ class LunaChatStorage {
     final List<LunaConversationSummary> conversations =
         <LunaConversationSummary>[];
     final Set<String> validIds = <String>{};
+    final groupIds = <String>{};
     final Object? rawConvs = map['conversations'];
     if (rawConvs is List<Object?>) {
       for (final Object? item in rawConvs) {
         if (item is! Map<Object?, Object?>) continue;
         final String id = (item['id'] as String? ?? '').trim();
         if (id.isEmpty || !validIds.add(id)) continue;
+        final groupId = _storedGroupId(item['groupId']);
+        if (groupId != null) groupIds.add(id);
         final String title = (item['title'] as String? ?? '新对话').trim();
         final Object? characterCardId = item['characterCardId'];
         conversations.add(
           LunaConversationSummary(
             id: id,
-            title: title.isEmpty ? '新对话' : title,
+            title: groupId != null ? '' : (title.isEmpty ? '新对话' : title),
             isPinned: item['isPinned'] == true,
             isArchived: item['isArchived'] == true,
             hasUnread: item['hasUnread'] == true,
-            characterCardId: characterCardId is String ? characterCardId : null,
+            characterCardId: groupId == null && characterCardId is String
+                ? characterCardId
+                : null,
+            groupId: groupId,
           ),
         );
       }
@@ -805,6 +1175,7 @@ class LunaChatStorage {
 
     int maxConvSeq = (map['conversationSeq'] as num?)?.toInt() ?? 0;
     for (final LunaConversationSummary c in conversations) {
+      if (c.isGroup) continue;
       final int? n = _extractTrailingInt(c.id, 'chat_');
       if (n != null && n > maxConvSeq) maxConvSeq = n;
     }
@@ -825,7 +1196,11 @@ class LunaChatStorage {
         }
         final parsed = <LunaChatMessage>[];
         for (final rawMessage in value) {
-          final message = _decodeMessage(rawMessage, () => parsed.lastOrNull);
+          final message = _decodeMessage(
+            rawMessage,
+            () => parsed.lastOrNull,
+            isGroup: groupIds.contains(key),
+          );
           if (message == null) continue;
           parsed.add(message);
         }
@@ -835,7 +1210,8 @@ class LunaChatStorage {
 
     var maxMsgSeq = (map['messageSeq'] as num?)?.toInt() ?? 0;
     if (blocks == null) {
-      for (final messages in messagesByConv.values) {
+      for (final MapEntry(key: id, value: messages) in messagesByConv.entries) {
+        if (groupIds.contains(id)) continue;
         for (final message in messages) {
           maxMsgSeq = max(maxMsgSeq, messageSequence(message.id) ?? 0);
         }
@@ -869,10 +1245,36 @@ class LunaChatStorage {
     );
   }
 
+  static List<LunaMentionRange> _readGroupMentionRanges(
+    Object? saved,
+    String text,
+  ) {
+    if (saved is! List) return const [];
+    final ranges = <LunaMentionRange>[];
+    var previousEnd = 0;
+    for (final value in saved) {
+      if (value
+          case {
+            'start': final int start,
+            'end': final int end,
+            'cardId': final String? id,
+          }
+          when start >= previousEnd &&
+              end > start + 1 &&
+              end <= text.length &&
+              (text[start] == '@' || text[start] == '＠')) {
+        ranges.add((start: start, end: end, cardId: id));
+        previousEnd = end;
+      }
+    }
+    return List.unmodifiable(ranges);
+  }
+
   static LunaChatMessage? _decodeMessage(
     Object? raw,
-    LunaChatMessage? Function() previous,
-  ) {
+    LunaChatMessage? Function() previous, {
+    bool isGroup = false,
+  }) {
     if (raw is! Map<Object?, Object?>) return null;
     final entry = raw;
     final id = (entry['id'] as String? ?? '').trim();
@@ -887,6 +1289,28 @@ class LunaChatStorage {
         : rawText;
     final reaction = (entry['reactionEmoji'] as String?)?.trim();
     final photos = _decodePhotos(entry['photos']);
+    final sticker = switch (entry['sticker']) {
+      {
+        'filePath': final String path,
+        'thumbPath': final String thumb,
+        'isAnimated': final bool animated,
+        'width': final int width,
+        'height': final int height,
+      }
+          when path.isNotEmpty && thumb.isNotEmpty && width > 0 && height > 0 =>
+        LunaStickerAttachment(
+          filePath: path,
+          thumbPath: thumb,
+          isAnimated: animated,
+          width: width,
+          height: height,
+          sha256: (entry['sticker'] as Map)['sha256'] as String?,
+          mimeType: (entry['sticker'] as Map)['mimeType'] as String?,
+          stickerId: (entry['sticker'] as Map)['stickerId'] as String?,
+          description: (entry['sticker'] as Map)['description'] as String?,
+        ),
+      _ => null,
+    };
 
     final rawSentAt = entry['sentAtMs'];
     final sentAtMs =
@@ -896,8 +1320,9 @@ class LunaChatStorage {
     final offset = entry['sentAtOffsetMinutes'];
     final localDate = entry['localDate'];
     final replyTo = entry['replyToMessageId'];
-    final turnId = _storedReplyTurnId(entry['replyTurnId']);
-    final rawGroupId = entry['replyGroupId'];
+    final turnId = isGroup ? null : _storedReplyTurnId(entry['replyTurnId']);
+    final rawGroupId = isGroup ? null : entry['replyGroupId'];
+    final groupRecalled = isGroup && entry['groupRecalled'] == true;
     final interjectedDuringReplyId = entry['interjectedDuringReplyId'];
     final groupId = rawGroupId is String && rawGroupId.isNotEmpty
         ? rawGroupId
@@ -918,7 +1343,7 @@ class LunaChatStorage {
       replyGroupId = groupId ?? turnId;
       // Older snapshots lose the turn ID on completion. Recover the run
       // only when consecutive message IDs trace back to its user bubble.
-      if (replyGroupId == null && sentAtMs != null && seq != null) {
+      if (!isGroup && replyGroupId == null && sentAtMs != null && seq != null) {
         final before = previous();
         if (before != null &&
             _extractTrailingInt(before.id, 'msg_') == seq - 1) {
@@ -927,12 +1352,15 @@ class LunaChatStorage {
       }
     }
     ({String text, int atMs})? recall;
-    if (sender == LunaMessageSender.ai && photos.isEmpty) {
+    if (isGroup ||
+        sender == LunaMessageSender.ai && photos.isEmpty && sticker == null) {
       if (entry['recall']
           case {'text': final String text, 'atMs': final int atMs}
-          when text.trim().isNotEmpty && atMs >= 0) {
+          when (isGroup || text.trim().isNotEmpty) && atMs >= 0) {
         recall = (
-          text: LunaDirectiveSanitizer.restoreAssistantText(text),
+          text: sender == LunaMessageSender.ai
+              ? LunaDirectiveSanitizer.restoreAssistantText(text)
+              : text,
           atMs: atMs,
         );
       }
@@ -940,7 +1368,32 @@ class LunaChatStorage {
     return LunaChatMessage(
       id: id,
       sender: sender,
-      text: recall == null ? text : '',
+      text: recall == null && !groupRecalled ? text : '',
+      senderCardId: entry['senderCardId'] as String?,
+      senderName: entry['senderName'] as String?,
+      mentionedCardIds: switch (entry['mentionedCardIds']) {
+        final List<Object?> mentions => List.unmodifiable(
+          mentions.whereType<String>(),
+        ),
+        _ => const [],
+      },
+      isMentionAll: entry['isMentionAll'] == true,
+      mentionsUser: isGroup && entry['mentionsUser'] == true,
+      groupMentionRanges: isGroup
+          ? _readGroupMentionRanges(entry['groupMentionRanges'], text)
+          : const [],
+      isSystemEvent: isGroup && entry['isSystemEvent'] == true,
+      groupPosition: isGroup && entry['groupPosition'] is int
+          ? entry['groupPosition'] as int
+          : null,
+      groupReactions: switch (entry['groupReactions']) {
+        final Map<Object?, Object?> reactions => Map.unmodifiable({
+          for (final MapEntry(:key, :value) in reactions.entries)
+            if (key is String && value is String) key: value,
+        }),
+        _ => const {},
+      },
+      groupRecalled: groupRecalled,
       sentAtMs: sentAtMs,
       sentAtOffsetMinutes:
           offset is int &&
@@ -954,6 +1407,7 @@ class LunaChatStorage {
           ? replyTo
           : null,
       photos: photos,
+      sticker: sticker,
       reactionEmoji: reaction == '' ? null : reaction,
       replyGroupId: replyGroupId,
       interjectedDuringReplyId:

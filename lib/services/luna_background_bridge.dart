@@ -86,6 +86,8 @@ class LunaBackgroundBridge {
 
   static bool _handlerRegistered = false;
   static void Function(String cardId)? onNotificationDeepLink;
+  static VoidCallback? onGroupNotificationDeepLink;
+  static ValueChanged<String>? onGroupProactiveUpdated;
   static void Function(LunaNativeDetachedJob job)? onDetachedJobUpdated;
 
   /// Test override allowing widget/unit tests to simulate Android detached
@@ -109,6 +111,15 @@ class LunaBackgroundBridge {
             onNotificationDeepLink?.call(cardId);
           }
           return null;
+        case 'onGroupNotificationDeepLink':
+          onGroupNotificationDeepLink?.call();
+          return null;
+        case 'onGroupProactiveUpdated':
+          final groupId = call.arguments as String?;
+          if (groupId != null && groupId.isNotEmpty) {
+            onGroupProactiveUpdated?.call(groupId);
+          }
+          return null;
         case 'onDetachedJobUpdated':
           if (call.arguments is Map<Object?, Object?>) {
             final job = LunaNativeDetachedJob.fromMap(
@@ -129,6 +140,8 @@ class LunaBackgroundBridge {
   static void resetForTest() {
     isAndroidOverride = null;
     onNotificationDeepLink = null;
+    onGroupNotificationDeepLink = null;
+    onGroupProactiveUpdated = null;
     onDetachedJobUpdated = null;
   }
 
@@ -158,6 +171,29 @@ class LunaBackgroundBridge {
     final trimmed = result?.trim();
     return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
+
+  static Future<String?> consumeGroupDeepLink() =>
+      _invoke<String?>('consumeGroupDeepLink', fallback: null);
+
+  static Future<void> setActiveForegroundGroup(String? groupId) =>
+      _invoke<void>(
+        'setActiveForegroundGroup',
+        arguments: groupId,
+        fallback: null,
+      );
+
+  static Future<void> clearGroupNotification(String groupId) => _invoke<void>(
+    'clearGroupNotification',
+    arguments: groupId,
+    fallback: null,
+  );
+
+  static Future<void> syncGroupProactiveSchedule(String groupId) =>
+      _invoke<void>(
+        'syncGroupProactiveSchedule',
+        arguments: groupId,
+        fallback: null,
+      );
 
   /// Submits a detached chat reply or image generation job to Android's
   /// `shortService` + Rust JNI runner. Returns `null` when running in a

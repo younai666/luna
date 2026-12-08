@@ -13,6 +13,7 @@ import 'package:luna/widgets/luna_cute_controls.dart';
 class LunaGlassMotion {
   const LunaGlassMotion._();
 
+  static const ease = Curves.easeInOutCubic;
   static const navigation = SpringDescription(
     mass: 1,
     stiffness: 360,
@@ -20,6 +21,11 @@ class LunaGlassMotion {
   );
   static const panel = SpringDescription(mass: 1, stiffness: 430, damping: 38);
   static const _tolerance = Tolerance(distance: .002, velocity: .015);
+
+  static Duration shortDuration(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 180);
 
   static TickerFuture settle(
     AnimationController controller,
@@ -47,12 +53,15 @@ class LunaGlassMotion {
   }
 }
 
-/// Retargets from the current displacement and velocity. The clipped child
-/// keeps its own layout and repaint boundary as surrounding rows move.
+/// Retargets from the current displacement and velocity, keeping the child's
+/// layout and repaint boundary as surrounding rows move.
 class LunaGlassReveal extends StatefulWidget {
-  const LunaGlassReveal({super.key, required this.child});
+  const LunaGlassReveal({super.key, required this.child, this.scaleAnchor});
 
   final Widget? child;
+
+  /// Lets a rounded surface retract from its bottom edge without clipping it.
+  final Alignment? scaleAnchor;
 
   @override
   State<LunaGlassReveal> createState() => _LunaGlassRevealState();
@@ -115,16 +124,38 @@ class _LunaGlassRevealState extends State<LunaGlassReveal>
     final content = _content;
     if (content == null) return const SizedBox.shrink();
     final closing = widget.child == null;
+    final body = IgnorePointer(
+      ignoring: closing,
+      child: ExcludeSemantics(
+        excluding: closing,
+        child: ExcludeFocus(
+          excluding: closing,
+          child: FadeTransition(
+            opacity: _motion,
+            child: RepaintBoundary(child: content),
+          ),
+        ),
+      ),
+    );
+    if (widget.scaleAnchor case final anchor?) {
+      return AnimatedBuilder(
+        animation: _motion,
+        child: body,
+        builder: (_, child) => Align(
+          alignment: anchor,
+          heightFactor: _motion.value,
+          child: Transform.scale(
+            alignment: anchor,
+            scale: .88 + .12 * _motion.value,
+            child: child,
+          ),
+        ),
+      );
+    }
     return SizeTransition(
       sizeFactor: _motion,
       alignment: Alignment.topCenter,
-      child: IgnorePointer(
-        ignoring: closing,
-        child: ExcludeSemantics(
-          excluding: closing,
-          child: RepaintBoundary(child: content),
-        ),
-      ),
+      child: body,
     );
   }
 }
@@ -136,6 +167,9 @@ Future<T?> showLunaGlassPopup<T>(
   required WidgetBuilder builder,
   Alignment alignment = Alignment.center,
   String? barrierLabel,
+  bool? requestFocus,
+  Rect? anchorAbove,
+  bool alignAnchorRight = false,
 }) async {
   final navigator = Navigator.of(context, rootNavigator: true);
   final route = _LunaGlassPopupRoute<T>(
@@ -148,6 +182,9 @@ Future<T?> showLunaGlassPopup<T>(
     adaptive:
         LunaBackdropStyle.glassToneOf(context) != LunaGlassTone.darkOverLight,
     reduceMotion: MediaQuery.disableAnimationsOf(context),
+    requestFocus: requestFocus,
+    anchorAbove: anchorAbove,
+    alignAnchorRight: alignAnchorRight,
   );
   final result = await navigator.push(route);
   await route.completed;
@@ -162,6 +199,9 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     required this.backdrop,
     required this.adaptive,
     required this.reduceMotion,
+    required this.anchorAbove,
+    required this.alignAnchorRight,
+    super.requestFocus,
   });
 
   final WidgetBuilder builder;
@@ -170,9 +210,12 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
   final Color? backdrop;
   final bool adaptive;
   final bool reduceMotion;
+  final Rect? anchorAbove;
+  final bool alignAnchorRight;
 
   @override
-  Color get barrierColor => const Color(0x90000000);
+  Color? get barrierColor =>
+      anchorAbove == null ? const Color(0x90000000) : null;
 
   @override
   bool get barrierDismissible => true;
@@ -215,19 +258,29 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) => Material(
-    type: MaterialType.transparency,
-    child: SafeArea(
-      child: Align(
-        alignment: alignment,
-        child: LunaBackdropStyle(
-          solidColor: backdrop,
-          adaptiveGlass: adaptive,
-          child: Builder(builder: builder),
-        ),
-      ),
-    ),
-  );
+  ) {
+    final child = LunaBackdropStyle(
+      solidColor: backdrop,
+      adaptiveGlass: adaptive,
+      child: Builder(builder: builder),
+    );
+    final anchor = anchorAbove;
+    return Material(
+      type: MaterialType.transparency,
+      child: anchor == null
+          ? SafeArea(
+              child: Align(alignment: alignment, child: child),
+            )
+          : CustomSingleChildLayout(
+              delegate: _AboveGlassAnchor(
+                anchor,
+                MediaQuery.viewPaddingOf(context),
+                alignAnchorRight,
+              ),
+              child: child,
+            ),
+    );
+  }
 
   @override
   Widget buildTransitions(
@@ -244,10 +297,23 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     ),
     builder: (context, child) {
       final t = 1 - animation.value;
+      final anchored = anchorAbove != null;
       return Transform.translate(
-        offset: Offset(0, t * (alignment.y == 1 ? 56 : 22)),
+        offset: Offset(
+          0,
+          t *
+              (anchored
+                  ? 8
+                  : alignment.y == 1
+                  ? 56
+                  : 22),
+        ),
         child: Transform.scale(
-          alignment: alignment,
+          alignment: anchored
+              ? (alignAnchorRight
+                    ? Alignment.bottomRight
+                    : Alignment.bottomLeft)
+              : alignment,
           scale: 1 - t * .035,
           child: FadeTransition(opacity: animation, child: child),
         ),
@@ -256,12 +322,46 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
   );
 }
 
+class _AboveGlassAnchor extends SingleChildLayoutDelegate {
+  _AboveGlassAnchor(this.anchor, this.safe, this.alignRight);
+
+  final Rect anchor;
+  final EdgeInsets safe;
+  final bool alignRight;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints(
+        maxWidth: math.min(292, constraints.maxWidth - safe.horizontal - 24),
+        maxHeight: math.max(0, anchor.top - safe.top - 12),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final left = alignRight ? anchor.right - childSize.width : anchor.left;
+    return Offset(
+      left.clamp(
+        safe.left + 12,
+        size.width - safe.right - childSize.width - 12,
+      ),
+      math.max(safe.top + 6, anchor.top - childSize.height - 6),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_AboveGlassAnchor oldDelegate) =>
+      anchor != oldDelegate.anchor ||
+      safe != oldDelegate.safe ||
+      alignRight != oldDelegate.alignRight;
+}
+
 /// Continuously retargetable [SpringSimulation] value backed by a single
 /// [Ticker], inspired by prism_ui's `_Spring`.
 ///
 /// Unlike [AnimationController.animateWith], retargeting every pointer-move
 /// frame preserves elapsed velocity and never stalls on frame zero.
-class LunaSpringValue extends ChangeNotifier implements ValueListenable<double> {
+class LunaSpringValue extends ChangeNotifier
+    implements ValueListenable<double> {
   LunaSpringValue(TickerProvider vsync, this._value, {this.rest = 1e-3}) {
     _ticker = vsync.createTicker(_tick);
   }
@@ -591,7 +691,9 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
             final Color danger = light
                 ? const Color(0xFF952D45)
                 : const Color(0xFFF19CA9);
-            final Color disabledInk = ink.withValues(alpha: light ? 0.44 : 0.40);
+            final Color disabledInk = ink.withValues(
+              alpha: light ? 0.44 : 0.40,
+            );
 
             final Widget menuRows = Column(
               mainAxisSize: MainAxisSize.min,

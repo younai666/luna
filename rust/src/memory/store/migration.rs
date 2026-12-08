@@ -15,7 +15,14 @@ use crate::memory::{now_ms, IMPRESSION_LIMIT};
 const CHECKIN_SCHEMA_VERSION: i64 = 7;
 const HISTORY_VISIBILITY_VERSION: i64 = CHECKIN_SCHEMA_VERSION + 1;
 const MEMORY_EVENT_VERSION: i64 = HISTORY_VISIBILITY_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = MEMORY_EVENT_VERSION + 1;
+const LIVE_CONTEXT_VERSION: i64 = MEMORY_EVENT_VERSION + 1;
+const STICKER_LIBRARY_VERSION: i64 = LIVE_CONTEXT_VERSION + 1;
+const SCOPED_STICKER_LIBRARY_VERSION: i64 = STICKER_LIBRARY_VERSION + 1;
+const GROUP_CHAT_VERSION: i64 = SCOPED_STICKER_LIBRARY_VERSION + 1;
+const GROUP_MEMORY_VERSION: i64 = GROUP_CHAT_VERSION + 1;
+const GROUP_SOCIAL_VERSION: i64 = GROUP_MEMORY_VERSION + 1;
+const GROUP_PROACTIVE_VERSION: i64 = GROUP_SOCIAL_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = GROUP_PROACTIVE_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -86,14 +93,103 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
         tx.execute_batch(include_str!("history_visibility.sql"))?;
     }
     if version < MEMORY_EVENT_VERSION {
-        tx.execute_batch("ALTER TABLE memories ADD COLUMN event_on TEXT;
+        tx.execute_batch(
+            "ALTER TABLE memories ADD COLUMN event_on TEXT;
             ALTER TABLE portrait_sources ADD COLUMN faded_at_reflection INTEGER NOT NULL DEFAULT 0;
             CREATE INDEX memories_event_day ON memories(card_id,coalesce(event_on,expires_on))
-            WHERE expires_on IS NOT NULL AND retired=0 AND archived=0;")?;
+            WHERE expires_on IS NOT NULL AND retired=0 AND archived=0;",
+        )?;
     }
-    tx.execute("ALTER TABLE character_live_states ADD COLUMN context_json TEXT", [])?;
+    if version < LIVE_CONTEXT_VERSION {
+        tx.execute(
+            "ALTER TABLE character_live_states ADD COLUMN context_json TEXT",
+            [],
+        )?;
+    }
+    if version < SCOPED_STICKER_LIBRARY_VERSION {
+        if version == STICKER_LIBRARY_VERSION {
+            tx.execute_batch("DROP INDEX stickers_order; ALTER TABLE stickers RENAME TO stickers_v11;")?;
+        }
+        tx.execute_batch(include_str!("stickers.sql"))?;
+        if version == STICKER_LIBRARY_VERSION {
+            tx.execute_batch(
+                "INSERT INTO stickers(sticker_id,file_path,thumb_path,mime_type,is_animated,
+                     width,height,sha256,sort_order,created_at_ms)
+                 SELECT sticker_id,file_path,thumb_path,mime_type,is_animated,
+                     width,height,sha256,sort_order,created_at_ms FROM stickers_v11;
+                 DROP TABLE stickers_v11;",
+            )?;
+        }
+    }
+    if version < GROUP_CHAT_VERSION {
+        tx.execute_batch(include_str!("groups.sql"))?;
+    }
+    if version < GROUP_MEMORY_VERSION {
+        tx.execute_batch(include_str!("group_memory.sql"))?;
+    }
+    if version < GROUP_SOCIAL_VERSION {
+        tx.execute_batch(include_str!("group_social.sql"))?;
+    }
+    if version < GROUP_PROACTIVE_VERSION {
+        tx.execute_batch(include_str!("group_proactive.sql"))?;
+    }
+    // Earlier S2 validation builds could advance user_version before these
+    // side tables existed. Preserve rows in either table if already present.
+    tx.execute_batch(include_str!("sticker_history.sql"))?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<()> {
+    remove_group_social_schema_for_test(db)?;
+    db.execute_batch(
+        "DROP VIEW hidden_group_memory_sources;
+         DROP INDEX group_messages_own_recent;
+         DROP INDEX memories_group_daily;
+         DROP TABLE group_member_relations;
+         DROP TABLE group_lore;
+         ALTER TABLE chat_groups DROP COLUMN observation_epoch;
+         ALTER TABLE chat_groups DROP COLUMN observed_position;",
+    )?;
+    db.execute_batch(include_str!("history_visibility.sql"))?;
+    db.execute_batch(
+        "ALTER TABLE memories DROP COLUMN group_summary;
+         ALTER TABLE memories DROP COLUMN is_private;
+         ALTER TABLE memories DROP COLUMN source_scope;",
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn remove_group_social_schema_for_test(db: &Connection) -> DbResult<()> {
+    db.execute_batch(
+        "DROP TABLE proactive_group_waves;
+         DROP TABLE proactive_group_state;
+         DROP TRIGGER group_messages_insert;
+         DROP TRIGGER group_messages_delete;
+         DROP TRIGGER group_messages_search_update;
+         DROP VIEW group_messages_search_content;
+         DROP TABLE character_persona_versions;
+         ALTER TABLE group_messages DROP COLUMN system_event_type;
+         ALTER TABLE group_messages DROP COLUMN message_kind;
+         ALTER TABLE chat_groups DROP COLUMN user_group_nickname;
+         ALTER TABLE chat_group_members DROP COLUMN persona_hash;
+         ALTER TABLE chat_group_members DROP COLUMN participation_ema;
+         ALTER TABLE chat_group_members DROP COLUMN participation_at_ms;
+         ALTER TABLE chat_group_members DROP COLUMN turns_seen;
+         ALTER TABLE chat_group_members DROP COLUMN style_ema_json;
+         ALTER TABLE group_active_turns DROP COLUMN mention_hops;",
+    )?;
+    let sql = include_str!("groups.sql");
+    let start = sql.find("CREATE VIEW group_messages_search_content").unwrap();
+    let end = sql.find("-- One resumable plan").unwrap();
+    // The FTS5 table is still intact. Recreate the legacy view and triggers.
+    let fts = sql.find("CREATE VIRTUAL TABLE group_messages_fts").unwrap();
+    let triggers = sql.find("CREATE TRIGGER group_messages_insert").unwrap();
+    db.execute_batch(&sql[start..fts])?;
+    db.execute_batch(&sql[triggers..end])?;
     Ok(())
 }
 

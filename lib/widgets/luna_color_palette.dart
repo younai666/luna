@@ -5,6 +5,7 @@ import 'package:flutter/semantics.dart';
 
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 
 /// A transient preview. Only the explicit check button returns a color to save.
@@ -27,63 +28,67 @@ Future<Color?> showLunaColorPalette(
         ? Duration.zero
         : const Duration(milliseconds: 240),
     transitionBuilder: (_, animation, _, child) => FadeTransition(
-      opacity: animation.drive(CurveTween(curve: const Interval(0.0, 0.42))),
+      opacity: animation.drive(CurveTween(curve: LunaGlassMotion.ease)),
       child: child,
     ),
-    pageBuilder: (context, animation, _) {
-      final viewport = MediaQuery.sizeOf(context);
-      final safe = MediaQuery.paddingOf(context);
-      final screen = (Offset.zero & viewport).deflate(12);
-      final bounds = Rect.fromLTRB(
-        screen.left + safe.left,
-        screen.top + safe.top,
-        screen.right - safe.right,
-        screen.bottom - safe.bottom,
-      );
-      final width = math.min(252.0, bounds.width);
-      final height = math.min(204.0, bounds.height);
-      const gap = 8.0;
-      final before = anchor.top - bounds.top;
-      final after = bounds.bottom - anchor.bottom;
-      final placeAbove = after < height + gap && before > after;
-      final left = (anchor.center.dx - width / 2).clamp(
-        bounds.left,
-        bounds.right - width,
-      );
-      final top = (placeAbove ? anchor.top - height - gap : anchor.bottom + gap)
-          .clamp(bounds.top, bounds.bottom - height);
-      final origin = Alignment(
-        ((anchor.center.dx - left) * 2 / width - 1).clamp(-1.0, 1.0),
-        placeAbove ? 1.0 : -1.0,
-      );
-      return Stack(
-        children: [
-          Positioned(
-            left: left,
-            top: top,
-            width: width,
-            height: height,
-            child: LiquidGlassTransformScope(
-              repaint: animation,
-              child: ScaleTransition(
-                alignment: origin,
-                scale: animation.drive(
-                  Tween<double>(begin: 0.94, end: 1.0).chain(
-                    CurveTween(curve: const Cubic(0.18, 0.94, 0.30, 1.08)),
+    pageBuilder: (context, animation, _) => LayoutBuilder(
+      builder: (context, constraints) {
+        final viewport = constraints.biggest;
+        final safe = MediaQuery.paddingOf(context);
+        final screen = (Offset.zero & viewport).deflate(12);
+        final bounds = Rect.fromLTRB(
+          screen.left + safe.left,
+          screen.top + safe.top,
+          screen.right - safe.right,
+          screen.bottom - safe.bottom,
+        );
+        final width = math.min(252.0, bounds.width);
+        final height = math.min(204.0, bounds.height);
+        const gap = 8.0;
+        final before = anchor.top - bounds.top;
+        final after = bounds.bottom - anchor.bottom;
+        final placeAbove = after < height + gap && before > after;
+        final left = (anchor.center.dx - width / 2).clamp(
+          bounds.left,
+          bounds.right - width,
+        );
+        final top =
+            (placeAbove ? anchor.top - height - gap : anchor.bottom + gap)
+                .clamp(bounds.top, bounds.bottom - height);
+        final origin = Alignment(
+          ((anchor.center.dx - left) * 2 / width - 1).clamp(-1.0, 1.0),
+          placeAbove ? 1.0 : -1.0,
+        );
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              top: top,
+              width: width,
+              height: height,
+              child: LiquidGlassTransformScope(
+                repaint: animation,
+                child: ScaleTransition(
+                  alignment: origin,
+                  scale: animation.drive(
+                    Tween<double>(
+                      begin: 0.94,
+                      end: 1.0,
+                    ).chain(CurveTween(curve: LunaGlassMotion.ease)),
                   ),
-                ),
-                child: _LunaColorPalette(
-                  initialColor: initialColor,
-                  backdrop: backdrop,
-                  editsBackdrop: editsBackdrop,
-                  onPreview: onPreview,
+                  child: _LunaColorPalette(
+                    initialColor: initialColor,
+                    backdrop: backdrop,
+                    editsBackdrop: editsBackdrop,
+                    onPreview: onPreview,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
-      );
-    },
+          ],
+        );
+      },
+    ),
   );
 }
 

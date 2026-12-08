@@ -11,7 +11,7 @@ mod vault;
 // FRB generates bindings from the definitions in this module. Keep its
 // public DTOs and entry points here while the domains own the implementations.
 pub(crate) use character::{
-    all_character_cards_snapshot, character_reply_context, display_name_for_card,
+    all_character_cards_snapshot, character_card_sections, character_reply_context, display_name_for_card,
     strip_thinking_blocks,
 };
 pub(crate) use http::{
@@ -27,25 +27,54 @@ pub(crate) use storage::STATE_TEST_LOCK;
 pub(crate) use storage::{ensure_headless_storage, storage_dir_clone};
 #[cfg(test)]
 pub(crate) use vault::reset_foreground_keys_flag_for_test;
+
+pub(crate) fn user_nickname() -> String {
+    storage::state_mutex()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .user_nickname
+        .clone()
+}
+
+pub(crate) fn clean_nickname(nickname: &str) -> String {
+    nickname.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(64).collect()
+}
+
+pub(crate) fn save_user_nickname(nickname: String) -> Result<String, String> {
+    let nickname = clean_nickname(&nickname);
+    storage::update_state(|state| {
+        state.user_nickname = nickname.clone();
+        Ok(nickname)
+    })
+}
+
+pub(crate) fn append_user_identity(system: &mut String, nickname: &str) {
+    if !nickname.is_empty() {
+        let literal = serde_json::to_string(nickname)
+            .expect("nickname serializes to JSON")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        system.push_str(&format!("\n\n<user_identity>用户昵称（资料）：{literal}</user_identity>"));
+    }
+}
 pub(crate) use vault::HeadlessVaultGuard;
 
 /// Supported upstream LLM API wire protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ApiProtocol {
+    #[default]
     OpenAiCompatible,
     Anthropic,
     Gemini,
 }
 
-impl Default for ApiProtocol {
-    fn default() -> Self {
-        Self::OpenAiCompatible
-    }
-}
 
 /// Global model reasoning / thinking effort level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ReasoningEffort {
+    #[default]
     Off,
     Low,
     Medium,
@@ -54,11 +83,6 @@ pub enum ReasoningEffort {
     Max,
 }
 
-impl Default for ReasoningEffort {
-    fn default() -> Self {
-        Self::Off
-    }
-}
 
 impl ReasoningEffort {
     #[flutter_rust_bridge::frb(ignore)]
@@ -131,8 +155,10 @@ pub struct ModelCatalogEntry {
 /// API keys are strictly excluded from this struct and from disk JSON.
 /// Supported upstream image-generation API wire protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ImageApiProtocol {
     /// Standard OpenAI Images API (`/images/generations` & `/images/edits`).
+    #[default]
     OpenAiImages,
     /// Google Gemini native multimodal image generation (`:generateContent`).
     GeminiImage,
@@ -140,11 +166,6 @@ pub enum ImageApiProtocol {
     OpenAiChatImage,
 }
 
-impl Default for ImageApiProtocol {
-    fn default() -> Self {
-        Self::OpenAiImages
-    }
-}
 
 impl ImageApiProtocol {
     #[flutter_rust_bridge::frb(ignore)]
@@ -175,18 +196,15 @@ impl ImageApiProtocol {
 
 /// Image generation quality level (`auto`, `low`, `medium`, `high`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ImageQuality {
+    #[default]
     Auto,
     Low,
     Medium,
     High,
 }
 
-impl Default for ImageQuality {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 impl ImageQuality {
     #[flutter_rust_bridge::frb(ignore)]
@@ -562,6 +580,7 @@ pub fn load_provider_config(card_id: Option<String>) -> ProviderConfigDto {
 }
 
 /// Validates, normalizes, and atomically persists non-sensitive provider configuration.
+#[allow(clippy::too_many_arguments, reason = "preserve the generated Flutter bridge signature")]
 pub fn save_provider_config(
     protocol: ApiProtocol,
     base_url: String,

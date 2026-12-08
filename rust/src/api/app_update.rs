@@ -559,6 +559,7 @@ fn discover_latest_via_web(
     }))
 }
 
+#[allow(clippy::too_many_arguments, reason = "explicit HTTP, cache and clock inputs for offline tests")]
 fn check_with_fallback(
     http: &reqwest::Client,
     api_url: &str,
@@ -867,7 +868,7 @@ fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
         let hi = match pair[0] {
             b'0'..=b'9' => pair[0] - b'0',
             b'a'..=b'f' => pair[0] - b'a' + 10,

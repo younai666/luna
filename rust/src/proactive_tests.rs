@@ -166,6 +166,7 @@ fn reactive_replanning_respects_priority_order() {
         mood: "安静".into(),
         condition: Default::default(),
         source: PlanSource::DailyPlan,
+        group_scene: false,
     };
     let static_cand = TimelineSlot {
         activity: "常规摸鱼".into(),

@@ -15,6 +15,7 @@ import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/luna_core.dart';
 import 'package:luna/src/rust/api/proactive.dart' as rust_proactive;
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_appearance.dart';
 

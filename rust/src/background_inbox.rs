@@ -14,6 +14,7 @@ use crate::api::chat_completion::{
     ReplyTargetInput, ReplyTypingRhythm, MAX_IMAGE_BASE64_CHARS, MAX_REQUEST_BASE64_BYTES,
 };
 use crate::api::image_generation::{decode_base64_bytes, encode_downloaded_image, generate_luna_image};
+use crate::api::group_chat::GroupMessageDto;
 use crate::api::proactive::{BackgroundInboxEventDto, DetachedJobStatusDto};
 use crate::api::provider_config::{
     character_reply_context, display_name_for_card, ensure_headless_storage,
@@ -22,6 +23,7 @@ use crate::api::reply_delivery::{
     plan_reply_delivery, reply_reading_ms, ReplyAttention, ReplyDeliveryBubble,
     ReplyDeliveryTiming,
 };
+use crate::api::stickers::StickerMediaDto;
 use crate::atomic_file;
 use crate::living_timeline::{advance_live_state_0token, load_daily_plan, resolve_local_clock};
 use crate::memory::{now_ms, DbResult, Store};
@@ -31,13 +33,13 @@ use crate::proactive_engine::{
 };
 use crate::request_tasks;
 
-fn unique_id(prefix: &str) -> String {
+pub(crate) fn unique_id(prefix: &str) -> String {
     let mut bytes = [0u8; 8];
     let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes);
     format!("{prefix}_{}_{:016x}", now_ms(), u64::from_le_bytes(bytes))
 }
 
-fn sanitize_path_segment(raw: &str) -> String {
+pub(crate) fn sanitize_path_segment(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| {
@@ -96,7 +98,18 @@ fn save_generated_image_file(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct GroupInbox {
+    pub message: Option<GroupMessageDto>,
+    pub reaction_message: Option<GroupMessageDto>,
+    pub wave_id: String,
+    pub typing_name: Option<String>,
+    pub next_step_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InboxPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<GroupInbox>,
     #[serde(default)]
     pub delivery_timing: Vec<ReplyDeliveryTiming>,
     #[serde(default)]
@@ -121,6 +134,8 @@ pub(crate) struct InboxPayload {
     pub recall_directive: Option<RecallDirectiveDto>,
     pub typing_rhythm: String,
     pub generated_image_path: Option<String>,
+    #[serde(default)]
+    pub sticker: Option<StickerMediaDto>,
     pub generated_image_mime: Option<String>,
     pub generated_image_is_sprite_sheet: bool,
     pub created_at_ms: i64,
@@ -205,6 +220,10 @@ fn inbox_and_headless_context_share_the_due_times() {
 }
 
 impl InboxPayload {
+    fn has_media(&self) -> bool {
+        self.generated_image_path.is_some() || self.sticker.is_some()
+    }
+
     fn rhythm(&self) -> ReplyTypingRhythm {
         match self.typing_rhythm.as_str() {
             "SinglePause" | "single_pause" => ReplyTypingRhythm::SinglePause,
@@ -214,7 +233,7 @@ impl InboxPayload {
     }
 
     fn timed_text_slots(&self) -> impl Iterator<Item = (usize, &str)> {
-        let has_image = self.generated_image_path.is_some();
+        let has_image = self.has_media();
         let recall = self.recall_directive.as_ref().filter(|_| !has_image);
         let post_start = self.ai_segments.len() + usize::from(has_image);
         self.ai_segments
@@ -241,7 +260,7 @@ impl InboxPayload {
         if !self.ok || self.kind == "short_followup" {
             return Ok(());
         }
-        let has_image = self.generated_image_path.is_some();
+        let has_image = self.has_media();
         let mut bubbles = Vec::new();
         for (index, text) in self.ai_segments.iter().enumerate() {
             if !has_image {
@@ -317,7 +336,16 @@ impl InboxPayload {
         } else {
             Some(self.delivery_timing)
         };
+        let (group_message, group_reaction_message, group_wave_id, group_typing_name, group_next_step_at_ms) = self.group.map_or(
+            (None, None, None, None, None),
+            |group| (group.message, group.reaction_message, Some(group.wave_id), group.typing_name, group.next_step_at_ms),
+        );
         BackgroundInboxEventDto {
+            group_message,
+            group_reaction_message,
+            group_wave_id,
+            group_typing_name,
+            group_next_step_at_ms,
             delivery_timing,
             seq,
             silent_completion: Some(self.silent_completion),
@@ -339,6 +367,7 @@ impl InboxPayload {
             recall_directive: self.recall_directive,
             typing_rhythm: rhythm,
             generated_image_path: self.generated_image_path,
+            sticker: self.sticker,
             generated_image_mime: self.generated_image_mime,
             generated_image_is_sprite_sheet: self.generated_image_is_sprite_sheet,
             created_at_ms: self.created_at_ms,
@@ -367,6 +396,11 @@ fn write_inbox_event(
         ],
     )?;
     if payload.ok && payload.kind != "short_followup" {
+        if let Some(id) = payload.sticker.as_ref().and_then(|item| item.sticker_id.as_deref()) {
+            let at = payload.delivery_timing.get(payload.ai_segments.len())
+                .map_or(payload.created_at_ms, |timing| timing.deliver_at_ms);
+            crate::stickers::record_delivery(tx, &payload.card_id, id, at)?;
+        }
         for (index, text) in payload.timed_text_slots() {
             let at = payload
                 .delivery_timing
@@ -387,6 +421,7 @@ fn insert_inbox_event(store: &Store, payload: &InboxPayload) -> Result<(), Strin
         .map_err(|e| e.to_string())
 }
 
+#[allow(clippy::too_many_arguments, reason = "keeps the commit callback and its delivery inputs explicit")]
 pub(crate) fn insert_proactive_inbox_event(
     store: &Store,
     state: &ProactiveRoleState,
@@ -401,6 +436,7 @@ pub(crate) fn insert_proactive_inbox_event(
 ) -> Result<TickCommit<(String, Vec<ReplyDeliveryTiming>)>, String> {
     let event_id = unique_id("evt_pro");
     let mut payload = InboxPayload {
+        group: None,
         delivery_timing: Vec::new(),
         silent_completion: false,
         followup_delay_sec: None,
@@ -421,6 +457,7 @@ pub(crate) fn insert_proactive_inbox_event(
         recall_directive: None,
         typing_rhythm: typing_rhythm_label(rhythm).to_owned(),
         generated_image_path: None,
+        sticker: None,
         generated_image_mime: None,
         generated_image_is_sprite_sheet: false,
         created_at_ms,
@@ -439,6 +476,52 @@ pub(crate) fn insert_proactive_inbox_event(
         write_inbox_event(tx, &payload, &json)?;
         Ok((payload.event_id, payload.delivery_timing))
     })
+}
+
+pub(crate) fn write_group_inbox_event(
+    db: &rusqlite::Connection, group: &str, event_id: &str, created_at_ms: i64,
+    local_offset_minutes: i32, delivery: GroupInbox,
+) -> DbResult<()> {
+    let payload = InboxPayload {
+        group: Some(delivery),
+        delivery_timing: Vec::new(),
+        silent_completion: false,
+        followup_delay_sec: None,
+        followup_sustain: None,
+        event_id: event_id.to_owned(),
+        kind: "group_proactive".into(),
+        card_id: String::new(),
+        conversation_id: group.into(),
+        reply_turn_id: None,
+        user_message_id: None,
+        user_text: None,
+        user_sent_at_ms: None,
+        ai_segments: Vec::new(),
+        post_image_segments: Vec::new(),
+        reaction_emoji: None,
+        reply_to_message_id: None,
+        segment_quotes: Vec::new(),
+        recall_directive: None,
+        typing_rhythm: "Steady".into(),
+        generated_image_path: None,
+        sticker: None,
+        generated_image_mime: None,
+        generated_image_is_sprite_sheet: false,
+        created_at_ms,
+        local_offset_minutes,
+        ok: true,
+        error_message: String::new(),
+    };
+    db.prepare_cached(
+        "INSERT INTO background_inbox(event_id,kind,card_id,conversation_id,payload_json,created_at_ms)
+         VALUES(?1,'group_proactive','',?2,?3,?4)",
+    )?.execute(params![event_id, group, serde_json::to_string(&payload)?, created_at_ms])?;
+    Ok(())
+}
+
+pub(crate) fn clear_group_inbox(db: &rusqlite::Connection, group: &str) -> DbResult<()> {
+    db.execute("DELETE FROM background_inbox WHERE kind='group_proactive' AND conversation_id=?1", [group])?;
+    Ok(())
 }
 
 pub(crate) fn list_pending_inbox_events_internal(
@@ -522,15 +605,20 @@ pub(crate) fn pending_turns_for_card(
                     turns.push((true, utext.clone(), p.user_sent_at_ms.unwrap_or(p.created_at_ms)));
                 }
                 let mut at = p.created_at_ms;
-                let mut ai_lines = Vec::new();
-                for (index, text) in p.timed_text_slots() {
+                let media_caption = p.sticker.as_ref().map(|item| crate::stickers::caption(item.description.as_deref()));
+                let mut ai_lines: Vec<_> = p.timed_text_slots().collect();
+                if let Some(caption) = &media_caption {
+                    ai_lines.insert(p.ai_segments.len(), (p.ai_segments.len(), caption.as_str()));
+                }
+                let mut due = Vec::new();
+                for (index, text) in ai_lines {
                     if let Some(timing) = p.delivery_timing.get(index) {
                         if timing.deliver_at_ms > now { break; }
                         at = timing.deliver_at_ms;
                     }
-                    ai_lines.push(text);
+                    due.push(text);
                 }
-                let joined = ai_lines.join("\n");
+                let joined = due.join("\n");
                 if !joined.trim().is_empty() {
                     turns.push((false, joined, at));
                 }
@@ -816,6 +904,8 @@ pub(crate) struct DetachedJobResultJson {
     pub recall_directive: Option<RecallDirectiveDto>,
     pub typing_rhythm: String,
     pub generated_image_path: Option<String>,
+    #[serde(default)]
+    pub sticker: Option<StickerMediaDto>,
     pub generated_image_mime: Option<String>,
     pub generated_image_is_sprite_sheet: bool,
     pub error_message: String,
@@ -917,7 +1007,7 @@ impl Drop for ActiveJob<'_> {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum DetachedJobExecution {
-    Reply(DetachedJobResultJson),
+    Reply(Box<DetachedJobResultJson>),
     State { status: String, ok: bool, error_message: String },
 }
 
@@ -956,7 +1046,7 @@ fn recover_job(store: &Store, job_id: &str) -> Result<Option<DetachedJobExecutio
         return Ok(Some(DetachedJobExecution::state(&status, error)));
     };
     reply.resumed = true;
-    Ok(Some(DetachedJobExecution::Reply(reply)))
+    Ok(Some(DetachedJobExecution::Reply(Box::new(reply))))
 }
 
 pub(crate) async fn execute_detached_job(data_dir: &str, job_id: &str) -> Result<DetachedJobExecution, String> {
@@ -976,7 +1066,7 @@ pub(crate) async fn execute_detached_job(data_dir: &str, job_id: &str) -> Result
         // Wrapping the full operation also cancels time spent queued behind a
         // role's other work. The final SQLite commit shares this request lock.
         match request_tasks::run(request, execute_registered_job(&store, job_id, input, root, request)).await {
-            Some(Ok(Some(reply))) => Ok(DetachedJobExecution::Reply(reply)),
+            Some(Ok(Some(reply))) => Ok(DetachedJobExecution::Reply(Box::new(reply))),
             Some(Err(error)) => Err(error),
             Some(Ok(None)) | None => {
                 set_job_terminal(&store, job_id, "canceled", "")?;
@@ -1085,6 +1175,7 @@ async fn execute_registered_job(
             ("evt_img_err", None, None, img_res.error_message)
         };
         let mut payload = InboxPayload {
+            group: None,
             delivery_timing: Vec::new(),
             silent_completion: false,
             followup_delay_sec: None,
@@ -1105,6 +1196,7 @@ async fn execute_registered_job(
             recall_directive: None,
             typing_rhythm: "Steady".into(),
             generated_image_path: path,
+            sticker: None,
             generated_image_mime: mime,
             generated_image_is_sprite_sheet: img_res.ok && img_res.is_sprite_sheet_for_gif,
             created_at_ms: done_ms,
@@ -1175,6 +1267,7 @@ async fn execute_registered_job(
     let recall = reply.recall_directive;
 
     let mut payload = InboxPayload {
+        group: None,
         delivery_timing: Vec::new(),
         silent_completion: reply.silent_completion,
         followup_delay_sec: reply.followup_delay_sec,
@@ -1195,6 +1288,7 @@ async fn execute_registered_job(
         recall_directive: recall,
         typing_rhythm: rhythm_str,
         generated_image_path,
+        sticker: reply.sticker,
         generated_image_mime,
         generated_image_is_sprite_sheet,
         created_at_ms: done_ms,
@@ -1272,12 +1366,14 @@ fn detached_result(
         recall_directive: payload.recall_directive,
         typing_rhythm: payload.typing_rhythm,
         generated_image_path: payload.generated_image_path,
+        sticker: payload.sticker,
         generated_image_mime: payload.generated_image_mime,
         generated_image_is_sprite_sheet: payload.generated_image_is_sprite_sheet,
         error_message: payload.error_message,
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "existing headless quick-reply dispatch inputs")]
 async fn execute_quick_reply(
     store: &Store,
     job_id: &str,
@@ -1377,6 +1473,7 @@ async fn execute_quick_reply(
             consecutive_reactions: 0,
             last_recall_at_ms: None,
             user_turns_since_recall: None,
+            ..Default::default()
         },
         Some(current_rfc.clone()),
         Some(ChatTimeContextDto {
@@ -1417,6 +1514,7 @@ async fn execute_quick_reply(
 
     let done_ms = now_ms();
     let mut payload = InboxPayload {
+        group: None,
         delivery_timing: Vec::new(),
         silent_completion: reply.silent_completion,
         followup_delay_sec: reply.followup_delay_sec,
@@ -1437,6 +1535,7 @@ async fn execute_quick_reply(
         recall_directive: reply.recall_directive,
         typing_rhythm: typing_rhythm_label(reply.typing_rhythm).to_owned(),
         generated_image_path,
+        sticker: reply.sticker,
         generated_image_mime,
         generated_image_is_sprite_sheet,
         created_at_ms: done_ms,

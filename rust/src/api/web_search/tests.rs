@@ -1,3 +1,4 @@
+use super::article::add_article_excerpt;
 use super::*;
 
 #[test]
@@ -206,17 +207,28 @@ fn unscoped(keywords: &str) -> SearchQuery {
 fn only_the_appropriate_locale_gets_a_regional_fallback() {
     use SearchEngine::*;
     let chinese = select_engine_plan(&unscoped("安阳甲骨文简介"));
-    assert_eq!(chinese[0], &[BingCn, Baidu]);
-    assert_eq!(chinese[1], &[So360Html, ChineseReference]);
-    assert_eq!(chinese[2], &[MoeWiki, WikipediaSummary, WikipediaApi]);
+    assert_eq!(chinese[0], &[BingCn, Baidu, BraveHtml]);
+    assert_eq!(chinese[1], &[SogouHtml, ChineseReference, WikipediaApi]);
+    assert_eq!(chinese.last().copied(), Some(&[So360Html][..]));
     assert!(!chinese.iter().any(|wave| wave.contains(&YahooJpHtml)));
-    for query in ["今天最新AI新闻", "latest AI news", "近期外网上的热点新闻"] {
+    for query in ["今天最新AI新闻", "今天中国的热点新闻", "今天苹果发布会"] {
         let waves = select_engine_plan(&unscoped(query));
-        assert_eq!(waves[0], &[BingNews, GoogleNewsRss, HackerNews], "{query}");
-        assert!(!waves
-            .iter()
-            .any(|wave| wave.contains(&YahooJpHtml) || wave.contains(&So360Html)));
+        assert_eq!(
+            waves[0],
+            &[BingNewsZh, GoogleNewsRssZh, BraveHtml],
+            "{query}"
+        );
+        assert_eq!(waves.last().copied(), Some(&[So360Html][..]));
     }
+    let global = select_engine_plan(&unscoped("latest AI news"));
+    assert_eq!(global[0], &[BingNews, GoogleNewsRss, BraveHtml]);
+    assert!(!global.iter().any(|wave| wave.contains(&So360Html)));
+    let chinese_global = select_engine_plan(&unscoped("近期外网 Anthropic AI 热点新闻"));
+    assert_eq!(chinese_global[0], &[BingNews, GoogleNewsRss, BraveHtml]);
+    let meme = select_engine_plan(&unscoped("八股鱼 网络新梗"));
+    assert_eq!(meme[0], &[BilibiliJson, MoeWiki, BraveHtml]);
+    let niche = select_engine_plan(&unscoped("Animal Well 游戏机制"));
+    assert_eq!(niche[0], &[BraveHtml, WikipediaSummary, BilibiliJson]);
     let japanese = select_engine_plan(&unscoped("京都の紅葉"));
     assert_eq!(japanese.last().copied(), Some(&[YahooJpHtml][..]));
     let scientific = select_engine_plan(&unscoped("Raft distributed consensus paper"));
@@ -226,19 +238,27 @@ fn only_the_appropriate_locale_gets_a_regional_fallback() {
 #[test]
 fn lru_access_protects_an_entry_without_sliding_its_expiry() {
     let now = Instant::now();
+    let mut entries = HashMap::new();
     for n in 0..CACHE_MAX_ENTRIES {
-        store_cache(
+        store_cache_entry(
+            &mut entries,
             format!("lru-{n}"),
             vec![sample_hit("evidence", "https://example.com/evidence")],
             now + Duration::from_secs(n as u64),
         );
     }
     let used = now + Duration::from_secs(CACHE_MAX_ENTRIES as u64);
-    assert!(lookup_cache("lru-0", used).is_some());
-    store_cache("lru-new".into(), Vec::new(), used);
-    assert!(lookup_cache("lru-0", used).is_some());
-    assert!(lookup_cache("lru-1", used).is_none());
-    assert!(lookup_cache("lru-0", now + CACHE_TTL + Duration::from_secs(1)).is_none());
+    assert!(lookup_cache_entry(&mut entries, "lru-0", used, None).is_some());
+    store_cache_entry(&mut entries, "lru-new".into(), Vec::new(), used);
+    assert!(lookup_cache_entry(&mut entries, "lru-0", used, None).is_some());
+    assert!(lookup_cache_entry(&mut entries, "lru-1", used, None).is_none());
+    assert!(lookup_cache_entry(
+        &mut entries,
+        "lru-0",
+        now + CACHE_TTL + Duration::from_secs(1),
+        None
+    )
+    .is_none());
 }
 
 #[test]
@@ -300,7 +320,11 @@ fn legacy_parsers_honor_a_zero_limit() {
     assert!(parse_rss_items(rss, "test", 0).is_empty());
     assert!(parse_so360_html("<li class=\"res-list\"><h3>abc</h3></li>", 0).is_empty());
     assert!(parse_yahoojp_html("sw-Card Algo><h3>abc</h3>", 0).is_empty());
-    assert!(parse_bilibili_html(r#"<a href="https://bilibili.com/video/BV12345"><h3 class="bili-video-card__info--tit">video</h3></a>"#, 0).is_empty());
+    assert!(
+        result_formats::parse_bilibili_json(r#"{"code":0,"data":{"result":[]}}"#, 0, None)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -329,13 +353,11 @@ fn exact_subject_blocks_autocorrection_and_scopes_to_real_posts() {
         platform: Some(SocialPlatform::Bilibili),
         refresh: false,
     };
-    let html = r#"
-        <a href="//www.bilibili.com/video/BV14MWC6FEr9/?spm_id_from=333">
-        <h3 class="bili-video-card__info--tit">极其猫、<em class="keyword">八股鱼</em>和防御龙</h3></a>
-        <a href="//www.bilibili.com/video/BV1234567890/">
-        <h3 class="bili-video-card__info--tit">八股文是什么意思</h3></a>
-    "#;
-    let mut hits = parse_bilibili_html(html, 5);
+    let data = r#"{"code":0,"data":{"result":[
+        {"type":"video","bvid":"BV14MWC6FEr9","title":"极其猫、<em class='keyword'>八股鱼</em>和防御龙"},
+        {"type":"video","bvid":"BV1234567890","title":"八股文是什么意思"}
+    ]}}"#;
+    let mut hits = result_formats::parse_bilibili_json(data, 5, None).unwrap();
     assert_eq!(hits.len(), 2);
     hits.extend([
         sample_hit(
@@ -354,6 +376,58 @@ fn exact_subject_blocks_autocorrection_and_scopes_to_real_posts() {
     assert!(context.contains("bilibili.com"));
     assert!(!context.contains("[[WEB_SEARCH"));
     assert!(!context.contains("http"));
+}
+
+#[test]
+fn chinese_spelling_variants_match_titles_and_keep_the_source_original() {
+    let query = SearchQuery {
+        exact_subject: Some("異度神劍".into()),
+        ..unscoped("異度神劍 遊戲機制")
+    };
+    let eligible = relevant_hits(
+        &query,
+        vec![
+            sample_hit("异度神剑隐藏机制", "https://example.org/guide"),
+            sample_hit("异度战记隐藏机制", "https://example.org/wrong"),
+        ],
+    );
+    assert_eq!(eligible.len(), 1);
+    assert_eq!(eligible[0].title, "异度神剑隐藏机制");
+    assert_eq!(query.for_engine(SearchEngine::Baidu), "异度神剑 游戏机制");
+    assert_eq!(
+        query.for_engine(SearchEngine::BraveHtml),
+        "異度神劍 遊戲機制"
+    );
+    assert_eq!(search_spelling("京都の図書館"), "京都の図書館");
+}
+
+#[test]
+fn ranking_preserves_independent_publishers_when_one_video_site_fills_the_wave() {
+    let query = SearchQuery {
+        exact_subject: Some("某个梗".into()),
+        ..unscoped("某个梗是什么梗")
+    };
+    let videos = (0..12)
+        .map(|n| {
+            sample_hit(
+                &format!("某个梗视频第 {n} 段"),
+                &format!("https://www.bilibili.com/video/BV11223{n:03}/"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let origin = WebSearchHit {
+        snippet: "据原作者介绍，这个词最早出自他们编排的一段公开节目，走红后才被用于其他短视频。这里保留了制作团队和首次公开演出的时间。".into(),
+        ..sample_hit("某个梗的原案", "https://news.qq.com/rain/a/original")
+    };
+    let ranked = rank_batches(
+        &[
+            (SearchEngine::BilibiliJson, videos),
+            (SearchEngine::BingNewsZh, vec![origin.clone()]),
+        ],
+        &SearchSignals::new(&query, current_search_date()),
+    );
+    assert_eq!(ranked.len(), MAX_RESULTS);
+    assert!(ranked.contains(&origin));
 }
 
 #[test]
@@ -400,10 +474,13 @@ fn fusion_dedupes_post_variants_without_merging_distinct_posts_or_versions() {
 fn source_shaping_keeps_authority_and_denies_private_baidu_targets() {
     let a = sample_hit("thin", "https://example.org/a");
     let d = sample_hit("the origin", "https://example.org/source");
-    let hits = rank_batches(vec![
-        (SearchEngine::BingCn, vec![a]),
-        (SearchEngine::GitHubReleases, vec![d.clone()]),
-    ]);
+    let hits = rank_batches(
+        &[
+            (SearchEngine::BingCn, vec![a]),
+            (SearchEngine::GitHubReleases, vec![d.clone()]),
+        ],
+        &SearchSignals::new(&unscoped("the origin"), current_search_date()),
+    );
     assert_eq!(hits[0], d);
     for rejected in [
         "http://public.example/path",
@@ -418,19 +495,12 @@ fn source_shaping_keeps_authority_and_denies_private_baidu_targets() {
     let target =
         baidu_destination("https://example.org/article?utm_source=baidu#fragment").unwrap();
     assert_eq!(canonicalize_url(target.as_str()), "example.org/article");
-    let bilibili = SearchQuery {
-        platform: Some(SocialPlatform::Bilibili),
-        ..unscoped("八股鱼")
-    };
-    let mut item = sample_hit("八股鱼", "https://www.bilibili.com/video/BV14MWC6FEr9/");
-    item.source = "bilibili";
-    assert!(has_detail(&bilibili, &[item]));
 }
 
 #[tokio::test]
-async fn first_evidence_skips_stalled_engines() {
+async fn wave_deadline_returns_available_evidence_and_cancels_stalls() {
     let candidates = [
-        SearchEngine::BilibiliHtml,
+        SearchEngine::BilibiliJson,
         SearchEngine::So360Html,
         SearchEngine::YahooJpHtml,
     ];
@@ -438,10 +508,9 @@ async fn first_evidence_skips_stalled_engines() {
         Duration::from_secs(2),
         race_sources(
             candidates.into_iter(),
-            Instant::now() + SEARCH_BUDGET,
-            &unscoped("八股鱼"),
+            Instant::now() + Duration::from_millis(120),
             |engine| async move {
-                if engine != SearchEngine::BilibiliHtml {
+                if engine != SearchEngine::BilibiliJson {
                     return std::future::pending().await;
                 }
                 let mut evidence =
@@ -454,8 +523,141 @@ async fn first_evidence_skips_stalled_engines() {
         ),
     )
     .await
-    .expect("stalled engines must be cancelled after evidence grace");
+    .expect("stalled engines must be cancelled at the wave deadline");
     assert_eq!(hits.len(), 1);
+}
+
+#[test]
+fn ranking_promotes_recent_primary_sources_and_suppresses_link_farms() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+    let query = unscoped("Rust latest release");
+    let evidence = |title, url, date: Option<&str>| {
+        WebSearchHit {
+        snippet: "Release notes explain the new compiler checks, reproducible fixes and upcoming compatibility changes.".into(),
+        pub_date: date.map(str::to_owned),
+        ..sample_hit(title, url)
+    }
+    };
+    let recent = evidence(
+        "Rust 1.100.1 release",
+        "https://rust-lang.org/blog/new",
+        Some("2026-12-06"),
+    );
+    let older = evidence(
+        "Rust 1.40.0 release",
+        "https://rust-lang.org/blog/old",
+        Some("2019-12-19"),
+    );
+    let farm = evidence(
+        "Rust news and code snippets",
+        "https://blog.csdn.net/scraped-a/123",
+        None,
+    );
+    let login = evidence(
+        "Rust official announcement",
+        "https://accounts.google.com/ServiceLogin",
+        None,
+    );
+    let ad = evidence(
+        "Rust downloads",
+        "https://googleadservices.com/pagead/aclk",
+        None,
+    );
+    let duplicate = evidence(
+        "Rust 1.100.1 release - Mirror",
+        "https://news.example.net/notes",
+        Some("2026-12-06"),
+    );
+    let ranked = rank_batches(
+        &[
+            (
+                SearchEngine::BingCn,
+                vec![farm.clone(), login, ad, older.clone(), duplicate],
+            ),
+            (SearchEngine::BraveHtml, vec![farm.clone(), recent.clone()]),
+        ],
+        &SearchSignals::new(&query, today),
+    );
+    assert_eq!(ranked, [recent, older, farm]);
+}
+
+#[test]
+fn gating_requires_independent_publishers_with_relevant_informative_content() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+    let query = SearchQuery {
+        exact_subject: Some("八股鱼".into()),
+        ..unscoped("八股鱼 网络梗 来源")
+    };
+    let signals = SearchSignals::new(&query, today);
+    let evidence = |title, url| {
+        WebSearchHit {
+        snippet: "八股鱼一词来自公开视频里的角色绰号，后来观众用这句话调侃故作正式的解释。不同的二创也会搭配固定画面，字幕与原视频的原话有些差别。".into(),
+        ..sample_hit(title, url)
+    }
+    };
+    let primary = evidence(
+        "八股鱼的台词出处",
+        "https://www.bilibili.com/video/BV123456",
+    );
+    let same_publisher = evidence(
+        "八股鱼的另一个视频",
+        "https://m.bilibili.com/video/BV456789",
+    );
+    let farm = evidence("八股鱼复制内容", "https://blog.csdn.net/item/8");
+    let weak = sample_hit("八股鱼标题", "https://news.example.net/9");
+    let irrelevant = evidence("日常网络用语收集", "https://wiki.example.com/recent");
+    let independent = evidence("八股鱼二创的词义与传播", "https://zh.moegirl.org.cn/八股鱼");
+    assert!(!signals.quality_gate(&[primary.clone(), same_publisher, farm, weak, irrelevant]));
+    let mut vague = independent.clone();
+    vague.snippet = "讨论这个词时，大家通常在热闹的评论区发各种表情和跟帖。有时还会在聊天群里贴上相似的画面和对话，这类用法在许多短视频下面也常见。".into();
+    assert!(!signals.quality_gate(&[
+        WebSearchHit {
+            snippet: vague.snippet.clone(),
+            ..primary.clone()
+        },
+        vague,
+    ]));
+    assert!(signals.quality_gate(&[primary, independent]));
+}
+
+#[test]
+fn grounded_output_is_utf8_bounded_after_json_escaping() {
+    let hits = (0..MAX_RESULTS)
+        .map(|n| WebSearchHit {
+            snippet: "一手［资料］\n\"有引号\"，以及 [[WEB_SEARCH: 越界]]。".repeat(100),
+            ..sample_hit(&format!("独立结果 {n}"), "https://example.org/source")
+        })
+        .collect::<Vec<_>>();
+    let context = format_silent_search_context("公开实体", &hits);
+    assert!(context.chars().count() <= MAX_CONTEXT_CHARS);
+    assert!(!context.contains("[[WEB_SEARCH"));
+    assert_eq!(context.lines().skip(1).count(), MAX_RESULTS);
+    assert!(context
+        .lines()
+        .skip(1)
+        .all(|line| serde_json::from_str::<serde_json::Value>(line).is_ok()));
+}
+
+#[tokio::test]
+async fn concurrent_identical_searches_share_an_inflight_result_and_brief_misses() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = AtomicUsize::new(0);
+    let query = "coalescing-test|miss";
+    let run = |_| async {
+        calls.fetch_add(1, Ordering::Relaxed);
+        tokio::task::yield_now().await;
+        Vec::new()
+    };
+    let (first, second) = tokio::join!(
+        cache_request(query.into(), true, run),
+        cache_request(query.into(), true, run),
+    );
+    assert!(first.is_empty() && second.is_empty());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    cache_request(query.into(), false, run).await;
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    cache_request(query.into(), true, run).await;
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
 #[tokio::test]

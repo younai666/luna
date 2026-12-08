@@ -190,6 +190,7 @@ fn sanitize_reference_image(mut img: ChatImageInput) -> Option<ChatImageInput> {
         mime_type: mime,
         base64_data: img.base64_data,
         file_path: None,
+        is_sticker: None,
     })
 }
 
@@ -202,6 +203,7 @@ fn wrap_gif_sprite_prompt(base_prompt: &str) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments, reason = "synchronous transport with explicit borrowed inputs")]
 fn call_openai_images(
     client: &reqwest::Client,
     normalized_base: &str,
@@ -311,7 +313,7 @@ fn call_openai_images(
                     break;
                 }
                 Err((code, _, _)) => {
-                    if matches!(code, 502 | 503 | 504) {
+                    if matches!(code, 502..=504) {
                         if gateway_retry_used || idx + 1 == native_attempts.len() {
                             return Err((code, format!("上游服务暂时异常 (HTTP {code})")));
                         }
@@ -368,7 +370,7 @@ fn call_openai_images(
                 let code = err.0;
                 last_err = format_image_http_error(err);
                 // Retry once on transient upstream 502/503/504 gateway blips.
-                if matches!(code, 502 | 503 | 504)
+                if matches!(code, 502..=504)
                     && !gateway_retry_used
                     && idx + 1 < attempts.len()
                 {
@@ -397,6 +399,7 @@ fn call_openai_images(
     Err(last_err)
 }
 
+#[allow(clippy::too_many_arguments, reason = "same request inputs as the image generation transport")]
 fn call_openai_images_edit(
     client: &reqwest::Client,
     edits_url: &str,
@@ -563,7 +566,7 @@ fn call_gemini_image(
                 return Err((status, "Gemini 未返回图片数据".to_string()));
             }
             Err(err) => {
-                if matches!(err.0, 502 | 503 | 504) && !gateway_retry_used {
+                if matches!(err.0, 502..=504) && !gateway_retry_used {
                     gateway_retry_used = true;
                     std::thread::sleep(Duration::from_millis(1200));
                     continue;
@@ -1042,6 +1045,7 @@ mod tests {
             mime_type: String::new(),
             base64_data: format!("data:image/png;base64, {b64} \n"),
             file_path: None,
+            is_sticker: None,
         })
         .expect("sanitized reference image");
         assert_eq!(cleaned_ref.mime_type, "image/png");

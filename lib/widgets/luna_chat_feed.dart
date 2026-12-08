@@ -11,6 +11,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/models/luna_group_mentions.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
@@ -18,7 +19,11 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/widgets/luna_action_capsule.dart';
+import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
+import 'package:luna/widgets/luna_composer_drawer.dart'
+    show lunaComposerBottomSpacing;
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_photo_viewer.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -26,10 +31,31 @@ import 'package:luna/widgets/luna_reply_excerpt.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
 
 part 'chat_feed/luna_feed_groups.dart';
+part 'chat_feed/luna_group_feed_interactions.dart';
 part 'chat_feed/luna_message_bubble.dart';
 part 'chat_feed/luna_message_selection.dart';
 part 'chat_feed/luna_message_photos.dart';
 part 'luna_swipe_to_reply.dart';
+
+typedef LunaGroupSpeaker = ({String name, String avatarPath});
+typedef LunaGroupAvatarActions = ({
+  VoidCallback onOpen,
+  VoidCallback? onMention,
+  bool Function()? onPat,
+});
+
+class LunaGroupFeedController
+    extends ValueNotifier<({int count, bool mentionsUser})> {
+  LunaGroupFeedController() : super((count: 0, mentionsUser: false));
+
+  _LunaChatFeedState? _feed;
+
+  void jumpToLatest() => _feed?._jumpToLatest();
+
+  Future<void> jumpToMessage(String id) async {
+    await _feed?._jumpToReplySource(id);
+  }
+}
 
 /// Minimalist OLED-black conversation feed sitting behind Luna's floating
 /// Liquid Glass top controls and bottom typing bar.
@@ -53,10 +79,17 @@ class LunaChatFeed extends StatefulWidget {
     required this.conversationId,
     required this.messages,
     this.inputBarHeightListenable,
+    this.drawerHeightListenable,
     this.suppressNextEntranceAnimation = false,
     this.conversationEntryMessageId,
     this.pendingRecallMessageId,
     this.characterDisplayName = '',
+    this.groupSpeakerFor,
+    this.groupAvatarActionsFor,
+    this.groupUserName,
+    this.firstUnreadMessageId,
+    this.groupReactionNameFor,
+    this.groupController,
     this.onReply,
     this.onRetry,
     this.replyPreviewVisible = false,
@@ -66,6 +99,7 @@ class LunaChatFeed extends StatefulWidget {
   final String? conversationId;
   final List<LunaChatMessage> messages;
   final ValueListenable<double>? inputBarHeightListenable;
+  final ValueListenable<double>? drawerHeightListenable;
   final bool suppressNextEntranceAnimation;
 
   /// The bubble that initiated a new conversation from the blank feed.
@@ -74,6 +108,13 @@ class LunaChatFeed extends StatefulWidget {
 
   /// Display name of the character associated with this conversation.
   final String characterDisplayName;
+  final LunaGroupSpeaker Function(LunaChatMessage)? groupSpeakerFor;
+  final LunaGroupAvatarActions? Function(LunaChatMessage)?
+  groupAvatarActionsFor;
+  final String? groupUserName;
+  final String? firstUnreadMessageId;
+  final String Function(String)? groupReactionNameFor;
+  final LunaGroupFeedController? groupController;
   final ValueChanged<String>? onReply;
   final ValueChanged<String>? onRetry;
   final bool replyPreviewVisible;
@@ -151,6 +192,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   bool _isProgrammaticScroll = false;
   bool _scrollAdjustmentScheduled = false;
   bool _metricScrollScheduled = false;
+  bool _catchUpUpdateScheduled = false;
+  final _unseenGroupMessages = <String, bool>{};
 
   String? _selectingMessageId;
   TextSelection _initialSelection = const TextSelection.collapsed(offset: 0);
@@ -160,6 +203,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   @override
   void initState() {
     super.initState();
+    widget.groupController?._feed = this;
     WidgetsBinding.instance.addObserver(this);
     final now = widget.localNow();
     _localDay = DateUtils.dateOnly(now);
@@ -177,7 +221,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       parent: _switchController,
       curve: Curves.easeOutCubic,
     );
-    if (widget.messages.isNotEmpty) {
+    if (widget.firstUnreadMessageId case final id?) {
+      _revealUnreadBoundary(id);
+    } else if (widget.messages.isNotEmpty) {
       _pendingScrollReset = true;
       _scheduleScrollAdjustment();
     }
@@ -205,6 +251,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   @override
   void didUpdateWidget(covariant LunaChatFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.groupController != widget.groupController) {
+      oldWidget.groupController?._feed = null;
+      widget.groupController?._feed = this;
+    }
     if (!identical(oldWidget.messages, widget.messages)) {
       _feedMeta = null;
     }
@@ -225,6 +275,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         widget.suppressNextEntranceAnimation &&
         !oldWidget.suppressNextEntranceAnimation;
 
+    if (widget.messages.isEmpty) _clearGroupCatchUp();
     _freshMessageIds.clear();
     _freshReactionIds.clear();
     if (newConversation && !silentHydration) {
@@ -236,6 +287,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     }
 
     if (openedHistory || silentHydration) {
+      _clearGroupCatchUp();
       _quoteJumpGeneration++;
       _jumpingToQuote = false;
       _highlightedQuoteSource = null;
@@ -246,23 +298,89 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       _pendingInstantKeyboardFollow = false;
       _followExpandingFeed = false;
       _switchController.value = 0.0;
-    } else if (!_jumpingToQuote &&
-        _freshMessageIds.isNotEmpty &&
-        (widget.messages.last.isUser || _canFollowNewReply)) {
-      _pendingScrollToBottom = true;
-      _pendingInstantKeyboardFollow = false;
-      _followExpandingFeed = true;
+    } else if (_freshMessageIds.isNotEmpty) {
+      final group = widget.groupController != null;
+      if (!_jumpingToQuote &&
+          (group
+              ? _canFollowNewReply && _unseenGroupMessages.isEmpty
+              : widget.messages.last.isUser || _canFollowNewReply)) {
+        _pendingScrollToBottom = true;
+        _pendingInstantKeyboardFollow = false;
+        _followExpandingFeed = true;
+      } else if (group) {
+        final previousPosition = oldWidget.messages.lastOrNull?.groupPosition;
+        final changed = widget.messages.reversed.takeWhile(
+          (message) =>
+              previousPosition == null ||
+              (message.groupPosition ?? 0) > previousPosition,
+        );
+        for (final message in changed) {
+          if (!message.isUser && _freshMessageIds.contains(message.id)) {
+            _unseenGroupMessages[message.id] = message.mentionsUser;
+          }
+        }
+        _reportGroupCatchUp();
+      }
     }
 
     if (_pendingScrollReset || _pendingScrollToBottom) {
       _scheduleScrollAdjustment();
     }
+    final unreadId = widget.firstUnreadMessageId;
+    if (unreadId != null && oldWidget.firstUnreadMessageId != unreadId) {
+      _revealUnreadBoundary(unreadId);
+    }
+  }
+
+  void _revealUnreadBoundary(String id) {
+    _pendingScrollReset = false;
+    _pendingScrollToBottom = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.firstUnreadMessageId == id) {
+        unawaited(_jumpToReplySource(id, unreadEntry: true));
+      }
+    });
+  }
+
+  void _jumpToLatest() {
+    _quoteJumpGeneration++;
+    _jumpingToQuote = false;
+    _switchController.forward();
+    _clearGroupCatchUp();
+    _pendingScrollToBottom = true;
+    _followExpandingFeed = true;
+    _scheduleScrollAdjustment();
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _clearGroupCatchUp() {
+    if (_unseenGroupMessages.isEmpty) return;
+    _unseenGroupMessages.clear();
+    _reportGroupCatchUp();
+  }
+
+  void _reportGroupCatchUp() {
+    if (widget.groupController == null || _catchUpUpdateScheduled) return;
+    _catchUpUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _catchUpUpdateScheduled = false;
+      if (!mounted) return;
+      widget.groupController?.value = (
+        count: _unseenGroupMessages.length,
+        mentionsUser: _unseenGroupMessages.containsValue(true),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   bool get _canFollowNewReply {
     if (!_scrollController.hasClients) return true;
     final position = _scrollController.position;
     if (!position.hasContentDimensions) return true;
+    if (widget.groupController != null) {
+      return (_isProgrammaticScroll && _followExpandingFeed) ||
+          (!position.isScrollingNotifier.value && position.extentAfter <= 16);
+    }
     return (!position.isScrollingNotifier.value || _isProgrammaticScroll) &&
         position.maxScrollExtent - position.pixels <= 120.0;
   }
@@ -307,8 +425,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       if (message.isRecalled && message.id == _selectingMessageId) {
         _selectingMessageId = null;
       }
-      if (message.hasReaction &&
-          before?.reactionEmoji != message.reactionEmoji) {
+      if ((message.hasReaction &&
+              before?.reactionEmoji != message.reactionEmoji) ||
+          (message.hasGroupReactions &&
+              !mapEquals(before?.groupReactions, message.groupReactions))) {
         _freshReactionIds.add(message.id);
       }
     }
@@ -329,7 +449,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     return null;
   }
 
-  Future<void> _jumpToReplySource(String id) async {
+  Future<void> _jumpToReplySource(String id, {bool unreadEntry = false}) async {
     final sliver = _sliverKey.currentContext?.findRenderObject();
     if (sliver is! RenderSliverList || !_scrollController.hasClients) return;
     final position = _scrollController.position;
@@ -393,11 +513,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         1.0,
         position.viewportDimension - _feedTopPadding - _feedBottomPadding,
       );
-      final target = inRange(
-        revealedTop -
-            _feedTopPadding -
-            math.max(0.0, available - row.size.height) * 0.5,
-      );
+      final alignment = unreadEntry
+          ? 0.0
+          : math.max(0.0, available - row.size.height) * 0.5;
+      final target = inRange(revealedTop - _feedTopPadding - alignment);
       if (!reduceMotion) _switchController.forward();
       if ((target - position.pixels).abs() >= 0.5) {
         if (reduceMotion) {
@@ -410,7 +529,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
           );
         }
       }
-      if (!stillJumping()) return;
+      if (!stillJumping() || unreadEntry) return;
       _quoteHighlightTimer?.cancel();
       setState(() => _highlightedQuoteSource = id);
       _quoteHighlightTimer = Timer(const Duration(milliseconds: 840), () {
@@ -499,6 +618,13 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }
 
   bool _handleScrollNotification(Notification notification) {
+    if (widget.groupController != null &&
+        notification is ScrollNotification &&
+        notification.depth == 0 &&
+        !_jumpingToQuote &&
+        notification.metrics.extentAfter <= 12) {
+      _clearGroupCatchUp();
+    }
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null) {
       if (_pendingScrollReset) {
@@ -511,6 +637,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _switchController.forward();
       }
       _followExpandingFeed = false;
+      if (widget.groupController != null) _pendingScrollToBottom = false;
       if (_selectingMessageId != null) {
         setState(() => _selectingMessageId = null);
       }
@@ -597,6 +724,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.groupController?._feed = null;
     _midnightTimer?.cancel();
     LunaRustBridge.appearanceConfig.removeListener(_handleAppearanceChanged);
     _quoteHighlightTimer?.cancel();
@@ -700,38 +828,44 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }) {
     return Builder(
       builder: (context) {
-        final safe = MediaQuery.paddingOf(context);
+        final safe = MediaQuery.viewPaddingOf(context);
         final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-        Widget buildWithHeight(
-          BuildContext context,
-          double height,
-          Widget? child,
-        ) {
-          final geometry = (
-            safeTop: safe.top,
-            keyboardInset: keyboard,
-            barBottomSpacing: math.max(safe.bottom + 20.0, keyboard + 12.0),
-            barHeight: height,
-          );
-          onGeometry?.call(geometry);
-          return builder(context, geometry, child!);
-        }
-
-        final listenable = widget.inputBarHeightListenable;
-        return listenable == null
-            ? buildWithHeight(context, _defaultInputBarHeight, child)
-            : ValueListenableBuilder<double>(
-                valueListenable: listenable,
-                builder: buildWithHeight,
-                child: child,
-              );
+        return AnimatedBuilder(
+          animation: Listenable.merge([
+            widget.inputBarHeightListenable,
+            widget.drawerHeightListenable,
+          ]),
+          child: child,
+          builder: (context, content) {
+            final drawer = widget.drawerHeightListenable?.value ?? 0.0;
+            final geometry = (
+              safeTop: safe.top,
+              keyboardInset: math.max(keyboard, drawer),
+              barBottomSpacing: lunaComposerBottomSpacing(
+                safe.bottom,
+                keyboard,
+                drawer,
+              ),
+              barHeight:
+                  widget.inputBarHeightListenable?.value ??
+                  _defaultInputBarHeight,
+            );
+            onGeometry?.call(geometry);
+            return builder(context, geometry, content!);
+          },
+        );
       },
     );
   }
 
   void _updateScrollGeometry(_ComposerGeometry geometry) {
     final keyboardInset = geometry.keyboardInset;
-    if (!_jumpingToQuote && keyboardInset > _lastKeyboardInset + 1.0) {
+    final canFollowGeometry =
+        widget.groupController == null ||
+        (_unseenGroupMessages.isEmpty && _canFollowNewReply);
+    if (!_jumpingToQuote &&
+        canFollowGeometry &&
+        keyboardInset > _lastKeyboardInset + 1.0) {
       final bool wasNearBottom =
           !_scrollController.hasClients ||
           (_scrollController.position.maxScrollExtent -
@@ -748,6 +882,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     _lastKeyboardInset = keyboardInset;
     final visibleBarHeight = geometry.barHeight;
     if (!_jumpingToQuote &&
+        canFollowGeometry &&
         visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
         widget.messages.isNotEmpty &&
         (!widget.replyPreviewVisible || _canFollowNewReply)) {

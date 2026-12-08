@@ -28,6 +28,7 @@ class LunaTopStatusLiquidPill extends StatefulWidget {
     required this.isTyping,
     required this.accentColor,
     this.status,
+    this.typingText,
     this.height = 44.0,
     this.minWidth = 96.0,
     this.maxWidth = 236.0,
@@ -38,6 +39,7 @@ class LunaTopStatusLiquidPill extends StatefulWidget {
   final String displayName;
   final bool isTyping;
   final LunaTopPillStatus? status;
+  final String? typingText;
   final Color accentColor;
   final double height;
   final double minWidth;
@@ -46,6 +48,8 @@ class LunaTopStatusLiquidPill extends StatefulWidget {
   final VoidCallback? onTap;
 
   static const String typingLabel = '对方正在输入';
+
+  String get _typingLabel => typingText ?? typingLabel;
 
   LunaTopPillStatus get effectiveStatus =>
       status ?? (isTyping ? LunaTopPillStatus.typing : LunaTopPillStatus.idle);
@@ -116,6 +120,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
   Offset? _tapTouchLocal;
   TextScaler? _textScaler;
+  late String _displayedTypingLabel = widget._typingLabel;
 
   @override
   void initState() {
@@ -148,14 +153,13 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
   double _computeTargetWidth(TextScaler textScaler) {
     final name = widget.displayName.trim();
     if (widget.effectiveStatus != LunaTopPillStatus.idle) {
-      final String label = LunaTopStatusLiquidPill.typingLabel;
       final textW = measureLunaTextWidth(
-        label,
+        widget._typingLabel,
         _statusTextStyle,
         textScaler: textScaler,
       );
       return (textW + 58.0).clamp(
-        math.max(widget.minWidth, 112.0),
+        math.min(widget.maxWidth, math.max(widget.minWidth, 112.0)),
         widget.maxWidth,
       );
     }
@@ -179,7 +183,8 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
   void _springToWidth(double nextWidth, {required bool expanding}) {
     final double current = _widthController.value;
-    if ((current - nextWidth).abs() < 0.25 && !_widthController.isAnimating) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        ((current - nextWidth).abs() < 0.25 && !_widthController.isAnimating)) {
       _widthController.value = nextWidth;
       return;
     }
@@ -191,13 +196,18 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
         nextWidth,
         vel,
         tolerance: _widthTolerance,
+        snapToEnd: true,
       ),
     );
   }
 
   void _springMorph(bool toActiveStatus) {
-    final double start = _morphController.value.clamp(0.0, 1.0);
     final double target = toActiveStatus ? 1.0 : 0.0;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _morphController.value = target;
+      return;
+    }
+    final double start = _morphController.value.clamp(0.0, 1.0);
     final double vel = _morphController.velocity.clamp(-4.0, 4.0);
     _morphController.animateWith(
       SpringSimulation(
@@ -206,19 +216,25 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
         target,
         vel,
         tolerance: _morphTolerance,
+        snapToEnd: true,
       ),
     );
   }
 
   void _animateTapPress(bool pressed) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _tapPressController.value = pressed ? 1 : 0;
+      return;
+    }
     final double start = _tapPressController.value.clamp(-0.25, 1.18);
     _tapPressController.animateWith(
       SpringSimulation(
         pressed ? _tapPressSpring : _tapReleaseSpring,
         start,
         pressed ? 1.0 : 0.0,
-        pressed ? 2.4 : -2.2,
+        _tapPressController.velocity,
         tolerance: _morphTolerance,
+        snapToEnd: true,
       ),
     );
   }
@@ -233,9 +249,10 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
   }
 
   void _handleTap() {
-    _animateTapPress(false);
-    _tapRippleController.forward(from: 0.0);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (!reduceMotion) _tapRippleController.forward(from: 0.0);
     final bool triggerHearts =
+        !reduceMotion &&
         widget.heartEasterEggChance > 0.0 &&
         _rng.nextDouble() < widget.heartEasterEggChance;
     if (triggerHearts) {
@@ -310,6 +327,8 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     final LunaTopPillStatus nextStatus = widget.effectiveStatus;
     final bool statusChanged = prevStatus != nextStatus;
     final bool nameChanged = oldWidget.displayName != widget.displayName;
+    final bool typingTextChanged =
+        oldWidget._typingLabel != widget._typingLabel;
     final bool boundsChanged =
         oldWidget.maxWidth != widget.maxWidth ||
         oldWidget.minWidth != widget.minWidth;
@@ -317,8 +336,11 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
     if (statusChanged) {
       _springMorph(nextStatus != LunaTopPillStatus.idle);
     }
+    if (nextStatus != LunaTopPillStatus.idle) {
+      _displayedTypingLabel = widget._typingLabel;
+    }
 
-    if (statusChanged || nameChanged || boundsChanged) {
+    if (statusChanged || nameChanged || typingTextChanged || boundsChanged) {
       final double nextW = _computeTargetWidth(_textScaler!);
       _springToWidth(nextW, expanding: nextW >= _widthController.value);
     }
@@ -388,7 +410,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
         final String semanticLabel = activeStatus == LunaTopPillStatus.idle
             ? safeName
-            : LunaTopStatusLiquidPill.typingLabel;
+            : widget._typingLabel;
 
         return Semantics(
           liveRegion: true,
@@ -467,16 +489,17 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
                                 children: <Widget>[
                                   Flexible(
                                     child: AnimatedSwitcher(
-                                      duration: const Duration(
-                                        milliseconds: 220,
-                                      ),
+                                      duration:
+                                          MediaQuery.disableAnimationsOf(
+                                            context,
+                                          )
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 220),
                                       child: FittedBox(
-                                        key: ValueKey<String>(
-                                          LunaTopStatusLiquidPill.typingLabel,
-                                        ),
+                                        key: ValueKey(_displayedTypingLabel),
                                         fit: BoxFit.scaleDown,
                                         child: Text(
-                                          LunaTopStatusLiquidPill.typingLabel,
+                                          _displayedTypingLabel,
                                           maxLines: 1,
                                           softWrap: false,
                                           style: _statusTextStyle.copyWith(

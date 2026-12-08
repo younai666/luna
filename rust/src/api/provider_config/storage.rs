@@ -113,6 +113,8 @@ pub(super) struct PersistedState {
     pub(super) models_by_card: BTreeMap<String, CardModels>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) pending_memory_deletions: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) user_nickname: String,
     #[serde(default)]
     pub(super) settings: AppSettingsDto,
     #[serde(default)]
@@ -204,6 +206,7 @@ impl Default for PersistedState {
             default_models: CardModels::default(),
             models_by_card: BTreeMap::new(),
             pending_memory_deletions: Vec::new(),
+            user_nickname: String::new(),
             settings: AppSettingsDto::default(),
             persona: PersonaConfigDto::default(),
             active_character_id: default_id,

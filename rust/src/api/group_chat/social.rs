@@ -1,0 +1,214 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use ring::digest::{digest, SHA256};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use super::{GroupDetailsDto, GroupMentionDto};
+use crate::api::provider_config::{display_name_for_card, CharacterCardDto};
+use crate::memory::DbResult;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Event {
+    Invite,
+    Settings,
+    Pat,
+    Leave,
+}
+
+impl Event {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Invite => "invite",
+            Self::Settings => "settings",
+            Self::Pat => "pat",
+            Self::Leave => "leave",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "invite" => Some(Self::Invite),
+            "settings" => Some(Self::Settings),
+            "pat" => Some(Self::Pat),
+            "leave" => Some(Self::Leave),
+            _ => None,
+        }
+    }
+}
+
+/// Mentions are matched by longest label, and only an unambiguous roster entry
+/// gets a card ID. Save offsets with the original message so profile edits do
+/// not relabel or invalidate an earlier bubble.
+pub(super) fn mentions(content: &str, actor: &str, group: &GroupDetailsDto) -> Vec<GroupMentionDto> {
+    let mut names: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for member in &group.members {
+        if !member.nickname.is_empty() {
+            names.entry(&member.nickname).or_default().push(&member.card_id);
+        }
+    }
+    let mut people = names.into_iter().map(|(name, cards)| {
+        (name, (cards.len() == 1).then(|| cards[0]), false)
+    }).collect::<Vec<_>>();
+    people.push(("你", None, true));
+    if group.effective_user_name != "你" {
+        people.push((&group.effective_user_name, None, true));
+    }
+    people.sort_by_key(|(name, _, user)| std::cmp::Reverse((name.len(), *user)));
+    let mut found = Vec::new();
+    let mut skip_until = 0;
+    for (offset, marker) in content.match_indices(['@', '＠']) {
+        if offset < skip_until || content[..offset].chars().next_back().is_some_and(ascii_identifier) {
+            continue;
+        }
+        let remainder = &content[offset + marker.len()..];
+        let Some((name, card, user)) = people.iter().find(|(name, _, _)| {
+            remainder.strip_prefix(*name).is_some_and(|tail| {
+                tail.chars().next().is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+            })
+        }) else { continue; };
+        let end = offset + marker.len() + name.len();
+        skip_until = end;
+        if *card == Some(actor) || !user && card.is_none() {
+            continue;
+        }
+        // An explicit @你 always addresses the user. A shared exact name is
+        // ambiguous, so avoid pinging the wrong member or haptics by guessing.
+        if *name != "你" && people.iter().any(|(other, _, is_user)| other == name && is_user != user) {
+            continue;
+        }
+        let label = &content[offset..end];
+        let start = content[..offset].encode_utf16().count() as u32;
+        found.push(GroupMentionDto {
+            label: label.into(),
+            card_id: card.map(str::to_owned),
+            is_user: *user,
+            start,
+            end: start + label.encode_utf16().count() as u32,
+        });
+    }
+    found
+}
+
+fn ascii_identifier(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'
+}
+
+pub(super) fn mentioned_cards(tags: &[GroupMentionDto]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    tags.iter().filter_map(|tag| tag.card_id.as_ref()).filter(|id| seen.insert(*id)).cloned().collect()
+}
+
+pub(crate) fn persona_hash(card: &CharacterCardDto) -> String {
+    let parts = [
+        &card.name, &card.remark_name, &card.description, &card.character_setting,
+        &card.scene, &card.chat_style, &card.advanced_prompt, &card.opening_statement,
+        &card.marks,
+    ];
+    let bytes = serde_json::to_vec(&parts).expect("persona text serializes to JSON");
+    digest(&SHA256, &bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+const DAY: i64 = 24 * 60 * 60_000;
+
+fn decay(now: i64, at: i64) -> f64 {
+    (-(now.saturating_sub(at).max(0) as f64) / (7 * DAY) as f64).exp()
+}
+
+const NEUTRAL: f64 = 0.5;
+
+pub(super) fn activity_weights(db: &Connection, group: &str, now: i64) -> DbResult<BTreeMap<String, i32>> {
+    let mut statement = db.prepare_cached(
+        "SELECT card_id,participation_ema,participation_at_ms,turns_seen FROM chat_group_members WHERE group_id=?1",
+    )?;
+    let rows = statement.query_map([group], |row| {
+        let card: String = row.get(0)?;
+        let weight: f64 = row.get(1)?;
+        let at: i64 = row.get(2)?;
+        let turns: u32 = row.get(3)?;
+        let freshness = 5_u32.saturating_sub(turns) as i32;
+        let learned = ((weight - NEUTRAL) * decay(now, at) * 18.0).round() as i32;
+        Ok((card, freshness + learned))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub(super) fn record_participation(
+    db: &Connection, group: &str, card: &str, now: i64, observation: f64,
+) -> DbResult<()> {
+    let prior = db.prepare_cached(
+        "SELECT participation_ema,participation_at_ms FROM chat_group_members WHERE group_id=?1 AND card_id=?2",
+    )?.query_row(params![group, card], |row| Ok((row.get::<_, f64>(0)?, row.get(1)?))).optional()?;
+    if let Some((weight, at)) = prior {
+        let decayed = NEUTRAL + (weight - NEUTRAL) * decay(now, at);
+        let updated = decayed + 0.12 * (observation - decayed);
+        db.prepare_cached(
+            "UPDATE chat_group_members SET participation_ema=?3,participation_at_ms=?4 WHERE group_id=?1 AND card_id=?2",
+        )?.execute(params![group, card, updated, now])?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct StyleWeight { weight: f64, at: i64 }
+
+fn style(db: &Connection, group: &str, card: &str) -> DbResult<BTreeMap<String, StyleWeight>> {
+    let raw: Option<String> = db.prepare_cached(
+        "SELECT style_ema_json FROM chat_group_members WHERE group_id=?1 AND card_id=?2",
+    )?.query_row(params![group, card], |row| row.get(0)).optional()?;
+    raw.map(|json| serde_json::from_str(&json).map_err(Into::into)).transpose().map(Option::unwrap_or_default)
+}
+
+pub(super) fn style_weights(db: &Connection, group: &str, card: &str, now: i64) -> DbResult<BTreeMap<String, f64>> {
+    Ok(style(db, group, card)?.into_iter().map(|(name, item)| (name, item.weight * decay(now, item.at))).collect())
+}
+
+pub(super) fn record_style(db: &Connection, group: &str, card: &str, sha: &str, now: i64) -> DbResult<()> {
+    let vibe: Option<String> = db.prepare_cached(
+        "SELECT vibe FROM sticker_history_labels WHERE sha256=?1 AND vibe<>''",
+    )?.query_row([sha], |row| row.get(0)).optional()?;
+    let Some(vibe) = vibe else { return Ok(()); };
+    let mut weights = style(db, group, card)?;
+    let prior = weights.get(&vibe).map_or(0.0, |item| item.weight * decay(now, item.at));
+    weights.insert(vibe, StyleWeight { weight: prior + 0.10 * (0.65 - prior), at: now });
+    db.prepare_cached("UPDATE chat_group_members SET style_ema_json=?3 WHERE group_id=?1 AND card_id=?2")?
+        .execute(params![group, card, serde_json::to_string(&weights)?])?;
+    Ok(())
+}
+
+pub(crate) fn refresh_persona(
+    db: &Connection, card: &CharacterCardDto, previous_hash: Option<&str>, now: i64,
+) -> DbResult<()> {
+    let next = persona_hash(card);
+    let previous: Option<String> = db.prepare_cached(
+        "SELECT persona_hash FROM character_persona_versions WHERE card_id=?1",
+    )?.query_row([&card.id], |row| row.get(0)).optional()?;
+    let changed = previous.as_deref().or(previous_hash).is_some_and(|prior| prior != next);
+    if !changed && previous.is_some() { return Ok(()); }
+    db.prepare_cached("INSERT INTO character_persona_versions(card_id,persona_hash) VALUES(?1,?2)
+        ON CONFLICT(card_id) DO UPDATE SET persona_hash=excluded.persona_hash")?
+        .execute(params![card.id, next])?;
+    if !changed { return Ok(()); }
+
+    let description = [&card.description, &card.character_setting, &card.chat_style].into_iter()
+        .find(|value| !value.trim().is_empty()).map_or("", String::as_str);
+    let mut groups = db.prepare_cached("SELECT group_id FROM chat_group_members WHERE card_id=?1")?;
+    let groups = groups.query_map([&card.id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    for group in groups {
+        let mut styles = style(db, &group, &card.id)?;
+        for item in styles.values_mut() {
+            item.weight *= 0.3 * decay(now, item.at);
+            item.at = now;
+        }
+        db.prepare_cached(
+            "UPDATE chat_group_members SET nickname=?3,role_summary=?4,persona_hash=?5,
+             participation_ema=0.5+(participation_ema-0.5)*0.3, participation_at_ms=?6,
+             style_ema_json=?7,turns_seen=min(turns_seen,2) WHERE group_id=?1 AND card_id=?2",
+        )?.execute(params![group, card.id, display_name_for_card(card), super::storage::bounded(description, 40),
+            next, now, serde_json::to_string(&styles)?])?;
+    }
+    db.execute("DELETE FROM character_daily_plans WHERE card_id=?1", [&card.id])?;
+    db.execute("DELETE FROM character_live_states WHERE card_id=?1", [&card.id])?;
+    db.execute("DELETE FROM role_sticker_taste WHERE card_id=?1", [&card.id])?;
+    Ok(())
+}

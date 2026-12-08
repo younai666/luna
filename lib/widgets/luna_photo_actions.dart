@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_photo_picker.dart';
+import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/widgets/luna_action_capsule.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_sticker_grid.dart';
 
 class LunaPhotoActions extends StatefulWidget {
   const LunaPhotoActions({
@@ -27,6 +29,7 @@ class _LunaPhotoActionsState extends State<LunaPhotoActions> {
   Offset _anchor = Offset.zero;
   LocalHistoryEntry? _history;
   bool _saving = false;
+  bool _retracting = false;
 
   void _show(LongPressStartDetails details) {
     final route = ModalRoute.of(context);
@@ -35,10 +38,11 @@ class _LunaPhotoActionsState extends State<LunaPhotoActions> {
     }
     HapticFeedback.selectionClick();
     _anchor = details.globalPosition;
+    if (_retracting) setState(() => _retracting = false);
     final entry = _history = LocalHistoryEntry(
       onRemove: () {
         _history = null;
-        if (mounted) _overlay.hide();
+        if (mounted) setState(() => _retracting = true);
       },
     );
     route.addLocalHistoryEntry(entry);
@@ -61,6 +65,20 @@ class _LunaPhotoActionsState extends State<LunaPhotoActions> {
     }
   }
 
+  Future<void> _saveSticker() async {
+    if (_saving) return;
+    _history?.remove();
+    _saving = true;
+    try {
+      await runLunaStickerImport(
+        context,
+        () => LunaStickerLibrary.savePhoto(widget.path),
+      );
+    } finally {
+      _saving = false;
+    }
+  }
+
   @override
   void dispose() {
     // Remove a menu's back entry if a feed item leaves the widget tree.
@@ -76,31 +94,41 @@ class _LunaPhotoActionsState extends State<LunaPhotoActions> {
     return OverlayPortal(
       overlayLocation: OverlayChildLocation.rootOverlay,
       controller: _overlay,
-      overlayChildBuilder: (context) => Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _history?.remove(),
-            ),
-          ),
-          LunaActionCapsule(
-            anchor: _anchor,
-            actions: [
-              if (widget.path.isNotEmpty)
-                (label: '保存', key: null, onTap: _save),
-              if (widget.onReply case final reply?)
-                (
-                  label: '引用',
-                  key: null,
-                  onTap: () {
-                    _history?.remove();
-                    reply();
-                  },
+      overlayChildBuilder: (context) => IgnorePointer(
+        ignoring: _retracting,
+        child: ExcludeSemantics(
+          excluding: _retracting,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _history?.remove(),
                 ),
+              ),
+              LunaActionCapsule(
+                anchor: _anchor,
+                retracting: _retracting,
+                onRetracted: _overlay.hide,
+                actions: [
+                  if (widget.path.isNotEmpty)
+                    (label: '保存', key: null, onTap: _save),
+                  if (widget.path.isNotEmpty)
+                    (label: '存为表情包', key: null, onTap: _saveSticker),
+                  if (widget.onReply case final reply?)
+                    (
+                      label: '引用',
+                      key: null,
+                      onTap: () {
+                        _history?.remove();
+                        reply();
+                      },
+                    ),
+                ],
+              ),
             ],
           ),
-        ],
+        ),
       ),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

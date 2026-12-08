@@ -6,16 +6,17 @@ use serde::Serialize;
 use serde_json::json;
 use zeroize::Zeroizing;
 
+use crate::api::group_chat::proactive as group_proactive;
 use crate::api::provider_config::{
     all_character_cards_snapshot, character_reply_context, display_name_for_card,
     ensure_headless_storage, HeadlessVaultGuard,
 };
-use crate::background_inbox::{execute_detached_job, finalize_inbox_media_internal,
-    get_detached_job_status_internal, register_detached_job, stop_detached_job};
-use crate::memory::Store;
-use crate::proactive_engine::{
-    execute_proactive_tick, load_proactive_state, ProactiveTickAction,
+use crate::background_inbox::{
+    execute_detached_job, finalize_inbox_media_internal, get_detached_job_status_internal,
+    register_detached_job, stop_detached_job,
 };
+use crate::memory::Store;
+use crate::proactive_engine::{execute_proactive_tick, load_proactive_state, ProactiveTickAction};
 
 static HEADLESS_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
@@ -133,8 +134,8 @@ pub(crate) fn jni_exec_proactive_tick(
 
 pub(crate) fn jni_list_proactive_schedules(
     storage_dir: &[u8],
-    _now_ms: i64,
-    _local_offset_minutes: i32,
+    now_ms: i64,
+    local_offset_minutes: i32,
 ) -> Vec<u8> {
     let Ok(dir) = std::str::from_utf8(storage_dir) else {
         return json_err("存储路径编码无效");
@@ -159,10 +160,98 @@ pub(crate) fn jni_list_proactive_schedules(
             }));
         }
     }
+    let group_schedules =
+        match group_proactive::restore_schedules(&store, now_ms, local_offset_minutes) {
+            Ok(configs) => configs
+                .into_iter()
+                .map(|config| {
+                    json!({
+                        "group_id": config.group_id,
+                        "enabled": config.enabled,
+                        "next_wake_at_ms": config.next_step_at_ms.or(config.next_wake_at_ms),
+                    })
+                })
+                .collect::<Vec<_>>(),
+            Err(error) => return json_err(&error.to_string()),
+        };
     json_ok(&json!({
         "ok": true,
         "schedules": schedules,
+        "group_schedules": group_schedules,
     }))
+}
+
+pub(crate) fn jni_exec_group_proactive_tick(
+    storage_dir: &[u8],
+    text_vault: &[u8],
+    image_vault: &[u8],
+    group_id: &[u8],
+    wave_id: &[u8],
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Vec<u8> {
+    let (Ok(dir), Ok(group), Ok(wave)) = (
+        std::str::from_utf8(storage_dir),
+        std::str::from_utf8(group_id),
+        std::str::from_utf8(wave_id),
+    ) else {
+        return json_err("群聊后台参数编码无效");
+    };
+    if let Err(error) = ensure_headless_storage(dir) {
+        return json_err(&error);
+    }
+    let _vault_guard = match HeadlessVaultGuard::enter(text_vault, image_vault) {
+        Ok(guard) => guard,
+        Err(error) => return json_err(&error),
+    };
+    let store = match Store::current() {
+        Ok(store) => store,
+        Err(error) => return json_err(&error.to_string()),
+    };
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(error) => return json_err(&error),
+    };
+    match rt.block_on(group_proactive::tick(
+        &store,
+        group,
+        wave,
+        now_ms,
+        local_offset_minutes,
+    )) {
+        Ok(result) => json_ok(&result),
+        Err(error) => json_err(&error.to_string()),
+    }
+}
+
+pub(crate) fn jni_load_group_proactive_schedule(
+    storage_dir: &[u8],
+    group_id: &[u8],
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Vec<u8> {
+    let (Ok(dir), Ok(group)) = (
+        std::str::from_utf8(storage_dir),
+        std::str::from_utf8(group_id),
+    ) else {
+        return json_err("群聊后台参数编码无效");
+    };
+    if let Err(error) = ensure_headless_storage(dir) {
+        return json_err(&error);
+    }
+    match Store::current()
+        .and_then(|store| group_proactive::load_config(&store, group, now_ms, local_offset_minutes))
+    {
+        Ok(config) => json_ok(&json!({
+            "ok": true,
+            "enabled": config.enabled,
+            "wave_id": config.active_wave_id,
+            "typing_name": config.typing_name,
+            "next_step_at_ms": config.next_step_at_ms,
+            "next_wake_at_ms": config.next_wake_at_ms,
+        })),
+        Err(error) => json_err(&error.to_string()),
+    }
 }
 
 pub(crate) fn jni_get_detached_job_status(storage_dir: &[u8], job_id: &[u8]) -> Vec<u8> {
@@ -322,6 +411,50 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteP
 }
 
 #[no_mangle]
+pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteGroupProactiveTick(
+    env: JniEnv,
+    _class: Jobject,
+    storage_dir: JbyteArray,
+    text_vault_json: JbyteArray,
+    image_vault_json: JbyteArray,
+    group_id: JbyteArray,
+    wave_id: JbyteArray,
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> JbyteArray {
+    let dir = read_jbyte_array(env, storage_dir);
+    let text_vault = Zeroizing::new(read_jbyte_array(env, text_vault_json));
+    let image_vault = Zeroizing::new(read_jbyte_array(env, image_vault_json));
+    let group = read_jbyte_array(env, group_id);
+    let wave = read_jbyte_array(env, wave_id);
+    let result = jni_exec_group_proactive_tick(
+        &dir,
+        &text_vault,
+        &image_vault,
+        &group,
+        &wave,
+        now_ms,
+        local_offset_minutes,
+    );
+    write_jbyte_array(env, &result)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeLoadGroupProactiveSchedule(
+    env: JniEnv,
+    _class: Jobject,
+    storage_dir: JbyteArray,
+    group_id: JbyteArray,
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> JbyteArray {
+    let dir = read_jbyte_array(env, storage_dir);
+    let group = read_jbyte_array(env, group_id);
+    let result = jni_load_group_proactive_schedule(&dir, &group, now_ms, local_offset_minutes);
+    write_jbyte_array(env, &result)
+}
+
+#[no_mangle]
 pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeRegisterDetachedJob(
     env: JniEnv,
     _class: Jobject,
@@ -351,7 +484,11 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeStopDeta
     let dir = read_jbyte_array(env, storage_dir);
     let id = read_jbyte_array(env, job_id);
     let error = read_jbyte_array(env, error);
-    let res = match (std::str::from_utf8(&dir), std::str::from_utf8(&id), std::str::from_utf8(&error)) {
+    let res = match (
+        std::str::from_utf8(&dir),
+        std::str::from_utf8(&id),
+        std::str::from_utf8(&error),
+    ) {
         (Ok(dir), Ok(id), Ok(error)) => match stop_detached_job(dir, id, error) {
             Ok(()) => json_ok(&json!({"ok": true})),
             Err(error) => json_err(&error),

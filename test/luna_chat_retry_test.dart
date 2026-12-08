@@ -15,11 +15,13 @@ import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_directive_sanitizer.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
@@ -400,6 +402,103 @@ Future<void> _flush(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('sticker sends preserve a first draft and archive vision frames', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('luna_sticker_chat_');
+    LunaChatStorage.storageDirOverride = root.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      root.deleteSync(recursive: true);
+    });
+    final library = Directory.fromUri(root.uri.resolve('luna_stickers/'))
+      ..createSync();
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
+    final original = File.fromUri(library.uri.resolve('one.png'))
+      ..writeAsBytesSync(base64Decode(png));
+    final preview = File.fromUri(library.uri.resolve('one.thumb.png'))
+      ..writeAsBytesSync(base64Decode(png));
+    final libraryMarker = File.fromUri(library.uri.resolve('unrelated.png'))
+      ..writeAsStringSync('other');
+    final sticker = StickerDto(
+      stickerId: 'one',
+      filePath: original.path,
+      thumbPath: preview.path,
+      mimeType: 'image/png',
+      isAnimated: false,
+      width: 1,
+      height: 1,
+      sha256: 'synthetic-hash',
+      sortOrder: 0,
+      createdAtMs: 0,
+    );
+    final fixture = _ChatFixture();
+    final engine = LunaChatEngine(chatCompletion: fixture.complete);
+    addTearDown(engine.dispose);
+    final card = LunaRustBridge.activeCharacterCard.id;
+    var entered = false;
+    unawaited(engine.enterRoleChat(card).then((_) => entered = true));
+    await pumpUntilIo(tester, () => entered);
+    final initialScope = engine.composerScopeForCard(card);
+    final draftPhoto = LunaPickedPhoto(
+      path: libraryMarker.path,
+      name: 'draft.png',
+    );
+    engine.composerDrafts.update(
+      initialScope,
+      text: 'Keep the draft',
+      quoteId: null,
+      photos: [draftPhoto],
+    );
+
+    for (var count = 1; count <= 5; count++) {
+      unawaited(engine.sendSticker(card, sticker));
+      await pumpUntilIo(
+        tester,
+        () => engine.visibleMessagesForCard(card).length == count,
+      );
+    }
+    final sent = engine.visibleMessagesForCard(card);
+    expect(engine.composerScopeForCard(card), initialScope);
+    expect(engine.composerDrafts[initialScope]?.text, 'Keep the draft');
+    expect(engine.composerDrafts[initialScope]?.photos, [draftPhoto]);
+    expect(sent.map((m) => m.sticker?.filePath).toSet(), hasLength(1));
+    expect(sent.first.sticker!.filePath, isNot(original.path));
+    original.deleteSync();
+    preview.deleteSync();
+
+    await tester.pump(_mergeWindow);
+    await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
+    final user = fixture.calls.single.messages.last;
+    expect(user.images, hasLength(4));
+    expect(
+      user.images.every(
+        (image) =>
+            image.mimeType == 'image/png' &&
+            image.base64Data == png &&
+            image.isSticker == true,
+      ),
+      isTrue,
+    );
+    expect(user.content.split('\n'), List.filled(5, '[表情包]'));
+    expect(user.replyTargets, hasLength(5));
+    fixture.calls.single.result.complete(_reply(['收到表情包']));
+    await _finishMotion(tester);
+    expect(engine.visibleMessagesForCard(card).last.text, '收到表情包');
+    await _flush(tester);
+    final restored = await tester.runAsync(LunaChatStorage.load);
+    final restoredSticker =
+        restored!.messagesByConversation.values.single.first.sticker!;
+    expect(File(restoredSticker.filePath).existsSync(), isTrue);
+    expect(File(restoredSticker.thumbPath).existsSync(), isTrue);
+
+    var cleared = false;
+    unawaited(engine.clearRoleChat(card).then((_) => cleared = true));
+    await pumpUntilIo(tester, () => cleared);
+    expect(File(restoredSticker.filePath).existsSync(), isFalse);
+    expect(libraryMarker.existsSync(), isTrue);
+  });
   test('followup directives never appear in assistant bubbles', () {
     for (final marker in [
       '[[FOLLOWUP:3]]',
@@ -413,6 +512,9 @@ void main() {
       '【【SILENT】】',
       '[[SILEN',
       '[[CHECKIN]]',
+      '[[STICKER:猫咪]]',
+      '［［STI',
+      '`【【STICKER：捂脸】】`',
     ]) {
       expect(
         LunaDirectiveSanitizer.sanitizeAssistantVisibleText('好$marker'),

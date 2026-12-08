@@ -1,6 +1,3 @@
-import 'dart:math' as math;
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -37,9 +34,6 @@ class CustomizeScreen extends StatefulWidget {
   static const Key fetchModelsButtonKey = Key('luna_customize_fetch_models');
   static const Key testConnectionButtonKey = Key('luna_customize_test_conn');
   static const Key primaryModelRowKey = Key('luna_customize_primary_model');
-  static const Key modelCatalogRowKey = Key('luna_customize_model_catalog');
-  static const Key dropletCapsuleKey = Key('luna_customize_droplet_capsule');
-  static const Key dropletEmptyFetchKey = Key('luna_customize_droplet_fetch');
   static const Key contextLengthFieldKey = Key('luna_customize_context_length');
   static const Key contextThresholdFieldKey = Key(
     'luna_customize_context_threshold',
@@ -153,7 +147,7 @@ class _CustomizeHubState extends State<CustomizeScreen> {
   }
 }
 
-/// Fullscreen OLED Liquid Glass `文本模型` page (exact original layout preserved).
+/// Per-character text model configuration.
 class TextModelConfigScreen extends StatefulWidget {
   const TextModelConfigScreen({super.key, this.cardId});
 
@@ -164,14 +158,13 @@ class TextModelConfigScreen extends StatefulWidget {
 }
 
 class _CustomizeScreenState extends State<TextModelConfigScreen>
-    with TickerProviderStateMixin, ModelDropletState<TextModelConfigScreen> {
+    with TickerProviderStateMixin, ModelPickerState<TextModelConfigScreen> {
   final ScrollController _scrollController = ScrollController();
   late final _cardId = widget.cardId ?? LunaRustBridge.activeCharacterCard.id;
   late final TextEditingController _baseUrlController;
   late final TextEditingController _apiKeyController;
   late final TextEditingController _contextLengthController;
   late final TextEditingController _contextThresholdController;
-  late final AnimationController _spinController;
   late final Listenable _pageTransformRepaint;
 
   late ApiProtocol _protocol;
@@ -217,13 +210,9 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
     _endpointCheck = _validateBaseUrl();
 
-    _spinController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
     _pageTransformRepaint = Listenable.merge(<Listenable>[
       _scrollController,
-      dropletController,
+      modelPickerMotion,
     ]);
   }
 
@@ -243,7 +232,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     _contextThresholdController
       ..removeListener(_handleContextThresholdTyped)
       ..dispose();
-    _spinController.dispose();
     super.dispose();
   }
 
@@ -452,7 +440,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     if (pendingSave != null && (!await pendingSave || !mounted)) return;
 
     setState(() => _isFetchingModels = true);
-    _spinController.repeat();
+    final pickerWasOpen = isModelPickerOpen;
     try {
       final FetchModelsResultDto result = await LunaRustBridge.fetchModels(
         cardId: _cardId,
@@ -478,19 +466,12 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
           _dirty |= !savedEndpoint;
         });
         showLunaToast(context, result.message);
-        // Smoothly glide open the fluid model capsule right after fetch succeeds
-        // so the user can pick their primary model immediately.
-        if (!isDropletOpen && _models.isNotEmpty) {
-          toggleDroplet(ModelDropletMode.pickPrimary);
-        }
+        if (!pickerWasOpen && _models.isNotEmpty) setModelPickerOpen(true);
       } else {
         showLunaToast(context, result.message, isError: true);
       }
     } finally {
       if (mounted) {
-        _spinController
-          ..stop()
-          ..value = 0.0;
         setState(() => _isFetchingModels = false);
       }
     }
@@ -534,28 +515,99 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   Future<void> _selectPrimaryModel(String modelId) async {
     _haptic();
+    setModelPickerOpen(false);
+    if (_primaryModel == modelId) return;
     setState(() {
       _primaryModel = modelId;
       _dirty = true;
     });
-    closeDroplet();
     if (_matchesSavedEndpoint) await _persistCurrentConfig(showToast: false);
-    if (mounted) {
-      showLunaToast(context, '主模型：$modelId');
-    }
   }
 
   Future<void> _deleteCatalogModel(String modelId) async {
     _haptic();
-    final ProviderConfigDto next = await LunaRustBridge.deleteCatalogModel(
-      _cardId,
-      modelId,
-    );
-    if (!mounted) return;
     setState(() {
-      _models = List<ModelCatalogEntry>.from(next.models);
-      _primaryModel = next.primaryModel;
+      _models = _models.where((model) => model.id != modelId).toList();
+      if (_primaryModel == modelId) _primaryModel = '';
+      _dirty = true;
     });
+    if (_matchesSavedEndpoint) await _persistCurrentConfig(showToast: false);
+  }
+
+  Widget _buildModelCard(BuildContext context, Color accent) {
+    final ink = LunaBackdropStyle.glassForegroundOf(context);
+    final busy = _isSaving || _isFetchingModels || _isTestingConnection;
+    return LiquidGlassCard(
+      borderRadius: 26,
+      rimIntensity: .62,
+      frostStrength: .39,
+      rimAngleRad: .72,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LunaModelPicker(
+            rowKey: CustomizeScreen.primaryModelRowKey,
+            motion: modelPickerMotion,
+            expanded: isModelPickerOpen,
+            primaryModel: _primaryModel,
+            models: _models,
+            accent: accent,
+            filledGlyph: true,
+            onToggle: toggleModelPicker,
+            onSelect: busy ? null : _selectPrimaryModel,
+            onDelete: busy ? null : _deleteCatalogModel,
+            onFetch: busy ? null : _handleFetchModels,
+          ),
+          const LunaGlassCardDivider(indent: 50),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 13),
+            child: Column(
+              spacing: 10,
+              children: [
+                Row(
+                  children: [
+                    LunaGlyph.thinking(color: ink, size: 18.5),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        '思考强度',
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      LunaRustBridge.reasoningEffortLabel(_reasoningEffort),
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                LunaSlidingLiquidSegment(
+                  labels: CustomizeScreen.reasoningEfforts
+                      .map(LunaRustBridge.reasoningEffortLabel)
+                      .toList(growable: false),
+                  selectedIndex: CustomizeScreen.reasoningEfforts.indexOf(
+                    _reasoningEffort,
+                  ),
+                  accent: accent,
+                  height: 32,
+                  fontSize: 11.4,
+                  onSelected: (index) => _selectReasoningEffort(
+                    CustomizeScreen.reasoningEfforts[index],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   String _shortProtocolName(ApiProtocol protocol) {
@@ -578,10 +630,10 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       builder: (BuildContext context, AppearanceConfigDto appearance, _) {
         final Color accent = Color(appearance.accentColor);
         return PopScope<Object?>(
-          canPop: !isDropletOpen,
+          canPop: !isModelPickerOpen,
           onPopInvokedWithResult: (bool didPop, Object? _) {
-            if (!didPop && isDropletOpen) {
-              closeDroplet();
+            if (!didPop && isModelPickerOpen) {
+              setModelPickerOpen(false);
             }
           },
           child: LunaSettingsPage(
@@ -589,11 +641,11 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
             screenKey: CustomizeScreen.textScreenKey,
             controller: _scrollController,
             repaint: _pageTransformRepaint,
-            isFastTransition: () => dropletController.isAnimating,
+            isFastTransition: () => modelPickerMotion.isAnimating,
             bottomPadding: 36.0,
             onBackgroundTap: () {
               FocusManager.instance.primaryFocus?.unfocus();
-              if (isDropletOpen) closeDroplet();
+              if (isModelPickerOpen) setModelPickerOpen(false);
             },
             header: LunaGlassPageHeader(
               title: '文本模型',
@@ -773,28 +825,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
               const SizedBox(height: 18.0),
 
-              // Card 2 + Unified sminCubic fluid droplet capsule for
-              // `选择主模型`, `模型目录`, and global `思考强度`.
-              _LiquidModelDropletCard(
-                dropletAnimation: dropletController,
-                activeMode: dropletMode,
-                renderedMode: renderedDropletMode,
-                primaryModel: _primaryModel,
-                models: _models,
-                reasoningEffort: _reasoningEffort,
-                accent: accent,
-                isFetching: _isFetchingModels,
-                onPrimaryRowTap: () =>
-                    toggleDroplet(ModelDropletMode.pickPrimary),
-                onCatalogRowTap: () => toggleDroplet(ModelDropletMode.catalog),
-                onSelectModel: _selectPrimaryModel,
-                onDeleteModel: _deleteCatalogModel,
-                onSelectReasoningEffort: _selectReasoningEffort,
-                onRequestFetchModels: () {
-                  closeDroplet();
-                  _handleFetchModels();
-                },
-              ),
+              _buildModelCard(context, accent),
 
               const SizedBox(height: 18.0),
 
@@ -985,95 +1016,17 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
               const SizedBox(height: 18.0),
 
-              // Row 4: Independent Liquid Glass action capsules (获取模型 / 测试连接)
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: LiquidGlassCard(
-                      key: CustomizeScreen.fetchModelsButtonKey,
-                      borderRadius: 24.0,
-                      rimIntensity: 0.64,
-                      frostStrength: 0.36,
-                      rimAngleRad: -0.92,
-                      rimSpread: -0.10,
-                      interactive: true,
-                      onTap: _isFetchingModels ? null : _handleFetchModels,
-                      semanticsLabel: '获取模型',
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14.0,
-                        vertical: 15.0,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          RotationTransition(
-                            turns: _spinController,
-                            child: LunaGlyph.refresh(
-                              color: LunaBackdropStyle.glassForegroundOf(
-                                context,
-                              ),
-                              size: 18.0,
-                            ),
-                          ),
-                          const SizedBox(width: 8.0),
-                          Text(
-                            _isFetchingModels ? '获取中' : '获取模型',
-                            style: TextStyle(
-                              color: LunaBackdropStyle.glassForegroundOf(
-                                context,
-                              ),
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12.0),
-                  Expanded(
-                    child: LiquidGlassCard(
-                      key: CustomizeScreen.testConnectionButtonKey,
-                      borderRadius: 24.0,
-                      rimIntensity: 0.68,
-                      frostStrength: 0.34,
-                      rimAngleRad: 0.38,
-                      rimSpread: -0.12,
-                      interactive: true,
-                      onTap: _isTestingConnection
-                          ? null
-                          : _handleTestConnection,
-                      semanticsLabel: '测试连接',
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14.0,
-                        vertical: 15.0,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          LunaGlyph.pulseBolt(
-                            size: 18.0,
-                            color: _isTestingConnection
-                                ? LunaBackdropStyle.glassForegroundOf(context)
-                                      .withAlpha(0xBB)
-                                : LunaBackdropStyle.glassForegroundOf(context),
-                          ),
-                          const SizedBox(width: 8.0),
-                          Text(
-                            _isTestingConnection ? '测试中' : '测试连接',
-                            style: TextStyle(
-                              color: LunaBackdropStyle.glassForegroundOf(
-                                context,
-                              ),
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+              LunaModelNetworkActions(
+                fetchKey: CustomizeScreen.fetchModelsButtonKey,
+                testKey: CustomizeScreen.testConnectionButtonKey,
+                fetching: _isFetchingModels,
+                testing: _isTestingConnection,
+                onFetch: _isSaving || _isFetchingModels || _isTestingConnection
+                    ? null
+                    : _handleFetchModels,
+                onTest: _isSaving || _isFetchingModels || _isTestingConnection
+                    ? null
+                    : _handleTestConnection,
               ),
 
               LunaGlassReveal(
@@ -1101,8 +1054,14 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
                                     color: test.ok
-                                        ? const Color(0xFF4ADE80)
-                                        : const Color(0xFFFF6B98),
+                                        ? accent
+                                        : lunaSettingsErrorColor(context),
+                                    border: Border.all(
+                                      color:
+                                          LunaBackdropStyle.glassForegroundOf(
+                                            context,
+                                          ).withValues(alpha: .4),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1148,464 +1107,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                       ),
               ),
             ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// Unified single-pass `LiquidGlassBackdrop` card hosting `选择主模型` & `模型目录`
-/// plus a spring-driven `sminCubic` liquid-droplet capsule that flows fluidly
-/// out of the card just like `+ -> 照片` in the main typing bar.
-class _LiquidModelDropletCard extends StatefulWidget {
-  const _LiquidModelDropletCard({
-    required this.dropletAnimation,
-    required this.activeMode,
-    required this.renderedMode,
-    required this.primaryModel,
-    required this.models,
-    required this.reasoningEffort,
-    required this.accent,
-    required this.isFetching,
-    required this.onPrimaryRowTap,
-    required this.onCatalogRowTap,
-    required this.onSelectModel,
-    required this.onDeleteModel,
-    required this.onSelectReasoningEffort,
-    required this.onRequestFetchModels,
-  });
-
-  final AnimationController dropletAnimation;
-  final ModelDropletMode activeMode;
-  final ModelDropletMode renderedMode;
-  final String primaryModel;
-  final List<ModelCatalogEntry> models;
-  final ReasoningEffort reasoningEffort;
-  final Color accent;
-  final bool isFetching;
-  final VoidCallback onPrimaryRowTap;
-  final VoidCallback onCatalogRowTap;
-  final ValueChanged<String> onSelectModel;
-  final ValueChanged<String> onDeleteModel;
-  final ValueChanged<ReasoningEffort> onSelectReasoningEffort;
-  final VoidCallback onRequestFetchModels;
-
-  @override
-  State<_LiquidModelDropletCard> createState() =>
-      _LiquidModelDropletCardState();
-}
-
-class _LiquidModelDropletCardState extends State<_LiquidModelDropletCard>
-    with LiquidGlassShaderState<_LiquidModelDropletCard> {
-  static const double _mainCardHeight = 204.0;
-  static const double _dropletGap = 10.0;
-  static const double _emptyCapsuleHeight = 46.0;
-  static const double _emptyCapsuleWidth = 176.0;
-  static const double _modelRowHeight = 46.0;
-  static const double _maxListDropletHeight = 236.0;
-
-  double _targetDropletHeight() {
-    if (widget.models.isEmpty) {
-      return _emptyCapsuleHeight;
-    }
-    final double contentH = widget.models.length * _modelRowHeight + 12.0;
-    return contentH.clamp(54.0, _maxListDropletHeight);
-  }
-
-  double _targetDropletWidth(double fullWidth) {
-    if (widget.models.isEmpty) {
-      return math.min(_emptyCapsuleWidth, fullWidth);
-    }
-    return fullWidth;
-  }
-
-  LiquidGlassGeometry _resolveGeometry(Size boxSize) {
-    final double rawT = widget.dropletAnimation.value;
-    final double t = rawT.clamp(0.0, 1.12);
-    final double clampedT = rawT.clamp(0.0, 1.0);
-    final double fullW = math.max(2.0, boxSize.width - 1.0);
-
-    final Rect barRect = Rect.fromLTWH(0.5, 0.5, fullW, _mainCardHeight - 1.0);
-
-    if (t <= 0.004) {
-      return LiquidGlassGeometry(
-        barRect: barRect,
-        barRadius: 26.0,
-        rimIntensity: 0.60,
-        frostStrength: 0.40,
-        rimAngleRad: 0.72,
-        rimSpread: 0.06,
-      );
-    }
-
-    final double targetH = _targetDropletHeight();
-    final double targetW = _targetDropletWidth(fullW);
-    final bool isEmpty = widget.models.isEmpty;
-
-    // Fluid morph: emerges as a plump condensed liquid drop from inside the
-    // lower edge of the parent card, stretches a glowing sminCubic neck, and
-    // settles smoothly into a standalone crystal capsule.
-    final double startW = isEmpty ? 64.0 : math.min(148.0, fullW * 0.48);
-    final double startH = 34.0;
-    final double dropW = ui.lerpDouble(startW, targetW, clampedT)!;
-    final double dropH = ui.lerpDouble(startH, targetH, clampedT)!;
-
-    // Slight horizontal personality: `选择主模型` flows softly right-aligned
-    // (when compact empty droplet), `模型目录` flows left-aligned like `+ -> 照片`.
-    final bool alignLeft = widget.renderedMode == ModelDropletMode.catalog;
-    final double targetLeft = isEmpty
-        ? (alignLeft ? 0.5 : (fullW - targetW + 0.5))
-        : 0.5;
-    final double startCenterX = isEmpty
-        ? (alignLeft ? 78.0 : fullW - 78.0)
-        : (alignLeft ? fullW * 0.34 : fullW * 0.66);
-    final double targetCenterX = targetLeft + targetW * 0.5;
-    final double centerX = ui.lerpDouble(
-      startCenterX,
-      targetCenterX,
-      clampedT,
-    )!;
-
-    final double startCenterY = _mainCardHeight - startH * 0.42;
-    final double targetCenterY = _mainCardHeight + _dropletGap + targetH * 0.5;
-    final double centerY = ui.lerpDouble(startCenterY, targetCenterY, t)!;
-
-    final Rect menuRect = Rect.fromCenter(
-      center: Offset(centerX, centerY),
-      width: dropW.clamp(24.0, fullW),
-      height: dropH.clamp(24.0, targetH + 8.0),
-    );
-
-    // Organic sminCubic liquid bridge peak mid-pull, pinching cleanly apart at t=1.
-    final double bridgeEnv = math.sin(clampedT * math.pi);
-    final double sminK = (bridgeEnv * 26.0 * (1.0 - 0.18 * clampedT)).clamp(
-      0.0,
-      26.0,
-    );
-    final double menuRadius = isEmpty
-        ? math.min(dropH * 0.5, 23.0)
-        : math.min(24.0, dropH * 0.5);
-
-    return LiquidGlassGeometry(
-      barRect: barRect,
-      barRadius: 26.0,
-      menuRect: menuRect,
-      menuRadius: menuRadius,
-      menuVisibility: (clampedT / 0.18).clamp(0.0, 1.0),
-      sminK: sminK,
-      timeRadians: clampedT * math.pi * 0.75,
-      rimIntensity: 0.62,
-      frostStrength: 0.39,
-      rimAngleRad: 0.72,
-      rimSpread: 0.06,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final double dpr = MediaQuery.devicePixelRatioOf(context);
-    final bool isEmpty = widget.models.isEmpty;
-    final double targetH = _targetDropletHeight();
-    final bool alignLeft = widget.renderedMode == ModelDropletMode.catalog;
-
-    return AnimatedBuilder(
-      animation: widget.dropletAnimation,
-      builder: (BuildContext context, Widget? staticCardRows) {
-        final double rawT = widget.dropletAnimation.value;
-        final double clampedT = rawT.clamp(0.0, 1.0);
-        final double extraSpace =
-            (targetH + _dropletGap) * rawT.clamp(0.0, 1.06);
-        final double totalHeight = _mainCardHeight + extraSpace;
-        final double contentOpacity = ((clampedT - 0.24) / 0.52).clamp(
-          0.0,
-          1.0,
-        );
-        final double contentScale = (0.90 + 0.10 * clampedT).clamp(0.88, 1.02);
-
-        return SizedBox(
-          height: totalHeight,
-          child: LiquidGlassBackdrop(
-            shader: glassShader,
-            dpr: dpr,
-            geometryBuilder: _resolveGeometry,
-            repaint: widget.dropletAnimation,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
-                // Top primary card: `选择主模型` + `模型目录`
-                Positioned(
-                  left: 0.0,
-                  right: 0.0,
-                  top: 0.0,
-                  height: _mainCardHeight,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(26.0),
-                    child: staticCardRows!,
-                  ),
-                ),
-
-                // Fluid emerging liquid droplet capsule below the card
-                if (clampedT > 0.04)
-                  Positioned(
-                    left: 0.0,
-                    right: 0.0,
-                    top: _mainCardHeight + _dropletGap,
-                    height: targetH,
-                    child: IgnorePointer(
-                      ignoring: widget.activeMode == ModelDropletMode.closed,
-                      child: Align(
-                        alignment: isEmpty
-                            ? (alignLeft
-                                  ? Alignment.centerLeft
-                                  : Alignment.centerRight)
-                            : Alignment.topCenter,
-                        child: Opacity(
-                          opacity: contentOpacity,
-                          child: Transform.scale(
-                            scale: contentScale,
-                            alignment: Alignment.topCenter,
-                            child: SizedBox(
-                              key: CustomizeScreen.dropletCapsuleKey,
-                              width: isEmpty
-                                  ? _emptyCapsuleWidth
-                                  : double.infinity,
-                              height: targetH,
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(
-                                  isEmpty ? 23.0 : 24.0,
-                                ),
-                                child: isEmpty
-                                    ? _buildEmptyDropletContent()
-                                    : _buildModelsDropletContent(),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          SizedBox(
-            height: 55.0,
-            child: LunaSettingsRow(
-              rowKey: CustomizeScreen.primaryModelRowKey,
-              icon: (color) =>
-                  LunaGlyph.sparkleStar(size: 19.5, color: color, filled: true),
-              title: '选择主模型',
-              trailingText: widget.primaryModel.isEmpty
-                  ? '未选择'
-                  : widget.primaryModel,
-              highlightValue: widget.primaryModel.isNotEmpty,
-              verticalPadding: 0,
-              chevronProgress:
-                  widget.renderedMode == ModelDropletMode.pickPrimary
-                  ? widget.dropletAnimation
-                  : null,
-              onTap: widget.onPrimaryRowTap,
-            ),
-          ),
-          const LunaGlassCardDivider(indent: 50.0),
-          SizedBox(
-            height: 55.0,
-            child: LunaSettingsRow(
-              rowKey: CustomizeScreen.modelCatalogRowKey,
-              icon: (color) => LunaGlyph.catalog(size: 18.5, color: color),
-              title: '模型目录',
-              trailingText: '${widget.models.length}',
-              verticalPadding: 0,
-              chevronProgress: widget.renderedMode == ModelDropletMode.catalog
-                  ? widget.dropletAnimation
-                  : null,
-              onTap: widget.onCatalogRowTap,
-            ),
-          ),
-          const LunaGlassCardDivider(indent: 50.0),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18.0, 12.0, 18.0, 13.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      LunaGlyph.thinking(
-                        color: LunaBackdropStyle.glassForegroundOf(context),
-                        size: 18.5,
-                      ),
-                      const SizedBox(width: 12.0),
-                      Text(
-                        '思考强度',
-                        style: TextStyle(
-                          color: LunaBackdropStyle.glassForegroundOf(context),
-                          fontSize: 15.0,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        LunaRustBridge.reasoningEffortLabel(
-                          widget.reasoningEffort,
-                        ),
-                        style: TextStyle(
-                          color: LunaBackdropStyle.glassForegroundOf(context),
-                          fontSize: 13.0,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                  LunaSlidingLiquidSegment(
-                    labels: CustomizeScreen.reasoningEfforts
-                        .map(LunaRustBridge.reasoningEffortLabel)
-                        .toList(growable: false),
-                    selectedIndex: CustomizeScreen.reasoningEfforts.indexOf(
-                      widget.reasoningEffort,
-                    ),
-                    accent: widget.accent,
-                    height: 32.0,
-                    fontSize: 11.4,
-                    onSelected: (int idx) => widget.onSelectReasoningEffort(
-                      CustomizeScreen.reasoningEfforts[idx],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEmptyDropletContent() {
-    final String label = widget.renderedMode == ModelDropletMode.pickPrimary
-        ? '先获取模型'
-        : '获取模型列表';
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: CustomizeScreen.dropletEmptyFetchKey,
-        onTap: widget.isFetching ? null : widget.onRequestFetchModels,
-        borderRadius: BorderRadius.circular(23.0),
-        splashColor: LunaBackdropStyle.glassForegroundOf(context)
-            .withAlpha(0x18),
-        highlightColor: LunaBackdropStyle.glassForegroundOf(context)
-            .withAlpha(0x0E),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18.0),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              LunaGlyph.refresh(
-                size: 16.5,
-                color: LunaBackdropStyle.glassForegroundOf(context),
-              ),
-              const SizedBox(width: 8.0),
-              Text(
-                widget.isFetching ? '获取中' : label,
-                style: TextStyle(
-                  color: LunaBackdropStyle.glassForegroundOf(context),
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildModelsDropletContent() {
-    final bool showDelete = widget.renderedMode == ModelDropletMode.catalog;
-    return ListView.separated(
-      padding: const EdgeInsets.symmetric(vertical: 6.0),
-      physics: const BouncingScrollPhysics(),
-      itemCount: widget.models.length,
-      separatorBuilder: (_, _) => Padding(
-        padding: EdgeInsets.symmetric(horizontal: 18.0),
-        child: Divider(
-          height: 1.0,
-          thickness: 0.6,
-          color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x12),
-        ),
-      ),
-      itemBuilder: (BuildContext context, int index) {
-        final ModelCatalogEntry entry = widget.models[index];
-        final bool selected = entry.id == widget.primaryModel;
-        return Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: () => widget.onSelectModel(entry.id),
-            splashColor: LunaBackdropStyle.glassForegroundOf(context)
-                .withAlpha(0x16),
-            highlightColor: LunaBackdropStyle.glassForegroundOf(context)
-                .withAlpha(0x0C),
-            child: SizedBox(
-              height: _modelRowHeight,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: Row(
-                  children: <Widget>[
-                    LunaGlyph.sparkleStar(
-                      size: 15.0,
-                      color: selected
-                          ? Color(
-                              LunaRustBridge.appearanceConfig.value.accentColor,
-                            )
-                          : LunaBackdropStyle.glassForegroundOf(context)
-                                .withAlpha(0x45),
-                      filled: selected,
-                    ),
-                    const SizedBox(width: 11.0),
-                    Expanded(
-                      child: Text(
-                        entry.id,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: selected
-                              ? LunaBackdropStyle.glassForegroundOf(context)
-                              : LunaBackdropStyle.glassForegroundOf(context),
-                          fontSize: 14.0,
-                          fontWeight: selected
-                              ? FontWeight.w700
-                              : FontWeight.w400,
-                        ),
-                      ),
-                    ),
-                    if (selected)
-                      LunaGlyph.check(size: 16.0, color: widget.accent),
-                    if (showDelete)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => widget.onDeleteModel(entry.id),
-                        child: Padding(
-                          padding: EdgeInsets.only(
-                            left: 10.0,
-                            top: 6.0,
-                            bottom: 6.0,
-                          ),
-                          child: LunaGlyph.trash(
-                            size: 14.5,
-                            color: LunaBackdropStyle.glassForegroundOf(context)
-                                .withAlpha(0x66),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
           ),
         );
       },

@@ -1,5 +1,6 @@
 mod calendar;
 mod commands;
+mod group_observer;
 mod input;
 mod jobs;
 mod lifecycle;
@@ -9,16 +10,16 @@ mod recall;
 mod search;
 mod store;
 #[cfg(test)]
-pub(crate) use store::SCHEMA_VERSION;
-mod terms;
+pub(crate) use store::{remove_group_memory_schema_for_test, remove_group_social_schema_for_test, SCHEMA_VERSION};
+pub(crate) mod terms;
 mod timeline;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use commands::{asks_to_remember, ForgetTarget, RememberNote};
-pub(crate) use jobs::{observe, reflect, refresh};
-pub(crate) use recall::{dialogue_context, DialogueContext, RecallQuery};
+pub(crate) use jobs::{observe, observe_group, reflect, refresh};
+pub(crate) use recall::{dialogue_context, group_dialogue_context, DialogueContext, GroupDialogueContext, RecallQuery};
 pub(crate) use search::MemorySearch;
 pub(crate) use store::{DbResult, ProactiveMemorySummary, RoleProactiveContext, Store};
 pub(crate) use timeline::asks_about_chat;

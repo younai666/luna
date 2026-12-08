@@ -20,7 +20,7 @@ extension _LunaChatDispatch on LunaChatEngine {
         turn,
         sentAtMs: LunaChatEngine._epochMs(),
         characters: sent.fold(0, (n, m) => n + m.text.runes.length),
-        photos: sent.fold(0, (n, m) => n + m.photos.length),
+        photos: sent.fold(0, (n, m) => n + m.visualAttachmentCount),
         gap: previous == null || current == null
             ? null
             : current.difference(previous),
@@ -79,13 +79,54 @@ extension _LunaChatDispatch on LunaChatEngine {
     required String? jobId,
   }) async {
     final conversationId = turn.conversationId;
+    final hashes = {
+      for (final message in window)
+        if (message.sticker
+            case LunaStickerAttachment(description: null, :final contentHash)
+            when !message.isRecalled && contentHash != null)
+          contentHash,
+    }.toList(growable: false);
+    final semantic = <String, String>{};
+    if (hashes.isNotEmpty && LunaRustBridge.hasMemoryStorage) {
+      try {
+        final descriptions = await stickerDescriptions(sha256: hashes);
+        for (final (index, value) in descriptions.indexed) {
+          if (value != null) semantic[hashes[index]] = value;
+        }
+      } catch (_) {
+        LunaDiagnostics.record(LunaEvent.storageFailed);
+      }
+    }
+    if (!_isCurrentReply(turn)) return;
+
+    String? description(LunaStickerAttachment sticker) =>
+        sticker.description ?? semantic[sticker.contentHash];
+    String caption(LunaStickerAttachment sticker) =>
+        switch (description(sticker)) {
+          final label? => '[表情包: $label]',
+          null => '[表情包]',
+        };
+    String stickerKey(LunaChatMessage message) => 'sticker:${message.id}';
+    final stickerInputs = <StickerMediaDto>[];
+    for (final message in window.reversed) {
+      if (message.sticker?.media case final media?
+          when message.isUser &&
+              !message.isRecalled &&
+              message.replyTurnId == turn.id) {
+        stickerInputs.add(media);
+      }
+    }
     final encodedByMessageId = await encodeVisionWindow(
-      window.reversed
-          .where((message) => message.isUser && !message.isRecalled)
-          .expand(
-            (message) =>
-                message.photos.map((photo) => MapEntry(message.id, photo)),
-          ),
+      [
+        for (final message in window.reversed)
+          if (message.isUser && !message.isRecalled) ...[
+            for (final photo in message.photos) MapEntry(message.id, photo),
+            if (message.sticker case final sticker?
+                when message.replyTurnId == turn.id &&
+                    description(sticker) == null)
+              MapEntry(stickerKey(message), sticker.firstFrame),
+          ],
+      ],
       loadPhoto: jobId == null
           ? _loadEncodedPhoto
           : (photo) => LunaPhotoPicker.encodePhotoForVision(
@@ -123,10 +164,17 @@ extension _LunaChatDispatch on LunaChatEngine {
             base64Data: image.base64Data,
             filePath: image.filePath,
           ),
+        for (final image in encodedByMessageId[stickerKey(msg)] ?? const [])
+          ChatImageInput(
+            mimeType: image.mimeType,
+            base64Data: image.base64Data,
+            filePath: image.filePath,
+            isSticker: true,
+          ),
       ];
       final bool previousTurnIsSameRole =
           turns.isNotEmpty && turns.last.role == role;
-      final String body = LunaDirectiveSanitizer.buildHistoryTurnBody(
+      final String text = LunaDirectiveSanitizer.buildHistoryTurnBody(
         isUser: msg.isUser,
         rawText: msg.text,
         recalledText: msg.recall?.text,
@@ -134,6 +182,11 @@ extension _LunaChatDispatch on LunaChatEngine {
         hasEncodedImages: images.isNotEmpty,
         previousTurnIsSameRole: previousTurnIsSameRole,
       );
+      final body = [
+        if (text.isNotEmpty) text,
+        if (msg.sticker case final sticker? when !msg.isRecalled)
+          caption(sticker),
+      ].join('\n');
       final isAssistantPhoto =
           previousTurnIsSameRole && !msg.isUser && msg.hasPhotos;
       if (body.isEmpty && images.isEmpty && !isAssistantPhoto) continue;
@@ -163,17 +216,25 @@ extension _LunaChatDispatch on LunaChatEngine {
                 _ when source.isUser => ReplyQuoteSource.user,
                 _ => ReplyQuoteSource.assistant,
               },
-              text: source?.isRecalled == false ? source!.text : '',
+              text: switch (source) {
+                null || LunaChatMessage(isRecalled: true) => '',
+                LunaChatMessage(:final text, sticker: final sticker?) => [
+                  if (text.isNotEmpty) text,
+                  caption(sticker),
+                ].join('\n'),
+                _ => source.text,
+              },
               imageCount: source?.isRecalled == false
-                  ? source!.photos.length
+                  ? source!.visualAttachmentCount
                   : 0,
             )
           : null;
-      final target = msg.isUser && (msg.hasText || images.isNotEmpty)
+      final hasTextTarget = msg.hasText || msg.hasSticker;
+      final target = msg.isUser && (hasTextTarget || images.isNotEmpty)
           ? ReplyTargetInput(
               messageId: msg.id,
               afterBytes: mergedTextBytes,
-              photoIndex: msg.hasText
+              photoIndex: hasTextTarget
                   ? null
                   : (previous?.images.length ?? 0) + 1,
             )
@@ -202,11 +263,16 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
 
     final String latestUserTurnText =
-        turns.isNotEmpty && turns.last.role == 'user'
-        ? turns.last.content
-        : allMessages.last.text;
+        timeContext?.currentUserText ??
+        (turns.isNotEmpty && turns.last.role == 'user'
+            ? LunaDirectiveSanitizer.withoutStickerCaptions(turns.last.content)
+            : allMessages.last.text);
 
-    final interactionContext = _replyInteractionContext(allMessages, turn);
+    final interactionContext = _replyInteractionContext(
+      allMessages,
+      turn,
+      currentStickers: stickerInputs,
+    );
     final interjectedDuring = {
       for (final message in allMessages)
         if (message.replyTurnId == turn.id) ?message.interjectedDuringReplyId,
@@ -309,7 +375,10 @@ extension _LunaChatDispatch on LunaChatEngine {
     turn.rhythm = live.typingRhythm;
 
     ImageGenDirectiveDto? imageDirective = live.imageGenRequest;
-    if (autoGenerateImage) {
+    final sticker = live.sticker == null
+        ? null
+        : LunaStickerAttachment.fromMedia(live.sticker!);
+    if (autoGenerateImage && sticker == null) {
       if (imageDirective != null && userAskedForGif && !imageDirective.isGif) {
         imageDirective = ImageGenDirectiveDto(
           prompt: imageDirective.prompt,
@@ -331,6 +400,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     final bool hasImageTask =
         imageDirective != null &&
         LunaRustBridge.isImageProviderReadyFor(card.id);
+    final hasMedia = hasImageTask || sticker != null;
     final (
       :segments,
       :postImageSegments,
@@ -339,17 +409,17 @@ extension _LunaChatDispatch on LunaChatEngine {
     ) = _visibleReply(
       live.segments,
       live.postImageSegments,
-      hasImage: hasImageTask,
+      hasImage: hasMedia,
       fallbackText: live.replyText,
       segmentQuotes: live.segmentQuotes,
       legacyQuoteId: live.replyToMessageId,
       singleUserMessageId: interactionContext.singleUserMessageId,
       recallPlan: live.recallDirective,
     );
-    if (hasImageTask || segments.isNotEmpty) {
+    if (hasMedia || segments.isNotEmpty) {
       turn.followupDelay = live.followupDelaySec;
     }
-    if (live.silentCompletion && segments.isEmpty && !hasImageTask) return;
+    if (live.silentCompletion && segments.isEmpty && !hasMedia) return;
 
     final reaction = recall == null && turn.followup == null
         ? live.reactionEmoji
@@ -360,7 +430,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       if (remainingMs > 0 && !await _waitForReplySegment(turn, remainingMs)) {
         return;
       }
-      if (segments.isNotEmpty || hasImageTask) {
+      if (segments.isNotEmpty || hasMedia) {
         _previewReplyReaction(turn, reaction);
         reactionLead = _waitForReplySegment(
           turn,
@@ -387,6 +457,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       imageQuoteId: imageQuoteId,
       reactionEmoji: reaction,
       photo: photo,
+      sticker: sticker,
       postImageSegments: postImageSegments,
     );
     if (reactionLead != null) await reactionLead;

@@ -6,6 +6,7 @@ import 'package:flutter/physics.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_text_measurement.dart';
 
 class LunaActionCapsule extends StatefulWidget {
   const LunaActionCapsule({
@@ -13,11 +14,15 @@ class LunaActionCapsule extends StatefulWidget {
     required this.anchor,
     required this.actions,
     this.animateBloom = true,
+    this.retracting = false,
+    this.onRetracted,
   });
 
   final Offset anchor;
   final List<({String label, Key? key, VoidCallback onTap})> actions;
   final bool animateBloom;
+  final bool retracting;
+  final VoidCallback? onRetracted;
 
   @override
   State<LunaActionCapsule> createState() => _LunaActionCapsuleState();
@@ -58,6 +63,23 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
   }
 
   @override
+  void didUpdateWidget(LunaActionCapsule oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.retracting == widget.retracting) return;
+    final retracting = widget.retracting;
+    LunaGlassMotion.settle(
+      _bloom,
+      retracting ? 0 : 1,
+      reverse: retracting,
+      disableAnimations: MediaQuery.disableAnimationsOf(context),
+    ).whenCompleteOrCancel(() {
+      if (mounted && widget.retracting && _bloom.value == 0) {
+        widget.onRetracted?.call();
+      }
+    });
+  }
+
+  @override
   void dispose() {
     _slideX.dispose();
     _slideY.dispose();
@@ -69,14 +91,33 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
     final safe = MediaQuery.paddingOf(context);
-    final width = switch (widget.actions.length) {
-      1 => 76.0,
-      2 => 118.0,
-      _ => 172.0,
-    };
-    const height = 40.0;
-    const minLeft = 12.0;
-    final maxLeft = math.max(minLeft, screen.width - width - 12);
+    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final style = TextStyle(
+      color: foreground,
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+    );
+    final widths = [
+      for (final action in widget.actions)
+        math
+            .max(
+              44,
+              measureLunaTextWidth(action.label, style, textScaler: scaler) +
+                  22,
+            )
+            .ceil(),
+    ];
+    const divider = .75;
+    final maxWidth = math.max(1.0, screen.width - safe.horizontal - 26);
+    final width = math.min(
+      maxWidth,
+      widths.fold(0, (total, width) => total + width) +
+          divider * math.max(0, widths.length - 1),
+    );
+    final height = math.max(40.0, scaler.scale(14) * 1.3 + 14);
+    final minLeft = safe.left + 12;
+    final maxLeft = math.max(minLeft, screen.width - safe.right - width - 14);
     final left = (widget.anchor.dx - width / 2).clamp(minLeft, maxLeft);
     final minTop = safe.top + 12;
     final maxTop = math.max(
@@ -98,7 +139,6 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
     }
     _positioned = true;
 
-    final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return Positioned(
       left: 0,
       top: 0,
@@ -135,6 +175,7 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
                 rimIntensity: .72,
                 frostStrength: .38,
                 rimAngleRad: -.22,
+                fillOpacity: .90,
                 child: SizedBox(
                   width: width,
                   height: height,
@@ -143,22 +184,31 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
                       for (final (index, action) in widget.actions.indexed) ...[
                         if (index > 0)
                           Container(
-                            width: .75,
+                            width: divider,
                             height: 15,
                             color: foreground.withValues(alpha: 0.14),
                           ),
                         Expanded(
-                          child: GestureDetector(
-                            key: action.key,
-                            behavior: HitTestBehavior.opaque,
-                            onTap: action.onTap,
-                            child: Center(
-                              child: Text(
-                                action.label,
-                                style: TextStyle(
-                                  color: foreground,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
+                          flex: widths[index],
+                          child: LunaElasticPress(
+                            pressedScale: .94,
+                            child: GestureDetector(
+                              key: action.key,
+                              behavior: HitTestBehavior.opaque,
+                              onTap: action.onTap,
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      action.label,
+                                      maxLines: 1,
+                                      style: style,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
