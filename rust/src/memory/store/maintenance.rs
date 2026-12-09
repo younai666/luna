@@ -7,7 +7,7 @@ use crate::memory::observer::{Mode, Note, Observed, Plan, Topic};
 use crate::memory::portrait::{Plan as PortraitPlan, Reflection, REFLECTION_THRESHOLD};
 use crate::memory::terms::{normalize, terms};
 
-use super::history::{block, history, visible_threads, History};
+use super::history::{block, history, quoted_messages, visible_threads, History};
 use super::records::id;
 use super::{changed, touch, valid_day, Activity, DbResult, Memory, Store, ROW_FIELDS};
 
@@ -78,7 +78,20 @@ impl Store {
         } else {
             Vec::new()
         };
-        let messages = block(&tx, conversation, start, end, cutoff)?;
+        let mut messages = block(&tx, conversation, start, end, cutoff)?;
+        // Quote IDs live in the durable chat rows, including messages indexed before v18.
+        let data_dir = self.data_dir().parent().expect("Luna data directory");
+        let user_ids: Vec<_> = messages
+            .iter()
+            .filter(|message| message.is_user && message.position >= old.observed)
+            .map(|message| message.id.as_str())
+            .collect();
+        let quotes = crate::api::private_chat::observer_reply_targets(data_dir, conversation, &user_ids)?;
+        if !quotes.is_empty() {
+            let targets = quotes.values().map(String::as_str).collect();
+            messages.extend(quoted_messages(&tx, conversation, start, cutoff, &targets)?);
+            messages.sort_by_key(|message| message.position);
+        }
         let topics = {
             // Give every newly observed user message some representation, including
             // short corrections late in a long batch.
@@ -137,6 +150,7 @@ impl Store {
             observed: old.observed,
             end,
             messages,
+            quotes,
             previous,
             topics,
             mode,
@@ -392,11 +406,17 @@ fn persist(
             .unwrap_or_default();
     let mut find = conn.prepare_cached(&format!(
         "SELECT {ROW_FIELDS} FROM memories m
-        WHERE card_id=?1 AND kind=?2 AND normalized=?3 AND retired=0 AND source_scope='dm'
+        WHERE card_id=?1 AND kind=?2 AND retired=0 AND source_scope='dm'
+        AND (normalized=?3 OR (topic=?4 AND EXISTS(
+            SELECT 1 FROM memory_evidence e WHERE e.card_id=m.card_id AND e.note_id=m.note_id
+            AND e.conversation_id=?5 AND e.message_id=?6)))
         ORDER BY pinned DESC,updated_at_ms DESC LIMIT 1"
     ))?;
     let mut existing = find
-        .query_row(params![plan.card, note.kind as u8, key], Memory::read)
+        .query_row(
+            params![plan.card, note.kind as u8, key, note.topic, plan.conversation, note.user_id],
+            Memory::read,
+        )
         .optional()?;
     if let (None, Some(id)) = (&existing, &note.corroborates) {
         existing = conn
@@ -414,8 +434,8 @@ fn persist(
     }
     if let Some(old) = existing {
         let inserted = link(conn, plan, &old.id, &note.user_id)?;
-        if let Some(role) = &note.role_id {
-            link(conn, plan, &old.id, role)?;
+        for evidence in [&note.role_id, &note.context_id].into_iter().flatten() {
+            link(conn, plan, &old.id, evidence)?;
         }
         let is_private = old.is_private || note.is_private;
         let emotion = if note.emotion >= 4 { old.emotion.max(note.emotion) } else { old.emotion };
@@ -489,13 +509,13 @@ fn persist(
     let id = id()?;
     conn.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
         importance,emotion,expires_on,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,
-        pending,role_quote,role_first,event_on,is_private,group_summary)
-        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16,?17,?18,?19)",
+        pending,role_quote,role_first,event_on,is_private,group_summary,self_contained)
+        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16,?17,?18,?19,?20)",
         params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.importance,note.emotion,
-            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on,is_private,group_summary])?;
+            note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on,is_private,group_summary,note.self_contained])?;
     link(conn, plan, &id, &note.user_id)?;
-    if let Some(role) = &note.role_id {
-        link(conn, plan, &id, role)?;
+    for evidence in [&note.role_id, &note.context_id].into_iter().flatten() {
+        link(conn, plan, &id, evidence)?;
     }
     let mut entities = conn
         .prepare_cached("INSERT INTO memory_entities(card_id,entity,note_id) VALUES(?1,?2,?3)")?;

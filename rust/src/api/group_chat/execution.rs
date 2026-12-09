@@ -120,7 +120,6 @@ struct Context {
     details: GroupDetailsDto,
     user: GroupMessageDto,
     quote: Option<GroupMessageDto>,
-    history: Vec<GroupMessageDto>,
     clock: LocalClock,
     merged_ids: Vec<String>,
     frames: usize,
@@ -191,7 +190,6 @@ fn context(
     group: &str,
     turn: &storage::ActiveTurn,
     at: i64,
-    history_limit: u32,
     earlier: &[String],
 ) -> DbResult<Context> {
     let user = storage::message(db, group, &turn.user_id)?.ok_or(SUPERSEDED)?;
@@ -217,7 +215,6 @@ fn context(
         details: storage::details(db, group)?,
         user,
         quote,
-        history: storage::page(db, group, None, history_limit)?,
         clock,
         merged_ids: earlier.into_iter().map(|row| row.message_id).collect(),
         frames,
@@ -495,7 +492,8 @@ async fn prepare_plan(
                     storage::message(&tx, group, &active.user_id)?.ok_or(SUPERSEDED)?;
                 return Ok(Err(GroupScheduledTurnDto { plan, user_message }));
             }
-            let context = context(&tx, group, &active, at, 5, &earlier)?;
+            let context = context(&tx, group, &active, at, &earlier)?;
+            let history = storage::page(&tx, group, None, 5)?;
             let weights = social::activity_weights(&tx, group, at)?;
             let eligible = context
                 .details
@@ -510,10 +508,10 @@ async fn prepare_plan(
                 .collect::<DbResult<Vec<_>>>()?;
             let density = storage::recent_count(&tx, group, at - director::DENSITY_WINDOW_MS)?
                 .saturating_sub(1);
-            Ok(Ok((context, eligible, density)))
+            Ok(Ok((context, history, eligible, density)))
         })
         .map_err(|e| e.to_string())?;
-    let (context, eligible, density) = match result {
+    let (context, history, eligible, density) = match result {
         Ok(data) => data,
         Err(saved) => return Ok(saved),
     };
@@ -523,11 +521,12 @@ async fn prepare_plan(
             turn_id,
             user: &context.user,
             quote: context.quote.as_ref(),
-            history: &context.history,
+            history: &history,
             now: at,
             minute: context.clock.minute_of_day,
             density,
             event: context.event,
+            sticker_requested: image.prefers_library_sticker(),
         },
         context.details.members.iter().zip(eligible.iter()).map(
             |(member, (provider, condition, awake, weight))| director::Eligible {
@@ -817,7 +816,7 @@ async fn prepare_current(
         }
     }
     let at = now_ms();
-    let Some((context, persona, condition, live, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
+    let Some((context, window, persona, condition, live, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
         let tx = db.unchecked_transaction()?;
         if !storage::active(&tx, group)?.is_some_and(|active| active.id == turn)
             || !storage::is_member(&tx, group, card)?
@@ -842,27 +841,21 @@ async fn prepare_current(
             .as_ref()
             .and_then(|plan| plan.merged_user_message_ids.as_deref())
             .unwrap_or_default();
-        let context = context(
-            &tx,
-            group,
-            &slot.active,
-            at,
-            formatter::HISTORY_LIMIT,
-            merged,
-        )?;
+        let context = context(&tx, group, &slot.active, at, merged)?;
+        let window = storage::prompt_window(&tx, group)?;
         let live = live_today(&tx, card, &context.clock)?;
         let condition = live.as_ref().map_or_else(
             || director::clock_condition(context.clock.minute_of_day),
             |live| live.condition_at(at),
         );
-        let (used, _) = storage::sticker_context(&tx, group, turn, slot.sticker_budget)?;
+        let (used, _) = storage::sticker_context(&tx, group, turn, false)?;
         let sticker_allowed = used < slot.sticker_budget && crate::stickers::ready(&tx)?;
         let sticker_labels = if sticker_allowed { crate::stickers::label_summary(&tx)? } else { vec![] };
-        let recall_allowed = context.event.is_none() && !slot.plan.brief && slot.bubbles >= 2
+        let recall_allowed = context.event.is_none() && !slot.plan.brief
             && slot.active.plan.as_ref().expect("planned slot").speakers[0].card_id == card
             && crate::proactive_engine::secure_random_u64().is_multiple_of(45)
             && !storage::recent_recall(&tx, group, at - 60 * 60_000)?;
-        Ok(Some((context, persona, condition, live, sticker_allowed, sticker_labels, recall_allowed)))
+        Ok(Some((context, window, persona, condition, live, sticker_allowed, sticker_labels, recall_allowed)))
     })?
     else {
         return finish_empty(
@@ -963,9 +956,10 @@ async fn prepare_current(
     let prompt = formatter::format(
         &persona,
         &context.details,
-        &context.history,
+        &window.messages,
         formatter::Current {
             speaker: &slot.plan,
+            search_user_id: Some(&context.user.message_id),
             local_offset_minutes: context.user.local_offset_minutes,
             is_system_event: context.user.is_system_event,
             quoted: context.quote.as_ref(),
@@ -980,18 +974,13 @@ async fn prepare_current(
             photos,
             bubbles: slot.bubbles,
             memory,
+            recent_threads: &window.recent_threads,
         },
     );
-    let search_turns = formatter::user_search_turns(
-        &context.history, &context.user.message_id, &context.details,
-    );
-    let Some(raw) = tokio::time::timeout(
-        REPLY_DEADLINE,
-        provider.reply(&prompt.system, prompt.turns, &prompt.tail, &search_turns),
-    )
-    .await
-    .ok()
-    .flatten() else {
+    let Some(raw) = provider
+        .reply(&prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
+        .await
+    else {
         return finish_empty(
             store,
             group,
@@ -1003,7 +992,7 @@ async fn prepare_current(
         );
     };
     let persona_reply = formatter::clean_reply(&raw, &persona, &context.details);
-    let parsed = group_directive_draft(&persona_reply);
+    let mut parsed = group_directive_draft(&persona_reply);
     let mut pending = activity.writer.lock().expect("group writer");
     let current = store.read_with(|db| read_slot(db, group, turn, card, request.is_none()))?;
     let current = match current {
@@ -1011,10 +1000,11 @@ async fn prepare_current(
         Err(existing) => return Ok(finished_draft(existing)),
     };
     let plan = current.active.plan.as_ref().expect("planned slot");
-    let candidate = match parsed.sticker_keyword().filter(|_| sticker_allowed) {
-        Some(keyword) if !request_tasks::cancelled(request) => {
+    let candidate = match parsed.take_sticker_query().filter(|_| sticker_allowed) {
+        Some(query) if !request_tasks::cancelled(request) => {
             let (used, mut excluded, styles) = store.read_with(|db| {
-                let (used, excluded) = storage::sticker_context(db, group, turn, slot.sticker_budget)?;
+                let allow_repeat = slot.sticker_budget == 3 && director::sticker_duel(&context.user);
+                let (used, excluded) = storage::sticker_context(db, group, turn, allow_repeat)?;
                 Ok((used, excluded, social::style_weights(db, group, card, at)?))
             })?;
             // Count prepared stickers until their individual bubbles land.
@@ -1025,7 +1015,7 @@ async fn prepare_current(
                 .filter_map(|row| row.sticker_id.clone()).collect::<Vec<_>>();
             if used as usize + reserved.len() < slot.sticker_budget as usize {
                 excluded.extend(reserved);
-                crate::stickers::retrieve_with_style(store, &persona, keyword, &excluded, &styles)?
+                crate::stickers::retrieve_with_style(store, &persona, &query, &excluded, &styles)?
             } else {
                 None
             }
@@ -1053,12 +1043,12 @@ async fn prepare_current(
         }
         !piece.is_text() || !piece.content.is_empty()
     });
-    pace_group_bubbles(&mut pieces, slot.bubbles, |text| {
+    pace_group_bubbles(&mut pieces, |text| {
         social::mention_ranges(text, card, &context.details)
     });
     let pending_reaction = reaction.and_then(|(emoji, target)| {
         let id = target.as_ref().into_iter().chain(pieces.iter().filter_map(|piece| piece.reply_to.as_ref()))
-            .find(|target| context.history.iter().chain(context.quote.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(card)))
+            .find(|target| window.messages.iter().chain(context.quote.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(card)))
             .cloned().or_else(|| (!context.user.is_system_event).then(|| context.user.message_id.clone()))?;
         Some(GroupReactionDto { card_id: card.into(), emoji, message_id: Some(id) })
     });
@@ -1882,7 +1872,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let context = store
-            .read_with(|db| context(db, group, &active, now_ms(), 5, std::slice::from_ref(&first.message_id)))
+            .read_with(|db| context(db, group, &active, now_ms(), std::slice::from_ref(&first.message_id)))
             .unwrap();
         assert_eq!(context.user.content, "@晚晚 你看这个\n刚拍的");
         assert_eq!(context.user.mentioned_card_ids, ["card_0"]);

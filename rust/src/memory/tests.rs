@@ -780,6 +780,129 @@ fn entry(
         "topic":topic,"importance":importance,"emotion":emotion})
 }
 
+fn fact_entry(user: u32, topic: &str, text: &str, importance: u8, emotion: u8) -> Value {
+    let mut value = entry("fact", user, topic, importance, emotion, None);
+    value["text"] = json!(text);
+    value
+}
+
+#[test]
+fn a_private_answer_uses_the_durable_quote_outside_the_observer_window() {
+    use crate::api::private_chat::{
+        open_private_chat_database, PrivateChatBatchDto, PrivateChatConversationDto,
+        PrivateChatEditDto, PrivateChatInsertionDto, PrivateChatMessageDto,
+    };
+
+    let fixture = Fixture::new();
+    let store = Store::at(&fixture.0.join("luna_config")).unwrap();
+    let mut earlier = transcript(1, "我回来了。", "晚饭吃了什么？", TODAY);
+    for turn in 2..=8 {
+        earlier.extend(exchange(turn, "嗯嗯。", TODAY));
+    }
+    append(&store, CHAT, CARD, earlier, 80_000);
+    batch(&store, &incremental(&store, CHAT, TODAY), json!([]), json!([]));
+    append(&store, CHAT, CARD, exchange(9, "面条和白菜", TODAY), 90_000);
+
+    let private = open_private_chat_database(fixture.0.to_str().unwrap().into()).unwrap();
+    let messages: Vec<PrivateChatMessageDto> = serde_json::from_value(json!([
+        {"id":"m1-1","sender":"ai","text":"晚饭吃了什么？"},
+        {"id":"m9-0","sender":"user","text":"面条和白菜","replyToMessageId":"m1-1"}
+    ])).unwrap();
+    private.commit(PrivateChatBatchDto {
+        conversations: vec![PrivateChatConversationDto {
+            id: CHAT.into(), card_id: Some(CARD.into()), title: "月亮".into(),
+            pinned: false, archived: false, unread_count: 0,
+        }],
+        deleted_ids: vec![],
+        edits: vec![PrivateChatEditDto {
+            conversation_id: CHAT.into(), removed_ids: vec![], updates: vec![],
+            insertions: vec![PrivateChatInsertionDto { after_id: None, messages }],
+        }],
+        state: None,
+        drafts: vec![],
+    }).unwrap();
+
+    let plan = incremental(&store, CHAT, TODAY);
+    let input = plan.input();
+    let transcript = input.call().unwrap().data["transcript"].clone();
+    let line = transcript.as_array().unwrap().iter().find(|row| row["id"] == "u17.1").unwrap();
+    assert_eq!(line["reply_to"], "a2.1");
+    let mut answer = fact_entry(17, "晚饭", "晚饭吃了面条和白菜", 3, 0);
+    answer["context"] = json!("a2.1");
+    let result = input.validate(&json!({"entries":[answer]}).to_string()).unwrap();
+    assert_eq!(result.notes[0].context_id.as_deref(), Some("m1-1"));
+    store.commit_observation(&plan, result, now_ms(), None).unwrap();
+    let note = store.vault(CARD, "月亮", TODAY).unwrap().entries.remove(0);
+    assert_eq!(note.content, "晚饭吃了面条和白菜");
+    assert_eq!(note.editable_content, note.content);
+    store.save_note(CARD, Some(&note.id), "晚饭吃的是面条和白菜", 3, false, TODAY, now_ms()).unwrap();
+    let edited = store.vault(CARD, "月亮", TODAY).unwrap().entries.remove(0);
+    assert_eq!(edited.content, "晚饭吃的是面条和白菜");
+    assert_eq!(edited.content, edited.editable_content);
+
+    let version = store.checkpoint(CHAT, CARD).unwrap().history_version;
+    store.sync_retractions(CHAT, CARD, &["m1-1".into()], version, now_ms()).unwrap();
+    assert!(!store.vault(CARD, "月亮", TODAY).unwrap().entries[0].active);
+}
+
+#[test]
+fn low_value_observations_need_explicit_intent_or_a_grounded_date() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let messages = [
+        "希望以后说话简洁一点，字别太多。",
+        "今天吃的面条还不错。",
+        "这张表情包笑死我了。做个测试，发个开心表情。",
+        "记住我习惯每周日早起跑步。",
+        "明天去复诊。",
+    ].into_iter().enumerate().flat_map(|(i, text)| exchange(i as u32 + 1, text, TODAY)).collect();
+    append(&store, CHAT, CARD, messages, 60_000);
+    let plan = incremental(&store, CHAT, TODAY);
+    let mut date = fact_entry(9, "复诊", "明天去复诊。", 2, 0);
+    date["event_date"] = json!("2026-12-05");
+    let notes = plan.input().validate(&json!({"entries":[
+        fact_entry(1, "回复长度", "希望以后说话简洁、字别太多。", 4, 0),
+        fact_entry(3, "面条口味", "吃的面条还不错。", 2, 0),
+        fact_entry(5, "表情包", "喜欢这张表情包。", 5, 0),
+        fact_entry(5, "表情包测试", "发个开心表情。", 5, 0),
+        fact_entry(7, "跑步", "习惯每周日早起跑步。", 2, 0),
+        date,
+    ]}).to_string()).unwrap().notes;
+    assert_eq!(
+        notes.iter().map(|note| note.topic.as_str()).collect::<Vec<_>>(),
+        ["回复长度", "跑步", "复诊"],
+        "{:?}", plan.input().call().unwrap().data,
+    );
+}
+
+#[test]
+fn quoted_user_questions_supply_context_without_becoming_fact_sources() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store, CHAT, CARD,
+        [
+            transcript(1, "想记下饮食习惯。晚饭一般吃什么？", "最近喝什么茶？", TODAY),
+            exchange(2, "面条和白菜", TODAY),
+        ].concat(),
+        20_100,
+    );
+    let mut plan = incremental(&store, CHAT, TODAY);
+    plan.quotes.insert("m2-0".into(), "m1-0".into());
+    let input = plan.input();
+    let transcript = input.call().unwrap().data["transcript"].clone();
+    let rows = transcript.as_array().unwrap();
+    assert!(rows.iter().any(|row| row["id"] == "q1.2" && row["eligible"] == false));
+    assert!(rows.iter().any(|row| row["id"] == "u3.1" && row["reply_to"] == "q1.2"));
+    let notes = input.validate(r#"{"entries":[
+        {"kind":"fact","user":"q1.2","text":"晚饭一般吃什么","topic":"晚饭问题","importance":5},
+        {"kind":"fact","user":"u3.1","text":"晚饭常吃面条和白菜","topic":"晚饭习惯","importance":4}
+    ]}"#).unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, "晚饭常吃面条和白菜");
+    assert_eq!(notes[0].context_id.as_deref(), Some("m1-0"));
+}
+
 #[test]
 fn private_observer_only_shares_affirmatively_classified_daily_facts() {
     let fixture = Fixture::new();
@@ -801,7 +924,8 @@ fn private_observer_only_shares_affirmatively_classified_daily_facts() {
         ("宠物白露", "用户的猫叫白露。", 0),
         ("周末陶艺", "用户周末练陶艺。", 4),
     ].into_iter().enumerate() {
-        let mut item = entry("fact", (i as u32) * 2 + 1, topic, 4, emotion, None);
+        let evidence = super::input::sentences(user_messages[i]).next().unwrap();
+        let mut item = fact_entry((i as u32) * 2 + 1, topic, evidence, 4, emotion);
         item["group_summary"] = json!(summary);
         if i == 2 {
             item["private"] = json!(true);
@@ -819,7 +943,7 @@ fn private_observer_only_shares_affirmatively_classified_daily_facts() {
 
     // A same-day privacy correction revokes an earlier shareable summary.
     append(&store, CHAT, CARD, exchange(5, user_messages[0], TODAY), 50_100);
-    let mut correction = entry("fact", 9, "早餐焙茶", 4, 1, None);
+    let mut correction = fact_entry(9, "早餐焙茶", user_messages[0], 4, 1);
     correction["private"] = json!(true);
     batch(&store, &incremental(&store, CHAT, TODAY), json!([correction]), json!([]));
     store.read_with(|db| {
@@ -856,10 +980,10 @@ fn system_faults_jokes_questions_and_single_insomnia_stay_out_of_durable_memory(
     let plan = incremental(&store, CHAT, TODAY);
     assert!(plan.input().call().is_none());
     let proposed = json!([
-        entry("fact", 7, "审核体验", 5, 5, None),
-        entry("fact", 15, "睡眠", 5, 5, None),
-        entry("fact", 3, "专属梗", 5, 5, None),
-        entry("fact", 9, "争执", 5, 5, None)
+        fact_entry(7, "审核体验", "模型抽风了", 5, 5),
+        fact_entry(15, "睡眠", "有点睡不着", 5, 5),
+        fact_entry(3, "专属梗", "在下服了", 5, 5),
+        fact_entry(9, "争执", "给角色认错", 5, 5)
     ]);
     batch(&store, &plan, proposed, json!([]));
     assert_eq!(store.count_entries(CARD).unwrap(), 0);
@@ -924,8 +1048,8 @@ fn paired_evidence_preserves_kinship_speaker_order_and_salient_relationships() {
     mutual["entities"] = json!(["纸灯"]);
     let result = plan.input().validate(&json!({
         "entries":[
-            entry("fact",1,"姐姐经营旧书店",4,1,None),
-            {"kind":"fact","user":"a2.1","topic":"用户的冰岛店","importance":5,"emotion":5},
+            fact_entry(1,"姐姐经营旧书店","姐姐在京都经营旧书店。",4,1),
+            {"kind":"fact","user":"a2.1","text":"用户在冰岛开店。","topic":"用户的冰岛店","importance":5,"emotion":5},
             {"kind":"shared","user":"u3.2","role":"a4.2","topic":"纸灯暗号","importance":5,"emotion":5,"entities":["纸灯","冰岛"]},
             mutual,
             {"kind":"shared","user":"u7.1","role":"a6.1","topic":"第二封信约定","importance":5,"emotion":5,"entities":["纸灯"]},
@@ -999,9 +1123,9 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
     );
     let plan = incremental(&store, CHAT, EARLIER);
     let entries = json!([
-        {"kind":"fact","user":"u1.1","topic":"采石地点","importance":3,"emotion":1,"entities":["星纹石"]},
-        {"kind":"fact","user":"u3.1","topic":"收藏位置","importance":4,"emotion":1,"entities":["星纹石","蓝檀匣"]},
-        {"kind":"fact","user":"u5.1","topic":"匣子来历","importance":3,"emotion":2,"entities":["蓝檀匣"]}
+        {"kind":"fact","user":"u1.1","text":"我一直喜欢去赤崖岩礁采集星纹石。","topic":"采石地点","importance":3,"emotion":1,"entities":["星纹石"]},
+        {"kind":"fact","user":"u3.1","text":"我家里收藏的星纹石放在蓝檀匣里。","topic":"收藏位置","importance":4,"emotion":1,"entities":["星纹石","蓝檀匣"]},
+        {"kind":"fact","user":"u5.1","text":"我的蓝檀匣原来是姑妈送给我的。","topic":"匣子来历","importance":3,"emotion":2,"entities":["蓝檀匣"]}
     ]);
     batch(&store, &plan, entries, json!([]));
     assert!(store
@@ -1029,7 +1153,7 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
     batch(
         &store,
         &plan,
-        json!([{"kind":"fact","user":"u7.1","topic":"采石地点","importance":4,"emotion":3,"tags":["矿物"]}]),
+        json!([{"kind":"fact","user":"u7.1","text":"我一直喜欢去赤崖岩礁采集星纹石。","topic":"采石地点","importance":4,"emotion":3,"tags":["矿物"]}]),
         json!([]),
     );
     assert!(store
@@ -1152,7 +1276,7 @@ fn incremental_observation_and_archival_keep_the_raw_tail_and_cached_prefix() {
             .unwrap()
         {
             let entries = if plan.observed == 0 {
-                json!([entry("fact", 1, "纸月亮收藏", 4, 2, None)])
+                json!([fact_entry(1, "纸月亮收藏", "我一直喜欢收集纸做的蓝月亮。", 4, 2)])
             } else {
                 json!([])
             };
@@ -1222,7 +1346,7 @@ fn manual_impression_clear_cancellation_and_role_tombstone_win_over_in_flight_jo
             .input()
             .validate(
                 &json!({
-                    "entries":[entry("fact",1,"冬天的饮品",5,4,None)],"threads":[]
+                    "entries":[fact_entry(1,"冬天的饮品","我一直喜欢冬天喝枫糖拿铁。",5,4)],"threads":[]
                 })
                 .to_string(),
             )
@@ -1386,7 +1510,7 @@ fn withdrawn_message_cannot_return_after_history_reset_reconcile_or_archival() {
     batch(
         &store,
         &plan,
-        json!([entry("fact", 1, "秋天的落叶", 4, 3, None)]),
+        json!([fact_entry(1, "秋天的落叶", "我每年秋天收集麒麟座落叶。", 4, 3)]),
         json!([]),
     );
     let mut reset = request(&store, CHAT, CARD, original);
@@ -1472,7 +1596,7 @@ fn explicit_forget_and_removed_background_cannot_be_recreated_by_stale_observati
     batch(
         &store,
         &plan,
-        json!([entry("fact", 1, "炉边焙茶", 5, 3, None)]),
+        json!([fact_entry(1, "炉边焙茶", "我最喜欢在炉边喝焙茶。", 5, 3)]),
         json!([{"text":"在炉边喝焙茶是用户的偏好","refs":["u1.1"]},{"text":"用户周末会做手工拼布","refs":["u3.1"]}]),
     );
     let view = store.vault(CARD, "月亮", TODAY).unwrap();
@@ -1996,7 +2120,7 @@ fn observer_omitted_arrays_emotion_and_numeric_sentence_order() {
     assert_eq!(call.data["transcript"][9]["id"], "u1.10");
     let output = input
         .validate(
-            r#"{"entries":[{"kind":"fact","user":"u1.1","topic":"收集石头","importance":4}]}"#,
+            r#"{"entries":[{"kind":"fact","user":"u1.1","text":"喜欢收集路边的石头。","topic":"收集石头","importance":4}]}"#,
         )
         .unwrap();
     assert_eq!(output.notes[0].emotion, 0);
@@ -2015,6 +2139,47 @@ fn reinforcement_write_failure_does_not_discard_a_hit() {
         .context(CARD, None, 0, TODAY, "你还记得绯红琉璃风铃吗？")
         .unwrap();
     assert!(ctx.observations.iter().any(|s| s.contains("绯红琉璃风铃")));
+}
+
+#[test]
+fn release_v17_keeps_legacy_memory_format_and_existing_group_rows() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store.write_with(|tx| {
+        tx.execute_batch(
+            "INSERT INTO role_memory(card_id,migrated) VALUES('moon',1);
+             INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,
+                importance,pinned,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+             VALUES('moon','old',0,0,'焙茶','我喜欢焙茶。','我喜欢焙茶','焙茶',4,1,1,1,1,'2026-12-04','2026-12-04');
+             INSERT INTO chat_groups(group_id,name,created_at_ms,updated_at_ms,observed_position)
+             VALUES('old_group','焙茶群',1,1,1);
+             INSERT INTO group_messages(group_id,position,message_id,sender_name,content,mentions_json,
+                sent_at_ms,local_date,local_offset_minutes,turn_id,search_terms)
+             VALUES('old_group',1,'old_message','用户','今天喝焙茶。','{}',1,'2026-12-04',540,'old_turn','焙茶');",
+        )?;
+        super::remove_memory_context_schema_for_test(tx)?;
+        tx.pragma_update(None, "user_version", 17)?;
+        Ok(())
+    }).unwrap();
+    drop(store);
+
+    let store = fixture.open();
+    let old = store.vault(CARD, "月亮", TODAY).unwrap().entries.remove(0);
+    assert_eq!(old.content, "用户说「我喜欢焙茶。」");
+    assert_eq!(old.editable_content, "我喜欢焙茶。");
+    assert!(old.pinned);
+    store.read_with(|db| {
+        assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?, 18);
+        let group: (i64, String, i64, String) = db.query_row(
+            "SELECT retained_position,recent_threads,observed_position,content
+             FROM chat_groups JOIN group_messages USING(group_id) WHERE message_id='old_message'",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(group, (0, "[]".into(), 1, "今天喝焙茶。".into()));
+        let fts: i64 = db.query_row("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH '焙茶'", [], |row| row.get(0))?;
+        assert_eq!(fts, 1);
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
@@ -2170,7 +2335,7 @@ fn natural_updates_select_old_evidence_beyond_the_recent_window() {
         11_000,
     );
     let plan = incremental(&store, CHAT, EARLIER);
-    let mut first = entry("fact", 1, "工作地点", 4, 1, None);
+    let mut first = fact_entry(1, "工作地点", "目前在东京做独立开发。", 4, 1);
     first["tags"] = json!(["搬家", "住所"]);
     batch(&store, &plan, json!([first]), json!([]));
     let old = &store.vault(CARD, "月", EARLIER).unwrap().entries[0].id;
@@ -2205,7 +2370,7 @@ fn natural_updates_select_old_evidence_beyond_the_recent_window() {
     let raw = input.call().unwrap().data.to_string();
     assert!(!raw.contains("买张书桌") && raw.contains("大阪"));
     // Model selected the neighbouring sentence, but quoted the new value correctly.
-    let replacement = json!({"kind":"fact","user":"u3.2","topic":"工作地点","new_value":"大阪","replaces":old,"importance":4});
+    let replacement = json!({"kind":"fact","user":"u3.2","text":"搬到大阪做独立开发。","topic":"工作地点","new_value":"大阪","replaces":old,"importance":4});
     batch(&store, &plan, json!([replacement]), json!([]));
     let entries = store.vault(CARD, "月", TODAY).unwrap().entries;
     assert!(entries.iter().any(|n| n.id == *old && !n.active));
@@ -2236,10 +2401,10 @@ fn grounded_events_associations_and_implicit_pairs() {
         &store,
         &plan,
         json!([
-            {"kind":"fact","user":"u1.1","topic":"饮品反应","importance":4,"tags":["咖啡因","咖啡"]},
+            {"kind":"fact","user":"u1.1","text":"美式一喝就心悸。","topic":"饮品反应","importance":4,"tags":["咖啡因","咖啡"]},
             {"kind":"shared","user":"u3.1","role":"a4.1","topic":"车站见面","importance":4},
-            {"kind":"fact","user":"u5.1","topic":"个人行程","importance":4,"event_date":"2026-12-05"},
-            {"kind":"fact","user":"u7.1","topic":"饮品反应","importance":4}
+            {"kind":"fact","user":"u5.1","text":"明天复查。","topic":"个人行程","importance":4,"event_date":"2026-12-05"},
+            {"kind":"fact","user":"u7.1","text":"深烘那款会让我手抖。","topic":"饮品反应","importance":4}
         ]),
         json!([]),
     );

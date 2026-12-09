@@ -41,6 +41,7 @@ fn repairs_incomplete_v16_sticker_history_without_touching_saved_rows() {
         let reopen = || Store::at(store.data_dir()).unwrap();
         store.write_with(|db| {
             add(db, StickerLibraryScope::User, vec![item("keep", 1)])?;
+            crate::memory::remove_memory_context_schema_for_test(db)?;
             db.execute_batch(
                 "INSERT INTO role_memory(card_id) VALUES('moon');
                  INSERT INTO conversations(conversation_id,card_id) VALUES('pm','moon');
@@ -223,6 +224,26 @@ fn retrieval_prioritizes_relevance_and_respects_taste_exclusions_and_delivery_co
                 Ok(())
             })
             .unwrap();
+    });
+}
+
+#[test]
+fn only_protocol_stickers_fall_back_when_the_library_has_no_match() {
+    with_store(|store| {
+        let card = CharacterCardDto::default();
+        store.write_with(|tx| {
+            add(tx, StickerLibraryScope::Ai, vec![item("cat", 1)])?;
+            tag_ai(tx, "cat", &labels("冷淡极简", "偷笑的猫咪"))
+        }).unwrap();
+        let mut request = StickerQuery {
+            keyword: "猫咪".into(),
+            allow_fallback: false,
+        };
+        assert!(retrieve(store, &card, &request, &[]).unwrap().is_some());
+        request.keyword = "量子棱镜".into();
+        assert!(retrieve(store, &card, &request, &[]).unwrap().is_none());
+        request.allow_fallback = true;
+        assert!(retrieve(store, &card, &request, &[]).unwrap().is_some());
     });
 }
 

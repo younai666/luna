@@ -44,6 +44,7 @@ pub(super) enum DirectiveKind {
     GenImage,
     GenGif,
     Sticker,
+    LocalizedSticker,
 }
 
 pub(super) fn match_directive_header(after_open: &str) -> Option<(DirectiveKind, usize)> {

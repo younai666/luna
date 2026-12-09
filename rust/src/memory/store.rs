@@ -2,7 +2,10 @@ mod history;
 mod maintenance;
 mod migration;
 #[cfg(test)]
-pub(crate) use migration::{remove_group_memory_schema_for_test, remove_group_social_schema_for_test, SCHEMA_VERSION};
+pub(crate) use migration::{
+    remove_group_memory_schema_for_test, remove_group_social_schema_for_test,
+    remove_memory_context_schema_for_test, SCHEMA_VERSION,
+};
 mod proactive;
 mod records;
 

@@ -22,7 +22,8 @@ const GROUP_CHAT_VERSION: i64 = SCOPED_STICKER_LIBRARY_VERSION + 1;
 const GROUP_MEMORY_VERSION: i64 = GROUP_CHAT_VERSION + 1;
 const GROUP_SOCIAL_VERSION: i64 = GROUP_MEMORY_VERSION + 1;
 const GROUP_PROACTIVE_VERSION: i64 = GROUP_SOCIAL_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = GROUP_PROACTIVE_VERSION + 1;
+const STICKER_HISTORY_VERSION: i64 = GROUP_PROACTIVE_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = STICKER_HISTORY_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -136,8 +137,25 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     // Earlier S2 validation builds could advance user_version before these
     // side tables existed. Preserve rows in either table if already present.
     tx.execute_batch(include_str!("sticker_history.sql"))?;
+    if version < SCHEMA_VERSION {
+        tx.execute_batch(
+            "ALTER TABLE memories ADD COLUMN self_contained INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE chat_groups ADD COLUMN retained_position INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE chat_groups ADD COLUMN recent_threads TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn remove_memory_context_schema_for_test(db: &Connection) -> DbResult<()> {
+    db.execute_batch(
+        "ALTER TABLE memories DROP COLUMN self_contained;
+         ALTER TABLE chat_groups DROP COLUMN retained_position;
+         ALTER TABLE chat_groups DROP COLUMN recent_threads;",
+    )?;
     Ok(())
 }
 
@@ -164,6 +182,7 @@ pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<(
 
 #[cfg(test)]
 pub(crate) fn remove_group_social_schema_for_test(db: &Connection) -> DbResult<()> {
+    remove_memory_context_schema_for_test(db)?;
     db.execute_batch(
         "DROP TABLE proactive_group_waves;
          DROP TABLE proactive_group_state;

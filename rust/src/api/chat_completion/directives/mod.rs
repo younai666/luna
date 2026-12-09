@@ -2,7 +2,9 @@ use crate::api::chat_completion::segmentation::{RecallBoundary, ReplyBody};
 use crate::api::chat_completion::{recall, ImageGenDirectiveDto, ReplyTypingRhythm};
 use crate::api::provider_config::strip_thinking_blocks;
 use crate::memory::{ForgetTarget, RememberNote};
+use crate::stickers::StickerQuery;
 use std::borrow::Cow;
+use std::cell::LazyCell;
 
 use cleaning::{
     first_close_outside_memory, scrub_leaked_directives, strip_bare_memory_commands,
@@ -79,8 +81,7 @@ impl UncleanReplyBody {
 /// Purifies persisted assistant history turns before sending them back to the LLM so
 /// previously leaked tags or fake placeholders never poison future generations.
 pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
-    let parsed = extract_silent_directives(&strip_thinking_blocks(raw));
-    parsed.visible.transcript(parsed.post_image)
+    extract_silent_directives(&strip_thinking_blocks(raw)).transcript()
 }
 
 pub(super) struct ParsedSilentDirectives {
@@ -94,6 +95,7 @@ pub(super) struct ParsedSilentDirectives {
     pub(super) reaction_quote_slot: Option<usize>,
     pub(super) image_gen_request: Option<ImageGenDirectiveDto>,
     pub(super) sticker_keyword: Option<String>,
+    localized_sticker_separator: Option<&'static str>,
     pub(super) memory_search: Option<crate::memory::MemorySearch>,
     pub(super) web_search_query: Option<String>,
     pub(super) recall: Option<RecallBoundary>,
@@ -104,6 +106,32 @@ pub(super) struct ParsedSilentDirectives {
 }
 
 impl ParsedSilentDirectives {
+    pub(super) fn take_sticker_query(&mut self) -> Option<StickerQuery> {
+        self.sticker_keyword.take().map(|keyword| StickerQuery {
+            keyword,
+            allow_fallback: self.localized_sticker_separator.is_none(),
+        })
+    }
+
+    pub(super) fn discard_localized_sticker_boundary(&mut self) {
+        let Some(separator) = self.localized_sticker_separator.take() else {
+            return;
+        };
+        let after = std::mem::take(&mut self.post_image);
+        if !self.visible.text.is_empty() && !after.text.is_empty() {
+            let starts_with_quote = after.quotes.first().is_some_and(|&(at, _)| at == 0);
+            self.visible.text.push_str(if starts_with_quote { "\n" } else { separator });
+        }
+        let offset = self.visible.text.len();
+        self.visible.text.push_str(&after.text);
+        self.visible.quotes.extend(after.quotes.into_iter().map(|(at, slot)| (offset + at, slot)));
+    }
+
+    pub(super) fn transcript(mut self) -> String {
+        self.discard_localized_sticker_boundary();
+        self.visible.transcript(self.post_image)
+    }
+
     pub(super) fn restrict_followup(&mut self, wrap_up: bool) {
         self.silent = false;
         self.checkin = false;
@@ -144,6 +172,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let without_bare_memory =
         strip_bare_memory_commands(&without_request_context, &mut markers.quotes);
     let raw = without_bare_memory.as_ref();
+    let literal_spans = LazyCell::new(|| sticker::literal_spans(raw));
     let mut quotes = markers.quotes.into_iter().peekable();
     let mut visible = UncleanReplyBody::default();
     let mut post_visible = UncleanReplyBody::default();
@@ -151,6 +180,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let mut reaction: Option<String> = None;
     let mut image_req: Option<ImageGenDirectiveDto> = None;
     let mut sticker_keyword = None;
+    let mut localized_sticker = false;
+    let mut silent = markers.silent;
     let mut memory_search = None;
     let mut web_search_query: Option<String> = None;
     let mut web_search_count = 0;
@@ -182,6 +213,11 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
             .map(|len| (DirectiveKind::Recall, len))
             .or_else(|| memory_header(after_open, open_count))
             .or_else(|| sticker::header(after_open, open_count).map(|len| (DirectiveKind::Sticker, len)))
+            .or_else(|| {
+                sticker::localized_header(after_open)
+                    .filter(|_| !literal_spans.iter().any(|span| span.contains(&open_pos)))
+                    .map(|len| (DirectiveKind::LocalizedSticker, len))
+            })
             .or_else(|| web_search_header(after_open, open_count).map(|len| (DirectiveKind::WebSearch, len)))
             .or_else(|| match_directive_header(after_open));
         let Some((kind, header_len)) = matched else {
@@ -201,9 +237,15 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
             continue;
         };
 
-        // Drop an inline markdown backtick surrounding a hidden directive.
-        let had_leading_backtick = raw[cursor..open_pos].ends_with('`');
-        let prefix_end = open_pos - usize::from(had_leading_backtick);
+        let localized = kind == DirectiveKind::LocalizedSticker;
+        let prefix = &raw[cursor..open_pos];
+        // Other hidden directives retain their handling of markdown wrappers.
+        let had_leading_backtick = !localized && prefix.ends_with('`');
+        let prefix_end = if localized {
+            cursor + sticker::trim_trailing_joiner(prefix).len()
+        } else {
+            open_pos - usize::from(had_leading_backtick)
+        };
         body.append(raw, cursor..prefix_end, &mut quotes);
 
         let payload_start = open_pos + open_len + header_len;
@@ -235,8 +277,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 let closing = consume_closing_brackets(&after_header[end..], usize::MAX);
                 ("", payload_start + end + closing)
             }
-            DirectiveKind::Sticker => {
-                let (value, consumed) = sticker::payload(after_header, opening);
+            DirectiveKind::Sticker | DirectiveKind::LocalizedSticker => {
+                let (value, consumed) = sticker::payload(after_header, opening, localized);
                 (value, payload_start + consumed)
             }
             DirectiveKind::Remember | DirectiveKind::Forget | DirectiveKind::MemorySearch => {
@@ -280,7 +322,17 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         };
 
         cursor = next_cursor;
-        if had_leading_backtick && raw[cursor..].starts_with('`') {
+        if localized {
+            let tail = &raw[cursor..];
+            let suffix = sticker::trim_leading_joiner(tail);
+            if (prefix_end < open_pos || suffix.len() < tail.len())
+                && body.text.ends_with(char::is_alphanumeric)
+                && suffix.starts_with(char::is_alphanumeric)
+            {
+                body.text.push(' ');
+            }
+            cursor += tail.len() - suffix.len();
+        } else if had_leading_backtick && raw[cursor..].starts_with('`') {
             cursor += 1;
         }
 
@@ -292,9 +344,11 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
                 }
             }
             DirectiveKind::Status => {}
-            DirectiveKind::Sticker => {
+            DirectiveKind::Sticker | DirectiveKind::LocalizedSticker => {
+                silent |= localized;
                 if !had_leading_backtick && !seen_image_directive && !payload_raw.is_empty() {
                     sticker_keyword = Some(payload_raw.to_owned());
+                    localized_sticker = localized;
                     seen_image_directive = true;
                 }
             }
@@ -364,6 +418,8 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         }
     }
 
+    let localized_sticker_separator = localized_sticker
+        .then(|| sticker::delivery_separator(&visible.text, &post_visible.text));
     let mut recall = None;
     let mut stable_text = |body: UncleanReplyBody, after_image: bool| {
         let Some((offset, _)) = recall_offset.filter(|&(_, post)| post == after_image) else {
@@ -383,7 +439,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     let (visible, image_quote_slot) = stable_text(visible, false);
     let (post_image, _) = stable_text(post_visible, true);
     ParsedSilentDirectives {
-        silent: markers.silent
+        silent: silent
             && visible.text.is_empty()
             && post_image.text.is_empty()
             && image_req.is_none()
@@ -400,6 +456,7 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         image_quote_slot: image_quote_slot.filter(|_| image_req.is_some() || sticker_keyword.is_some()),
         image_gen_request: image_req,
         sticker_keyword,
+        localized_sticker_separator,
         web_search_query: web_search_query.filter(|_| web_search_count == 1),
         memory_search,
         recall,

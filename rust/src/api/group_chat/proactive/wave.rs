@@ -473,17 +473,18 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         starter.weather.clone()
     };
     let seed = wave.payload.seed;
-    let (mut history, mut excluded, old, stickers_ready, sticker_labels) = store.read_with(|db| {
-        let history = storage::page(db, group_id, None, formatter::HISTORY_LIMIT)?;
-        let (_, excluded) = storage::sticker_context(db, group_id, &wave.id, 1)?;
+    let (mut window, mut excluded, old, stickers_ready, sticker_labels) = store.read_with(|db| {
+        let tx = db.unchecked_transaction()?;
+        let window = storage::prompt_window(&tx, group_id)?;
+        let (_, excluded) = storage::sticker_context(&tx, group_id, &wave.id, false)?;
         let old = if (seed >> 37) % 100 < 24 {
-            storage::older_proactive_quote(db, group_id, &starter.card.id, at, seed >> 49)?
+            storage::older_proactive_quote(&tx, group_id, &starter.card.id, at, seed >> 49)?
         } else {
             None
         };
-        Ok((history, excluded, old, crate::stickers::ready(db)?, crate::stickers::label_summary(db)?))
+        Ok((window, excluded, old, crate::stickers::ready(&tx)?, crate::stickers::label_summary(&tx)?))
     })?;
-    for id in history
+    for id in window.messages
         .iter()
         .rev()
         .filter_map(|row| row.sticker_id.as_ref())
@@ -509,7 +510,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         if let Some(step) = draft(
             store,
             &details,
-            &history,
+            &window,
             current,
             previous.as_ref(),
             Scene {
@@ -530,7 +531,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
             if let Some(row) = &step.message {
                 has_sticker |= row.sticker.is_some();
                 has_ping |= row.mentions_user;
-                history.push(row.clone());
+                window.messages.push(row.clone());
                 previous = Some(row.clone());
             }
             if previous.is_some() {
@@ -564,7 +565,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
             .and_then(|reaction| reaction.message_id.clone())
             .or_else(|| previous.as_ref().map(|row| row.message_id.clone()));
         if let Some(target) = target {
-            let actor = history
+            let actor = window.messages
                 .iter()
                 .find(|row| row.message_id == target)
                 .and_then(|row| row.sender_card_id.as_deref());
@@ -603,7 +604,7 @@ struct Scene<'a> {
 async fn draft(
     store: &Store,
     group: &GroupDetailsDto,
-    history: &[GroupMessageDto],
+    window: &storage::PromptWindow,
     candidate: &Candidate,
     previous: Option<&GroupMessageDto>,
     scene: Scene<'_>,
@@ -659,9 +660,10 @@ async fn draft(
     let prompt = formatter::format_with_proactive(
         card,
         group,
-        history,
+        &window.messages,
         formatter::Current {
             speaker: &speaker,
+            search_user_id: None,
             local_offset_minutes: scene.offset,
             is_system_event: false,
             quoted: scene.old,
@@ -676,27 +678,25 @@ async fn draft(
             photos: Vec::new(),
             bubbles: 1,
             memory,
+            recent_threads: &window.recent_threads,
         },
         Some(formatter::ProactiveCurrent {
             weather: scene.weather,
             mention_user: scene.mention_user,
         }),
     );
-    let Some(raw) = tokio::time::timeout(
-        REPLY_BUDGET,
-        provider.proactive_reply(&prompt.system, &prompt.turns, &prompt.tail),
-    )
-    .await
-    .ok()
-    .flatten() else {
+    let Some(raw) = provider
+        .proactive_reply(&prompt.system, &prompt.turns, &prompt.tail, REPLY_BUDGET)
+        .await
+    else {
         return Ok(None);
     };
     let clean = formatter::clean_reply(&raw, card, group);
-    let parsed = group_directive_draft(&clean);
-    let media = if let Some(keyword) = parsed.sticker_keyword().filter(|_| scene.allow_sticker) {
+    let mut parsed = group_directive_draft(&clean);
+    let media = if let Some(query) = parsed.take_sticker_query().filter(|_| scene.allow_sticker) {
         let style =
             store.read_with(|db| social::style_weights(db, group_id, &card.id, scene.at))?;
-        crate::stickers::retrieve_with_style(store, card, keyword, excluded, &style)?
+        crate::stickers::retrieve_with_style(store, card, &query, excluded, &style)?
     } else {
         None
     };
@@ -707,7 +707,7 @@ async fn draft(
         .and_then(|(emoji, reference)| {
             let target = reference
                 .and_then(|id| {
-                    history
+                    window.messages
                         .iter()
                         .chain(scene.old)
                         .find(|row| row.message_id == id)
@@ -725,7 +725,9 @@ async fn draft(
             })
         });
     let message = parsed
-        .proactive_piece(media.is_some(), &prompt.quote_ids)
+        .proactive_piece(media.is_some(), &prompt.quote_ids, |text| {
+            social::mention_ranges(text, &card.id, group)
+        })
         .and_then(|piece| {
             let mut text = formatter::clean_own_label(
                 &piece.content,

@@ -2,7 +2,7 @@
 mod layout;
 mod llm;
 use super::{ai_reply_quote, RecallDirectiveDto, ReplySegmentQuoteDto, ReplyTargets};
-pub(super) use layout::{group_clause_cut, preserves_layout, Fence};
+pub(super) use layout::{group_brief_end, group_clause_cut, preserves_layout, Fence};
 pub(super) use llm::{MAX_OUTPUT_TOKENS, SYSTEM};
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -183,10 +183,14 @@ impl ReplyPlan {
     }
 
     pub(super) fn finish(self, targets: &ReplyTargets<'_>) -> Delivery {
-        self.finish_with(|slot| targets.resolve(slot))
+        self.finish_with(|slot| targets.resolve(slot), layout::clean_end)
     }
 
-    pub(super) fn finish_with<'a>(self, resolve: impl Fn(usize) -> Option<&'a str>) -> Delivery {
+    pub(super) fn finish_with<'a>(
+        self,
+        resolve: impl Fn(usize) -> Option<&'a str>,
+        finish_text: impl Fn(String) -> String,
+    ) -> Delivery {
         let mut segment_quotes = Vec::<ReplySegmentQuoteDto>::new();
         let mut record_quote = |index, slot: Option<usize>| {
             if let Some(id) = slot.and_then(&resolve) {
@@ -222,11 +226,11 @@ impl ReplyPlan {
                 record_quote(Some(index), segment.quote_slot);
                 if let Some(draft) = segment.recall_draft {
                     recall_directive = Some(RecallDirectiveDto {
-                        draft: layout::clean_end(draft),
+                        draft: finish_text(draft),
                         preceding_segments: index,
                     });
                 }
-                output.push(layout::clean_end(segment.text));
+                output.push(finish_text(segment.text));
                 index += 1;
             }
         }

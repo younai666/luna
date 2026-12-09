@@ -209,22 +209,27 @@ pub(super) fn taste(store: &Store, card: &CharacterCardDto) -> DbResult<Taste> {
     Ok(taste)
 }
 
+pub(crate) struct StickerQuery {
+    pub keyword: String,
+    pub allow_fallback: bool,
+}
+
 pub(crate) fn retrieve(
     store: &Store,
     card: &CharacterCardDto,
-    keyword: &str,
+    query: &StickerQuery,
     excluded: &[String],
 ) -> DbResult<Option<StickerMediaDto>> {
-    retrieve_with_style(store, card, keyword, excluded, &BTreeMap::new())
+    retrieve_with_style(store, card, query, excluded, &BTreeMap::new())
 }
 
 pub(crate) fn retrieve_with_style(
-    store: &Store, card: &CharacterCardDto, keyword: &str, excluded: &[String],
+    store: &Store, card: &CharacterCardDto, query: &StickerQuery, excluded: &[String],
     style: &BTreeMap<String, f64>,
 ) -> DbResult<Option<StickerMediaDto>> {
     let taste = taste(store, card)?;
     let matches =
-        store.read_with(|conn| rank(conn, &card.id, &taste, keyword, excluded, now_ms(), style))?;
+        store.read_with(|conn| rank(conn, &card.id, &taste, query, excluded, now_ms(), style))?;
     let sum = matches.iter().map(|(score, _)| *score).sum::<f64>();
     let mut draw = random_unit() * sum;
     for (score, item) in matches {
@@ -240,12 +245,12 @@ fn rank(
     conn: &Connection,
     card: &str,
     taste: &Taste,
-    keyword: &str,
+    request: &StickerQuery,
     excluded: &[String],
     now: i64,
     style: &BTreeMap<String, f64>,
 ) -> DbResult<Vec<(f64, StickerMediaDto)>> {
-    let keyword = keyword.trim().to_lowercase();
+    let keyword = request.keyword.trim().to_lowercase();
     let tokens = terms::terms(&keyword);
     let query_vibe = category(&keyword);
     let neighbors: Vec<_> = EMOTION_NEIGHBORS
@@ -317,7 +322,7 @@ fn rank(
         } else {
             0
         };
-        if tier < best_tier {
+        if tier < best_tier || (tier == 0 && !request.allow_fallback) {
             continue;
         }
         if tier > best_tier {
@@ -445,7 +450,11 @@ pub(super) fn ranked_ids(
     excluded: &[String],
     now: i64,
 ) -> Vec<String> {
-    rank(conn, &card.id, &derive_taste(card), keyword, excluded, now, &BTreeMap::new())
+    let request = StickerQuery {
+        keyword: keyword.to_owned(),
+        allow_fallback: true,
+    };
+    rank(conn, &card.id, &derive_taste(card), &request, excluded, now, &BTreeMap::new())
         .unwrap()
         .into_iter()
         .map(|(_, item)| item.sticker_id.unwrap())

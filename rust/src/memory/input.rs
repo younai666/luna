@@ -489,7 +489,117 @@ pub(super) fn statements<'a>(
         .take(10)
 }
 
-pub(super) fn kinship(text: &str) -> Option<&'static str> {
+pub(super) fn fact_statements<'a>(
+    text: &'a str,
+    local_date: &str,
+) -> impl Iterator<Item = Statement<'a>> {
+    use super::commands::{asks_to_remember, request_body};
+
+    let blocked = meta(text);
+    let local = day(local_date);
+    sentences(text)
+        .filter_map(move |raw| {
+            let fact = if asks_to_remember(raw) {
+                request_body(raw)
+            } else {
+                raw
+            };
+            if blocked || memory_noise(fact) || signal(fact) != Some(Signal::Fact) {
+                return None;
+            }
+            let anchored = anchor(fact, local)?;
+            safe_field(&anchored.text, 2..=MAX_NOTE).then_some(Statement {
+                raw,
+                anchored,
+                signal: Signal::Fact,
+            })
+        })
+        .take(10)
+}
+
+fn memory_noise(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    starts(
+        &lower,
+        &[
+            "假装", "在剧情里", "陪我演", "角色设定", "扮演", "好耶", "笑死", "绷不住",
+            "太好笑", "太搞笑", "这个表情", "这张表情", "发个表情", "发张表情",
+            "来张表情", "发一个表情", "帮我测试", "测一下", "做个测试", "我在测试",
+            "pretend ", "in this story", "roleplay:", "this sticker", "this meme", "this is a test",
+        ],
+    )
+}
+
+pub(super) fn durable_value(importance: u8, explicit: bool, event: Option<&str>) -> bool {
+    (1..=5).contains(&importance)
+        && (importance >= 3 || event.is_some() || explicit)
+}
+
+pub(super) fn fact_text(
+    text: &str,
+    source: &str,
+    context: Option<&str>,
+    local_date: &str,
+    speaker: Option<&str>,
+) -> Option<String> {
+    let text = anchor(text, day(local_date))?.text;
+    let subject = fact_subject(source).or_else(|| context.and_then(fact_subject));
+    if !safe_field(&text, 3..=MAX_NOTE)
+        || memory_noise(&text)
+        || signal(&text) != Some(Signal::Fact)
+        || !grounded(&text, &[source])
+        || fact_subject(&text) != subject
+        || context.is_some_and(|context| {
+            !words_share(&text, context) || !contextual_value(&text, source, context, speaker)
+        })
+    {
+        return None;
+    }
+    Some(text)
+}
+
+fn contextual_value(text: &str, source: &str, context: &str, speaker: Option<&str>) -> bool {
+    let text = normalize(text);
+    let value = normalize(source);
+    if text == value {
+        return false;
+    }
+    if value.chars().count() > 10 {
+        return true;
+    }
+    let Some((before, after)) = text.split_once(&value) else {
+        return false;
+    };
+    if value.is_ascii() {
+        return true;
+    }
+    let context = normalize(context);
+    let speaker = speaker.map(normalize);
+    let before = speaker.as_deref()
+        .and_then(|name| before.strip_prefix(name))
+        .or_else(|| before.strip_prefix("用户"))
+        .or_else(|| before.strip_prefix('我'))
+        .unwrap_or(before)
+        .trim_end_matches(['了', '是', '的']);
+    let after = after.trim_end_matches(['了', '呀', '啊']);
+    if context.contains(before) && context.contains(after) {
+        return true;
+    }
+    let habit = |text: &str| {
+        ["一般", "通常", "平时", "平常", "经常", "常常", "常吃"]
+            .into_iter()
+            .find(|word| text.contains(word))
+    };
+    if let (Some(actual), Some(proposed)) = (habit(&context), habit(before)) {
+        let frame = |text: &str, marker: &str| {
+            text.replace(marker, if marker == "常吃" { "吃" } else { "" })
+        };
+        return frame(&context, actual).contains(&frame(before, proposed)) && context.contains(after);
+    }
+    false
+}
+
+fn kinship_noun(text: &str) -> Option<&'static str> {
     const KIN: &[&str] = &[
         "前同事",
         "前室友",
@@ -534,20 +644,23 @@ pub(super) fn kinship(text: &str) -> Option<&'static str> {
         "妈",
         "爸",
     ];
+    KIN.iter().copied().find(|relative| text.starts_with(relative))
+}
+
+pub(super) fn fact_subject(text: &str) -> Option<&'static str> {
+    subject_boundary(text)
+        .or_else(|| kinship_noun(text.strip_prefix("你的").or_else(|| text.strip_prefix('你')).unwrap_or(text)))
+}
+
+fn kinship(text: &str) -> Option<&'static str> {
     let text = ["用户的", "用户", "我的", "我"]
         .iter()
-        .find_map(|prefix| text.strip_prefix(prefix));
-    if let Some(text) = text {
-        let text = ["有一个", "有一位", "有个", "一个", "一位", "个"]
-            .iter()
-            .find_map(|prefix| text.strip_prefix(prefix))
-            .unwrap_or(text);
-        return KIN
-            .iter()
-            .copied()
-            .find(|relative| text.starts_with(relative));
-    }
-    None
+        .find_map(|prefix| text.strip_prefix(prefix))?;
+    let text = ["有一个", "有一位", "有个", "一个", "一位", "个"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    kinship_noun(text)
 }
 
 pub(super) fn subject_boundary(text: &str) -> Option<&'static str> {

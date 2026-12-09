@@ -120,6 +120,67 @@ fn stickers_split_delivery_but_return_no_protocol_text() {
 }
 
 #[test]
+fn localized_sticker_labels_use_the_same_media_boundary() {
+    for tag in [
+        "[表情：猫爪比耶看戏]",
+        "[表情包: 猫爪比耶看戏]",
+        "【表情：猫爪比耶看戏】",
+        "[[表情：猫爪比耶看戏]]",
+        "［表情包：猫爪比耶看戏］",
+        "【【 表情包 : 猫爪比耶看戏 】】",
+        "［［表情包:猫爪比耶看戏］］",
+    ] {
+        let raw = format!("我去翻翻——{tag}——这张放哪了？");
+        let mut parsed = extract_silent_directives(&raw);
+        let query = parsed.take_sticker_query().unwrap();
+        assert_eq!(query.keyword, "猫爪比耶看戏", "{tag}");
+        assert!(!query.allow_fallback);
+        assert_eq!(parsed.visible.text, "我去翻翻", "{tag}");
+        assert_eq!(parsed.post_image.text, "这张放哪了？", "{tag}");
+        assert_eq!(sanitize_assistant_history_content(&raw), "我去翻翻 这张放哪了？", "{tag}");
+    }
+}
+
+#[test]
+fn empty_and_malformed_localized_stickers_disappear_without_editing_other_prose() {
+    for raw in [
+        "前句  ——  [表情]   ——  后句",
+        "前句——[表情]——后句",
+        "前句 [表情包] 后句",
+        "前句 【表情】 后句",
+        "前句 【表情包】 后句",
+        "前句 ［表情： ］ 后句",
+        "前句 [[表情：猫咪] 后句",
+        "前句 [表情包: ...] 后句",
+        "前句 【表情：这一段很长很长的说明跟猫咪一点关系都没有只是历史描述而已】 后句",
+    ] {
+        let parsed = extract_silent_directives(raw);
+        assert!(parsed.sticker_keyword.is_none(), "{raw}");
+        assert_eq!(parsed.transcript(), "前句 后句", "{raw}");
+    }
+    let truncated = "前句 —— [表情包：猫咪\n后句";
+    assert_eq!(sanitize_assistant_history_content(truncated), "前句\n后句");
+    assert!(extract_silent_directives(truncated).sticker_keyword.is_none());
+    let empty = extract_silent_directives("—— 【表情包】");
+    assert!(empty.silent);
+    assert!(!empty.has_visible_text());
+    assert_eq!(sanitize_assistant_history_content("你看——[表情]。"), "你看。");
+    assert_eq!(sanitize_assistant_history_content("我打开了[表情管理]。"), "我打开了[表情管理]。");
+}
+
+#[test]
+fn localized_sticker_examples_inside_code_remain_literal() {
+    for literal in [
+        "示范 `let label = '[表情包: 猫]'` 就好",
+        "``[表情: 猫] ` demo``",
+        "示范\n```text\n  [表情：猫]\n［表情包］\n```",
+    ] {
+        assert!(extract_silent_directives(literal).sticker_keyword.is_none());
+        assert_eq!(sanitize_assistant_history_content(literal), literal);
+    }
+}
+
+#[test]
 fn reactions_require_one_fully_qualified_unicode_emoji() {
     for emoji in ["👍", "❤️", "👍🏽", "🧑🏾‍🚀", "👨‍👩‍👧‍👦", "🇯🇵", "1️⃣", "👩🏼‍❤️‍💋‍👨🏿"]
     {

@@ -437,16 +437,36 @@ pub(super) fn block(
               WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id)
         ORDER BY position",
     )?;
-    let rows = query.query_map(params![id, start, end, cutoff], |row| {
-        Ok(Message {
-            position: row.get(0)?,
-            id: row.get(1)?,
-            is_user: row.get(2)?,
-            content: row.get(3)?,
-            sent_at_ms: row.get(4)?,
-            local_date: row.get(5)?,
-        })
-    })?;
+    let rows = query.query_map(params![id, start, end, cutoff], read_message)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    Ok(Message {
+        position: row.get(0)?,
+        id: row.get(1)?,
+        is_user: row.get(2)?,
+        content: row.get(3)?,
+        sent_at_ms: row.get(4)?,
+        local_date: row.get(5)?,
+    })
+}
+
+pub(super) fn quoted_messages(
+    conn: &Connection,
+    id: &str,
+    start: u32,
+    cutoff: i64,
+    targets: &BTreeSet<&str>,
+) -> DbResult<Vec<Message>> {
+    let mut query = conn.prepare_cached(
+        "SELECT m.position,m.message_id,m.is_user,substr(m.content,1,5000),m.sent_at_ms,m.local_date
+         FROM json_each(?4) ids JOIN chat_messages m ON m.conversation_id=?1 AND m.message_id=ids.value
+         WHERE m.position<?2 AND m.recalled=0 AND (?3=0 OR m.sent_at_ms>?3)
+           AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h
+               WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id)",
+    )?;
+    let rows = query.query_map(params![id, start, cutoff, serde_json::to_string(targets)?], read_message)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 

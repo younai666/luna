@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::storage::{bounded, SocialContext};
-use super::{GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
+use super::{director, GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
 use crate::api::chat_completion::{
     sanitize_assistant_history_content, ChatImageInput, ChatTurnInput, WEB_SEARCH_GUIDANCE,
 };
@@ -10,7 +10,6 @@ use crate::api::provider_config::{
 };
 use crate::living_timeline::{resolve_local_clock, CharacterCondition, LiveCharacterState};
 
-pub(super) const HISTORY_LIMIT: u32 = 48;
 const HISTORY_BYTES: usize = 36_000;
 
 pub(super) struct Prompt {
@@ -18,6 +17,7 @@ pub(super) struct Prompt {
     pub turns: Vec<ChatTurnInput>,
     pub tail: String,
     pub quote_ids: Vec<String>,
+    pub search_turns: Vec<ChatTurnInput>,
 }
 
 const IMAGE_GUIDANCE: &str = r#"
@@ -143,9 +143,9 @@ fn turn(role: &str, content: String) -> ChatTurnInput {
     }
 }
 
-pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnInput> {
+fn visible_history(messages: &[GroupMessageDto]) -> Vec<(&GroupMessageDto, String)> {
     let mut bytes = 0;
-    let suffix: Vec<_> = messages
+    let mut suffix: Vec<_> = messages
         .iter()
         .rev()
         .filter_map(|message| {
@@ -157,15 +157,26 @@ pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnI
             bytes <= HISTORY_BYTES
         })
         .collect();
+    if bytes > HISTORY_BYTES {
+        // The emergency cut is shared by every speaker, as is the archived boundary.
+        if let Some(start) = suffix.iter().rposition(|(row, _)| is_human(row)) {
+            suffix.truncate(start + 1);
+        }
+    }
+    suffix.reverse();
+    suffix
+}
+
+fn history_turns(card: &str, rows: &[(&GroupMessageDto, String)]) -> Vec<ChatTurnInput> {
     let mut turns: Vec<ChatTurnInput> = Vec::new();
-    for (message, text) in suffix.into_iter().rev() {
+    if rows.first().is_some_and(|(row, _)| row.sender_card_id.is_some()) {
+        // A quiet gap can begin with an AI wave. Keep the same opening across views.
+        turns.push(turn("user", "群聊正在进行。".into()));
+    }
+    for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
         let role = if own { "assistant" } else { "user" };
-        if turns.is_empty() && own {
-            // A truncated opening assistant run has no user turn to answer.
-            continue;
-        }
-        let text = if own { text } else { labeled(message, &text) };
+        let text = if own { text.clone() } else { labeled(message, text) };
         if let Some(last) = turns.last_mut().filter(|last| last.role == role) {
             last.content.push('\n');
             last.content.push_str(&text);
@@ -176,20 +187,29 @@ pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnI
     turns
 }
 
-pub(super) fn user_search_turns(
-    messages: &[GroupMessageDto],
+#[cfg(test)]
+pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnInput> {
+    history_turns(card, &visible_history(messages))
+}
+
+fn is_human(message: &GroupMessageDto) -> bool {
+    message.sender_card_id.is_none() && !message.recalled && !message.is_system_event
+}
+
+pub(super) fn user_search_turns<'a, I>(
+    messages: I,
     user_message_id: &str,
     group: &GroupDetailsDto,
-) -> Vec<ChatTurnInput> {
-    let Some(index) = messages.iter().position(|message| {
-        message.message_id == user_message_id && message.sender_card_id.is_none() && !message.recalled && !message.is_system_event
-    }) else {
-        return Vec::new();
-    };
+) -> Vec<ChatTurnInput>
+where
+    I: IntoIterator<Item = &'a GroupMessageDto>,
+    I::IntoIter: DoubleEndedIterator,
+{
     // Wire role "user" also represents the other characters. Search needs
     // the real human author and cannot take permission from the wire history.
-    let mut turns: Vec<_> = messages[..=index].iter().rev()
-        .filter(|message| message.sender_card_id.is_none() && !message.recalled && !message.is_system_event)
+    let mut turns: Vec<_> = messages.into_iter().rev()
+        .filter(|row| is_human(row))
+        .skip_while(|row| row.message_id != user_message_id)
         .take(7)
         .map(|message| turn("user", search_text(message, group)))
         .collect();
@@ -220,6 +240,7 @@ fn search_text(message: &GroupMessageDto, group: &GroupDetailsDto) -> String {
 
 pub(super) struct Current<'a> {
     pub speaker: &'a GroupSpeakerPlanDto,
+    pub search_user_id: Option<&'a str>,
     pub local_offset_minutes: i32,
     pub is_system_event: bool,
     pub quoted: Option<&'a GroupMessageDto>,
@@ -234,6 +255,7 @@ pub(super) struct Current<'a> {
     pub photos: Vec<ChatImageInput>,
     pub bubbles: usize,
     pub memory: SocialContext,
+    pub recent_threads: &'a [String],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,7 +286,8 @@ pub(super) fn format_with_proactive(
     current: Current<'_>,
     proactive: Option<ProactiveCurrent<'_>>,
 ) -> Prompt {
-    let mut turns = history(&card.id, history_messages);
+    let history = visible_history(history_messages);
+    let mut turns = history_turns(&card.id, &history);
     if turns.last().is_none_or(|last| last.role != "user") {
         // Keep the previous assistant message, but place a user trigger after it.
         turns.push(turn("user", "接续当前群聊。".into()));
@@ -272,9 +295,10 @@ pub(super) fn format_with_proactive(
     if let Some(last) = turns.last_mut() {
         last.images = current.photos;
     }
-    let mut targets = history_messages
+    let mut targets = history
         .iter()
         .rev()
+        .map(|(row, _)| *row)
         .filter(|msg| !msg.recalled && !msg.is_system_event)
         .take(8)
         .collect::<Vec<_>>();
@@ -307,11 +331,15 @@ pub(super) fn format_with_proactive(
         .map(|member| member.nickname.as_str()).collect::<Vec<_>>();
     mention_names.sort_unstable();
     mention_names.dedup();
+    let intent = match current.speaker.intent.as_str() {
+        director::BRIEF_SPEAKER_INTENT if !current.sticker_allowed => "只顺口回应一句。",
+        intent => intent,
+    };
     let mut context = json!({
         "local_time": format!("{} {} {}", clock.local_date, clock.hhmm, clock.weekday_label),
         "condition": current.condition,
         "live": state,
-        "intent": current.speaker.intent,
+        "intent": intent,
         "brief": current.speaker.brief,
         "bubble_budget": current.bubbles,
         "after": after,
@@ -337,8 +365,12 @@ pub(super) fn format_with_proactive(
         };
         context["peer_exchange"] = json!(guidance);
     }
-    if !current.memory.is_empty() {
-        context["group_memory"] = json!(current.memory);
+    if !current.memory.is_empty() || !current.recent_threads.is_empty() {
+        let mut memory = json!(current.memory);
+        if !current.recent_threads.is_empty() {
+            memory["recent_threads"] = json!(current.recent_threads);
+        }
+        context["group_memory"] = memory;
     }
     if let Some(image) = current.image {
         context["image_allowed"] = json!(image != ImagePermission::Blocked);
@@ -358,6 +390,9 @@ pub(super) fn format_with_proactive(
         turns,
         tail: format!("[[LUNA_CONTEXT:{context}]]"),
         quote_ids,
+        search_turns: current.search_user_id.map_or_else(Vec::new, |id| {
+            user_search_turns(history.iter().map(|(row, _)| *row), id, group)
+        }),
     }
 }
 

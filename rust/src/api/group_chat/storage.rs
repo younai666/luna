@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::api::provider_config::{all_character_cards_snapshot, clean_nickname, display_name_for_card, user_nickname};
 use crate::background_inbox::unique_id;
 use crate::living_timeline::resolve_local_clock;
-use crate::memory::{group_dialogue_context, now_ms, terms, DbResult, GroupDialogueContext, RecallQuery};
+use crate::memory::{group_dialogue_context, group_recent_threads, now_ms, terms, DbResult, GroupDialogueContext, RecallQuery};
 
 const MESSAGE: &str = "position,message_id,sender_card_id,sender_name,content,mentions_json,
     reactions_json,sticker_id,sticker_desc,sticker_media_json,photo_count,reply_to_message_id,
@@ -381,7 +381,8 @@ pub(super) fn clear(db: &Connection, group: &str, delete: bool) -> DbResult<()> 
         touch(db, group, at)?;
     }
     db.execute(
-        "UPDATE chat_groups SET observed_position=0,observation_epoch=observation_epoch+1 WHERE group_id=?1",
+        "UPDATE chat_groups SET observed_position=0,observation_epoch=observation_epoch+1,
+               retained_position=0,recent_threads='[]' WHERE group_id=?1",
         [group],
     )?;
     Store::detach_group_evidence(db, group, at)?;
@@ -529,6 +530,23 @@ pub(super) fn page(
     let mut messages = rows.collect::<Result<Vec<_>, _>>()?;
     messages.reverse();
     Ok(messages)
+}
+
+pub(super) struct PromptWindow {
+    pub messages: Vec<GroupMessageDto>,
+    pub recent_threads: Vec<String>,
+}
+
+pub(super) fn prompt_window(db: &Transaction<'_>, group: &str) -> DbResult<PromptWindow> {
+    let (retained, threads): (i64, String) = db.prepare_cached(
+        "SELECT retained_position,recent_threads FROM chat_groups WHERE group_id=?1 AND deleted=0",
+    )?.query_row([group], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT {MESSAGE} FROM group_messages WHERE group_id=?1 AND position>=?2 ORDER BY position"
+    ))?;
+    let messages = stmt.query_map(params![group, retained], decode_message)?
+        .collect::<Result<_, _>>()?;
+    Ok(PromptWindow { messages, recent_threads: group_recent_threads(db, group, &threads)? })
 }
 
 pub(super) fn search(
@@ -979,7 +997,7 @@ pub(super) fn sticker_context(
     db: &Connection,
     group: &str,
     turn: &str,
-    budget: u32,
+    allow_repeat: bool,
 ) -> DbResult<(u32, Vec<String>)> {
     let mut stmt = db.prepare_cached(
         "WITH recent(turn_id) AS (
@@ -1012,9 +1030,8 @@ pub(super) fn sticker_context(
         }
         ids.push(id);
     }
-    // A small high-heat duel budget allows one repeat of the latest image,
-    // after the ordinary two different images have already been delivered.
-    if budget == 3 && used == 2 {
+    // A three-slot duel can repeat the latest image after two deliveries.
+    if allow_repeat && used == 2 {
         ids.retain(|id| Some(id) != last_in_turn.as_ref());
     }
     ids.sort_unstable();

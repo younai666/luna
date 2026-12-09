@@ -72,6 +72,7 @@ fn v15_upgrade_is_opt_in_and_discards_only_deleted_group_state() {
         store.write_with(|db| {
             seed(db)?;
             storage::insert(db, GROUP, "old", message("preserved", Some("card_0"), "晚晚", "老照片"))?;
+            crate::memory::remove_memory_context_schema_for_test(db)?;
             db.execute_batch(
                 "DROP TABLE proactive_group_waves; DROP TABLE proactive_group_state; PRAGMA user_version=15;
                  INSERT INTO proactive_role_state(card_id,enabled) VALUES('card_0',1);"
@@ -236,26 +237,37 @@ fn cached_private_plan_controls_timing_but_its_text_stays_out_of_the_group_promp
         let live = group_wake_live(db, card, &plan, now, 0)?;
         assert!(!live.location.contains("XXX") && !live.activity.contains("YYY"));
         let group = storage::details(db, GROUP)?;
-        let history = [message("old", Some("card_1"), "群友1", "周二晚上吃什么")];
+        storage::insert(db, GROUP, "earlier", message("old", None, "我", "收好蓝色雨伞"))?;
+        storage::insert(db, GROUP, "today", message("fresh", Some("card_1"), "群友1", "周二晚上吃什么"))?;
+        db.execute(
+            "UPDATE chat_groups SET retained_position=2,recent_threads=?2 WHERE group_id=?1",
+            params![GROUP, r#"[{"text":"下小雨时有人记得带伞。","message_ids":["old"]}]"#],
+        )?;
+        let window = storage::prompt_window(db, GROUP)?;
         let speaker = GroupSpeakerPlanDto {
             card_id: card.id.clone(), after_card_id: None, wave: GroupReplyWave::First,
             not_before_ms: now, brief: true, intent: "自然冒泡".into(),
         };
         let current = |image| formatter::Current {
-            speaker: &speaker, local_offset_minutes: 0, is_system_event: false,
+            speaker: &speaker, search_user_id: None, local_offset_minutes: 0, is_system_event: false,
             quoted: None, now, live: Some(&live), condition: live.condition_at(now),
             sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: Some(image),
-            recall_allowed: false, photos: Vec::new(), bubbles: 1, memory: Default::default(),
+            recall_allowed: false, photos: Vec::new(), bubbles: 1, memory: Default::default(), recent_threads: &window.recent_threads,
         };
-        let regular = formatter::format(card, &group, &history, current(formatter::ImagePermission::Requested));
-        let proactive = formatter::format_with_proactive(card, &group, &history, current(formatter::ImagePermission::Blocked), Some(formatter::ProactiveCurrent {
+        let regular = formatter::format(card, &group, &window.messages, current(formatter::ImagePermission::Requested));
+        let proactive = formatter::format_with_proactive(card, &group, &window.messages, current(formatter::ImagePermission::Blocked), Some(formatter::ProactiveCurrent {
             weather: "小雨", mention_user: false,
         }));
         assert!(proactive.tail.contains("小雨") && !proactive.tail.contains("XXX") && !proactive.tail.contains("YYY"));
+        for prompt in [&regular, &proactive] {
+            assert_eq!(prompt.quote_ids, ["fresh"]);
+            assert!(prompt.tail.contains(r#""recent_threads":["下小雨时有人记得带伞。"]"#));
+            assert!(!prompt.turns.iter().any(|turn| turn.content.contains("收好蓝色雨伞")));
+        }
         assert_ne!(regular.tail, proactive.tail);
         assert!(regular.tail.contains("\"image_allowed\":true"));
         assert!(proactive.tail.contains("\"image_allowed\":false"));
-        for protocol in [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic] {
+        for protocol in [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic, ApiProtocol::Gemini] {
             use crate::api::chat_completion::group_wire_prefix;
             assert_eq!(
                 group_wire_prefix(protocol, &regular.system, &regular.turns, &regular.tail),

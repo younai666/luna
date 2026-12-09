@@ -1,10 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use flutter_rust_bridge::frb;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(frb_expand, frb(ignore))]
@@ -179,6 +180,29 @@ pub struct PrivateChatDatabase {
 pub fn open_private_chat_database(data_dir: String) -> Result<PrivateChatDatabase, String> {
     PrivateChatDatabase::open(&Path::new(&data_dir).join("luna_core"))
         .map_err(|error| format!("无法打开单聊记录：{error}"))
+}
+
+pub(crate) fn observer_reply_targets(
+    data_dir: &Path,
+    conversation: &str,
+    ids: &[&str],
+) -> DbResult<BTreeMap<String, String>> {
+    let path = data_dir.join("luna_core").join("private_chat.sqlite3");
+    if ids.is_empty() || !path.try_exists()? {
+        return Ok(BTreeMap::new());
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let mut query = db.prepare(
+        "SELECT m.id,json_extract(m.payload,'$.replyToMessageId')
+         FROM json_each(?2) ids JOIN private_chat_messages m
+            ON m.conversation_id=?1 AND m.id=ids.value
+         WHERE m.deferred=0 AND json_extract(m.payload,'$.replyToMessageId') IS NOT NULL",
+    )?;
+    let rows = query.query_map(params![conversation, serde_json::to_string(ids)?], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 impl PrivateChatDatabase {

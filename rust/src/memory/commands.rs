@@ -315,7 +315,7 @@ impl<'a> ForgetTarget<'a> {
     }
 }
 
-fn request_body(text: &str) -> &str {
+pub(super) fn request_body(text: &str) -> &str {
     let text = text.trim();
     let text = ["请你", "请", "帮我", "麻烦你", "替我"]
         .into_iter()

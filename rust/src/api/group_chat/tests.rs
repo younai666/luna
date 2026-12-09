@@ -72,6 +72,7 @@ fn select<'a>(
             minute,
             density,
             event: None,
+            sticker_requested: false,
         },
         members
             .iter()
@@ -456,10 +457,10 @@ fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
     event.is_system_event = true;
     let rows = [user.clone(), peer, event.clone()];
     let prompt = formatter::format(&card, &group, &rows, formatter::Current {
-        speaker: &speaker, local_offset_minutes: event.local_offset_minutes, is_system_event: true, quoted: None, live: None,
+        speaker: &speaker, search_user_id: Some("event"), local_offset_minutes: event.local_offset_minutes, is_system_event: true, quoted: None, live: None,
         now: event.sent_at_ms, condition: CharacterCondition::default(),
         sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: None, recall_allowed: false, photos: vec![], bubbles: 1,
-        memory: Default::default(),
+        memory: Default::default(), recent_threads: &[],
     });
     assert!(prompt.turns.last().unwrap().content.contains("[群动态 | 2026-12-08 "));
     assert_eq!(prompt.quote_ids, ["peer", "user"]);
@@ -467,7 +468,7 @@ fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
         .pieces(false, false, &prompt.quote_ids, false);
     assert_eq!(pieces[0].reply_to.as_deref(), Some("peer"));
     assert!(!pieces[0].content.contains("QREF"));
-    assert!(formatter::user_search_turns(&rows, "event", &group).is_empty());
+    assert!(prompt.search_turns.is_empty());
     let turns = formatter::user_search_turns(&rows, "user", &group);
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].content, "周五见啦");
@@ -483,6 +484,7 @@ async fn foreground_events_schedule_one_small_awake_wave() {
         let selection = director::Preselection::new(director::TurnContext {
             turn_id: "event-turn", user: &trigger, quote: None, history: &[],
             now: trigger.sent_at_ms, minute: 14*60, density: 0, event: Some(event),
+            sticker_requested: false,
         }, members.iter().enumerate().map(|(index, member)| director::Eligible {
             member, condition: CharacterCondition::default(), configured: index != 2,
             social_weight: 0, awake: index != 0, requested_image: false,
@@ -647,7 +649,6 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
     );
     let user = message("latest", None, "我", "那我也去");
     let rows = [
-        message("orphan", Some("card_0"), "晚晚", "孤立助手"),
         message("old", None, "我", "明天见"),
         message(
             "other",
@@ -666,6 +667,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
             &rows,
             formatter::Current {
                 speaker,
+                search_user_id: Some(&user.message_id),
                 local_offset_minutes: user.local_offset_minutes,
                 is_system_event: false,
                 quoted: None,
@@ -680,6 +682,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
                 photos: vec![],
                 bubbles: 2,
                 memory,
+                recent_threads: &[],
             },
         )
     };
@@ -761,9 +764,10 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
     let next_trigger = formatter::format(
         &card,
         &group,
-        &rows[1..4],
+        &rows[..3],
         formatter::Current {
             speaker: &speaker,
+            search_user_id: None,
             local_offset_minutes: user.local_offset_minutes,
             is_system_event: false,
             quoted: None,
@@ -778,11 +782,154 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
             photos: vec![],
             bubbles: 1,
             memory: Default::default(),
+            recent_threads: &[],
         },
     );
     assert_eq!(next_trigger.turns.last().unwrap().role, "user");
     assert_eq!(next_trigger.turns[1].role, "assistant");
     assert!(!next_trigger.system.contains("<image_gen>"));
+}
+
+#[test]
+fn retained_group_window_preserves_wire_prefix_and_does_not_change_pagination() {
+    let _identity = crate::api::provider_config::STATE_TEST_LOCK.lock().unwrap();
+    let (card, group, speaker) = prompt_fixture();
+    let temp = Temp::new();
+    let store = Store::at(&temp.0).unwrap();
+    let id = "group_test";
+    store.write_with(|db| {
+        seed(db)?;
+        for position in 1..=80 {
+            let row = message(
+                &format!("line_{position}"),
+                (position % 2 == 0).then_some("card_0"),
+                "晚晚",
+                &format!("路线话题 {position}"),
+            );
+            storage::insert(db, id, "window", row)?;
+        }
+        db.execute(
+            "UPDATE chat_groups SET retained_position=21,recent_threads=?2 WHERE group_id=?1",
+            rusqlite::params![id, r#"[{"text":"旧渡口说好等晚晚认路。","message_ids":["line_1"]}]"#],
+        )?;
+        Ok(())
+    }).unwrap();
+    let prompt = |latest| store.read_with(|db| {
+        let tx = db.unchecked_transaction()?;
+        let window = storage::prompt_window(&tx, id)?;
+        assert_eq!(window.messages[0].position, 21);
+        assert!(window.messages.len() > 48);
+        let oldest = storage::page(&tx, id, Some(21), 200)?;
+        assert_eq!((oldest[0].position, oldest.len()), (1, 20));
+        Ok(formatter::format(&card, &group, &window.messages, formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some(latest),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now: 1_796_663_400_000,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &window.recent_threads,
+        }))
+    }).unwrap();
+
+    let first = prompt("line_79");
+    store.write_with(|db| {
+        storage::insert(db, id, "window", message("line_81", None, "我", "那晚上见吧。"))?;
+        Ok(())
+    }).unwrap();
+    let next = prompt("line_81");
+    assert_eq!(first.turns.len(), next.turns.len());
+    assert_eq!(first.turns[0].role, "user");
+    assert!(first.turns[0].content.ends_with("路线话题 21"));
+    assert_eq!(next.search_turns.last().unwrap().content, "那晚上见吧。");
+    assert!(next.tail.contains(r#""recent_threads":["旧渡口说好等晚晚认路。"]"#));
+    assert!(!next.system.contains("旧渡口"));
+    for protocol in [ApiProtocol::OpenAiCompatible, ApiProtocol::Anthropic, ApiProtocol::Gemini] {
+        assert_eq!(
+            group_wire_prefix(protocol, &first.system, &first.turns, &first.tail),
+            group_wire_prefix(protocol, &next.system, &next.turns, &next.tail),
+            "{protocol:?}"
+        );
+    }
+    store.write_with(|db| {
+        storage::clear(db, id, false)?;
+        let window = storage::prompt_window(db, id)?;
+        assert!(window.messages.is_empty() && window.recent_threads.is_empty());
+        assert_eq!(db.query_row(
+            "SELECT retained_position FROM chat_groups WHERE group_id=?1", [id], |row| row.get::<_, i64>(0),
+        )?, 0);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn oversized_group_window_uses_a_shared_human_start_and_scopes_prompt_evidence() {
+    let (mut card, group, speaker) = prompt_fixture();
+    let long = "连续话题".repeat(400);
+    let rows: Vec<_> = (1..=14).map(|index| {
+        let sender = (index % 3 != 0).then_some(if index % 2 == 0 { "card_0" } else { "card_1" });
+        message(&format!("row_{index}"), sender, "成员", &format!("消息 {index} {long}"))
+    }).collect();
+    for card_id in ["card_0", "card_1"] {
+        card.id = card_id.to_owned();
+        let prompt = formatter::format(&card, &group, &rows, formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("row_12"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: Some(&rows[5]),
+            now: 1_796_663_400_000,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+        });
+        assert_eq!(prompt.turns[0].role, "user");
+        assert!(prompt.turns[0].content.contains("消息 9 "));
+        assert!(prompt.turns.iter().all(|turn| !turn.content.contains("消息 8 ")));
+        assert_eq!(
+            prompt.quote_ids, ["row_14", "row_13", "row_12", "row_11", "row_10", "row_9", "row_6"],
+        );
+        assert_eq!(prompt.search_turns.len(), 2);
+        assert!(prompt.search_turns[0].content.starts_with("消息 9 "));
+        assert!(prompt.search_turns[1].content.starts_with("消息 12 "));
+        assert!(prompt.turns.iter().map(|turn| turn.content.len()).sum::<usize>() <= 36_000);
+    }
+}
+
+#[test]
+fn group_history_preserves_a_cold_start_wave_for_each_speaker() {
+    let rows = [
+        message("first", Some("card_0"), "晚晚", "我先把群里灯打开。"),
+        message("peer", Some("card_1"), "群友1", "我给你把灯调暗。"),
+        message("user", None, "我", "晚上好"),
+    ];
+    for card in ["card_0", "card_1"] {
+        let wave = formatter::history(card, &rows[..2]);
+        let later = formatter::history(card, &rows);
+        assert_eq!(wave[0].role, "user");
+        assert!(wave[0].content.starts_with("群聊正在进行。"));
+        let wire = wave.into_iter().map(|turn| turn.content).collect::<Vec<_>>().join("\n");
+        assert!(wire.contains("我先把群里灯打开。") && wire.contains("我给你把灯调暗。"));
+        assert_eq!(later[..2], formatter::history(card, &rows[..2])[..2]);
+    }
 }
 
 #[test]
@@ -820,6 +967,7 @@ async fn explicit_everyone_image_request_selects_a_capable_foreground_speaker() 
         director::TurnContext {
             turn_id: "image-turn", user: &user, quote: None, history: &[],
             now: user.sent_at_ms, minute: 720, density: 0, event: None,
+            sticker_requested: false,
         },
         members.iter().enumerate().map(|(index, member)| director::Eligible {
             member, condition: CharacterCondition::default(), configured: true,
@@ -832,6 +980,79 @@ async fn explicit_everyone_image_request_selects_a_capable_foreground_speaker() 
     assert_eq!(plan.speakers[0].card_id, "card_9");
     assert_eq!(plan.speakers[0].wave, GroupReplyWave::First);
     assert!(!plan.speakers[0].brief);
+}
+
+#[tokio::test]
+async fn everyone_sticker_request_budgets_up_to_three_speakers() {
+    let (_, group, _) = prompt_fixture();
+    let members = members();
+    let mut user = message("ask", None, "我", "@所有人 发个表情包来");
+    user.is_mention_all = true;
+    let request = images::ImageRequest::from_user(&user, None, &group);
+    for (online, expected) in [(1, 1), (2, 2), (10, 3)] {
+        let selection = director::Preselection::new(
+            director::TurnContext {
+                turn_id: "sticker-turn",
+                user: &user,
+                quote: None,
+                history: &[],
+                now: user.sent_at_ms,
+                minute: 720,
+                density: 0,
+                event: None,
+                sticker_requested: request.prefers_library_sticker(),
+            },
+            members.iter().take(online).map(|member| director::Eligible {
+                member,
+                condition: CharacterCondition::default(),
+                configured: true,
+                social_weight: 0,
+                awake: true,
+                requested_image: false,
+            }),
+        );
+        let plan = selection
+            .schedule(Duration::from_secs(1), async |_, _| {
+                Some(r#"{"mode":"react_only","reactions":[{"n":1,"emoji":"👍"}]}"#.into())
+            })
+            .await;
+        assert_eq!(plan.mode, GroupTurnMode::Respond);
+        assert_eq!(plan.ai_sticker_budget, expected);
+    }
+}
+
+#[test]
+fn brief_speaker_intent_tracks_sticker_allowance_in_the_request_tail() {
+    let (card, group, mut speaker) = prompt_fixture();
+    speaker.brief = true;
+    speaker.intent = director::BRIEF_SPEAKER_INTENT.into();
+    let prompt = |sticker_allowed| {
+        formatter::format(&card, &group, &[], formatter::Current {
+            speaker: &speaker,
+            search_user_id: None,
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now: 1_796_663_400_000,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+        })
+    };
+    let allowed = prompt(true);
+    let exhausted = prompt(false);
+    assert_eq!(allowed.system.as_bytes(), exhausted.system.as_bytes());
+    assert!(allowed.tail.contains(director::BRIEF_SPEAKER_INTENT));
+    assert!(exhausted.tail.contains(r#""intent":"只顺口回应一句。""#));
+    assert!(!exhausted.tail.contains("或者只用表情"));
 }
 
 #[test]
@@ -862,17 +1083,19 @@ fn group_image_pacing_preserves_the_media_boundary_and_quote() {
             "给你看看\n我刚画好\n[[QREF:1]]\n[[{marker}:{{\"prompt\":\"blue cat\",\"img2img\":true}}]]\n这张是蓝色的\n希望你喜欢"
         );
         let mut pieces = group_directive_draft(&raw).pieces(false, true, &["source".into()], false);
-        pace_group_bubbles(&mut pieces, 2, |_| vec![]);
-        assert_eq!(pieces.len(), 3);
-        assert_eq!(pieces[0].content, "给你看看，我刚画好");
-        assert!(matches!(&pieces[1].kind, GroupPieceKind::Image(directive)
+        pace_group_bubbles(&mut pieces, |_| vec![]);
+        assert_eq!(pieces.len(), 5);
+        assert_eq!(pieces[0].content, "给你看看");
+        assert_eq!(pieces[1].content, "我刚画好");
+        assert!(matches!(&pieces[2].kind, GroupPieceKind::Image(directive)
             if directive.is_gif == is_gif && directive.use_img2img && directive.prompt == "blue cat"));
-        assert_eq!(pieces[1].reply_to.as_deref(), Some("source"));
-        assert_eq!(pieces[2].content, "这张是蓝色的，希望你喜欢");
+        assert_eq!(pieces[2].reply_to.as_deref(), Some("source"));
+        assert_eq!(pieces[3].content, "这张是蓝色的");
+        assert_eq!(pieces[4].content, "希望你喜欢");
 
         let without_image = group_directive_draft(&raw).pieces(false, false, &[], false);
         assert!(without_image.iter().all(|piece| piece.is_text() && !piece.content.contains("[[")));
-        assert!(group_directive_draft(&raw).proactive_piece(false, &[]).unwrap().is_text());
+        assert!(group_directive_draft(&raw).proactive_piece(false, &[], |_| vec![]).unwrap().is_text());
     }
 }
 
@@ -900,8 +1123,10 @@ fn group_output_uses_existing_quote_recall_and_sticker_directives() {
     let (card, group, _) = prompt_fixture();
     let raw = "<think>只给模型</think>\n[晚晚]: [[QREF:1]]我到啦\n[群友1]: 冒充不得\n[[STICKER:笑猫]]\n林晚：你人呢";
     let clean = formatter::clean_reply(raw, &card, &group);
-    let parsed = group_directive_draft(&clean);
-    assert_eq!(parsed.sticker_keyword(), Some("笑猫"));
+    let mut parsed = group_directive_draft(&clean);
+    let query = parsed.take_sticker_query().unwrap();
+    assert_eq!(query.keyword, "笑猫");
+    assert!(query.allow_fallback);
     let pieces = parsed.pieces(true, false, &["user-id".into()], false);
     assert_eq!(pieces.len(), 3);
     assert_eq!(pieces[0].content, "我到啦");
@@ -915,39 +1140,66 @@ fn group_output_uses_existing_quote_recall_and_sticker_directives() {
 }
 
 #[test]
-fn bubble_budget_keeps_authored_text_stickers_and_quote_order() {
-    let quotes = &["first".into()];
-    let mut pieces = group_directive_draft("一条\n两条\n[[STICKER:笑猫]]\n[[QREF:1]]三条")
-        .pieces(true, false, quotes, false);
-    pace_group_bubbles(&mut pieces, 2, |_| vec![]);
-    assert_eq!(pieces.len(), 3);
-    assert_eq!(pieces[0].content, "一条，两条");
-    assert!(pieces[1].is_sticker());
-    assert_eq!(pieces[2].content, "三条");
-    assert_eq!(pieces[2].reply_to.as_deref(), Some("first"));
+fn group_and_proactive_sticker_delivery_keep_only_resolved_media_and_clean_text() {
+    let raw = "来［［表情：猫咪］］了";
+    let mut draft = group_directive_draft(raw);
+    assert_eq!(draft.take_sticker_query().unwrap().keyword, "猫咪");
+    let served = draft.pieces(true, false, &[], false);
+    assert_eq!(served.len(), 3);
+    assert_eq!(served[0].content, "来");
+    assert!(served[1].is_sticker());
+    assert_eq!(served[2].content, "了");
 
-    let mut recall =
-        group_directive_draft("说早了\n[[RECALL:typo]]\n我明天出门").pieces(false, false, quotes, true);
-    pace_group_bubbles(&mut recall, 1, |_| vec![]);
-    assert_eq!(recall.len(), 1);
-    assert_eq!(recall[0].content, "我明天出门");
-    assert!(!recall[0].recalled);
+    let blocked = group_directive_draft(raw).pieces(false, false, &[], false);
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].content, "来了");
+    assert!(group_directive_draft(raw).proactive_piece(true, &[], |_| vec![]).unwrap().is_sticker());
+    assert_eq!(group_directive_draft(raw).proactive_piece(false, &[], |_| vec![]).unwrap().content, "来了");
+    assert!(group_directive_draft("【表情包】").proactive_piece(false, &[], |_| vec![]).is_none());
+
+    let ai = message("ai", Some("card_0"), "晚晚", raw);
+    let user = message("u", None, "我", raw);
+    assert_eq!(formatter::body(&ai), "来了");
+    assert_eq!(formatter::body(&user), raw);
 }
 
 #[test]
-fn ordinary_bubbles_join_naturally_and_structured_blocks_keep_their_lines() {
-    let mut chat = group_directive_draft("我先去看看！\n我站这边\n好像还来得及")
-        .pieces(false, false, &[], false);
-    pace_group_bubbles(&mut chat, 1, |_| vec![]);
-    assert_eq!(chat[0].content, "我先去看看！我站这边，好像还来得及");
-    let mut latin = group_directive_draft("Take the left door!\nI'll be waiting there")
-        .pieces(false, false, &[], false);
-    pace_group_bubbles(&mut latin, 1, |_| vec![]);
-    assert_eq!(latin[0].content, "Take the left door! I'll be waiting there");
-    let structured = "看看这段\n```text\n第一行\n第二行\n```";
-    let mut block = group_directive_draft(structured).pieces(false, false, &[], false);
-    pace_group_bubbles(&mut block, 1, |_| vec![]);
-    assert_eq!(block[0].content, structured);
+fn group_pacing_keeps_authored_text_stickers_quotes_and_recall_order() {
+    let quotes = &["first".into()];
+    let mut pieces = group_directive_draft("一条\n两条\n[[STICKER:笑猫]]\n[[QREF:1]]三条")
+        .pieces(true, false, quotes, false);
+    pace_group_bubbles(&mut pieces, |_| vec![]);
+    assert_eq!(pieces.len(), 4);
+    assert_eq!(pieces[0].content, "一条");
+    assert_eq!(pieces[1].content, "两条");
+    assert!(pieces[2].is_sticker());
+    assert_eq!(pieces[3].content, "三条");
+    assert_eq!(pieces[3].reply_to.as_deref(), Some("first"));
+
+    let mut recall =
+        group_directive_draft("说早了\n[[RECALL:typo]]\n我明天出门").pieces(false, false, quotes, true);
+    pace_group_bubbles(&mut recall, |_| vec![]);
+    assert_eq!(recall.len(), 2);
+    assert!(recall[0].recalled);
+    assert_eq!(recall[1].content, "我明天出门");
+}
+
+#[test]
+fn ordinary_bubbles_keep_authored_newlines_punctuation_and_protected_blocks() {
+    let short = "早上出门的时候我看见天快要下雨了，等晚一点再和你一起过去看看。";
+    let code = format!("```text\n{}\n第二行\n```", "你看，这段代码有标点。".repeat(10));
+    let prose = "一句没有停顿的长句子用来确认不会在任意位置拦腰拆开".repeat(4);
+    for expected in [
+        vec!["我先去看看！", "我站这边，", "好像还来得及。"],
+        vec!["Take the left door!", "I'll be waiting there."],
+        vec![short],
+        vec!["看看这段", &code],
+        vec![&prose],
+    ] {
+        let mut pieces = group_directive_draft(&expected.join("\n")).pieces(false, false, &[], false);
+        pace_group_bubbles(&mut pieces, |_| vec![]);
+        assert_eq!(pieces.iter().map(|piece| piece.content.as_str()).collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]
@@ -998,11 +1250,11 @@ fn spectator_classifier_requires_a_clear_cue_and_respects_the_users_mood() {
 fn long_group_bubble_splits_at_a_pause_without_splitting_mentions_or_losing_words() {
     let (_, mut group, _) = prompt_fixture();
     group.members[1].nickname = "小鱼，尾巴".into();
-    let line = "我刚把冰箱里剩下的麦茶都拿出来了，@小鱼，尾巴 记得喊一下楼下等雨停的人都过来喝一杯！";
+    let line = "我刚把冰箱里剩下的麦茶都拿出来了，@小鱼，尾巴 记得把昨天楼下那群等雨停的人也都喊来一起喝一杯再回家吧！";
     let mut pieces = group_directive_draft(&format!("[[QREF:1]]{line}"))
         .pieces(false, false, &["first".into()], false);
     let ranges = |text: &str| social::mention_ranges(text, "card_0", &group);
-    pace_group_bubbles(&mut pieces, 2, ranges);
+    pace_group_bubbles(&mut pieces, ranges);
     assert_eq!(pieces.len(), 2);
     assert_eq!(pieces.iter().map(|piece| piece.content.as_str()).collect::<String>(), line);
     assert_eq!(pieces[0].reply_to.as_deref(), Some("first"));
@@ -1012,6 +1264,19 @@ fn long_group_bubble_splits_at_a_pause_without_splitting_mentions_or_losing_word
         .flat_map(|piece| social::mentions(&piece.content, "card_0", &group))
         .collect::<Vec<_>>();
     assert_eq!(mentions[0].label, "@小鱼，尾巴");
+}
+
+#[test]
+fn long_group_bubble_prefers_sentence_ends_and_keeps_splitting_until_short() {
+    let sentences = [
+        "我刚刚下楼看了眼，外面刮着大风还在下雨你们先别急着出门。",
+        "昨天那把绿色雨伞我帮你留在门口的架子上，顺手把带子系起来了！",
+        "等晚一点雨停了我们再一起下去逛逛买点热乎的东西回来吃吧？",
+        "楼下那间便利店的灯和门口的牌子都还亮着，看起来应该还没有打烊。",
+    ];
+    let mut pieces = group_directive_draft(&sentences.concat()).pieces(false, false, &[], false);
+    pace_group_bubbles(&mut pieces, |_| vec![]);
+    assert_eq!(pieces.iter().map(|piece| piece.content.as_str()).collect::<Vec<_>>(), sentences);
 }
 
 pub(super) struct Temp(pub(super) PathBuf);
@@ -1309,7 +1574,7 @@ fn replay_does_not_revive_an_old_turn_and_sticker_cooldown_is_group_scoped() {
                 row.sent_at_ms = at - elapsed;
                 storage::insert(db, group, turn, row)?;
             }
-            let (used, excluded) = storage::sticker_context(db, "group_test", &next.id, 1)?;
+            let (used, excluded) = storage::sticker_context(db, "group_test", &next.id, false)?;
             assert_eq!((used, excluded), (1, vec!["fresh".into(), "older".into()]));
             Ok(())
         })
@@ -1376,13 +1641,13 @@ fn sticker_cooldown_uses_five_previous_turns_and_allows_one_exact_encore() {
             second.sticker_id = Some("last".into());
             storage::insert(db, "group_test", "turn_6", second)?;
 
-            let (used, cooling) = storage::sticker_context(db, "group_test", "turn_6", 2)?;
+            let (used, cooling) = storage::sticker_context(db, "group_test", "turn_6", false)?;
             assert_eq!(used, 2);
             assert!(!cooling.contains(&"image_0".into()));
             assert!(cooling.contains(&"image_1".into()));
             assert!(cooling.contains(&"user_6".into()));
             assert!(cooling.contains(&"last".into()));
-            let (used, encore) = storage::sticker_context(db, "group_test", "turn_6", 3)?;
+            let (used, encore) = storage::sticker_context(db, "group_test", "turn_6", true)?;
             assert_eq!(used, 2);
             assert_eq!(cooling.len(), encore.len() + 1);
             assert!(!encore.contains(&"last".into()));
@@ -1454,7 +1719,7 @@ fn merged_burst_keeps_earlier_rounds_in_sticker_cooldown() {
                 7
             );
             assert_eq!(
-                storage::sticker_context(db, group, &turn.id, 1)?,
+                storage::sticker_context(db, group, &turn.id, false)?,
                 (0, (1..=5).map(|i| format!("image_{i}")).collect())
             );
             assert_eq!(storage::search(db, group, "青梅", 10)?.len(), 6);

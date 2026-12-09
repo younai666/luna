@@ -17,7 +17,7 @@ pub(in crate::memory) const ROW_FIELDS: &str =
     m.normalized,m.terms,m.importance,m.emotion,m.pinned,m.archived,m.retired,m.expires_on,
     m.created_at_ms,m.updated_at_ms,m.strength,m.strength_on,m.evidence_count,
     m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first,
-    m.source_scope,m.is_private,m.group_summary";
+    m.source_scope,m.is_private,m.group_summary,m.self_contained";
 
 #[derive(Debug)]
 pub(in crate::memory) struct Memory {
@@ -46,6 +46,7 @@ pub(in crate::memory) struct Memory {
     pub source_scope: String,
     pub is_private: bool,
     pub group_summary: Option<String>,
+    pub self_contained: bool,
 }
 
 impl Memory {
@@ -80,6 +81,7 @@ impl Memory {
             source_scope: row.get(24)?,
             is_private: row.get(25)?,
             group_summary: row.get(26)?,
+            self_contained: row.get(27)?,
         })
     }
 
@@ -136,7 +138,7 @@ impl Memory {
             } else {
                 format!("用户说「{user}」，角色回应「{role}」")
             }
-        } else if self.origin == 0 {
+        } else if self.origin == 0 && !self.self_contained {
             format!("用户说「{}」", self.user_words())
         } else {
             self.content.clone()

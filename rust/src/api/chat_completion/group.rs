@@ -1,16 +1,19 @@
 //! Reuse the chat wire protocols and silent directives. Group memory is supplied
 //! in the request tail by the group engine.
 use std::collections::HashMap;
+use std::future::Future;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::Duration;
 
 use ring::digest::{digest, SHA256};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::{error::Elapsed, timeout};
 use zeroize::Zeroizing;
 
 use super::{
-    complete_routed, directives, parse_model_reply, sanitize_chat_turn, search_grounding,
-    segmentation, ChatTurnInput, ImageGenDirectiveDto, SearchTarget,
+    complete_routed, directives, parse_model_reply, protocol, sanitize_chat_turn, search_grounding,
+    segmentation, ChatTurnInput, ImageGenDirectiveDto, SearchTarget, LOCAL_COMPLETION_DEADLINE,
 };
 use crate::api::provider_config::{
     normalize_and_validate_endpoint, sanitize_model_id, text_request_config, ApiProtocol,
@@ -19,8 +22,9 @@ use crate::api::provider_config::{
 use crate::memory::{DialogueContext, MemorySearch};
 
 type ProviderKey = (String, [u8; 32]);
-type ProviderQueues = HashMap<ProviderKey, Weak<AsyncMutex<()>>>;
+type ProviderQueues = HashMap<ProviderKey, Weak<Semaphore>>;
 static PROVIDER_QUEUES: LazyLock<Mutex<ProviderQueues>> = LazyLock::new(Default::default);
+const PROVIDER_CONCURRENCY: u32 = 3;
 
 pub(crate) struct GroupProvider {
     protocol: ApiProtocol,
@@ -78,7 +82,7 @@ impl GroupProvider {
         }
     }
 
-    fn queue(&self) -> Arc<AsyncMutex<()>> {
+    fn queue(&self) -> Arc<Semaphore> {
         // Same normalized chat endpoint and secret share a queue across groups,
         // even when the selected model or per-role reasoning settings differ.
         let hash = digest(&SHA256, self.secret.as_bytes());
@@ -91,14 +95,43 @@ impl GroupProvider {
             return queue;
         }
         queues.retain(|_, queue| queue.strong_count() > 0);
-        let queue = Arc::new(AsyncMutex::new(()));
+        let queue = Arc::new(Semaphore::new(PROVIDER_CONCURRENCY as usize));
         queues.insert(key, Arc::downgrade(&queue));
         queue
     }
 
+    async fn acquire(&self) -> OwnedSemaphorePermit {
+        self.queue()
+            .acquire_owned()
+            .await
+            .expect("group provider semaphore is never closed")
+    }
+
+    async fn request<T>(
+        &self,
+        budget: Duration,
+        operation: impl Future<Output = T>,
+    ) -> Result<T, Elapsed> {
+        let _permit = self.acquire().await;
+        timeout(budget, operation).await
+    }
+
+    async fn complete_chat(
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        tail: &str,
+        budget: Duration,
+    ) -> Result<protocol::Reply, Elapsed> {
+        self.request(
+            budget,
+            self.model(self.effort).complete_group_chat(system, turns, tail),
+        )
+        .await
+    }
+
     pub(crate) async fn direct(&self, system: &str, input: &str) -> Option<String> {
-        let queue = self.queue();
-        let _slot = queue.lock().await;
+        let _permit = self.acquire().await;
         self.model(ReasoningEffort::Off)
             .complete_group_director(system, input)
             .await
@@ -110,13 +143,11 @@ impl GroupProvider {
         mut turns: Vec<ChatTurnInput>,
         tail: &str,
         user_turns: &[ChatTurnInput],
+        budget: Duration,
     ) -> Option<String> {
         if let Some(last) = turns.pop() {
             turns.push(sanitize_chat_turn(last));
         }
-        let queue = self.queue();
-        let queue = &queue;
-        let model = &self.model(self.effort);
         let turns = &turns;
         let current = user_turns.last().map_or("", |turn| turn.content.as_str());
         let memory = DialogueContext::default();
@@ -127,8 +158,12 @@ impl GroupProvider {
             Some(|raw: &str| search_grounding::from_directive(raw, current, user_turns, &memory)),
             None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
             |note: Option<String>| async move {
-                let _slot = queue.lock().await;
-                model.complete_group_chat(system, turns, note.as_deref().unwrap_or(tail)).await
+                self.complete_chat(system, turns, note.as_deref().unwrap_or(tail), budget)
+                    .await
+                    .unwrap_or_else(|_| {
+                        let (status, message) = LOCAL_COMPLETION_DEADLINE;
+                        Err((status, message.into()))
+                    })
             },
             SearchTarget::run,
         ).await;
@@ -136,12 +171,18 @@ impl GroupProvider {
     }
 
     pub(crate) async fn proactive_reply(
-        &self, system: &str, turns: &[ChatTurnInput], tail: &str,
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        tail: &str,
+        budget: Duration,
     ) -> Option<String> {
         // A background wave has no human query authorizing W1 search.
-        let queue = self.queue();
-        let _slot = queue.lock().await;
-        self.model(self.effort).complete_group_chat(system, turns, tail).await.ok().map(|(_, text)| text)
+        self.complete_chat(system, turns, tail, budget)
+            .await
+            .ok()?
+            .ok()
+            .map(|(_, text)| text)
     }
 }
 
@@ -176,68 +217,27 @@ impl GroupPiece {
 
 pub(crate) fn pace_group_bubbles(
     pieces: &mut Vec<GroupPiece>,
-    budget: usize,
     mention_ranges: impl Fn(&str) -> Vec<Range<usize>>,
 ) {
-    while pieces.len() > budget {
-        // Keep authored order and leave media and explicit quotes at their
-        // original boundaries. Coalesce the trailing beats first.
-        let adjacent_text = pieces.windows(2).rposition(|pair| {
-            pair[0].is_text()
-                && pair[1].is_text()
-                && !pair[0].recalled
-                && !pair[1].recalled
-                && pair[1].reply_to.is_none()
-        });
-        if let Some(index) = adjacent_text {
-            let trailing = pieces.remove(index + 1);
-            join_group_text(&mut pieces[index].content, &trailing.content);
-        } else if let Some(index) = pieces.iter().position(|piece| piece.recalled) {
-            // A transient draft can yield its slot to the actual correction.
-            pieces.remove(index);
+    let mut index = 0;
+    while let Some(piece) = pieces.get_mut(index) {
+        let cut = if piece.is_text() && !piece.recalled {
+            segmentation::group_clause_cut(&piece.content, &mention_ranges)
         } else {
-            break;
-        }
-    }
-
-    while pieces.len() < budget {
-        let split = pieces
-            .iter()
-            .enumerate()
-            .filter(|(_, piece)| piece.is_text() && !piece.recalled)
-            .filter_map(|(index, piece)| {
-                let cut = segmentation::group_clause_cut(&piece.content, &mention_ranges)?;
-                Some((index, cut, piece.content.chars().count()))
-            })
-            .max_by_key(|&(_, _, length)| length);
-        let Some((index, cut, _)) = split else {
-            break;
+            None
         };
-        let tail = pieces[index].content.split_off(cut);
-        pieces.insert(
-            index + 1,
-            GroupPiece {
+        if let Some(cut) = cut {
+            let tail = piece.content.split_off(cut);
+            pieces.insert(index + 1, GroupPiece {
                 content: tail.trim_start().to_owned(),
                 reply_to: None,
                 kind: GroupPieceKind::Text,
                 recalled: false,
-            },
-        );
+            });
+        } else {
+            index += 1;
+        }
     }
-}
-
-fn join_group_text(head: &mut String, tail: &str) {
-    let cjk = |ch: char| ('\u{3400}'..='\u{9fff}').contains(&ch);
-    let before = head.chars().next_back().expect("nonempty text bubble");
-    let after = tail.chars().next().expect("nonempty text bubble");
-    if segmentation::preserves_layout(head) || segmentation::preserves_layout(tail) {
-        head.push('\n');
-    } else if !before.is_whitespace() && !after.is_whitespace()
-        && !"，、。？！…；：".contains(before) && !"，、。？！…；：,.!?;:".contains(after)
-    {
-        head.push(if cjk(before) && cjk(after) { '，' } else { ' ' });
-    }
-    head.push_str(tail);
 }
 
 pub(crate) fn group_directive_draft(raw: &str) -> GroupDraft {
@@ -249,8 +249,8 @@ impl GroupDraft {
         self.0.typing_rhythm
     }
 
-    pub(crate) fn sticker_keyword(&self) -> Option<&str> {
-        self.0.sticker_keyword.as_deref()
+    pub(crate) fn take_sticker_query(&mut self) -> Option<crate::stickers::StickerQuery> {
+        self.0.take_sticker_query()
     }
 
     pub(crate) fn reaction(&self, quote_ids: &[String]) -> Option<(String, Option<String>)> {
@@ -266,7 +266,10 @@ impl GroupDraft {
         quote_ids: &[String],
         recall_allowed: bool,
     ) -> Vec<GroupPiece> {
-        let parsed = self.0;
+        let mut parsed = self.0;
+        if !sticker {
+            parsed.discard_localized_sticker_boundary();
+        }
         let kind = if sticker {
             Some(GroupPieceKind::Sticker)
         } else {
@@ -279,7 +282,10 @@ impl GroupDraft {
             kind.is_some(),
             parsed.recall.filter(|_| recall_allowed),
         )
-        .finish_with(|slot| quote_ids.get(slot.checked_sub(1)?).map(String::as_str));
+        .finish_with(
+            |slot| quote_ids.get(slot.checked_sub(1)?).map(String::as_str),
+            std::convert::identity,
+        );
         let quote = |index| {
             result
                 .segment_quotes
@@ -328,32 +334,29 @@ impl GroupDraft {
     }
 
     /// Scheduled background waves reserve one message per speaker.
-    pub(crate) fn proactive_piece(self, sticker: bool, quote_ids: &[String]) -> Option<GroupPiece> {
+    pub(crate) fn proactive_piece(
+        self,
+        sticker: bool,
+        quote_ids: &[String],
+        mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
+    ) -> Option<GroupPiece> {
         let mut piece = self
             .pieces(sticker, false, quote_ids, false)
             .into_iter()
             .find(|piece| piece.is_sticker() == sticker)?;
-        shorten_brief_reply(&mut piece.content);
+        shorten_brief_reply(&mut piece.content, mention_ranges);
         Some(piece)
     }
 }
 
-fn shorten_brief_reply(text: &mut String) {
+fn shorten_brief_reply(text: &mut String, mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>) {
     const BRIEF_BODY_CHARS: usize = 64;
-    let Some((limit, next)) = text.char_indices().nth(BRIEF_BODY_CHARS) else {
+    let Some((limit, _)) = text.char_indices().nth(BRIEF_BODY_CHARS) else {
         return;
     };
-    let prefix = &text[..limit];
-    let end = if next.is_whitespace() || prefix.ends_with(char::is_whitespace) {
-        limit
-    } else {
-        prefix
-            .rfind(char::is_whitespace)
-            .filter(|&boundary| boundary >= limit / 2)
-            .unwrap_or(limit)
-    };
-    text.truncate(prefix[..end].trim_end().len());
-    text.push('…');
+    if let Some(end) = segmentation::group_brief_end(text, limit, mention_ranges) {
+        text.truncate(end);
+    }
 }
 
 #[cfg(test)]
@@ -368,13 +371,16 @@ pub(crate) fn group_wire_prefix(
 
 #[cfg(test)]
 mod tests {
+    use std::future::{pending, ready};
+
     use super::*;
+    use crate::request_tasks;
 
     #[test]
-    fn brief_replies_keep_short_phrases_and_shorten_long_lines_at_word_boundaries() {
+    fn brief_replies_keep_short_phrases_and_close_at_sentence_or_clause_ends() {
         let short = "Robin's right — the goose owns the picnic now";
         let piece = group_directive_draft(&format!("{short}\nAnd that settles it"))
-            .proactive_piece(false, &[])
+            .proactive_piece(false, &[], |_| vec![])
             .unwrap();
         assert_eq!(piece.content, short);
 
@@ -382,29 +388,34 @@ mod tests {
             "Robin is very right: the goose owns the picnic now, ",
             "so nobody should retake the chips without a signed agreement"
         );
-        let piece = group_directive_draft(long).proactive_piece(false, &[]).unwrap();
-        assert_eq!(
-            piece.content,
-            "Robin is very right: the goose owns the picnic now, so nobody…"
-        );
+        let brief = |raw: &str| {
+            group_directive_draft(raw).proactive_piece(false, &[], |_| vec![]).unwrap().content
+        };
+        assert_eq!(brief(long), "Robin is very right: the goose owns the picnic now");
 
-        let chinese = "今天一起散步回来还给大家带了零食".repeat(5);
-        let piece = group_directive_draft(&chinese).proactive_piece(false, &[]).unwrap();
-        assert_eq!(piece.content.chars().count(), 65);
-        assert!(piece.content.ends_with('…'));
+        let tail = "楼下的店新开了还排着长队我回来的时候路过了好几次".repeat(3);
+        let sentence = "今天一起散步回来，还给大家带了零食。";
+        assert_eq!(brief(&format!("{sentence}{tail}")), sentence);
+        let clause = "我把水果留在窗边那个大家都找得到的篮子里";
+        assert_eq!(brief(&format!("{clause}，{tail}")), clause);
+        assert_eq!(brief(&tail), tail);
+
+        let long_sentence = format!("{tail}。");
+        assert_eq!(brief(&format!("{long_sentence}下次去看看")), long_sentence);
+    }
+
+    fn provider(model: &str, secret: &str) -> Option<GroupProvider> {
+        GroupProvider::new(
+            ApiProtocol::OpenAiCompatible,
+            "http://127.0.0.1:1/v1".into(),
+            model,
+            Zeroizing::new(secret.into()),
+            ReasoningEffort::Low,
+        )
     }
 
     #[test]
-    fn group_provider_requires_key_model_and_shares_queue_by_endpoint_and_key() {
-        let provider = |model, secret: &str| {
-            GroupProvider::new(
-                ApiProtocol::OpenAiCompatible,
-                "http://127.0.0.1:1/v1".into(),
-                model,
-                Zeroizing::new(secret.into()),
-                ReasoningEffort::Low,
-            )
-        };
+    fn group_provider_requires_key_model_and_shares_three_permits_across_models() {
         assert!(provider("fake", "").is_none());
         assert!(provider("", "local-key").is_none());
         let first = provider("one", "local-key").unwrap().queue();
@@ -412,5 +423,61 @@ mod tests {
         let other_key = provider("one", "another-test-key").unwrap().queue();
         assert!(Arc::ptr_eq(&first, &other_model));
         assert!(!Arc::ptr_eq(&first, &other_key));
+
+        let first_request = first.try_acquire().unwrap();
+        let _second_request = other_model.try_acquire().unwrap();
+        let _third_request = first.try_acquire().unwrap();
+        assert!(other_model.try_acquire().is_err());
+        assert!(other_key.try_acquire().is_ok());
+        drop(first_request);
+        assert!(other_model.try_acquire().is_ok());
+    }
+
+    #[tokio::test]
+    async fn queue_wait_does_not_spend_request_budget() {
+        let provider = provider("one", "queued-test-key").unwrap();
+        let queue = provider.queue();
+        let held = queue.try_acquire_many(PROVIDER_CONCURRENCY).unwrap();
+        let budget = Duration::from_millis(25);
+        let queued = provider.request(budget, ready("reply"));
+        tokio::pin!(queued);
+
+        assert!(timeout(budget * 2, &mut queued).await.is_err());
+        drop(held);
+        assert_eq!(queued.await.unwrap(), "reply");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_queued_request_completes_immediately_and_releases_its_place() {
+        let provider = provider("one", "cancel-test-key").unwrap();
+        let queue = provider.queue();
+        let held = queue.try_acquire_many(PROVIDER_CONCURRENCY).unwrap();
+        let id = request_tasks::start();
+        let request = provider.request(Duration::from_secs(1), ready("reply"));
+        let queued = request_tasks::run(Some(id), request);
+        tokio::pin!(queued);
+
+        tokio::select! {
+            biased;
+            _ = &mut queued => panic!("request must wait for a permit"),
+            () = ready(()) => {}
+        }
+        request_tasks::cancel(id);
+        tokio::select! {
+            biased;
+            result = queued => assert!(result.is_none()),
+            () = ready(()) => panic!("cancellation must wake the waiting task"),
+        }
+
+        drop(held);
+        assert!(queue.try_acquire_many(PROVIDER_CONCURRENCY).is_ok());
+    }
+
+    #[tokio::test]
+    async fn request_timeout_releases_its_permit() {
+        let provider = provider("one", "timeout-test-key").unwrap();
+        let queue = provider.queue();
+        assert!(provider.request(Duration::ZERO, pending::<()>()).await.is_err());
+        assert!(queue.try_acquire_many(PROVIDER_CONCURRENCY).is_ok());
     }
 }
