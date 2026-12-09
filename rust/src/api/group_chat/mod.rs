@@ -140,6 +140,8 @@ pub struct GroupTurnPlanDto {
     pub turn_id: String,
     pub user_message_id: String,
     pub mode: GroupTurnMode,
+    #[serde(default)]
+    pub hot: bool,
     pub speakers: Vec<GroupSpeakerPlanDto>,
     pub reactions: Vec<GroupReactionDto>,
     pub late_lurker: Option<String>,

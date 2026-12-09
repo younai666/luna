@@ -379,6 +379,21 @@ class _LunaGroupDispatch {
         return;
       }
 
+      final compact =
+          plan.hot &&
+          speaker.wave == GroupReplyWave.first &&
+          speaker.afterCardId == null &&
+          messages.every(
+            (message) =>
+                !message.recalled &&
+                message.photoCount == 0 &&
+                message.sticker == null,
+          ) &&
+          messages.fold<int>(
+                0,
+                (length, message) => length + message.content.runes.length,
+              ) <=
+              24;
       final attention = prepared.attention;
       final ready =
           userSentAt +
@@ -387,7 +402,7 @@ class _LunaGroupDispatch {
             characters: characters,
             photos: attachments,
           ).toInt();
-      final staggered = turn.lastLandedAt == null
+      final staggered = compact || turn.lastLandedAt == null
           ? 0
           : turn.lastLandedAt! + _staggerMs(attention);
       final timings = planReplyDelivery(
@@ -454,7 +469,9 @@ class _LunaGroupDispatch {
           await typing.waitForDelivery(timing);
         }
         if (!current(turn)) return;
-        if (!await _deliver(turn, plan.turnId, card, index)) return;
+        if (!await _deliver(turn, plan.turnId, card, index, compact: compact)) {
+          return;
+        }
         if (!current(turn)) return;
       }
       if (prepared.pendingReaction case final reaction?) {
@@ -611,6 +628,7 @@ class _LunaGroupDispatch {
     String turnId,
     String card,
     int index, {
+    bool compact = false,
     ({String messageId, LunaPickedPhoto photo})? image,
   }) async {
     final queued = turn.delivery;
@@ -620,10 +638,20 @@ class _LunaGroupDispatch {
       await queued;
       if (!current(turn)) return false;
       if (turn.lastLandedAt case final last? when turn.lastLandedCard != card) {
-        await _waitUntil(turn, last + 1200);
+        final gap = compact && turn.lastLandedCompact
+            ? 450 + _random.nextInt(401)
+            : 1200;
+        await _waitUntil(turn, last + gap);
       }
       if (!current(turn)) return false;
-      return await _commitBubble(turn, turnId, card, index, image: image);
+      return await _commitBubble(
+        turn,
+        turnId,
+        card,
+        index,
+        compact,
+        image: image,
+      );
     } finally {
       released.complete();
     }
@@ -633,7 +661,8 @@ class _LunaGroupDispatch {
     _GroupTurn turn,
     String turnId,
     String card,
-    int index, {
+    int index,
+    bool compact, {
     ({String messageId, LunaPickedPhoto photo})? image,
   }) async {
     final result = await _writeRequest(
@@ -657,6 +686,7 @@ class _LunaGroupDispatch {
           }
           turn.lastLandedAt = _now();
           turn.lastLandedCard = card;
+          turn.lastLandedCompact = compact;
         }
         for (final reaction in delivered.reply.observerReactions) {
           _scheduleReaction(turn, turnId, reaction, observing: true);
@@ -870,6 +900,7 @@ class _GroupTurn {
   bool started = false;
   int? lastLandedAt;
   String? lastLandedCard;
+  bool lastLandedCompact = false;
   Future<void> delivery = Future<void>.value();
   final requests = <int>{};
   int writesInFlight = 0;

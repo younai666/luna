@@ -58,6 +58,7 @@ internal object LunaNotificationManager {
 
     private val deliveryHandler = Handler(Looper.getMainLooper())
     private val activeDeliveries = mutableMapOf<String, CompletableFuture<Unit>>()
+    private val roleDeliveryCutoffs = LruCache<String, Long>(48)
     private val clearedGroupThrough = LruCache<String, Long>(48)
 
     private val roleMessages =
@@ -299,6 +300,11 @@ internal object LunaNotificationManager {
 
     private data class TimedBubble(val text: String, val deliverAtMs: Long)
 
+    fun trimRoleDelivery(eventId: String, keepThroughMs: Long) {
+        // A foreground interruption can race registration of the notification timer.
+        roleDeliveryCutoffs.put(eventId, keepThroughMs)
+    }
+
     /**
      * The SQLite event and this notification share the same absolute times.
      * Recheck UI ownership at each deadline, including after a return to Home.
@@ -350,12 +356,13 @@ internal object LunaNotificationManager {
             val role = buildRolePerson(cardId, displayName, avatarPath)
             var alerted = false
             fun next(index: Int) {
-                if (index == bubbles.size || !shouldDeliver()) {
+                val bubble = bubbles.getOrNull(index)
+                val cutoff = roleDeliveryCutoffs.get(eventId)
+                if (bubble == null || !shouldDeliver() || (cutoff != null && bubble.deliverAtMs > cutoff)) {
                     activeDeliveries.remove(eventId)
                     completed.complete(Unit)
                     return
                 }
-                val bubble = bubbles[index]
                 val delay = bubble.deliverAtMs - System.currentTimeMillis()
                 if (delay > 0L) {
                     deliveryHandler.postDelayed({ next(index) }, delay)

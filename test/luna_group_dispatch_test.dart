@@ -85,6 +85,8 @@ class _GroupApi extends RustLibApi {
   bool planReactions = false;
   String? reactionTarget;
   String? lateCard;
+  bool hot = false;
+  bool singleBubble = false;
   List<String> Function(String) speakers = (_) => ['lin', 'yun'];
   final independent = <String>{};
   final dependencies = <String, String>{};
@@ -244,6 +246,7 @@ class _GroupApi extends RustLibApi {
         turnId: userMessageId,
         userMessageId: userMessageId,
         mode: ids.isEmpty ? GroupTurnMode.reactOnly : GroupTurnMode.respond,
+        hot: hot,
         speakers: [
           for (final (i, card) in ids.indexed)
             GroupSpeakerPlanDto(
@@ -314,7 +317,7 @@ class _GroupApi extends RustLibApi {
           index <
               (image
                   ? 3
-                  : cardId == 'lin'
+                  : cardId == 'lin' && !singleBubble
                   ? 2
                   : 1);
           index++
@@ -815,6 +818,36 @@ void main() {
       expect(groups.typingTextFor(_oak), isNull);
     },
   );
+
+  for (final (hot, independent, singleBubble) in [
+    (true, true, true),
+    (true, true, false),
+    (true, false, true),
+    (false, true, true),
+  ]) {
+    testWidgets(
+      'short group replies with hot=$hot, independent=$independent, singleBubble=$singleBubble',
+      (tester) async {
+        api.hot = hot;
+        api.singleBubble = singleBubble;
+        if (independent) api.independent.add('yun');
+        await _open(tester, chats, _oak);
+        await _send(tester, chats, _oak, '这也太离谱了，笑死！！');
+        await _advance(tester, () => api.committed.length == 2);
+        expect(api.committed[1].card, isNot(api.committed.first.card));
+        final gap = api.committed[1].at - api.committed.first.at;
+        // The fake clock advances in 100 ms steps.
+        if (hot && independent) {
+          expect(gap, inInclusiveRange(450, 950));
+        } else {
+          expect(gap, greaterThanOrEqualTo(1200));
+        }
+        final replies = singleBubble ? 2 : 3;
+        await _advance(tester, () => api.committed.length == replies);
+        expect(await _snapshot(tester, _oak), hasLength(1 + replies));
+      },
+    );
+  }
 
   testWidgets('one merged plan delivers its chain off-route and sets unread', (
     tester,

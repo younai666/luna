@@ -2,6 +2,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
+use super::reply_delivery::ReplyAttention;
 use crate::api::provider_config::{
     character_reply_context, elapsed_ms, is_image_provider_ready_internal,
     normalize_and_validate_endpoint, redact_secret, sanitize_model_id,
@@ -531,6 +532,7 @@ async fn complete_chat(
             Err(_) => { memory_unavailable = true; None }
         }
     } else { None };
+    let mut state_attention: Option<ReplyAttention> = None;
     let live_timeline_note = if followup.is_none() && !memory_command {
         if let Ok(store) = Store::current() {
             if let Ok((plan, live)) = crate::living_timeline::ensure_daily_plan_and_live_state(
@@ -541,6 +543,7 @@ async fn complete_chat(
             )
             .await
             {
+                state_attention = Some(live.attention_at(timeline_now_ms));
                 Some(crate::living_timeline::format_live_timeline_tail(
                     timeline_now_ms,
                     timeline_offset_minutes,
@@ -810,6 +813,26 @@ async fn complete_chat(
             let silent_completion =
                 reaction_emoji.is_none() && reply_text.is_empty()
                 && image_gen_request.is_none() && sticker.is_none();
+            let followup_delay_sec = parsed.followup.map(|command| {
+                command.delay_sec.unwrap_or_else(|| {
+                    if followup.is_some() {
+                        state_attention = match super::proactive::load_live_character_state(
+                            timeline_card.id.clone(), now_ms(), timeline_offset_minutes,
+                        ) {
+                            Ok(live) => live.map(|live| live.attention),
+                            Err(_) => {
+                                memory_unavailable = true;
+                                None
+                            }
+                        };
+                    }
+                    let gap = time_context.and_then(|context| {
+                        let previous = parse_message_time(context.previous_message_at.as_deref())?;
+                        Some(source_time?.signed_duration_since(previous).num_milliseconds())
+                    });
+                    state_attention.unwrap_or_default().with_chat_gap(gap).followup_delay_sec()
+                })
+            });
             if followup.is_none() {
                 let ended_at = now_ms();
                 let cue = parsed.state.or_else(|| {
@@ -830,8 +853,8 @@ async fn complete_chat(
             }
             ChatReplyResultDto {
                 checkin_delivery,
-                followup_delay_sec: parsed.followup.map(|(delay, _)| delay),
-                followup_sustain: parsed.followup.map(|(_, sustain)| sustain),
+                followup_delay_sec,
+                followup_sustain: parsed.followup.map(|command| command.sustain),
                 ok: true,
                 status_code,
                 latency_ms: elapsed_ms(started),
@@ -845,7 +868,7 @@ async fn complete_chat(
                 recall_directive,
                 reply_to_message_id,
                 segment_quotes: (!segment_quotes.is_empty()).then_some(segment_quotes),
-                typing_rhythm: parsed.typing_rhythm,
+                typing_rhythm: ReplyTypingRhythm::Steady,
                 memory_unavailable,
                 error_message: String::new(),
                 used_model: model,
@@ -869,10 +892,10 @@ fn keep_reaction(consecutive: u32, recalled: bool, roll: Option<u8>, reaction_on
     !recalled && (consecutive < 2 || roll.is_none_or(|value| value & 1 != 0 || (reaction_only && value & 8 != 0)))
 }
 
-pub(crate) fn proactive_reply_body(text: &str) -> (String, bool, ReplyTypingRhythm) {
+pub(crate) fn proactive_reply_body(text: &str) -> (String, bool) {
     let mut parsed = parse_model_reply(text);
     parsed.discard_localized_sticker_boundary();
-    (parsed.visible.text, parsed.checkin, parsed.typing_rhythm)
+    (parsed.visible.text, parsed.checkin)
 }
 
 fn parse_model_reply(text: &str) -> directives::ParsedSilentDirectives {
@@ -1082,7 +1105,7 @@ fn short_followup_tail(state: ShortFollowupDto) -> String {
         status["direction"] = if state.wrap_up {
             "这是本段最后一轮。把刚才的话说完整，用自己的口气打个趣或留个话头，以正文收尾。"
         } else if state.sustain {
-            "对方正等你持续说。接着上一句推进一小步；事情还在继续，就在这次末尾再附 [[FOLLOWUP:N:sustain]]。"
+            "对方正等你持续说。接着上一句推进一小步，事情还在继续就附 [[FOLLOWUP:sustain]]。"
         } else {
             "顺着你刚才的话多说一点；说完整了就停。"
         }.into();
@@ -1120,8 +1143,7 @@ fn stable_chat_system(base: &str, image_ready: bool) -> String {
 <time_and_pace>
 {local_time}
 {timeline}
-{pace}
-确实想先说一句、隔几秒再接时，才在末尾附 [[FOLLOWUP:N]]（N 为 3–10 秒）。对方明确要你持续说或剧情连续推进，且需要稍后接着发时，用 [[FOLLOWUP:N:sustain]]。short_followup 表示对方还没接话，这一轮只用正文接着自己刚才的话往前说，按需安排下一次续发。wrap_up 为真就把话说完整，以正文自然收尾。
+想先说一句、隔几秒再接时，末尾可附 [[FOLLOWUP]]。对方要你持续说或剧情连续推进时，可附 [[FOLLOWUP:sustain]]。short_followup 表示接着自己刚才的话往下说，wrap_up 为真就自然收尾。
 live_timeline 是你此刻的生活状态。正常聊天中你确实换了地方、改了安排或心情明显转折时，在正文后另起一行写 [[STATE:地点|正在做的事|当下心情]]，只记自己的变化。
 </time_and_pace>
 </system_protocols>"#,
@@ -1136,7 +1158,6 @@ live_timeline 是你此刻的生活状态。正常聊天中你确实换了地方
         recall = recall::PROMPT,
         local_time = directives::LOCAL_TIME_GUIDANCE,
         timeline = directives::TIMELINE_GUIDANCE,
-        pace = directives::PACE_GUIDANCE,
     )
 }
 
@@ -1633,9 +1654,9 @@ mod tests {
             for (tag, markers) in [
                 ("react", &["[[REACT:", "[[SILENT]]"][..]),
                 ("web_search", &["[[WEB_SEARCH:"][..]),
-                ("memory_and_context", &["[[MEM_SEARCH:", "[[REMEMBER:", "[[FORGET:", "[[CHECKIN]]"][..]),
-                ("quote_and_recall", &["[[REPLY_QUOTE:", "[[QREF:", "[[RECALL:"][..]),
-                ("time_and_pace", &["[[LOCAL_TIME:", "[[CHAT_TIME:", "[[PACE:", "[[FOLLOWUP:N:sustain]]", "[[STATE:"][..]),
+                ("memory_and_context", &["[[MEM_SEARCH:", "[[REMEMBER:", "[[FORGET:", "post_event_checkins"][..]),
+                ("quote_and_recall", &["[[REPLY_QUOTE:", "[[QREF:", "[[RECALL]]"][..]),
+                ("time_and_pace", &["[[LOCAL_TIME:", "[[CHAT_TIME:", "[[FOLLOWUP]]", "[[FOLLOWUP:sustain]]", "[[STATE:"][..]),
             ] {
                 let (_, rest) = prefix.split_once(&format!("<{tag}>")).unwrap();
                 let (block, _) = rest.split_once(&format!("</{tag}>")).unwrap();
@@ -1643,6 +1664,9 @@ mod tests {
             }
             for marker in ["<image_gen>", "[[GEN_IMAGE:", "[[GEN_GIF:"] {
                 assert_eq!(prefix.contains(marker), image_ready);
+            }
+            for retired in ["[[PACE:", "[[CHECKIN]]", "[[RECALL:", "[[FOLLOWUP:N"] {
+                assert!(!prefix.contains(retired), "{retired}");
             }
             let system = chat_system_with_card(card_prompt, Some("只说一句"), image_ready);
             assert!(system.strip_prefix(&prefix).unwrap().starts_with("\n\n<turn_override>\n"));
@@ -2206,7 +2230,7 @@ mod tests {
     }
 
     #[test]
-    fn leading_pace_quote_and_reaction_coexist_in_any_order() {
+    fn a_retired_pace_marker_preserves_leading_quotes_and_reactions_in_any_order() {
         let tags = ["[[PACE:B]]", "［［ qref ： ２ ］ ］", "［［react：🌙］］"];
         let body = "我是说这一句。\n也可以这样。";
         for order in [
@@ -2221,11 +2245,6 @@ mod tests {
                 let headers = order.map(|index| tags[index]).join(separator);
                 let raw = format!("<think>hidden</think>\n{headers}{separator}{body}");
                 let parsed = parse_model_reply(&raw);
-                assert_eq!(
-                    parsed.typing_rhythm,
-                    ReplyTypingRhythm::SinglePause,
-                    "{raw}"
-                );
                 assert_eq!(parsed.visible.quotes, [(0, 2)], "{raw}");
                 assert_eq!(parsed.reaction_emoji.as_deref(), Some("🌙"), "{raw}");
                 assert_eq!(parsed.visible.text, body);

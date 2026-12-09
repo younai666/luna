@@ -475,7 +475,8 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
         }),
         execute_proactive_tick_with_runner(&store, &card_b, now, 8 * 60, 20, |_, user| async move {
             assert!(user.contains("post_event_checkins") && user.contains("参加乐团面试"));
-            Ok("[[PACE:B]]\n刚在公园看到一只三花猫。\n过来了！\n给你看看～\n前两天发挥得怎么样？[[CHECKIN]]".to_string())
+            assert!(!user.contains("[[CHECKIN]]"));
+            Ok("其实刚在公园看到一只三花猫。\n过来了！\n给你看看～\n前两天乐团面试怎么样？".to_string())
         }),
     );
 
@@ -486,7 +487,7 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(st_a.consecutive_unread, 1);
 
     assert_eq!(res_b.action, ProactiveTickAction::Sent);
-    assert_eq!(res_b.bubbles, ["刚在公园看到一只三花猫", "过来了！", "给你看看～", "前两天发挥得怎么样？"]);
+    assert_eq!(res_b.bubbles, ["其实刚在公园看到一只三花猫", "过来了！", "给你看看～", "前两天乐团面试怎么样？"]);
     assert!(store.reserve_event_checkin(&card_b.id,"2026-12-05",now+3_600_000).unwrap().is_none());
     let st_b = load_proactive_state(&store, &card_b.id).unwrap();
     assert_eq!(st_b.sent_today_count, 1);
@@ -498,7 +499,7 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     assert_eq!(pending[0].card_id, "role_b");
     assert_eq!(pending[0].kind, "proactive");
     assert_eq!(pending[0].ai_segments, res_b.bubbles);
-    assert_eq!(pending[0].typing_rhythm, ReplyTypingRhythm::SinglePause);
+    assert_eq!(pending[0].typing_rhythm, ReplyTypingRhythm::Steady);
     assert!(res_b.delivery_timing[0].pause_at_ms.is_some());
     assert_eq!(pending[0].delivery_timing.as_deref(), Some(res_b.delivery_timing.as_slice()));
 }
@@ -643,6 +644,36 @@ fn checkin_reservations_expire_release_or_commit_once_after_delivery() {
 }
 
 #[test]
+fn natural_checkin_records_a_keyword_match_after_the_matching_bubble_lands() {
+    let fixture = TempFixture::new("keyword-checkin");
+    let store = Store::at(&fixture.0).unwrap();
+    let day = "2026-12-05";
+    let at = ts_ms(2026, 12, 5, 12, 0);
+    seed_checkin(&store, "role", "event", "2026-12-04");
+    store.write_with(|tx| {
+        tx.execute(
+            "UPDATE memories SET content='参加城市青少年乐团的春季试音' WHERE note_id='event'",
+            [],
+        )?;
+        Ok(())
+    }).unwrap();
+    let mut event = store.reserve_event_checkin("role", day, at).unwrap().unwrap();
+    let small_talk = "昨天过得还顺利吗？".to_owned();
+    let witness = "青少年乐团那边，试音顺利吗？".to_owned();
+    assert_eq!(event.prepare_delivery(std::slice::from_ref(&small_talk), false).unwrap(), None);
+    assert_eq!(
+        event.prepare_delivery(&[witness.clone(), small_talk.clone()], false).unwrap(),
+        Some(witness.clone()),
+    );
+    store.write_with(|tx| {
+        assert_eq!(Store::confirm_reserved_checkin(tx, "role", &small_talk, at + 1)?, 0);
+        assert_eq!(Store::confirm_reserved_checkin(tx, "role", &witness, at + 2)?, 1);
+        assert_eq!(Store::confirm_reserved_checkin(tx, "role", &witness, at + 3)?, 0);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
     let fixture = TempFixture::new("v5_upgrade");
     let db_path = fixture.0.join("memory.sqlite3");
@@ -685,7 +716,6 @@ fn sqlite_v5_to_v7_smooth_upgrade_and_inbox_merge_consistency() {
         "chat_1",
         &["早呀宝宝".into(), "起床了吗".into()],
         crate::api::reply_delivery::ReplyAttention::Regular,
-        ReplyTypingRhythm::Steady,
         1_733_324_400_000,
         1_733_324_400_000,
         8 * 60,

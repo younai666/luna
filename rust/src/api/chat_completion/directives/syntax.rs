@@ -1,4 +1,4 @@
-use crate::api::chat_completion::{ai_reply_quote, ReplyTypingRhythm};
+use crate::api::chat_completion::ai_reply_quote;
 
 pub(super) const REMEMBER_TAG: &str = "REMEMBER";
 
@@ -231,7 +231,6 @@ pub(super) struct ReplyHeader<'a> {
     pub(in crate::api::chat_completion::directives) value: &'a str,
     pub(in crate::api::chat_completion::directives) tail: &'a str,
     pub(in crate::api::chat_completion::directives) complete: bool,
-    pub(in crate::api::chat_completion::directives) closed: &'a str,
 }
 
 pub(super) fn reply_header(raw: &str) -> Option<ReplyHeader<'_>> {
@@ -270,7 +269,6 @@ pub(super) fn reply_header(raw: &str) -> Option<ReplyHeader<'_>> {
             tail
         },
         complete: matching_brackets(open, closed) && (!wrapped || tail.starts_with('`')),
-        closed,
     })
 }
 
@@ -280,20 +278,6 @@ pub(super) fn leading_headers(mut raw: &str) -> impl Iterator<Item = ReplyHeader
         raw = header.tail;
         Some(header)
     })
-}
-
-pub(super) fn leading_typing_rhythm(raw: &str) -> ReplyTypingRhythm {
-    leading_headers(raw)
-        .find(|header| {
-            header.complete
-                && header.label.eq_ignore_ascii_case(PACE_TAG)
-                && header.closed.chars().all(|ch| CLOSE.contains(&ch))
-        })
-        .map_or(ReplyTypingRhythm::Steady, |header| match header.value {
-            "B" | "b" | "Ｂ" | "ｂ" => ReplyTypingRhythm::SinglePause,
-            "C" | "c" | "Ｃ" | "ｃ" => ReplyTypingRhythm::DoublePause,
-            _ => ReplyTypingRhythm::Steady,
-        })
 }
 
 pub(super) fn is_partial_marker(label: &str, suffix: &str, open_count: usize, tag: &str) -> bool {

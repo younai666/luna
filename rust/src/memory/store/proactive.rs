@@ -1,6 +1,7 @@
 use rusqlite::{params, OptionalExtension};
 
 use super::{DbResult, Store};
+use crate::memory::terms::Keywords;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProactiveMemorySummary {
@@ -65,8 +66,7 @@ const EVENT_WORDS: &[&[&str]] = &[
 ];
 
 impl EventCheckin {
-    // The model flags a paraphrased question on the last line. An explicit
-    // reference to the original topic also counts when the marker is omitted.
+    // Stage a witness from the actual bubble so only its delivery consumes the lease.
     pub(crate) fn prepare_delivery(
         &mut self,
         bubbles: &[String],
@@ -83,11 +83,13 @@ impl EventCheckin {
 
     pub(crate) fn delivery_line<'a>(&self, bubbles: &'a [String], flagged: bool) -> Option<&'a str> {
         let content = self.content.to_lowercase();
+        let keywords = Keywords::new([self.content.clone()]);
         let matched = bubbles.iter().rev().find(|line| {
             let text = line.to_lowercase();
             EVENT_WORDS.iter().any(|group| {
                 group.iter().any(|w| content.contains(w)) && group.iter().any(|w| text.contains(w))
             }) || (!text.is_empty() && text.contains(content.trim()))
+                || keywords.grade(line, true).relevance >= 1.2
         });
         matched.or_else(|| bubbles.last().filter(|_| flagged))
             .map(|line| line.trim()).filter(|line| !line.is_empty())

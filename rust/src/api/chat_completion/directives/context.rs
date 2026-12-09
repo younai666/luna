@@ -25,13 +25,30 @@ pub(in crate::api::chat_completion) fn strip_request_context(raw: &str) -> Cow<'
     }
 }
 
-fn parse_followup_value(suffix: &str) -> Option<(u32, bool)> {
-    let value = suffix.trim().strip_prefix([':', '：'])?;
-    let mut parts = value.split([':', '：']).map(str::trim);
-    let delay = parts.next()?.parse::<i64>().ok()?.clamp(3, 10) as u32;
-    let mode = parts.next();
-    (parts.next().is_none() && mode.is_none_or(|s| s.eq_ignore_ascii_case("sustain")))
-        .then_some((delay, mode.is_some()))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::api::chat_completion) struct FollowupDirective {
+    pub delay_sec: Option<u32>,
+    pub sustain: bool,
+}
+
+fn parse_followup_value(suffix: &str) -> Option<FollowupDirective> {
+    let suffix = suffix.trim();
+    if suffix.is_empty() {
+        return Some(FollowupDirective { delay_sec: None, sustain: false });
+    }
+    let value = suffix.strip_prefix([':', '：'])?.trim();
+    if value.eq_ignore_ascii_case("sustain") {
+        return Some(FollowupDirective { delay_sec: None, sustain: true });
+    }
+    let (seconds, mode) = match value.split_once([':', '：']) {
+        Some((seconds, mode)) if mode.trim().eq_ignore_ascii_case("sustain") => (seconds.trim(), true),
+        Some(_) => return None,
+        None => (value, false),
+    };
+    Some(FollowupDirective {
+        delay_sec: Some(seconds.parse::<i64>().ok()?.clamp(3, 10) as u32),
+        sustain: mode,
+    })
 }
 
 fn is_pace_marker(label: &str, suffix: &str, open_count: usize) -> bool {
@@ -110,9 +127,8 @@ pub(super) struct ReplyMarkers {
         Option<crate::living_timeline::ScheduleMutationCue>,
     pub(in crate::api::chat_completion::directives) silent: bool,
     pub(in crate::api::chat_completion::directives) checkin: bool,
-    pub(in crate::api::chat_completion::directives) followup: Option<(u32, bool)>,
+    pub(in crate::api::chat_completion::directives) followup: Option<FollowupDirective>,
     pub(in crate::api::chat_completion::directives) quotes: Vec<QuoteAnchor>,
-    pub(in crate::api::chat_completion::directives) pace: usize,
 }
 
 pub(super) fn strip_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, ReplyMarkers) {
@@ -238,7 +254,6 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             || is_index
             || is_incomplete_reaction;
         let (payload, stop) = if is_reply_marker {
-            markers.pace += usize::from(is_pace);
             let end = suffix
                 .find(['\r', '\n', '[', '【', '［', ']', '】', '］'])
                 .unwrap_or(suffix.len());
@@ -448,7 +463,6 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             let retained = match bare_kind(line) {
                 None => line,
                 Some(marker) => {
-                    markers.pace += usize::from(matches!(marker, BareMarker::Pace));
                     if !matches!(marker, BareMarker::Context) {
                         // A missing opening bracket still has an unambiguous end.
                         line.find(CLOSE).map_or("", |close| {

@@ -1029,7 +1029,6 @@ async fn prepare_current(
         .find(|member| member.card_id == card)
         .map(|member| &member.nickname)
         .ok_or("群成员已移除")?;
-    let rhythm = parsed.rhythm();
     let reaction = parsed.reaction(&prompt.quote_ids);
     let image_allowed = matches!(image, Some(formatter::ImagePermission::Allowed | formatter::ImagePermission::Requested))
         && request_image.allowed_for(card, plan.image_attempts.as_deref().unwrap_or_default());
@@ -1108,7 +1107,7 @@ async fn prepare_current(
         next_message_index: 0,
         completed: false,
         attention: condition.attention(),
-        rhythm,
+        rhythm: ReplyTypingRhythm::Steady,
         pending_reaction,
         image,
     };
@@ -1448,6 +1447,7 @@ mod tests {
                         turn_id: active.id,
                         user_message_id: user.into(),
                         mode: GroupTurnMode::Respond,
+                        hot: false,
                         speakers: cards
                             .iter()
                             .map(|&card| GroupSpeakerPlanDto {

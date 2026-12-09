@@ -6210,6 +6210,7 @@ impl SseDecode for crate::api::group_chat::GroupTurnPlanDto {
         let mut var_turnId = <String>::sse_decode(deserializer);
         let mut var_userMessageId = <String>::sse_decode(deserializer);
         let mut var_mode = <crate::api::group_chat::GroupTurnMode>::sse_decode(deserializer);
+        let mut var_hot = <bool>::sse_decode(deserializer);
         let mut var_speakers =
             <Vec<crate::api::group_chat::GroupSpeakerPlanDto>>::sse_decode(deserializer);
         let mut var_reactions =
@@ -6222,6 +6223,7 @@ impl SseDecode for crate::api::group_chat::GroupTurnPlanDto {
             turn_id: var_turnId,
             user_message_id: var_userMessageId,
             mode: var_mode,
+            hot: var_hot,
             speakers: var_speakers,
             reactions: var_reactions,
             late_lurker: var_lateLurker,
@@ -10030,6 +10032,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::group_chat::GroupTurnPlanDto 
             self.turn_id.into_into_dart().into_dart(),
             self.user_message_id.into_into_dart().into_dart(),
             self.mode.into_into_dart().into_dart(),
+            self.hot.into_into_dart().into_dart(),
             self.speakers.into_into_dart().into_dart(),
             self.reactions.into_into_dart().into_dart(),
             self.late_lurker.into_into_dart().into_dart(),
@@ -12059,6 +12062,7 @@ impl SseEncode for crate::api::group_chat::GroupTurnPlanDto {
         <String>::sse_encode(self.turn_id, serializer);
         <String>::sse_encode(self.user_message_id, serializer);
         <crate::api::group_chat::GroupTurnMode>::sse_encode(self.mode, serializer);
+        <bool>::sse_encode(self.hot, serializer);
         <Vec<crate::api::group_chat::GroupSpeakerPlanDto>>::sse_encode(self.speakers, serializer);
         <Vec<crate::api::group_chat::GroupReactionDto>>::sse_encode(self.reactions, serializer);
         <Option<String>>::sse_encode(self.late_lurker, serializer);

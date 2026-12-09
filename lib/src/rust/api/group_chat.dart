@@ -786,6 +786,7 @@ class GroupTurnPlanDto {
   final String turnId;
   final String userMessageId;
   final GroupTurnMode mode;
+  final bool hot;
   final List<GroupSpeakerPlanDto> speakers;
   final List<GroupReactionDto> reactions;
   final String? lateLurker;
@@ -802,6 +803,7 @@ class GroupTurnPlanDto {
     required this.turnId,
     required this.userMessageId,
     required this.mode,
+    required this.hot,
     required this.speakers,
     required this.reactions,
     this.lateLurker,
@@ -815,6 +817,7 @@ class GroupTurnPlanDto {
       turnId.hashCode ^
       userMessageId.hashCode ^
       mode.hashCode ^
+      hot.hashCode ^
       speakers.hashCode ^
       reactions.hashCode ^
       lateLurker.hashCode ^
@@ -830,6 +833,7 @@ class GroupTurnPlanDto {
           turnId == other.turnId &&
           userMessageId == other.userMessageId &&
           mode == other.mode &&
+          hot == other.hot &&
           speakers == other.speakers &&
           reactions == other.reactions &&
           lateLurker == other.lateLurker &&

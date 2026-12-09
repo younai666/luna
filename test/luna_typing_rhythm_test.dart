@@ -83,6 +83,54 @@ void main() {
     expect(verySlow.single.deliverAtMs, 15620);
   });
 
+  test('automatic pauses follow turn cues and are capped at two', () {
+    final timeline = plan(['收到啦', '不过说真的', '我想想…', '算了先聊这件事']);
+    expect(timeline.map((bubble) => bubble.pauseAtMs != null), [
+      false,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  testWidgets('a reflective first bubble types, goes quiet, then resumes', (
+    tester,
+  ) async {
+    final now = clock.now().millisecondsSinceEpoch;
+    final timing = plan(
+      ['我想了想还是这样'],
+      attention: ReplyAttention.reflective,
+      ready: now - 5000,
+      result: now,
+    ).single;
+    final lead = timing.pauseAtMs!.toInt() - timing.typingAtMs.toInt();
+    final quiet = timing.resumeAtMs!.toInt() - timing.pauseAtMs!.toInt();
+    final tail = timing.deliverAtMs.toInt() - timing.resumeAtMs!.toInt();
+    expect(lead, inInclusiveRange(1200, 1600));
+    expect(quiet, inInclusiveRange(1500, 2000));
+    expect(tail, inInclusiveRange(500, 800));
+
+    final states = <bool>[];
+    late final LunaTypingRhythm typing;
+    typing = LunaTypingRhythm(
+      () => states.add(typing.visible),
+      nowMs: () => clock.now().millisecondsSinceEpoch,
+    );
+    var delivered = false;
+    unawaited(typing.waitForDelivery(timing).then((_) => delivered = true));
+    expect(states, [true]);
+    await tester.pump(Duration(milliseconds: lead + quiet - 100));
+    expect(states, [true, false]);
+    expect(typing.bubbleImminent, isFalse);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(states, [true, false, true]);
+    expect(typing.bubbleImminent, isTrue);
+    expect(delivered, isFalse);
+    await tester.pump(Duration(milliseconds: tail));
+    expect(states, [true, false, true, false]);
+    expect(delivered, isTrue);
+  });
+
   testWidgets(
     'a short preloaded followup shows typing just before its due time',
     (tester) async {

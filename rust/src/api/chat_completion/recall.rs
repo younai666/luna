@@ -5,8 +5,7 @@ use super::ChatInteractionContextDto;
 
 pub(super) const HISTORY_NOTE: &str = "【角色已撤回｜仅供续聊】";
 pub(super) const HISTORY_GUIDANCE: &str = "历史里的「角色已撤回｜仅供续聊」是你先前收回的话，只用于理解来龙去脉。事实和承诺以改口后的说法为准。";
-pub(super) const PROMPT: &str = "本轮 recall_window 为 true，且你自己刚发出的短句确实需要改口时，纯文字回复可撤回一次。比如心意说得太直想含蓄些、说漏了已有的惊喜，或写错了能从上下文核实的称呼或时间。\n\
-    依次发三行：原短句（最多 60 字）、单独一行的撤回指令、自然的补救。害羞用 [[RECALL:shy]]，说漏嘴用 [[RECALL:slip]]，笔误用 [[RECALL:typo]]。提起旧话或对方要求撤回时，照常接话。";
+pub(super) const PROMPT: &str = "本轮 recall_window 为 true，话说得太直想含蓄些，或差点说漏嘴时，纯文字回复可撤回一次。依次发三行：原短句（最多 60 字）、单独一行 [[RECALL]]、自然的改口。";
 
 pub(super) fn hide_history_notes(raw: &str) -> String {
     raw.lines()
@@ -62,12 +61,14 @@ fn is_command_line(line: &str) -> bool {
     let Some(end) = body.find(CLOSE) else {
         return false;
     };
+    let command = body[..end].trim();
     matching_brackets(opening, &body[end..])
-        && body[..end]
-            .split_once([':', '：'])
-            .is_some_and(|(label, reason)| {
+        && match command.split_once([':', '：']) {
+            Some((label, reason)) => {
                 label.trim().eq_ignore_ascii_case("RECALL") && is_reason(reason.trim())
-            })
+            }
+            None => command.eq_ignore_ascii_case("RECALL"),
+        }
 }
 
 /// Locate the first explicit command with an authored draft outside a code fence.
@@ -153,9 +154,9 @@ mod tests {
 
     #[test]
     fn a_strict_recall_keeps_its_draft_out_of_stable_text() {
-        for reason in ["shy", "slip", "typo"] {
+        for command in ["[[RECALL]]", "[[RECALL:shy]]", "[[RECALL:slip]]", "[[RECALL:typo]]"] {
             let raw =
-                format!("我在听\r\n差点就说喜欢你了\r\n[[RECALL:{reason}]]\r\n我是说，记得带伞");
+                format!("我在听\r\n差点就说喜欢你了\r\n{command}\r\n我是说，记得带伞");
             let parsed = super::super::parse_model_reply(&raw);
             assert_eq!(parsed.visible.text, "我在听\n我是说，记得带伞");
             let plan = parsed.recall.unwrap();

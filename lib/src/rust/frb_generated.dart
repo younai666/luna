@@ -6615,18 +6615,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   GroupTurnPlanDto dco_decode_group_turn_plan_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return GroupTurnPlanDto(
       turnId: dco_decode_String(arr[0]),
       userMessageId: dco_decode_String(arr[1]),
       mode: dco_decode_group_turn_mode(arr[2]),
-      speakers: dco_decode_list_group_speaker_plan_dto(arr[3]),
-      reactions: dco_decode_list_group_reaction_dto(arr[4]),
-      lateLurker: dco_decode_opt_String(arr[5]),
-      aiStickerBudget: dco_decode_u_32(arr[6]),
-      mergedUserMessageIds: dco_decode_opt_list_String(arr[7]),
-      imageAttempts: dco_decode_opt_list_String(arr[8]),
+      hot: dco_decode_bool(arr[3]),
+      speakers: dco_decode_list_group_speaker_plan_dto(arr[4]),
+      reactions: dco_decode_list_group_reaction_dto(arr[5]),
+      lateLurker: dco_decode_opt_String(arr[6]),
+      aiStickerBudget: dco_decode_u_32(arr[7]),
+      mergedUserMessageIds: dco_decode_opt_list_String(arr[8]),
+      imageAttempts: dco_decode_opt_list_String(arr[9]),
     );
   }
 
@@ -9175,6 +9176,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_turnId = sse_decode_String(deserializer);
     var var_userMessageId = sse_decode_String(deserializer);
     var var_mode = sse_decode_group_turn_mode(deserializer);
+    var var_hot = sse_decode_bool(deserializer);
     var var_speakers = sse_decode_list_group_speaker_plan_dto(deserializer);
     var var_reactions = sse_decode_list_group_reaction_dto(deserializer);
     var var_lateLurker = sse_decode_opt_String(deserializer);
@@ -9185,6 +9187,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       turnId: var_turnId,
       userMessageId: var_userMessageId,
       mode: var_mode,
+      hot: var_hot,
       speakers: var_speakers,
       reactions: var_reactions,
       lateLurker: var_lateLurker,
@@ -12156,6 +12159,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.turnId, serializer);
     sse_encode_String(self.userMessageId, serializer);
     sse_encode_group_turn_mode(self.mode, serializer);
+    sse_encode_bool(self.hot, serializer);
     sse_encode_list_group_speaker_plan_dto(self.speakers, serializer);
     sse_encode_list_group_reaction_dto(self.reactions, serializer);
     sse_encode_opt_String(self.lateLurker, serializer);

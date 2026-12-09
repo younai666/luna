@@ -58,6 +58,17 @@ internal class LunaBackgroundBridge(
                     result.success(true)
                 }
 
+                "trimRoleNotificationDelivery" -> {
+                    val eventId = call.argument<String>("eventId")
+                    val keepThrough = call.argument<Number>("keepThroughMs")?.toLong()
+                    if (eventId.isNullOrBlank() || keepThrough == null) {
+                        result.error("INVALID_ARGS", "Missing eventId or keepThroughMs.", null)
+                        return@setMethodCallHandler
+                    }
+                    LunaNotificationManager.trimRoleDelivery(eventId, keepThrough)
+                    result.success(null)
+                }
+
                 "consumeInitialDeepLink" -> {
                     result.success(LunaForegroundState.consumePendingDeepLink())
                 }

@@ -28,7 +28,7 @@ pub(crate) use search::MemorySearch;
 pub(crate) use store::{DbResult, ProactiveMemorySummary, RoleProactiveContext, Store};
 pub(crate) use timeline::asks_about_chat;
 
-pub(crate) const CHECKIN_GUIDANCE: &str = "post_event_checkins 是对方近期刚结束的事。只在话题合适、结果还没聊过时，在最后一句顺口关心并附 [[CHECKIN]]；不合适就略过，告别时别另起话头。";
+pub(crate) const CHECKIN_GUIDANCE: &str = "post_event_checkins 是对方近期刚结束的事。话题合适、结果还没聊过时，顺口关心一句。";
 
 pub(crate) const IMPRESSION_LIMIT: usize = 560;
 pub(crate) const RECENT_QUERY_MESSAGES: usize = 4;

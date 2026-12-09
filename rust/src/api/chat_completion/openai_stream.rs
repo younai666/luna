@@ -333,7 +333,7 @@ impl OpenAiStream {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{parse_model_reply, ReplyTypingRhythm};
+    use super::super::parse_model_reply;
     use super::*;
 
     #[test]
@@ -359,7 +359,6 @@ mod tests {
         let result = parse_model_reply(&stream.finish().unwrap());
         assert_eq!(result.visible.text, "那件事呀。\n还记得\n晚安");
         assert_eq!(result.visible.quotes, [(0, 2), ("那件事呀。\n".len(), 1)]);
-        assert_eq!(result.typing_rhythm, ReplyTypingRhythm::DoublePause);
         assert_eq!(result.reaction_emoji.as_deref(), Some("🌙"));
     }
 

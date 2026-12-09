@@ -274,15 +274,16 @@ extension _LunaBackgroundSync on LunaChatEngine {
     }
   }
 
-  Future<void> _ackInboxAfterSave(List<String> ids, Future<bool> saved) async {
+  Future<bool> _ackInboxAfterSave(List<String> ids, Future<bool> saved) async {
     final committed = await saved;
     if ((!committed && LunaChatStorage.isPersistenceAvailable) || ids.isEmpty) {
-      return;
+      return false;
     }
     for (final id in ids) {
       _rememberMergedEventId(id);
     }
     await LunaRustBridge.ackBackgroundInboxEvents(ids);
+    return true;
   }
 
   Future<List<LunaNativeDetachedJob>> _fetchActiveDetachedJobs() async {

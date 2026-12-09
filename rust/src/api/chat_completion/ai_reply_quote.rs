@@ -74,8 +74,8 @@ impl<'a> ReplyTargets<'a> {
             }
         }
         if single_user_message_id.is_some() && !ambiguous {
-            // An ordinary one-bubble turn only has a plausible callback to the last exchange.
-            entries.retain(|(index, _)| turns.len() - 1 - index <= 2);
+            // Keep a recent image available without numbering ordinary text exchanges.
+            entries.retain(|(index, target)| turns.len() - 1 - index <= 2 && target.photo_index.is_some());
             entries.truncate(1);
         }
         Self { entries }
@@ -254,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_current_bubble_gets_at_most_one_callback_from_the_previous_exchange() {
+    fn a_single_current_bubble_only_lists_a_recent_image_callback() {
         let turn = |role: &str, id: &str| ChatTurnInput {
             role: role.into(),
             content: "一句".into(),
@@ -267,7 +267,7 @@ mod tests {
                 photo_index: None,
             }]),
         };
-        let turns = [
+        let mut turns = [
             turn("user", "older"),
             turn("assistant", "older-response"),
             turn("user", "previous"),
@@ -275,8 +275,23 @@ mod tests {
             turn("user", "current"),
         ];
         let targets = ReplyTargets::new(&turns, Some("current"));
+        assert!(targets.catalog(&turns).is_empty());
+        assert_eq!(targets.resolve(1), None);
+        assert!(!super::super::runtime_context_note(
+            &crate::memory::DialogueContext::default(), &targets.catalog(&turns), false, None, None,
+        ).is_some_and(|note| note.contains("quote_targets")));
+
+        turns[2].images.push(super::super::ChatImageInput {
+            mime_type: "image/png".into(),
+            base64_data: "AA==".into(),
+            file_path: None,
+            is_sticker: None,
+        });
+        turns[2].reply_targets.as_mut().unwrap()[0].photo_index = Some(1);
+        let targets = ReplyTargets::new(&turns, Some("current"));
         assert_eq!(targets.resolve(1), Some("previous"));
         assert_eq!(targets.resolve(2), None);
+        assert_eq!(targets.catalog(&turns)[0].image, Some(1));
         let sparse = [
             turns[0].clone(),
             turns[1].clone(),

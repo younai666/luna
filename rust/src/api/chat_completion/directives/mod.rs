@@ -1,5 +1,5 @@
 use crate::api::chat_completion::segmentation::{RecallBoundary, ReplyBody};
-use crate::api::chat_completion::{recall, ImageGenDirectiveDto, ReplyTypingRhythm};
+use crate::api::chat_completion::{recall, ImageGenDirectiveDto};
 use crate::api::provider_config::strip_thinking_blocks;
 use crate::memory::{ForgetTarget, RememberNote};
 use crate::stickers::StickerQuery;
@@ -13,7 +13,7 @@ use cleaning::{
 use context::strip_context;
 use media::{find_json_object_end, parse_image_directive_json};
 use syntax::{
-    consume_closing_brackets, is_valid_reaction_emoji, leading_typing_rhythm,
+    consume_closing_brackets, is_valid_reaction_emoji,
     match_directive_header, memory_header, memory_payload, partial_media_header, web_search_header,
     DirectiveKind, MEM_SEARCH_TAG,
 };
@@ -47,7 +47,6 @@ pub(super) const DIALOGUE_QUOTES_GUIDANCE: &str = concat!(
     "speaker 区分用户和角色。scope 为 same_day 或 recent_conversation 时说明实际范围。"
 );
 
-pub(super) const PACE_GUIDANCE: &str = "确实欲言又止或反复斟酌时，可在正文前选用 [[PACE:B]]（停顿一次）或 [[PACE:C]]（停顿两次），和其他起始指令一起放在前面。";
 pub(super) const STICKER_GUIDANCE: &str = "\n<stickers>可偶尔用 [[STICKER:情绪或画面关键词]] 发一张表情。关键词用一个简短中文词。贴合角色与当下语境，允许嘴硬反差或纯图回击。指令可放正文前后，平时克制，别复读情绪。[表情包: …] 是画面资料，配字不是对方原话。</stickers>";
 
 pub(super) fn valid_reaction_emoji(value: &str) -> bool {
@@ -88,7 +87,7 @@ pub(super) struct ParsedSilentDirectives {
     pub state: Option<crate::living_timeline::ScheduleMutationCue>,
     pub silent: bool,
     pub checkin: bool,
-    pub followup: Option<(u32, bool)>,
+    pub followup: Option<context::FollowupDirective>,
     pub(super) visible: ReplyBody,
     pub(super) post_image: ReplyBody,
     pub(super) reaction_emoji: Option<String>,
@@ -102,7 +101,6 @@ pub(super) struct ParsedSilentDirectives {
     pub(super) remember: Vec<RememberNote>,
     pub(super) forget: Option<String>,
     pub(super) image_quote_slot: Option<usize>,
-    pub(super) typing_rhythm: ReplyTypingRhythm,
 }
 
 impl ParsedSilentDirectives {
@@ -166,7 +164,6 @@ impl ParsedSilentDirectives {
 }
 
 pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
-    let typing_rhythm = leading_typing_rhythm(raw);
     // Strip echoes before parsing other tags so their payloads cannot inherit the note.
     let (without_request_context, mut markers) = strip_context(raw, true);
     let without_bare_memory =
@@ -462,11 +459,6 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
         recall,
         remember,
         forget,
-        typing_rhythm: if markers.pace == 1 {
-            typing_rhythm
-        } else {
-            ReplyTypingRhythm::Steady
-        },
     }
 }
 

@@ -212,7 +212,7 @@ impl Archive {
             })
             .take(4)
             .collect();
-        (threads.len() >= 2 && has_new_evidence).then_some(threads)
+        (!threads.is_empty() && has_new_evidence).then_some(threads)
     }
 
     pub(super) fn commit(

@@ -113,6 +113,7 @@ async fn ten_person_daily_and_hot_turns_are_ranked_and_capped() {
             .schedule(director::DEADLINE, async |_, _| None)
             .await;
         assert!((1..=3).contains(&plan.speakers.len()));
+        assert!(!plan.hot);
         assert!(plan
             .speakers
             .iter()
@@ -137,6 +138,7 @@ async fn ten_person_daily_and_hot_turns_are_ranked_and_capped() {
         r#"{"mode":"respond","speakers":[{"n":1},{"n":1},{"n":2,"after":1},{"n":3,"after":2},{"n":4,"after":3},{"n":5,"after":4},{"n":8}],"reactions":[{"n":1,"emoji":"😂"},{"n":5,"emoji":"text"},{"n":6,"emoji":"👍"}]}"#.into()
     )).await;
     assert_eq!(plan.speakers.len(), 4);
+    assert!(plan.hot);
     assert_eq!(
         plan.speakers
             .iter()
@@ -618,6 +620,7 @@ fn planned_reactions_target_peer_media_and_commit_at_most_once() {
         let reaction = GroupReactionDto { card_id: "card_0".into(), emoji: "👀".into(), message_id: Some("photo".into()) };
         let plan = storage::set_plan(db, group, GroupTurnPlanDto {
             turn_id: turn.id.clone(), user_message_id: user.message_id.clone(), mode: GroupTurnMode::ReactOnly,
+            hot: false,
             speakers: vec![], reactions: vec![reaction.clone()], late_lurker: None,
             ai_sticker_budget: 1, merged_user_message_ids: None, image_attempts: None,
         })?;
@@ -1701,6 +1704,7 @@ fn merged_burst_keeps_earlier_rounds_in_sticker_cooldown() {
                     turn_id: turn.id.clone(),
                     user_message_id: turn.user_id,
                     mode: GroupTurnMode::Silent,
+                    hot: false,
                     speakers: Vec::new(),
                     reactions: Vec::new(),
                     late_lurker: None,

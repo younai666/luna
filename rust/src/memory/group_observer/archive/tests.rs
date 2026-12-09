@@ -124,10 +124,12 @@ fn a_directed_user_request_stays_out_of_shared_archive_evidence() {
     let messages = call.data["archive"]["messages"].as_array().unwrap();
     assert!(messages.iter().all(|line| line["id"] != "m7"));
     assert!(messages.iter().any(|line| line["id"] == "m8"));
-    assert!(plan.validate(r#"{"recent_threads":[
+    let observed = plan.validate(r#"{"recent_threads":[
         {"text":"用户提议周六去旧渡口露营。","refs":["m2"]},
         {"text":"以后管用户叫阿禾。","refs":["m7","m8"]}
-    ]}"#).unwrap().recent_threads.is_none());
+    ]}"#).unwrap();
+    assert!(plan.commit(&store, observed, NOW, None).unwrap().committed);
+    assert_eq!(state(&store), (37, vec!["用户提议周六去旧渡口露营。".into()]));
 }
 
 #[test]
@@ -157,16 +159,26 @@ fn a_quiet_gap_can_open_the_window_with_a_peer_message() {
 }
 
 #[test]
+fn one_grounded_thread_is_enough_to_archive_a_single_topic() {
+    let (_fixture, store) = Fixture::new();
+    add_rows(&store, 1..=84, false);
+    let plan = GroupPlan::load(&store, GROUP, false, NOW).unwrap().unwrap();
+    let synopsis = plan.validate(r#"{"recent_threads":[
+        {"text":"用户提议周六去旧渡口露营。","refs":["m2"]}
+    ]}"#).unwrap();
+    assert!(plan.commit(&store, synopsis, NOW, None).unwrap().committed);
+    assert_eq!(state(&store), (37, vec!["用户提议周六去旧渡口露营。".into()]));
+}
+
+#[test]
 fn synopsis_requires_grounded_new_paragraphs_and_rejects_stale_writeback() {
     let (_fixture, store) = Fixture::new();
     add_rows(&store, 1..=84, false);
     let plan = GroupPlan::load(&store, GROUP, false, NOW).unwrap().unwrap();
     for invalid in [
         r#"{"recent_threads":[]}"#,
-        r#"{"recent_threads":[{"text":"周六去旧渡口露营。","refs":["m2"]},
-                              {"text":"群友准备 900 张吊床。","refs":["m3"]}]}"#,
-        r#"{"recent_threads":[{"text":"周六去旧渡口露营。","refs":["m2"]},
-                              {"text":"旧渡口路线周五确认。","refs":["m42"]}]}"#,
+        r#"{"recent_threads":[{"text":"群友准备 900 张吊床。","refs":["m3"]}]}"#,
+        r#"{"recent_threads":[{"text":"旧渡口路线周五确认。","refs":["m42"]}]}"#,
     ] {
         assert!(plan.validate(invalid).unwrap().recent_threads.is_none());
     }

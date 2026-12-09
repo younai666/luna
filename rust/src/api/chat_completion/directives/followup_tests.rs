@@ -27,15 +27,19 @@ fn state_and_closing_markers_are_hidden_and_only_complete_commands_act() {
 #[test]
 fn only_a_complete_terminal_command_schedules_a_followup() {
     for (marker, expected) in [
-        ("[[FOLLOWUP:1]]", Some((3, false))),
-        ("【【FOLLOWUP：85：sustain】】", Some((10, true))),
-        ("[[FOLLOWUP:6:sustain]]", Some((6, true))),
+        ("[[FOLLOWUP]]", Some((None, false))),
+        ("【【followup ： SUSTAIN】】", Some((None, true))),
+        ("[[FOLLOWUP:1]]", Some((Some(3), false))),
+        ("【【FOLLOWUP：85：sustain】】", Some((Some(10), true))),
+        ("[[FOLLOWUP:6:sustain]]", Some((Some(6), true))),
+        ("`[[FOLLOWUP]]`", None), ("[[FOLLOWUP:]]", None),
         ("`[[FOLLOWUP:5]]`", None), ("[[FOL", None), ("[[FOLLOWUP:6:sust", None),
         ("[[FOLLOWUP:5:other]]", None), ("[[FOLLOWUP:no]]", None),
     ] {
         let parsed = extract_silent_directives(&format!("你好{marker}"));
         assert_eq!(parsed.visible.text, "你好", "{marker}");
-        assert_eq!(parsed.followup, expected, "{marker}");
+        assert_eq!(parsed.followup.map(|command| (command.delay_sec, command.sustain)), expected, "{marker}");
+        assert_eq!(sanitize_assistant_history_content(&format!("你好{marker}")), "你好", "{marker}");
     }
     let parsed = extract_silent_directives("前[[FOLLOWUP:3]]后");
     assert_eq!(parsed.visible.text, "前后");
@@ -48,7 +52,8 @@ fn followup_can_precede_silent_tail_directives() {
     let raw = format!("船来了。[[FOLLOWUP:5:sustain]]{tail}");
     let parsed = extract_silent_directives(&raw);
     assert_eq!(parsed.visible.text, "船来了。");
-    assert_eq!(parsed.followup, Some((5, true)));
+    let command = parsed.followup.unwrap();
+    assert_eq!((command.delay_sec, command.sustain), (Some(5), true));
     assert!(parsed.checkin && parsed.state.is_some());
     assert_eq!(parsed.remember.len(), 1);
     let extra_text = extract_silent_directives(&format!("{raw}\n我上船了。"));

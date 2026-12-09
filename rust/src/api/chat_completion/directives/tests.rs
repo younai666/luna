@@ -1,4 +1,4 @@
-use crate::api::chat_completion::{ChatTimeContextDto, ReplyTypingRhythm};
+use crate::api::chat_completion::ChatTimeContextDto;
 
 use super::*;
 
@@ -218,17 +218,11 @@ fn reactions_require_one_fully_qualified_unicode_emoji() {
 }
 
 #[test]
-fn pace_requires_one_complete_leading_choice_and_never_appears_as_text() {
+fn obsolete_pace_markers_never_appear_as_text_or_in_history() {
     let body = "慢慢说。\nPace yourself [pace notes].";
     for header in ["`［［ pace ： ｃ ］］`", "【pace:c】", "[[PACE: C]]"] {
         let raw = format!("{header}{body}");
-        let parsed = extract_silent_directives(&raw);
-        assert_eq!(
-            parsed.typing_rhythm,
-            ReplyTypingRhythm::DoublePause,
-            "{raw}"
-        );
-        assert_eq!(parsed.visible.text, body);
+        assert_eq!(extract_silent_directives(&raw).visible.text, body);
         assert_eq!(sanitize_assistant_history_content(&raw), body);
     }
     for raw in [
@@ -247,9 +241,7 @@ fn pace_requires_one_complete_leading_choice_and_never_appears_as_text() {
         format!("[[PACE:B]][[PACE:C]]\n{body}"),
         format!("[[PACE:C]]\n{body}\n[[PA"),
     ] {
-        let parsed = extract_silent_directives(&raw);
-        assert_eq!(parsed.typing_rhythm, ReplyTypingRhythm::Steady, "{raw}");
-        assert_eq!(parsed.visible.text, body, "{raw}");
+        assert_eq!(extract_silent_directives(&raw).visible.text, body, "{raw}");
         assert_eq!(sanitize_assistant_history_content(&raw), body);
     }
 }

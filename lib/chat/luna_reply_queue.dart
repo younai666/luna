@@ -206,22 +206,34 @@ extension _LunaReplyQueue on LunaChatEngine {
     );
   }
 
-  Set<String> _supersedeUnshownReply(
+  (
+    Set<String> replaced,
+    _LunaReplyTurn? interrupted,
+    LunaChatMessage? retainedBubble,
+  )
+  _interruptReplyOnSend(
     _LunaReplySession session,
     List<LunaChatMessage> history,
   ) {
-    final active = session.active;
-    if (active == null) return const <String>{};
-    if (active.followup != null && session.typing.bubbleImminent) {
-      active.stopAfterBubble = true;
-      return const <String>{};
+    final active = session.active ?? session.activeInbox;
+    if (active == null) return (const <String>{}, null, null);
+
+    final imminent = active.typing.bubbleImminent;
+    final hasLanded = history.any(
+      (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == active.id,
+    );
+    if (hasLanded || (active.followup != null && imminent)) {
+      if (imminent) {
+        active.stopAfterBubble = true;
+        final nextBubble = history
+            .where((m) => m.replyDeferred && m.replyTurnId == active.id)
+            .firstOrNull;
+        return (const <String>{}, active, nextBubble);
+      }
+      _stopActiveReply(active);
+      return (const <String>{}, active, null);
     }
-    if (active.followup == null &&
-        history.any(
-          (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == active.id,
-        )) {
-      return const <String>{};
-    }
+    if (active.fromInbox) return (const <String>{}, null, null);
 
     final replaced = {active.id};
     session.queue.removeWhere((turn) {
@@ -231,7 +243,7 @@ extension _LunaReplyQueue on LunaChatEngine {
     });
     if (replaced.contains(session.merging?.id)) _clearMergeWindow(session);
     _cancelUnfinishedReply(active);
-    return replaced;
+    return (replaced, null, null);
   }
 
   void _enqueueReply(
@@ -394,6 +406,23 @@ extension _LunaReplyQueue on LunaChatEngine {
         else
           message,
     ]);
+    _recordReplyOutcome(turn, failure, saved);
+    if (failure == null &&
+        !turn.stopAfterBubble &&
+        current.any(
+          (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == turn.id,
+        )) {
+      _scheduleFollowup(turn);
+    }
+    _drainInboxQueue(turn.session);
+    _drainReplyQueue(turn.session);
+  }
+
+  void _recordReplyOutcome(
+    _LunaReplyTurn turn,
+    LunaEvent? failure,
+    Future<bool> saved,
+  ) {
     if (turn.inboxEventId case final id? when failure == null) {
       runLunaDetached(
         _ackInboxAfterSave([id], saved),
@@ -407,14 +436,42 @@ extension _LunaReplyQueue on LunaChatEngine {
         latencyMs: turn.responseLatencyMs,
       );
     }
-    if (failure == null) _scheduleMaintenance(conversationId);
-    if (failure == null &&
-        current.any(
-          (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == turn.id,
-        )) {
-      _scheduleFollowup(turn);
+    if (failure == null) _scheduleMaintenance(turn.conversationId);
+  }
+
+  void _trimInterruptedReplyNotifications(
+    _LunaReplyTurn turn,
+    LunaChatMessage? retainedBubble,
+    Future<bool> saved,
+  ) {
+    if (turn.detachedJobId case final job?) {
+      runLunaDetached(
+        saved.then((committed) async {
+          if (committed) await LunaBackgroundBridge.cancelDetachedJob(job);
+        }),
+        LunaEvent.backgroundFailed,
+      );
+      return;
     }
-    _drainInboxQueue(turn.session);
-    _drainReplyQueue(turn.session);
+    if (turn.inboxEventId case final event?) {
+      runLunaDetached(
+        LunaBackgroundBridge.trimRoleNotificationDelivery(
+          event,
+          keepThroughMs:
+              retainedBubble?.deliveryTiming?.deliverAtMs.toInt() ?? 0,
+        ),
+        LunaEvent.backgroundFailed,
+      );
+      if (retainedBubble != null) {
+        // The shortened schedule is already in chat history after this write.
+        // Consuming the old inbox copy prevents worker recovery replaying it.
+        runLunaDetached(
+          _ackInboxAfterSave([event], saved).then((acked) {
+            if (acked) turn.inboxEventId = null;
+          }),
+          LunaEvent.backgroundFailed,
+        );
+      }
+    }
   }
 }

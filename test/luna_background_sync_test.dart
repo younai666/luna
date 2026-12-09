@@ -688,118 +688,259 @@ void main() {
     );
   }
 
-  testWidgets(
-    'supersedes the unseen native turn and acks both stale outcomes',
-    (tester) async {
-      final temp = Directory.systemTemp.createTempSync(
-        'luna_detached_replace_',
-      );
-      LunaChatStorage.storageDirOverride = temp.path;
-      addTearDown(() => temp.deleteSync(recursive: true));
-      LunaBackgroundBridge.isAndroidOverride = true;
-      final cardId = LunaRustBridge.activeCharacterCard.id;
-      final model = LunaRustBridge.textModelFor(cardId);
-      final original = model.value;
-      addTearDown(() => model.value = original);
-      model.value = const ProviderConfigDto(
-        protocol: ApiProtocol.openAiCompatible,
-        baseUrl: 'http://localhost:8080/v1',
-        primaryModel: 'test-model',
-        models: [],
-        hasApiKey: true,
-        apiKeyPreview: '',
-        contextLength: 128000,
-        contextThreshold: 100000,
-        reasoningEffort: ReasoningEffort.off,
-      );
-      final events = <BackgroundInboxEventDto>[];
-      final submitted = <Map<String, dynamic>>[];
-      final canceled = <String>[];
-      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
-      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
-          events.removeWhere((event) => ids.contains(event.eventId));
-      messenger.setMockMethodCallHandler(bgChannel, (call) async {
-        if (call.method == 'submitDetachedJob') {
-          final args = call.arguments as Map;
-          final job = jsonDecode(
-            utf8.decode(args['payload'] as List<int>),
-          ) as Map<String, dynamic>;
-          submitted.add(job);
-          return {'jobId': args['jobId'], 'status': 'running'};
-        }
-        if (call.method == 'cancelDetachedJob') {
-          canceled.add(call.arguments as String);
-        }
-        return null;
-      });
-      await _mountAppWithStorage(tester);
-      await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
-      await tester.pumpAndSettle();
-      await waitForComposer(tester);
-      Future<void> send(String text) async {
-        await tester.enterText(find.byType(TextField), text);
-        await tester.pump();
-        await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-        await tester.pump(const Duration(milliseconds: 2300));
-      }
+  for (final keepImminent in [false, true]) {
+    testWidgets(
+      'trims the native notification schedule for a private inbox interruption keepImminent=$keepImminent',
+      (tester) async {
+        final temp = Directory.systemTemp.createTempSync('luna_inbox_cutoff_');
+        LunaChatStorage.storageDirOverride = temp.path;
+        addTearDown(() => temp.deleteSync(recursive: true));
+        LunaBackgroundBridge.isAndroidOverride = true;
+        final card = LunaRustBridge.activeCharacterCard.id;
+        final now = clock.now().millisecondsSinceEpoch;
+        final nextDue = now + 5400;
+        const eventId = 'proactive_delivery';
+        final events = [
+          BackgroundInboxEventDto(
+            seq: 1,
+            eventId: eventId,
+            kind: 'proactive',
+            cardId: card,
+            conversationId: 'chat_1',
+            aiSegments: const ['已发出的前缀', '下一条', '已打断的后缀'],
+            postImageSegments: const [],
+            segmentQuotes: const [],
+            deliveryTiming: [
+              ReplyDeliveryTiming(typingAtMs: now - 600, deliverAtMs: now),
+              ReplyDeliveryTiming(typingAtMs: now + 2500, deliverAtMs: nextDue),
+              ReplyDeliveryTiming(
+                typingAtMs: nextDue + 800,
+                deliverAtMs: nextDue + 5400,
+              ),
+            ],
+            typingRhythm: ReplyTypingRhythm.steady,
+            generatedImageIsSpriteSheet: false,
+            createdAtMs: now - 1000,
+            localOffsetMinutes: 0,
+            ok: true,
+            errorMessage: '',
+          ),
+        ];
+        LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+        LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+            events.removeWhere((event) => ids.contains(event.eventId));
+        final notifiedCutoffs = <Object?>[];
+        messenger.setMockMethodCallHandler(bgChannel, (call) async {
+          if (call.method == 'trimRoleNotificationDelivery') {
+            notifiedCutoffs.add(call.arguments);
+          }
+          return null;
+        });
 
-      await send('先说第一句');
-      await pumpUntilIo(tester, () => submitted.length == 1);
-      await send('再补第二句');
-      await pumpUntilIo(tester, () => submitted.length == 2);
-      expect(canceled, [submitted.first['job_id']]);
-      expect(
-        (submitted.last['messages'] as List).last['content'],
-        '先说第一句\n再补第二句',
-      );
+        var engine = LunaChatEngine();
+        addTearDown(() => engine.dispose());
+        await pumpUntilIo(tester, () => engine.historyHydrated);
+        if (keepImminent) {
+          await _drainDiskIo(tester);
+          engine.dispose();
+          engine = LunaChatEngine();
+          await pumpUntilIo(tester, () => engine.historyHydrated);
+        }
+        await engine.enterRoleChat(card);
+        List<String> visible() =>
+            engine.visibleMessagesForCard(card).map((m) => m.text).toList();
+        expect(visible(), ['已发出的前缀']);
+        if (keepImminent) {
+          await tester.pump(
+            Duration(
+              milliseconds: nextDue - clock.now().millisecondsSinceEpoch - 900,
+            ),
+          );
+        }
+        expect(
+          engine.sendMessage(
+            cardId: card,
+            scope: engine.composerScopeForCard(card),
+            message: LunaOutgoingMessage(text: '我想换个话题'),
+            photos: const [],
+            quoteId: null,
+          ),
+          isTrue,
+        );
 
-      BackgroundInboxEventDto event(
-        int seq,
-        String turn,
-        bool ok,
-        String text,
-      ) => BackgroundInboxEventDto(
-        seq: seq,
-        eventId: 'event_$seq',
-        kind: 'detached_reply',
-        cardId: cardId,
-        conversationId: 'chat_1',
-        replyTurnId: turn,
-        userMessageId: turn,
-        aiSegments: ok ? [text] : [],
-        postImageSegments: const [],
-        segmentQuotes: const [],
-        typingRhythm: ReplyTypingRhythm.steady,
-        generatedImageIsSpriteSheet: false,
-        createdAtMs: clock.now().millisecondsSinceEpoch,
-        localOffsetMinutes: 0,
-        ok: ok,
-        errorMessage: ok ? '' : 'stale failure',
-      );
-      events.addAll([
-        event(1, 'msg_1', true, '被替换的幽灵回复'),
-        event(2, 'msg_1', false, ''),
-        event(3, 'msg_2', true, '只回应合并后的一轮'),
-      ]);
-      await _lifecycle(tester, AppLifecycleState.paused);
-      await _lifecycle(tester, AppLifecycleState.resumed);
-      await pumpUntilIo(tester, () => events.isEmpty);
-      await tester.pumpAndSettle();
-      expect(find.text('被替换的幽灵回复'), findsNothing);
-      expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
-      expect(find.text('只回应合并后的一轮'), findsOneWidget);
-      await _drainDiskIo(tester);
-      final saved = (await readWidgetPrivateHistory(tester))!;
-      expect(saved.messagesByConversation['chat_1']!.map((m) => m.text), [
-        '先说第一句',
-        '再补第二句',
-        '只回应合并后的一轮',
-      ]);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await _drainDiskIo(tester);
-      await readDurableDrafts(tester);
-    },
-  );
+        await pumpUntilIo(
+          tester,
+          () => notifiedCutoffs.isNotEmpty && events.isEmpty,
+        );
+        expect(notifiedCutoffs.single, {
+          'eventId': eventId,
+          'keepThroughMs': keepImminent ? nextDue : 0,
+        });
+        final saved = (await readWidgetPrivateHistory(tester))!
+            .messagesByConversation['chat_1']!;
+        expect(
+          saved.where((m) => m.replyDeferred).map((m) => m.text),
+          keepImminent ? ['下一条'] : [],
+        );
+        expect(saved.map((m) => m.text), [
+          '已发出的前缀',
+          if (keepImminent) '下一条',
+          '我想换个话题',
+        ]);
+
+        engine.handleLifecycleState(AppLifecycleState.paused);
+        await tester.pump(const Duration(seconds: 20));
+        expect(visible().contains('下一条'), keepImminent);
+        expect(visible().contains('已打断的后缀'), isFalse);
+        await _drainDiskIo(tester);
+        await readDurableDrafts(tester);
+      },
+    );
+  }
+
+  for (final prefixLanded in [false, true]) {
+    testWidgets(
+      'cancels native reply delivery and acks stale outcomes prefixLanded=$prefixLanded',
+      (tester) async {
+        final temp = Directory.systemTemp.createTempSync(
+          'luna_detached_replace_',
+        );
+        LunaChatStorage.storageDirOverride = temp.path;
+        addTearDown(() => temp.deleteSync(recursive: true));
+        LunaBackgroundBridge.isAndroidOverride = true;
+        final cardId = LunaRustBridge.activeCharacterCard.id;
+        final model = LunaRustBridge.textModelFor(cardId);
+        final original = model.value;
+        addTearDown(() => model.value = original);
+        model.value = const ProviderConfigDto(
+          protocol: ApiProtocol.openAiCompatible,
+          baseUrl: 'http://localhost:8080/v1',
+          primaryModel: 'test-model',
+          models: [],
+          hasApiKey: true,
+          apiKeyPreview: '',
+          contextLength: 128000,
+          contextThreshold: 100000,
+          reasoningEffort: ReasoningEffort.off,
+        );
+        final events = <BackgroundInboxEventDto>[];
+        final submitted = <Map<String, dynamic>>[];
+        final canceled = <String>[];
+        LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+        LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+            events.removeWhere((event) => ids.contains(event.eventId));
+        messenger.setMockMethodCallHandler(bgChannel, (call) async {
+          if (call.method == 'submitDetachedJob') {
+            final args = call.arguments as Map;
+            final job = jsonDecode(
+              utf8.decode(args['payload'] as List<int>),
+            ) as Map<String, dynamic>;
+            submitted.add(job);
+            return {'jobId': args['jobId'], 'status': 'running'};
+          }
+          if (call.method == 'cancelDetachedJob') {
+            canceled.add(call.arguments as String);
+          }
+          return null;
+        });
+        await _mountAppWithStorage(tester);
+        await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(cardId)));
+        await tester.pumpAndSettle();
+        await waitForComposer(tester);
+        Future<void> send(String text) async {
+          await tester.enterText(find.byType(TextField), text);
+          await tester.pump();
+          await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+          await tester.pump(const Duration(milliseconds: 2300));
+        }
+
+        BackgroundInboxEventDto event(
+          int seq,
+          String turn,
+          bool ok,
+          List<String> texts, {
+          List<ReplyDeliveryTiming>? timing,
+        }) => BackgroundInboxEventDto(
+          seq: seq,
+          eventId: 'event_$seq',
+          kind: 'detached_reply',
+          cardId: cardId,
+          conversationId: 'chat_1',
+          replyTurnId: turn,
+          userMessageId: turn,
+          aiSegments: texts,
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          deliveryTiming: timing,
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: clock.now().millisecondsSinceEpoch,
+          localOffsetMinutes: 0,
+          ok: ok,
+          errorMessage: ok ? '' : 'stale failure',
+        );
+
+        await send('先说第一句');
+        await pumpUntilIo(tester, () => submitted.length == 1);
+        if (prefixLanded) {
+          final now = clock.now().millisecondsSinceEpoch;
+          events.add(
+            event(
+              1,
+              'msg_1',
+              true,
+              ['已送达的前缀', '应该被取消的后缀'],
+              timing: [
+                ReplyDeliveryTiming(typingAtMs: now - 500, deliverAtMs: now),
+                ReplyDeliveryTiming(
+                  typingAtMs: now + 3000,
+                  deliverAtMs: now + 7000,
+                ),
+              ],
+            ),
+          );
+          await _lifecycle(tester, AppLifecycleState.paused);
+          await _lifecycle(tester, AppLifecycleState.resumed);
+          await pumpUntilIo(
+            tester,
+            () => find.text('已送达的前缀').evaluate().isNotEmpty,
+          );
+        }
+        await send('再补第二句');
+        await pumpUntilIo(tester, () => submitted.length == 2);
+        expect(canceled, [submitted.first['job_id']]);
+        expect(
+          (submitted.last['messages'] as List).map((turn) => turn['content']),
+          prefixLanded ? ['先说第一句', '已送达的前缀', '再补第二句'] : ['先说第一句\n再补第二句'],
+        );
+
+        final replacementId = submitted.last['reply_turn_id'] as String;
+        events.addAll([
+          event(2, 'msg_1', true, ['被替换的幽灵回复']),
+          event(3, 'msg_1', false, []),
+          event(4, replacementId, true, ['只回应合并后的一轮']),
+        ]);
+        await _lifecycle(tester, AppLifecycleState.paused);
+        await _lifecycle(tester, AppLifecycleState.resumed);
+        await pumpUntilIo(tester, () => events.isEmpty);
+        await tester.pumpAndSettle();
+        expect(find.text('被替换的幽灵回复'), findsNothing);
+        expect(find.byKey(LunaChatFeed.retryButtonKey('msg_1')), findsNothing);
+        expect(find.text('只回应合并后的一轮'), findsOneWidget);
+        await _drainDiskIo(tester);
+        final saved = (await readWidgetPrivateHistory(tester))!;
+        expect(saved.messagesByConversation['chat_1']!.map((m) => m.text), [
+          '先说第一句',
+          if (prefixLanded) '已送达的前缀',
+          '再补第二句',
+          '只回应合并后的一轮',
+        ]);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _drainDiskIo(tester);
+        await readDurableDrafts(tester);
+      },
+    );
+  }
 
   for (final pinned in [false, true]) {
     test(

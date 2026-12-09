@@ -80,8 +80,8 @@ class LunaChatEngine extends ChangeNotifier {
   static const int _encodedPhotoCacheBudget = 8 * 1024 * 1024;
   static const int _reactionLeadMs = 240;
   static const _interjectionContext =
-      '本轮有用户消息是在你先前的回复投递中途发出的。历史按回复轮次排列，那轮的剩余消息现已全部发出。'
-      '若插话里是请你把上一轮说完，按已完成处理。有新内容就接着回应。用户明确要求再说一遍、引用或更正时，照实际要求回应。';
+      '本轮有用户消息是在你先前的回复投递中途发出的。历史按回复轮次排列，只保留上一轮实际发出的消息。'
+      '有新内容就接着回应。若用户请你把上一轮说完，从已发出的部分接着说。用户明确要求再说一遍、引用或更正时，照实际要求回应。';
   static const _mergeSendDelay = Duration(milliseconds: 2200);
   static const _mergeTypingDelay = Duration(milliseconds: 1500);
   static const _mergeSendLimit = Duration(milliseconds: 6500);
@@ -890,8 +890,12 @@ class LunaChatEngine extends ChangeNotifier {
         _messagesByConversation[targetConversationId] ??
         const <LunaChatMessage>[];
     final session = _replySession(cardId);
-    final replaced = _supersedeUnshownReply(session, current);
-    final delivering = session.active;
+    final (replaced, interrupted, retainedBubble) = _interruptReplyOnSend(
+      session,
+      current,
+    );
+    final completedInterruption =
+        interrupted != null && !_isCurrentReply(interrupted);
     final merging = session.merging;
     final turn =
         replaced.isEmpty &&
@@ -923,10 +927,7 @@ class LunaChatEngine extends ChangeNotifier {
       sentAtOffsetMinutes: sentAt.timeZoneOffset.inMinutes,
       localDate: sentAt.toIso8601String().substring(0, 10),
       replyToMessageId: validQuoteId,
-      interjectedDuringReplyId:
-          delivering?.conversationId == targetConversationId
-          ? delivering!.id
-          : null,
+      interjectedDuringReplyId: interrupted?.id,
       replyTurnId: turn.id,
       replyState: LunaReplyState.pending,
     );
@@ -954,9 +955,19 @@ class LunaChatEngine extends ChangeNotifier {
       }
     }
 
+    // Commit the shortened schedule with the send so recovery can only
+    // resume the retained bubble.
     _stageChatMessages(targetConversationId, [
       for (final previous in current)
-        if (!replaced.contains(previous.replyTurnId))
+        if (interrupted != null && previous.replyTurnId == interrupted.id) ...[
+          if (!previous.replyDeferred || previous.id == retainedBubble?.id)
+            completedInterruption
+                ? previous.copyWith(
+                    completeReply: true,
+                    replyGroupId: interrupted.id,
+                  )
+                : previous,
+        ] else if (!replaced.contains(previous.replyTurnId))
           previous
         else if (!previous.isUser && !previous.replyDeferred)
           previous.copyWith(completeReply: true)
@@ -981,6 +992,20 @@ class LunaChatEngine extends ChangeNotifier {
     _emit();
 
     final saved = _persistChatChanges();
+    if (interrupted != null) {
+      if (current.any(
+        (m) =>
+            m.replyTurnId == interrupted.id &&
+            m.replyDeferred &&
+            m.id != retainedBubble?.id,
+      )) {
+        _trimInterruptedReplyNotifications(interrupted, retainedBubble, saved);
+      }
+      if (completedInterruption) {
+        _recordReplyOutcome(interrupted, null, saved);
+        _drainInboxQueue(session);
+      }
+    }
     unawaited(_composerDrafts.flush());
     if (sentRevision != null) {
       runLunaDetached(

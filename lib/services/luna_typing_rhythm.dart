@@ -18,7 +18,7 @@ class LunaTypingRhythm {
 
   bool get visible => _visible;
   bool get bubbleImminent =>
-      _deliverAtMs != null && _deliverAtMs! - nowMs() < 1500;
+      _visible && _deliverAtMs != null && _deliverAtMs! - nowMs() < 1500;
 
   void beginReading(int readyAtMs) {
     _timer?.cancel();
@@ -76,6 +76,24 @@ class LunaTypingRhythm {
 /// The same cadence is available to simulated chats when Rust is unavailable.
 abstract final class LunaLocalCadence {
   static final _turn = RegExp('^[但…而]');
+  static final _hesitation = RegExp('^(不过|但是|其实|算了|只是)');
+
+  static bool _startsHesitation(String text) =>
+      text.trimLeft().startsWith(_hesitation);
+
+  static bool _naturalPause(
+    ReplyAttention attention,
+    String text,
+    int characters,
+    bool first,
+  ) =>
+      characters >= 4 && (_startsHesitation(text) || text.contains('…')) ||
+      attention == ReplyAttention.reflective &&
+          (characters >= 28 || first && characters >= 6) ||
+      (attention == ReplyAttention.busy ||
+              attention == ReplyAttention.drowsy) &&
+          characters >= 26;
+
   static ReplyAttention attention(Duration? gap, [ReplyAttention? state]) {
     if (state != null && state != ReplyAttention.regular) return state;
     return gap != null && !gap.isNegative && gap <= const Duration(minutes: 3)
@@ -113,12 +131,7 @@ abstract final class LunaLocalCadence {
       ReplyAttention.drowsy => (505, 6900, 500),
       ReplyAttention.reflective => (365, 5400, 240),
     };
-    var pauses = switch (rhythm) {
-      ReplyTypingRhythm.steady =>
-        attention == ReplyAttention.reflective ? 1 : 0,
-      ReplyTypingRhythm.singlePause => 1,
-      ReplyTypingRhythm.doublePause => 2,
-    };
+    var pauses = rhythm == ReplyTypingRhythm.singlePause ? 1 : 2;
     var previousEnd = readyToTypeMs;
     var afterRecall = false;
     final result = <ReplyDeliveryTiming>[];
@@ -135,14 +148,17 @@ abstract final class LunaLocalCadence {
                 breath +
                 math.min<int>(35, characters) * 12 +
                 (afterRecall ? 650 : 0) +
-                (bubble.text.startsWith(_turn) ? 380 : 0) +
+                (bubble.text.startsWith(_turn) || _startsHesitation(bubble.text)
+                    ? 380
+                    : 0) +
                 (attention == ReplyAttention.busy && index % 3 == 2 ? 520 : 0);
+      final natural =
+          !bubble.recalled &&
+          _naturalPause(attention, bubble.text, characters, index == 0);
       final pause =
           pauses > 0 &&
-          characters >= 6 &&
-          (rhythm != ReplyTypingRhythm.steady || characters >= 28);
+          (natural || rhythm != ReplyTypingRhythm.steady && characters >= 6);
       if (pause) pauses--;
-      final pauseMs = pause ? 1260 + breath + (characters % 11) * 45 : 0;
       final earliestStart = previousEnd + quiet;
       final credit = index == 0 && creditRequestTime
           ? (resultReadyMs - earliestStart)
@@ -150,14 +166,27 @@ abstract final class LunaLocalCadence {
                 .toInt()
           : 0;
       final remaining = budget - credit;
+      final (typingMs, pauseOffset, pauseMs) = switch (pause) {
+        false => (remaining, 0, 0),
+        true when natural && index == 0 && characters <= 12 => (
+          1200 + characters % 5 * 90 + 540 + characters % 4 * 70,
+          1200 + characters % 5 * 90,
+          1500 + characters % 5 * 110,
+        ),
+        true => (
+          remaining,
+          remaining ~/ 2,
+          1260 + breath + characters % 11 * 45,
+        ),
+      };
       final start = index == 0
           ? math.max<int>(
               math.max<int>(earliestStart, resultReadyMs),
-              notBeforeMs - remaining - pauseMs,
+              notBeforeMs - typingMs - pauseMs,
             )
           : earliestStart;
-      final due = start + remaining + pauseMs;
-      final pauseAt = pause ? start + remaining ~/ 2 : null;
+      final due = start + typingMs + pauseMs;
+      final pauseAt = pause ? start + pauseOffset : null;
       final recalledAt = bubble.recalled
           ? due + 1500 + math.min<int>(900, characters * 18)
           : null;

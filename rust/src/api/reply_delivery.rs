@@ -37,26 +37,29 @@ impl ReplyAttention {
         }
     }
 
-    pub(crate) fn proactive_rhythm(
-        self,
-        hint: ReplyTypingRhythm,
-        bubbles: &[String],
-    ) -> ReplyTypingRhythm {
-        if hint != ReplyTypingRhythm::Steady {
-            return hint;
-        }
-        let natural_pause = bubbles.iter().any(|text| {
-            let chars = text.chars().count();
-            (self == Self::Reflective && chars >= 12)
-                || (matches!(self, Self::Busy | Self::Drowsy) && chars >= 26)
-                || (chars >= 10 && text.contains('…'))
-        });
-        if natural_pause {
-            ReplyTypingRhythm::SinglePause
-        } else {
-            hint
+    pub(crate) fn followup_delay_sec(self) -> u32 {
+        match self {
+            Self::Engaged => 4,
+            Self::Regular => 5,
+            Self::Reflective => 6,
+            Self::Busy => 7,
+            Self::Drowsy => 8,
         }
     }
+
+    fn natural_pause(self, text: &str, characters: i64, first: bool) -> bool {
+        characters >= 4
+            && (starts_hesitation(text) || text.contains('…'))
+            || self == Self::Reflective && (characters >= 28 || first && characters >= 6)
+            || matches!(self, Self::Busy | Self::Drowsy) && characters >= 26
+    }
+}
+
+fn starts_hesitation(text: &str) -> bool {
+    let text = text.trim_start();
+    ["不过", "但是", "其实", "算了", "只是"]
+        .iter()
+        .any(|cue| text.starts_with(cue))
 }
 
 #[flutter_rust_bridge::frb(sync)]
@@ -101,11 +104,7 @@ pub fn plan_reply_delivery(
         ReplyAttention::Drowsy => (505, 6900, 500),
         ReplyAttention::Reflective => (365, 5400, 240),
     };
-    let mut pauses = match rhythm {
-        ReplyTypingRhythm::Steady => i32::from(attention == ReplyAttention::Reflective),
-        ReplyTypingRhythm::SinglePause => 1,
-        ReplyTypingRhythm::DoublePause => 2,
-    };
+    let mut pauses = if rhythm == ReplyTypingRhythm::SinglePause { 1 } else { 2 };
     let mut previous_end = ready_to_type_ms;
     let mut after_recall = false;
     bubbles
@@ -126,7 +125,7 @@ pub fn plan_reply_delivery(
                 210 + breath
                     + characters.min(35) * 12
                     + if after_recall { 650 } else { 0 }
-                    + if bubble.text.starts_with(['但', '…', '而']) {
+                    + if bubble.text.starts_with(['但', '…', '而']) || starts_hesitation(&bubble.text) {
                         380
                     } else {
                         0
@@ -137,17 +136,12 @@ pub fn plan_reply_delivery(
                         0
                     }
             };
+            let natural = !bubble.recalled && attention.natural_pause(&bubble.text, characters, index == 0);
             let pause = pauses > 0
-                && characters >= 6
-                && (rhythm != ReplyTypingRhythm::Steady || characters >= 28);
+                && (natural || rhythm != ReplyTypingRhythm::Steady && characters >= 6);
             if pause {
                 pauses -= 1;
             }
-            let pause_ms = if pause {
-                1260 + breath + (characters % 11) * 45
-            } else {
-                0
-            };
             let earliest_start = previous_end + quiet;
             let credited = if index == 0 && credit_request_time {
                 (result_ready_ms - earliest_start).clamp(0, (budget - 620).max(0))
@@ -155,16 +149,24 @@ pub fn plan_reply_delivery(
                 0
             };
             let remaining = budget - credited;
+            let (typing_ms, pause_offset, pause_ms) = if pause && natural && index == 0 && characters <= 12 {
+                let lead = 1200 + characters % 5 * 90;
+                (lead + 540 + characters % 4 * 70, lead, 1500 + characters % 5 * 110)
+            } else if pause {
+                (remaining, remaining / 2, 1260 + breath + characters % 11 * 45)
+            } else {
+                (remaining, 0, 0)
+            };
             let typing_at_ms = if index == 0 {
                 earliest_start
                     .max(result_ready_ms)
-                    .max(not_before_ms - remaining - pause_ms)
+                    .max(not_before_ms - typing_ms - pause_ms)
             } else {
                 earliest_start
             };
-            let pause_at_ms = pause.then_some(typing_at_ms + remaining / 2);
+            let pause_at_ms = pause.then_some(typing_at_ms + pause_offset);
             let resume_at_ms = pause_at_ms.map(|at| at + pause_ms);
-            let deliver_at_ms = typing_at_ms + remaining + pause_ms;
+            let deliver_at_ms = typing_at_ms + typing_ms + pause_ms;
             let recall_until_ms = bubble
                 .recalled
                 .then_some(deliver_at_ms + 1500 + (characters * 18).min(900));
@@ -199,6 +201,61 @@ mod tests {
         assert!(short > 1_000);
         assert!(reply_reading_ms(ReplyAttention::Engaged, 200, 0) - short > 4_000);
         assert!(reply_reading_ms(ReplyAttention::Engaged, 4, 1) - short > 2_000);
+    }
+
+    fn natural_plan(attention: ReplyAttention, texts: &[&str]) -> Vec<ReplyDeliveryTiming> {
+        plan_reply_delivery(
+            texts
+                .iter()
+                .map(|&text| ReplyDeliveryBubble { text: text.into(), recalled: false })
+                .collect(),
+            attention,
+            ReplyTypingRhythm::Steady,
+            0,
+            5_000,
+            7_000,
+            true,
+        )
+    }
+
+    #[test]
+    fn natural_pauses_follow_cues_and_stop_after_two() {
+        let paused = |texts: &[&str]| {
+            natural_plan(ReplyAttention::Regular, texts)
+                .iter()
+                .enumerate()
+                .filter_map(|(index, timing)| timing.pause_at_ms.map(|_| index))
+                .collect::<Vec<_>>()
+        };
+        assert!(paused(&["收到啦", "等会儿见"]).is_empty());
+        assert_eq!(paused(&["收到啦", "其实我还有个想法"]), [1]);
+        assert_eq!(paused(&["收到啦", "不过说真的", "我想想…", "算了先聊这件事"]), [1, 2]);
+    }
+
+    #[test]
+    fn a_short_hesitation_types_pauses_and_resumes_before_delivery() {
+        for (attention, text) in [
+            (ReplyAttention::Reflective, "我想了想还是这样"),
+            (ReplyAttention::Engaged, "其实也不着急"),
+        ] {
+            let timing = &natural_plan(attention, &[text, "就这么定了"])[0];
+            let pause = timing.pause_at_ms.unwrap();
+            let resume = timing.resume_at_ms.unwrap();
+            assert!(timing.typing_at_ms >= 5_000);
+            assert!((1_200..=1_600).contains(&(pause - timing.typing_at_ms)));
+            assert!((1_500..=2_000).contains(&(resume - pause)));
+            assert!((500..=800).contains(&(timing.deliver_at_ms - resume)));
+            assert!(timing.deliver_at_ms >= 7_000);
+        }
+    }
+
+    #[test]
+    fn automatic_followup_delay_moves_with_attention() {
+        assert_eq!(
+            [ReplyAttention::Engaged, ReplyAttention::Regular, ReplyAttention::Reflective,
+             ReplyAttention::Busy, ReplyAttention::Drowsy].map(ReplyAttention::followup_delay_sec),
+            [4, 5, 6, 7, 8],
+        );
     }
 
     #[test]

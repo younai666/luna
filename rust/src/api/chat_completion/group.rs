@@ -245,10 +245,6 @@ pub(crate) fn group_directive_draft(raw: &str) -> GroupDraft {
 }
 
 impl GroupDraft {
-    pub(crate) fn rhythm(&self) -> super::ReplyTypingRhythm {
-        self.0.typing_rhythm
-    }
-
     pub(crate) fn take_sticker_query(&mut self) -> Option<crate::stickers::StickerQuery> {
         self.0.take_sticker_query()
     }

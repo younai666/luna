@@ -311,6 +311,7 @@ Future<void> _mount(
   WidgetTester tester,
   _ChatFixture fixture, {
   String? cardId,
+  bool settleAfterOpen = true,
 }) async {
   await tester.runAsync(() async {
     final loading = readPrivateHistory();
@@ -329,7 +330,7 @@ Future<void> _mount(
   await tester.tap(tile);
   await tester.pumpAndSettle();
   await waitForComposer(tester);
-  await tester.pumpAndSettle();
+  if (settleAfterOpen) await tester.pumpAndSettle();
 }
 
 const _mergeWindow = Duration(milliseconds: 2200);
@@ -1337,86 +1338,88 @@ void main() {
     },
   );
 
+  for (final restart in [false, true]) {
+    testWidgets(
+      'cuts a visible reply and merges interjections after restart=$restart',
+      (tester) async {
+        final storage = Directory.systemTemp.createTempSync('luna_chat_cut_');
+        LunaChatStorage.storageDirOverride = storage.path;
+        addTearDown(() {
+          LunaChatStorage.resetForTest();
+          storage.deleteSync(recursive: true);
+        });
+        final fixture = _ChatFixture();
+        await _mount(tester, fixture);
+        await _send(tester, '先说一件事');
+        expect(fixture.calls.single.systemPromptOverride, isNull);
+        fixture.calls.single.result.complete(
+          _reply(['收到', '接着把这一条回复说完' * 4, '还剩最后一句']),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1200));
+        expect(_feedMessages(tester).last.text, '收到');
+        await _flush(tester);
+        if (restart) {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await _mount(tester, fixture, settleAfterOpen: false);
+        }
+
+        await _send(tester, '我想问周六的事', waitForMerge: false);
+        await _flush(tester);
+        final cut = (await readWidgetPrivateHistory(tester))!
+            .messagesByConversation
+            .values
+            .single;
+        expect(cut.map((message) => message.text), ['先说一件事', '收到', '我想问周六的事']);
+        expect(cut.take(2).map((message) => message.replyTurnId), [null, null]);
+        expect(cut.take(2).map((message) => message.replyGroupId), [
+          'msg_1',
+          'msg_1',
+        ]);
+        expect(cut.last.interjectedDuringReplyId, 'msg_1');
+        expect(cut.any((message) => message.replyDeferred), isFalse);
+
+        await _send(tester, '下午可以吗');
+        await pumpUntilIo(tester, () => fixture.calls.length == 2);
+        final queued = fixture.calls.last;
+        expect(queued.messages.map((turn) => turn.role), [
+          'user',
+          'assistant',
+          'user',
+        ]);
+        expect(queued.messages.map((turn) => turn.content), [
+          '先说一件事',
+          '收到',
+          '我想问周六的事\n下午可以吗',
+        ]);
+        expect(queued.systemPromptOverride, contains('实际发出'));
+        queued.result.complete(_reply(['一起回答完了']));
+        await _finishMotion(tester);
+        expect(
+          _feedMessages(tester)
+              .where((message) => !message.isUser)
+              .map((message) => message.text),
+          ['收到', '一起回答完了'],
+        );
+        expect(
+          _feedMessages(tester).every((message) => message.replyTurnId == null),
+          isTrue,
+        );
+
+        await _send(tester, '好啊');
+        await pumpUntilIo(tester, () => fixture.calls.length == 3);
+        expect(fixture.calls.last.systemPromptOverride, isNull);
+        fixture.calls.last.result.complete(_reply(['好啊']));
+        await _finishMotion(tester);
+        await _flush(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await readDurableDrafts(tester);
+      },
+    );
+  }
+
   testWidgets(
-    'keeps sending a visible reply before dispatching queued interjections',
-    (tester) async {
-      final fixture = _ChatFixture();
-      await _mount(tester, fixture);
-      await _send(tester, '先说一件事');
-      expect(fixture.calls.single.systemPromptOverride, isNull);
-      fixture.calls.single.result.complete(
-        _reply(['收到', '接着把这一条回复说完', '还剩最后一句']),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 1200));
-      expect(_feedMessages(tester).last.text, '收到');
-
-      await _send(tester, '先把刚才三条说完，我再问周六的事', waitForMerge: false);
-      await _send(tester, '等你说完的第二句', waitForMerge: false);
-      expect(fixture.calls, hasLength(1));
-      expect(
-        _feedMessages(tester).any((message) => message.text == '接着把这一条回复说完'),
-        isFalse,
-      );
-      await tester.pump(const Duration(seconds: 8));
-      await tester.pump();
-      expect(fixture.calls, hasLength(2));
-      expect(
-        _feedMessages(tester).any((message) => message.text == '接着把这一条回复说完'),
-        isTrue,
-      );
-      final queued = fixture.calls.last;
-      expect(queued.messages.map((turn) => turn.role), [
-        'user',
-        'assistant',
-        'user',
-      ]);
-      expect(queued.messages.map((turn) => turn.content), [
-        '先说一件事',
-        '收到\n接着把这一条回复说完\n还剩最后一句',
-        '先把刚才三条说完，我再问周六的事\n等你说完的第二句',
-      ]);
-      expect(queued.systemPromptOverride, contains('现已全部发出'));
-
-      await _send(tester, '第三句可以一起回答');
-      expect(fixture.calls, hasLength(3));
-      expect(
-        fixture.calls.last.messages.last.content,
-        '先把刚才三条说完，我再问周六的事\n等你说完的第二句\n第三句可以一起回答',
-      );
-      expect(
-        fixture.calls.last.systemPromptOverride,
-        queued.systemPromptOverride,
-      );
-      expect(
-        fixture.calls.last.messages[1].content,
-        queued.messages[1].content,
-      );
-      fixture.calls[1].result.complete(_reply(['中途被替换的回复']));
-      fixture.calls.last.result.complete(_reply(['一起回答完了']));
-      await _finishMotion(tester);
-      expect(fixture.calls, hasLength(3));
-      expect(
-        _feedMessages(tester)
-            .where((message) => !message.isUser)
-            .map((message) => message.text),
-        ['收到', '接着把这一条回复说完', '还剩最后一句', '一起回答完了'],
-      );
-      expect(
-        _feedMessages(tester).every((message) => message.replyTurnId == null),
-        isTrue,
-      );
-
-      await _send(tester, '好啊');
-      await pumpUntilIo(tester, () => fixture.calls.length == 4);
-      expect(fixture.calls.last.systemPromptOverride, isNull);
-      fixture.calls.last.result.complete(_reply(['好啊']));
-      await _finishMotion(tester);
-    },
-  );
-
-  testWidgets(
-    'an interjection keeps its delivery context through failure and restart',
+    'only the imminent bubble lands and its context survives failure and restart',
     (tester) async {
       final storage = Directory.systemTemp.createTempSync('luna_chat_queue_');
       LunaChatStorage.storageDirOverride = storage.path;
@@ -1427,16 +1430,52 @@ void main() {
       final fixture = _ChatFixture();
       await _mount(tester, fixture);
       await _send(tester, '前一个问题');
-      fixture.calls.single.result.complete(_reply(['好', '前一个问题的补充']));
+      fixture.calls.single.result.complete(
+        _reply(['好', '前一个问题的补充', '未发出的另一条补充']),
+      );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 850));
+      await _flush(tester);
+      final planned = (await readWidgetPrivateHistory(tester))!
+          .messagesByConversation
+          .values
+          .single;
+      final due = planned[2].deliveryTiming!.deliverAtMs.toInt();
+      await tester.pump(
+        Duration(milliseconds: due - clock.now().millisecondsSinceEpoch - 900),
+      );
       expect(_feedMessages(tester).last.text, '好');
-      await _send(tester, '那周六呢');
-      await tester.pump(const Duration(seconds: 6));
+
+      await _send(tester, '那周六呢', waitForMerge: false);
+      await _flush(tester);
+      final trimmed = (await readWidgetPrivateHistory(tester))!
+          .messagesByConversation
+          .values
+          .single;
+      expect(trimmed.map((message) => message.text), [
+        '前一个问题',
+        '好',
+        '前一个问题的补充',
+        '那周六呢',
+      ]);
+      expect(
+        trimmed.where((message) => message.replyDeferred).single.id,
+        planned[2].id,
+      );
+      await tester.pump(const Duration(milliseconds: 899));
+      expect(find.text('前一个问题的补充'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.text('前一个问题的补充'), findsOneWidget);
+      expect(fixture.calls, hasLength(1));
+
+      await tester.pump(const Duration(milliseconds: 1300));
       await pumpUntilIo(tester, () => fixture.calls.length == 2);
-      expect(fixture.calls, hasLength(2));
       final context = fixture.calls.last.systemPromptOverride;
-      expect(context, isNotNull);
+      expect(context, contains('实际发出'));
+      expect(fixture.calls.last.messages.map((turn) => turn.content), [
+        '前一个问题',
+        '好\n前一个问题的补充',
+        '那周六呢',
+      ]);
       fixture.calls.last.result.complete(_reply([], status: 429));
       await _finishMotion(tester);
       final retryId = _feedMessages(tester)
@@ -1446,6 +1485,12 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await _mount(tester, fixture);
 
+      expect(_feedMessages(tester).map((message) => message.text), [
+        '前一个问题',
+        '好',
+        '前一个问题的补充',
+        '那周六呢',
+      ]);
       await tester.tap(_retry(retryId));
       await pumpUntilIo(tester, () => fixture.calls.length == 3);
       expect(fixture.calls.last.systemPromptOverride, context);
@@ -1460,6 +1505,7 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await _flush(tester);
+      await readDurableDrafts(tester);
     },
   );
 

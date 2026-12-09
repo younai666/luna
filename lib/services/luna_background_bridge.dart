@@ -163,6 +163,15 @@ class LunaBackgroundBridge {
     );
   }
 
+  static Future<void> trimRoleNotificationDelivery(
+    String eventId, {
+    required int keepThroughMs,
+  }) => _invoke<void>(
+    'trimRoleNotificationDelivery',
+    arguments: {'eventId': eventId, 'keepThroughMs': keepThroughMs},
+    fallback: null,
+  );
+
   static Future<String?> consumeInitialDeepLink() async {
     final result = await _invoke<String?>(
       'consumeInitialDeepLink',

@@ -582,7 +582,7 @@ where
         }
 
         let response = stage2_runner(system, user).await.map(|raw| {
-            let (body, checked, rhythm) = crate::api::chat_completion::proactive_reply_body(&raw);
+            let (body, checked) = crate::api::chat_completion::proactive_reply_body(&raw);
             let trimmed = body.trim();
             let bubbles = if trimmed.eq_ignore_ascii_case("SKIP")
                 || trimmed.eq_ignore_ascii_case("[[SKIP]]")
@@ -591,12 +591,12 @@ where
             } else {
                 crate::api::chat_completion::segmentation::local_bubbles(trimmed)
             };
-            (bubbles, checked, rhythm)
+            (bubbles, checked)
         });
         let finished_at_ms = now_ms + started.elapsed().as_millis() as i64;
         state.pending_followup = false;
-        let (bubbles, checked, hint) = match response {
-            Ok((bubbles, checked, hint)) if !bubbles.is_empty() => (bubbles, checked, hint),
+        let (bubbles, checked) = match response {
+            Ok((bubbles, checked)) if !bubbles.is_empty() => (bubbles, checked),
             response => {
                 state.next_wake_at_ms = compute_next_wake_at_ms(
                     &state,
@@ -621,7 +621,6 @@ where
             advance_live_state_0token(store, &card.id, finished_at_ms, offset_minutes)?
                 .unwrap_or((plan, live));
         let attention = live.attention_at(finished_at_ms);
-        let rhythm = attention.proactive_rhythm(hint, &bubbles);
         let sent_day = resolve_local_clock(finished_at_ms, offset_minutes).local_date;
         if state.sent_today_date != sent_day {
             state.sent_today_date = sent_day;
@@ -647,7 +646,6 @@ where
             &outcome.conversation_id,
             &bubbles,
             attention,
-            rhythm,
             now_ms,
             finished_at_ms,
             offset_minutes,
