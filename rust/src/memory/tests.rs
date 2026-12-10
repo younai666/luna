@@ -2169,7 +2169,7 @@ fn release_v17_keeps_legacy_memory_format_and_existing_group_rows() {
     assert_eq!(old.editable_content, "我喜欢焙茶。");
     assert!(old.pinned);
     store.read_with(|db| {
-        assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?, 18);
+        assert_eq!(db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?, super::SCHEMA_VERSION);
         let group: (i64, String, i64, String) = db.query_row(
             "SELECT retained_position,recent_threads,observed_position,content
              FROM chat_groups JOIN group_messages USING(group_id) WHERE message_id='old_message'",
@@ -2577,4 +2577,95 @@ fn private_search_reads_sleeping_notes_and_speaker_scoped_visible_history() {
     assert!(!find("书架").contains("小松塔"));
     store.clear_role(CARD, 31_000).unwrap();
     assert!(find("书架").is_empty() && find("翠微").is_empty());
+}
+
+#[test]
+fn v18_upgrade_adds_photo_desc_idempotently_and_group_remember_isolates_from_dm() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store
+        .write_with(|tx| {
+            tx.execute_batch(
+                "INSERT INTO role_memory(card_id,migrated) VALUES('moon',1);
+                 INSERT INTO chat_groups(group_id,name,created_at_ms,updated_at_ms)
+                 VALUES('g_v18','旧群',1,1);
+                 INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms)
+                 VALUES('g_v18','moon','月亮','',1);
+                 INSERT INTO group_messages(group_id,position,message_id,sender_name,content,mentions_json,
+                    photo_count,sent_at_ms,local_date,local_offset_minutes,turn_id,search_terms)
+                 VALUES('g_v18',1,'old_photo','用户','给你看照片','{}',1,1,'2026-12-08',540,'t0','照片');
+                 ALTER TABLE group_messages DROP COLUMN photo_desc;",
+            )?;
+            tx.pragma_update(None, "user_version", 18)?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+
+    for _ in 0..2 {
+        let reopened = fixture.open();
+        reopened
+            .read_with(|db| {
+                assert_eq!(
+                    db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+                    super::SCHEMA_VERSION
+                );
+                let has_col: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_messages') WHERE name='photo_desc')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert!(has_col);
+                let desc: Option<String> = db.query_row(
+                    "SELECT photo_desc FROM group_messages WHERE message_id='old_photo'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(desc, None);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    let store = fixture.open();
+    let note = super::RememberNote::parse("火锅约定|周五晚上七点在老街吃火锅").unwrap();
+    store
+        .remember_in_scope(
+            CARD,
+            vec![note],
+            "group:g_v18",
+            Some(("g_v18", "old_photo")),
+            "我们周五晚上七点在老街吃火锅好不好？",
+            TODAY,
+            10_000,
+            None,
+        )
+        .unwrap();
+    store
+        .read_with(|db| {
+            let (scope, is_private, content): (String, bool, String) = db.query_row(
+                "SELECT source_scope,is_private,content FROM memories WHERE card_id=?1 AND topic='火锅约定'",
+                [CARD],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(scope, "group:g_v18");
+            assert!(!is_private);
+            assert!(content.contains("老街吃火锅"));
+            let dm_count: i64 = db.query_row(
+                "SELECT count(*) FROM memories WHERE card_id=?1 AND source_scope='dm'",
+                [CARD],
+                |row| row.get(0),
+            )?;
+            assert_eq!(dm_count, 0);
+            let ctx = super::group_dialogue_context(
+                db,
+                CARD,
+                "g_v18",
+                TODAY,
+                &super::RecallQuery::new(false, [("老街 火锅", None)]),
+            )?;
+            assert!(ctx.observations.iter().any(|item| item.contains("老街吃火锅")));
+            Ok(())
+        })
+        .unwrap();
 }

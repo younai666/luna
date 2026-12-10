@@ -679,6 +679,11 @@ async fn draft(
             bubbles: 1,
             memory,
             recent_threads: &window.recent_threads,
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
         },
         Some(formatter::ProactiveCurrent {
             weather: scene.weather,
@@ -686,7 +691,7 @@ async fn draft(
         }),
     );
     let Some(raw) = provider
-        .proactive_reply(&prompt.system, &prompt.turns, &prompt.tail, REPLY_BUDGET)
+        .proactive_reply(group_id, &card.id, &prompt.system, &prompt.turns, &prompt.tail, REPLY_BUDGET)
         .await
     else {
         return Ok(None);
@@ -757,6 +762,7 @@ async fn draft(
                 sticker_desc: sticker.as_ref().and_then(|item| item.description.clone()),
                 sticker,
                 photo_count: 0,
+                photo_desc: None,
                 reply_to_message_id: piece.reply_to,
                 sent_at_ms: scene.at,
                 local_date: date.clone(),

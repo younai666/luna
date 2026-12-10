@@ -4,6 +4,7 @@ CREATE TABLE chat_groups (
     announcement TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
+    history_cut_position INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE chat_group_members (
@@ -31,6 +32,7 @@ CREATE TABLE group_messages (
     sticker_desc TEXT,
     sticker_media_json TEXT,
     photo_count INTEGER NOT NULL DEFAULT 0,
+    photo_desc TEXT,
     reply_to_message_id TEXT,
     sent_at_ms INTEGER NOT NULL,
     local_date TEXT NOT NULL,

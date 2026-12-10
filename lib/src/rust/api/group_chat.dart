@@ -253,11 +253,13 @@ Future<GroupScheduledTurnDto> scheduleGroupTurn({
   required String groupId,
   required String userMessageId,
   required List<String> mergedUserMessageIds,
+  required bool interruptedMidWave,
   required int requestId,
 }) => RustLib.instance.api.crateApiGroupChatScheduleGroupTurn(
   groupId: groupId,
   userMessageId: userMessageId,
   mergedUserMessageIds: mergedUserMessageIds,
+  interruptedMidWave: interruptedMidWave,
   requestId: requestId,
 );
 
@@ -290,6 +292,19 @@ Future<GroupPreparedReplyDto> prepareGroupReply({
   requestId: requestId,
 );
 
+/// Generates a single-step follow-up reply without invoking the director.
+Future<GroupPreparedReplyDto> prepareGroupFollowup({
+  required String groupId,
+  required String turnId,
+  required String cardId,
+  required int requestId,
+}) => RustLib.instance.api.crateApiGroupChatPrepareGroupFollowup(
+  groupId: groupId,
+  turnId: turnId,
+  cardId: cardId,
+  requestId: requestId,
+);
+
 /// Publishes one due bubble, or commits a reaction-only draft at index zero.
 /// An image is publishable after its file and manifest have been archived.
 Future<GroupReplyResultDto> deliverGroupReply({
@@ -298,6 +313,7 @@ Future<GroupReplyResultDto> deliverGroupReply({
   required String cardId,
   required int messageIndex,
   required bool imageSaved,
+  required bool graceful,
   required int requestId,
 }) => RustLib.instance.api.crateApiGroupChatDeliverGroupReply(
   groupId: groupId,
@@ -305,6 +321,7 @@ Future<GroupReplyResultDto> deliverGroupReply({
   cardId: cardId,
   messageIndex: messageIndex,
   imageSaved: imageSaved,
+  graceful: graceful,
   requestId: requestId,
 );
 
@@ -446,6 +463,7 @@ class GroupMessageDto {
   final String? stickerDesc;
   final StickerMediaDto? sticker;
   final int photoCount;
+  final String? photoDesc;
   final String? replyToMessageId;
   final PlatformInt64 sentAtMs;
   final String localDate;
@@ -468,6 +486,7 @@ class GroupMessageDto {
     this.stickerDesc,
     this.sticker,
     required this.photoCount,
+    this.photoDesc,
     this.replyToMessageId,
     required this.sentAtMs,
     required this.localDate,
@@ -492,6 +511,7 @@ class GroupMessageDto {
       stickerDesc.hashCode ^
       sticker.hashCode ^
       photoCount.hashCode ^
+      photoDesc.hashCode ^
       replyToMessageId.hashCode ^
       sentAtMs.hashCode ^
       localDate.hashCode ^
@@ -518,6 +538,7 @@ class GroupMessageDto {
           stickerDesc == other.stickerDesc &&
           sticker == other.sticker &&
           photoCount == other.photoCount &&
+          photoDesc == other.photoDesc &&
           replyToMessageId == other.replyToMessageId &&
           sentAtMs == other.sentAtMs &&
           localDate == other.localDate &&
@@ -552,6 +573,7 @@ class GroupPreparedReplyDto {
   final ReplyTypingRhythm rhythm;
   final GroupReactionDto? pendingReaction;
   final GroupReplyImageDto? image;
+  final bool followup;
 
   const GroupPreparedReplyDto({
     required this.status,
@@ -562,6 +584,7 @@ class GroupPreparedReplyDto {
     required this.rhythm,
     this.pendingReaction,
     this.image,
+    required this.followup,
   });
 
   @override
@@ -573,7 +596,8 @@ class GroupPreparedReplyDto {
       attention.hashCode ^
       rhythm.hashCode ^
       pendingReaction.hashCode ^
-      image.hashCode;
+      image.hashCode ^
+      followup.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -587,7 +611,8 @@ class GroupPreparedReplyDto {
           attention == other.attention &&
           rhythm == other.rhythm &&
           pendingReaction == other.pendingReaction &&
-          image == other.image;
+          image == other.image &&
+          followup == other.followup;
 }
 
 class GroupReactionDto {
@@ -799,6 +824,18 @@ class GroupTurnPlanDto {
   /// interrupted before an image landed.
   final List<String>? imageAttempts;
 
+  /// Roles explicitly selected by the director to generate an image in this turn.
+  final List<String>? imageSpeakers;
+
+  /// Members the user is specifically addressing (explicit @/quote or director inferred).
+  final List<String>? addressedCardIds;
+
+  /// Whether the user sent a new message mid-wave before this turn began.
+  final bool interruptedMidWave;
+
+  /// Whether this turn is a single-step follow-up for one speaker.
+  final bool selfFollowup;
+
   const GroupTurnPlanDto({
     required this.turnId,
     required this.userMessageId,
@@ -810,6 +847,10 @@ class GroupTurnPlanDto {
     required this.aiStickerBudget,
     this.mergedUserMessageIds,
     this.imageAttempts,
+    this.imageSpeakers,
+    this.addressedCardIds,
+    required this.interruptedMidWave,
+    required this.selfFollowup,
   });
 
   @override
@@ -823,7 +864,11 @@ class GroupTurnPlanDto {
       lateLurker.hashCode ^
       aiStickerBudget.hashCode ^
       mergedUserMessageIds.hashCode ^
-      imageAttempts.hashCode;
+      imageAttempts.hashCode ^
+      imageSpeakers.hashCode ^
+      addressedCardIds.hashCode ^
+      interruptedMidWave.hashCode ^
+      selfFollowup.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -839,7 +884,11 @@ class GroupTurnPlanDto {
           lateLurker == other.lateLurker &&
           aiStickerBudget == other.aiStickerBudget &&
           mergedUserMessageIds == other.mergedUserMessageIds &&
-          imageAttempts == other.imageAttempts;
+          imageAttempts == other.imageAttempts &&
+          imageSpeakers == other.imageSpeakers &&
+          addressedCardIds == other.addressedCardIds &&
+          interruptedMidWave == other.interruptedMidWave &&
+          selfFollowup == other.selfFollowup;
 }
 
 class GroupUnreadDto {

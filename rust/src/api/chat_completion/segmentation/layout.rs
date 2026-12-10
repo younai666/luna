@@ -253,19 +253,14 @@ fn inside_mention(cut: usize, mentions: &[Range<usize>]) -> bool {
     mentions.iter().any(|range| range.start < cut && cut < range.end)
 }
 
-/// Prefer sentence ends, then balanced comma pauses, in overlong prose.
-pub(in super::super) fn group_clause_cut(
-    text: &str,
-    mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
-) -> Option<usize> {
+fn natural_cut(text: &str, min_size: usize, mentions: &[Range<usize>]) -> Option<usize> {
     let size = text.chars().filter(|c| !c.is_whitespace()).count();
-    if size <= 50 {
+    if size < min_size {
         return None;
     }
     let cuts = group_pauses(text)?;
-    let mentions = mention_ranges(text);
     cuts.into_iter()
-        .filter(|&cut| !inside_mention(cut, &mentions))
+        .filter(|&cut| !inside_mention(cut, mentions))
         .filter_map(|cut| {
             let sentence = sentence_pause(text, cut);
             let left = text[..cut].chars().filter(|c| !c.is_whitespace()).count();
@@ -274,6 +269,39 @@ pub(in super::super) fn group_clause_cut(
         })
         .min_by_key(|&(_, comma, imbalance)| (comma, imbalance))
         .map(|(cut, _, _)| cut)
+}
+
+/// Prefer sentence ends, then balanced comma pauses, in overlong prose.
+pub(in super::super) fn group_clause_cut(
+    text: &str,
+    mention_ranges: impl FnOnce(&str) -> Vec<Range<usize>>,
+) -> Option<usize> {
+    natural_cut(text, 51, &mention_ranges(text))
+}
+
+/// Local fallback split for overlong single-line non-protected bubbles.
+pub(super) fn overlong_split(text: &str) -> Option<Vec<String>> {
+    if protected(text) || text.chars().filter(|c| !c.is_whitespace()).count() < 42 {
+        return None;
+    }
+    const MAX_PARTS: usize = 8;
+    let mut parts = vec![text.trim().to_owned()];
+    while parts.len() < MAX_PARTS {
+        let Some(index) = parts
+            .iter()
+            .position(|part| natural_cut(part, 42, &[]).is_some())
+        else {
+            break;
+        };
+        let cut = natural_cut(&parts[index], 42, &[])?;
+        let left = parts[index][..cut].trim().to_owned();
+        let right = parts[index][cut..].trim().to_owned();
+        if left.is_empty() || right.is_empty() {
+            break;
+        }
+        parts.splice(index..=index, [left, right]);
+    }
+    (parts.len() > 1).then_some(parts)
 }
 
 pub(in super::super) fn group_brief_end(

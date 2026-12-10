@@ -118,6 +118,7 @@ void main() {
           return [_image('top'), _image('middle'), _image('bottom')];
         },
         isCurrent: () => true,
+        maxVisionImagesInWindow: 4,
       );
       expect(result['old']!.map((part) => part.base64Data), [
         'top',
@@ -125,6 +126,45 @@ void main() {
         'bottom',
       ]);
       expect(result['new']!.single.base64Data, _long.name);
+    },
+  );
+
+  test(
+    'default unlimited vision window preserves all earlier images and slices when 5+ photos accumulate',
+    () async {
+      final p1 = const LunaPickedPhoto(path: '/p1.png', name: 'p1.png');
+      final photos = [
+        MapEntry('m1', p1),
+        for (var i = 2; i <= 6; i++)
+          MapEntry('m$i', LunaPickedPhoto(path: '/p$i.png', name: 'p$i.png')),
+      ];
+
+      Future<Map<String, List<String>>> runThroughTurn(int count) async {
+        final encoded = await encodeVisionWindow(
+          photos.take(count).toList().reversed,
+          loadPhoto: (photo) async => photo == p1
+              ? _image('p1_whole', slices: 3)
+              : _image(photo.name),
+          loadSlices: (photo, count) async => [
+            _image('p1_s1'),
+            _image('p1_s2'),
+            _image('p1_s3'),
+          ],
+          isCurrent: () => true,
+        );
+        return encoded.map(
+          (key, value) =>
+              MapEntry(key, [for (final item in value) item.base64Data]),
+        );
+      }
+
+      final turn1 = await runThroughTurn(1);
+      final turn6 = await runThroughTurn(6);
+      expect(turn1['m1'], ['p1_s1', 'p1_s2', 'p1_s3']);
+      expect(turn6['m1'], turn1['m1']);
+      for (var i = 2; i <= 6; i++) {
+        expect(turn6['m$i'], ['p$i.png']);
+      }
     },
   );
 }

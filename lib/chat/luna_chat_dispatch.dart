@@ -369,12 +369,16 @@ extension _LunaChatDispatch on LunaChatEngine {
     );
 
     if (!_isCurrentReply(turn)) return;
+    turn.deadlineTimer?.cancel();
+    turn.deadlineTimer = null;
 
     if (live == null) {
       throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
     }
     turn.responseStatus = live.statusCode;
     turn.responseLatencyMs = live.latencyMs;
+    turn.cachedInputTokens = live.cachedInputTokens;
+    turn.totalInputTokens = live.totalInputTokens;
     if (!live.ok) {
       throw _LunaReplyFailure(
         LunaDiagnostics.chatFailureFor(live.statusCode, live.errorMessage),

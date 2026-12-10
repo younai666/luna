@@ -162,6 +162,9 @@ class BackgroundInboxEventDto {
   final StickerMediaDto? sticker;
   final String? generatedImageMime;
   final bool generatedImageIsSpriteSheet;
+  final bool? imageFailed;
+  final int? cachedInputTokens;
+  final int? totalInputTokens;
   final PlatformInt64 createdAtMs;
   final int localOffsetMinutes;
   final bool ok;
@@ -197,6 +200,9 @@ class BackgroundInboxEventDto {
     this.sticker,
     this.generatedImageMime,
     required this.generatedImageIsSpriteSheet,
+    this.imageFailed,
+    this.cachedInputTokens,
+    this.totalInputTokens,
     required this.createdAtMs,
     required this.localOffsetMinutes,
     required this.ok,
@@ -234,6 +240,9 @@ class BackgroundInboxEventDto {
       sticker.hashCode ^
       generatedImageMime.hashCode ^
       generatedImageIsSpriteSheet.hashCode ^
+      imageFailed.hashCode ^
+      cachedInputTokens.hashCode ^
+      totalInputTokens.hashCode ^
       createdAtMs.hashCode ^
       localOffsetMinutes.hashCode ^
       ok.hashCode ^
@@ -273,6 +282,9 @@ class BackgroundInboxEventDto {
           sticker == other.sticker &&
           generatedImageMime == other.generatedImageMime &&
           generatedImageIsSpriteSheet == other.generatedImageIsSpriteSheet &&
+          imageFailed == other.imageFailed &&
+          cachedInputTokens == other.cachedInputTokens &&
+          totalInputTokens == other.totalInputTokens &&
           createdAtMs == other.createdAtMs &&
           localOffsetMinutes == other.localOffsetMinutes &&
           ok == other.ok &&

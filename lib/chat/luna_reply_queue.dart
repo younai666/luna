@@ -60,6 +60,8 @@ class _LunaReplyTurn {
   bool stopAfterBubble = false;
   int? responseStatus;
   int? responseLatencyMs;
+  int? cachedInputTokens;
+  int? totalInputTokens;
   String? detachedJobId;
   String? inboxEventId;
   bool retry = false;
@@ -194,6 +196,31 @@ extension _LunaReplyQueue on LunaChatEngine {
       }
       if (lastRecall != null && !countReactions) break;
     }
+    final recentReactions = <ChatRecentReactionDto>[];
+    for (final message in history.reversed.take(10)) {
+      if (message.isRecalled || message.replyDeferred || !message.hasReaction) {
+        continue;
+      }
+      final rawText = message.text.trim();
+      final excerptSource = rawText.isNotEmpty
+          ? rawText
+          : (message.hasSticker
+                ? '[表情包]'
+                : (message.hasPhotos ? '[图片]' : ''));
+      final normalized = excerptSource.replaceAll(RegExp(r'\s+'), ' ');
+      final runes = normalized.runes;
+      final excerpt = runes.length > 28
+          ? '${String.fromCharCodes(runes.take(28))}…'
+          : normalized;
+      recentReactions.add(
+        ChatRecentReactionDto(
+          fromUser: !message.isUser,
+          emoji: message.reactionEmoji!.trim(),
+          excerpt: excerpt,
+        ),
+      );
+      if (recentReactions.length >= 4) break;
+    }
     return ChatInteractionContextDto(
       shortFollowup: turn.followup,
       singleUserMessageId: currentBubbles == 1 ? currentMessageId : null,
@@ -203,6 +230,9 @@ extension _LunaReplyQueue on LunaChatEngine {
       currentStickers: currentStickers.isEmpty ? null : currentStickers,
       previousAiStickerId: previousAiStickerId,
       stickerFeedbackMessageId: feedbackMessageId,
+      recentReactions: recentReactions.isEmpty
+          ? null
+          : recentReactions.reversed.toList(growable: false),
     );
   }
 
@@ -434,6 +464,12 @@ extension _LunaReplyQueue on LunaChatEngine {
         failure ?? LunaEvent.chatReady,
         statusCode: turn.responseStatus,
         latencyMs: turn.responseLatencyMs,
+        detail: failure == null
+            ? LunaDiagnostics.cacheHitSummary(
+                turn.cachedInputTokens,
+                turn.totalInputTokens,
+              )
+            : null,
       );
     }
     if (failure == null) _scheduleMaintenance(turn.conversationId);

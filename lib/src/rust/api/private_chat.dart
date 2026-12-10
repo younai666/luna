@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_batch`, `apply_edit`, `decode_payload`, `insert_messages`, `open`, `read_catalog`, `read_composer_drafts`, `read_page`, `write_composer_drafts`, `write_state`
+// These functions are ignored because they are not marked as `pub`: `apply_batch`, `apply_edit`, `decode_payload`, `insert_messages`, `observer_reply_targets`, `open`, `read_catalog`, `read_composer_drafts`, `read_page`, `write_composer_drafts`, `write_state`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<PrivateChatDatabase> openPrivateChatDatabase({

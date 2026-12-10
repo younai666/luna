@@ -11,7 +11,7 @@ use crate::memory::{group_dialogue_context, group_recent_threads, now_ms, terms,
 
 const MESSAGE: &str = "position,message_id,sender_card_id,sender_name,content,mentions_json,
     reactions_json,sticker_id,sticker_desc,sticker_media_json,photo_count,reply_to_message_id,
-    sent_at_ms,local_date,local_offset_minutes,recalled,message_kind='system_event'";
+    sent_at_ms,local_date,local_offset_minutes,recalled,message_kind='system_event',photo_desc";
 const SUMMARY: &str = "group_id,name,announcement,created_at_ms,updated_at_ms,
     (SELECT count(*) FROM chat_group_members WHERE group_id=g.group_id),user_group_nickname";
 const MAX_MEMBERS: usize = 10;
@@ -382,7 +382,7 @@ pub(super) fn clear(db: &Connection, group: &str, delete: bool) -> DbResult<()> 
     }
     db.execute(
         "UPDATE chat_groups SET observed_position=0,observation_epoch=observation_epoch+1,
-               retained_position=0,recent_threads='[]' WHERE group_id=?1",
+               retained_position=0,history_cut_position=0,recent_threads='[]' WHERE group_id=?1",
         [group],
     )?;
     Store::detach_group_evidence(db, group, at)?;
@@ -446,6 +446,7 @@ fn decode_message(row: &Row<'_>) -> rusqlite::Result<GroupMessageDto> {
         sticker_desc,
         sticker,
         photo_count: row.get(10)?,
+        photo_desc: row.get(17)?,
         reply_to_message_id: row.get(11)?,
         sent_at_ms: row.get(12)?,
         local_date: row.get(13)?,
@@ -538,15 +539,36 @@ pub(super) struct PromptWindow {
 }
 
 pub(super) fn prompt_window(db: &Transaction<'_>, group: &str) -> DbResult<PromptWindow> {
-    let (retained, threads): (i64, String) = db.prepare_cached(
-        "SELECT retained_position,recent_threads FROM chat_groups WHERE group_id=?1 AND deleted=0",
+    let (start, threads): (i64, String) = db.prepare_cached(
+        "SELECT max(retained_position, history_cut_position),recent_threads FROM chat_groups WHERE group_id=?1 AND deleted=0",
     )?.query_row([group], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mut stmt = db.prepare_cached(&format!(
         "SELECT {MESSAGE} FROM group_messages WHERE group_id=?1 AND position>=?2 ORDER BY position"
     ))?;
-    let messages = stmt.query_map(params![group, retained], decode_message)?
+    let messages = stmt.query_map(params![group, start], decode_message)?
         .collect::<Result<_, _>>()?;
     Ok(PromptWindow { messages, recent_threads: group_recent_threads(db, group, &threads)? })
+}
+
+pub(super) fn advance_history_cut(db: &Connection, group: &str) -> DbResult<()> {
+    let start: i64 = db.prepare_cached(
+        "SELECT max(retained_position, history_cut_position) FROM chat_groups WHERE group_id=?1 AND deleted=0",
+    )?.query_row([group], |row| row.get(0))?;
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT {MESSAGE} FROM group_messages WHERE group_id=?1 AND position>=?2 ORDER BY position"
+    ))?;
+    let messages: Vec<GroupMessageDto> = stmt
+        .query_map(params![group, start], decode_message)?
+        .collect::<Result<_, _>>()?;
+    if let Some(cut) = super::formatter::hysteresis_cut_position(&messages) {
+        if cut > start {
+            db.prepare_cached(
+                "UPDATE chat_groups SET history_cut_position=max(history_cut_position,?2) WHERE group_id=?1",
+            )?
+            .execute(params![group, cut])?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn search(
@@ -613,18 +635,20 @@ pub(super) fn insert(
         terms::index(&[
             &message.content,
             message.sticker_desc.as_deref().unwrap_or_default(),
+            message.photo_desc.as_deref().unwrap_or_default(),
         ])
     };
     db.prepare_cached(
         "INSERT INTO group_messages(group_id,position,message_id,sender_card_id,sender_name,content,
          mentions_json,sticker_id,sticker_desc,sticker_media_json,photo_count,reply_to_message_id,sent_at_ms,
-         local_date,local_offset_minutes,recalled,turn_id,search_terms,message_kind)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+         local_date,local_offset_minutes,recalled,turn_id,search_terms,message_kind,photo_desc)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
     )?.execute(params![
         group, message.position, message.message_id, message.sender_card_id, message.sender_name,
         message.content, mentions, message.sticker_id, message.sticker_desc, sticker, message.photo_count,
         message.reply_to_message_id, message.sent_at_ms, message.local_date, message.local_offset_minutes,
         message.recalled, turn, indexed, if message.is_system_event { "system_event" } else { "chat" },
+        message.photo_desc,
     ])?;
     touch(db, group, message.sent_at_ms)?;
     if let Some(card) = &message.sender_card_id {
@@ -711,6 +735,7 @@ fn insert_event(
         sticker_desc: None,
         sticker: None,
         photo_count: 0,
+        photo_desc: None,
         reply_to_message_id: None,
         sent_at_ms: now,
         local_date: resolve_local_clock(now, offset).local_date,
@@ -806,6 +831,7 @@ pub(super) fn begin(
             sticker_desc: sticker.as_ref().and_then(|media| media.description.clone()),
             sticker,
             photo_count,
+            photo_desc: None,
             reply_to_message_id,
             sent_at_ms: now,
             local_date: resolve_local_clock(now, local_offset_minutes).local_date,
@@ -814,6 +840,7 @@ pub(super) fn begin(
         },
     )?;
     activate(db, group, &turn)?;
+    advance_history_cut(db, group)?;
     proactive::interrupt(db, group, now, local_offset_minutes)?;
     Ok((turn, true))
 }
@@ -855,6 +882,7 @@ pub(super) fn set_plan(
         params![group, serde_json::to_string(&plan)?],
     )?;
     db.execute("UPDATE chat_group_members SET turns_seen=turns_seen+1 WHERE group_id=?1 AND turns_seen<5", [group])?;
+    advance_history_cut(db, group)?;
     Ok(plan)
 }
 
@@ -940,6 +968,34 @@ pub(super) fn turn_reply(
         "SELECT {MESSAGE} FROM group_messages WHERE group_id=?1 AND turn_id=?2
          AND message_id=?3 AND sender_card_id IS NOT NULL",
     ))?.query_row(params![group, turn, message], decode_message).optional()?)
+}
+
+pub(super) fn set_photo_desc(
+    db: &Connection,
+    group: &str,
+    message_id: &str,
+    description: &str,
+) -> DbResult<bool> {
+    let description = bounded(description, 160);
+    if description.is_empty() {
+        return Ok(false);
+    }
+    let Some(row) = message(db, group, message_id)? else {
+        return Ok(false);
+    };
+    if row.recalled || row.photo_count == 0 || row.photo_desc.is_some() {
+        return Ok(false);
+    }
+    let indexed = terms::index(&[
+        &row.content,
+        row.sticker_desc.as_deref().unwrap_or_default(),
+        &description,
+    ]);
+    let updated = db.prepare_cached(
+        "UPDATE group_messages SET photo_desc=?3,search_terms=?4
+         WHERE group_id=?1 AND message_id=?2 AND photo_desc IS NULL AND recalled=0",
+    )?.execute(params![group, message_id, description, indexed])?;
+    Ok(updated != 0)
 }
 
 pub(super) fn set_reaction(

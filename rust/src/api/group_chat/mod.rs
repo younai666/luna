@@ -89,6 +89,8 @@ pub struct GroupMessageDto {
     pub sticker_desc: Option<String>,
     pub sticker: Option<StickerMediaDto>,
     pub photo_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_desc: Option<String>,
     pub reply_to_message_id: Option<String>,
     pub sent_at_ms: i64,
     pub local_date: String,
@@ -153,6 +155,18 @@ pub struct GroupTurnPlanDto {
     /// interrupted before an image landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_attempts: Option<Vec<String>>,
+    /// Roles explicitly selected by the director to generate an image in this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_speakers: Option<Vec<String>>,
+    /// Members the user is specifically addressing (explicit @/quote or director inferred).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressed_card_ids: Option<Vec<String>>,
+    /// Whether the user sent a new message mid-wave before this turn began.
+    #[serde(default)]
+    pub interrupted_mid_wave: bool,
+    /// Whether this turn is a single-step follow-up for one speaker.
+    #[serde(default)]
+    pub self_followup: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,6 +204,7 @@ pub struct GroupPreparedReplyDto {
     pub rhythm: ReplyTypingRhythm,
     pub pending_reaction: Option<GroupReactionDto>,
     pub image: Option<GroupReplyImageDto>,
+    pub followup: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,6 +444,7 @@ pub async fn schedule_group_turn(
     group_id: String,
     user_message_id: String,
     merged_user_message_ids: Vec<String>,
+    interrupted_mid_wave: bool,
     request_id: u32,
 ) -> Result<GroupScheduledTurnDto, String> {
     execution::schedule(
@@ -436,6 +452,7 @@ pub async fn schedule_group_turn(
         group_id,
         user_message_id,
         merged_user_message_ids,
+        interrupted_mid_wave,
         request_id,
     )
     .await
@@ -471,6 +488,16 @@ pub async fn prepare_group_reply(
     .await
 }
 
+/// Generates a single-step follow-up reply without invoking the director.
+pub async fn prepare_group_followup(
+    group_id: String,
+    turn_id: String,
+    card_id: String,
+    request_id: u32,
+) -> Result<GroupPreparedReplyDto, String> {
+    execution::prepare_followup(store()?, group_id, turn_id, card_id, Some(request_id)).await
+}
+
 /// Publishes one due bubble, or commits a reaction-only draft at index zero.
 /// An image is publishable after its file and manifest have been archived.
 pub async fn deliver_group_reply(
@@ -479,6 +506,7 @@ pub async fn deliver_group_reply(
     card_id: String,
     message_index: u32,
     image_saved: bool,
+    graceful: bool,
     request_id: u32,
 ) -> Result<GroupReplyResultDto, String> {
     execution::deliver(
@@ -488,6 +516,7 @@ pub async fn deliver_group_reply(
         card_id,
         message_index as usize,
         image_saved,
+        graceful,
         Some(request_id),
     )
     .await

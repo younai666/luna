@@ -179,17 +179,38 @@ struct StreamChoice<'a> {
 }
 
 #[derive(Deserialize)]
+struct StreamUsageDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct StreamUsage {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_tokens_details: Option<StreamUsageDetails>,
+}
+
+#[derive(Deserialize)]
 struct StreamEvent<'a> {
     #[serde(default)]
     error: Option<NonNullField>,
     #[serde(default, borrow)]
     choices: Option<FirstChoice<'a>>,
+    #[serde(default)]
+    usage: Option<StreamUsage>,
 }
 
 pub(super) struct OpenAiStream {
     line: Vec<u8>,
     event: Vec<u8>,
     output: String,
+    usage: Option<super::protocol::PromptUsage>,
     done: bool,
     finish_reason_seen: bool,
     bom_checked: bool,
@@ -201,6 +222,7 @@ impl OpenAiStream {
             line: Vec::new(),
             event: Vec::new(),
             output: String::new(),
+            usage: None,
             done: false,
             finish_reason_seen: false,
             bom_checked: false,
@@ -240,6 +262,10 @@ impl OpenAiStream {
 
     pub(super) fn has_content(&self) -> bool {
         !self.output.trim().is_empty()
+    }
+
+    pub(super) fn take_usage(&mut self) -> Option<super::protocol::PromptUsage> {
+        self.usage.take()
     }
 
     pub(super) fn finish(&mut self) -> Result<String, StreamError> {
@@ -305,6 +331,17 @@ impl OpenAiStream {
             })?;
             if event.error.is_some() {
                 return Err(StreamError::UpstreamError);
+            }
+            if let Some(usage) = event.usage.and_then(|usage| {
+                super::protocol::PromptUsage::from_openai_fields(
+                    usage.prompt_tokens.or(usage.input_tokens),
+                    usage
+                        .prompt_tokens_details
+                        .and_then(|details| details.cached_tokens)
+                        .or(usage.prompt_cache_hit_tokens),
+                )
+            }) {
+                self.usage = Some(usage);
             }
             if let Some(choice) = event.choices.and_then(|choices| choices.0) {
                 if let Some(reason) = choice.finish_reason.as_deref().map(str::trim) {
@@ -452,5 +489,47 @@ mod tests {
             .unwrap();
         bom_stream.push(b"data: [DONE]\n\n").unwrap();
         assert_eq!(bom_stream.finish().unwrap(), "hi");
+    }
+
+    #[test]
+    fn captures_usage_from_final_sse_chunk_including_cached_tokens() {
+        let mut openai = OpenAiStream::new();
+        openai
+            .push(
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4800,\"prompt_tokens_details\":{\"cached_tokens\":4120}}}\n\n",
+                    "data: [DONE]\n\n",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(openai.finish().unwrap(), "你好");
+        assert_eq!(
+            openai.take_usage(),
+            Some(super::super::protocol::PromptUsage {
+                cached_tokens: 4120,
+                input_tokens: 4800,
+            })
+        );
+
+        let mut deepseek = OpenAiStream::new();
+        deepseek
+            .push(
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"早\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"prompt_cache_hit_tokens\":800}}\n\n",
+                    "data: [DONE]\n\n",
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(deepseek.finish().unwrap(), "早");
+        assert_eq!(
+            deepseek.take_usage(),
+            Some(super::super::protocol::PromptUsage {
+                cached_tokens: 800,
+                input_tokens: 1000,
+            })
+        );
     }
 }

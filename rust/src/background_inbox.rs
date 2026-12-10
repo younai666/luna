@@ -97,6 +97,54 @@ fn save_generated_image_file(
     Ok(target.to_string_lossy().into_owned())
 }
 
+#[derive(Default)]
+struct DetachedImageOutcome {
+    path: Option<String>,
+    mime: Option<String>,
+    is_sprite_sheet: bool,
+    failed: bool,
+}
+
+fn finalize_detached_image(
+    data_dir: &Path,
+    conversation_id: &str,
+    result: Option<crate::api::image_generation::GeneratedImageResultDto>,
+) -> DetachedImageOutcome {
+    let Some(img) = result.filter(|r| r.ok) else {
+        return DetachedImageOutcome {
+            failed: true,
+            ..Default::default()
+        };
+    };
+    match save_generated_image_file(data_dir, conversation_id, &img.mime_type, &img.base64_data) {
+        Ok(path) => DetachedImageOutcome {
+            path: Some(path),
+            mime: Some(img.mime_type),
+            is_sprite_sheet: img.is_sprite_sheet_for_gif,
+            failed: false,
+        },
+        Err(_) => DetachedImageOutcome {
+            failed: true,
+            ..Default::default()
+        },
+    }
+}
+
+async fn resolve_detached_image(
+    data_dir: &Path,
+    conversation_id: &str,
+    card_id: String,
+    prompt: String,
+    is_gif: bool,
+) -> DetachedImageOutcome {
+    let result = tokio::task::spawn_blocking(move || {
+        generate_luna_image(prompt, is_gif, None, None, Some(card_id))
+    })
+    .await
+    .ok();
+    finalize_detached_image(data_dir, conversation_id, result)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct GroupInbox {
     pub message: Option<GroupMessageDto>,
@@ -138,6 +186,12 @@ pub(crate) struct InboxPayload {
     pub sticker: Option<StickerMediaDto>,
     pub generated_image_mime: Option<String>,
     pub generated_image_is_sprite_sheet: bool,
+    #[serde(default)]
+    pub image_failed: bool,
+    #[serde(default)]
+    pub cached_input_tokens: Option<u32>,
+    #[serde(default)]
+    pub total_input_tokens: Option<u32>,
     pub created_at_ms: i64,
     pub local_offset_minutes: i32,
     pub ok: bool,
@@ -166,7 +220,69 @@ fn old_inbox_rows_have_no_followup() {
     assert_eq!(dto.followup_delay_sec, None);
     assert_eq!(dto.followup_sustain, None);
     assert_eq!(dto.delivery_timing, None);
+    assert_eq!(dto.image_failed, Some(false));
     assert_eq!(dto.ai_segments, ["old"]);
+
+    payload.image_failed = true;
+    let saved_failed = serde_json::to_string(&payload).unwrap();
+    assert_eq!(
+        serde_json::from_str::<InboxPayload>(&saved_failed)
+            .unwrap()
+            .into_dto(3)
+            .image_failed,
+        Some(true)
+    );
+}
+
+#[test]
+fn detached_image_failures_are_marked_instead_of_silently_dropped() {
+    let root = std::env::temp_dir().join(unique_id("luna_detached_img_test"));
+    fs::create_dir_all(&root).unwrap();
+
+    let img = |ok: bool, mime_type: &str, base64_data: &str, error_message: &str| {
+        crate::api::image_generation::GeneratedImageResultDto {
+            ok,
+            status_code: if ok { 200 } else { 500 },
+            latency_ms: 10,
+            mime_type: mime_type.into(),
+            base64_data: base64_data.into(),
+            is_sprite_sheet_for_gif: false,
+            error_message: error_message.into(),
+            used_model: "fixture".into(),
+        }
+    };
+
+    assert!(finalize_detached_image(&root, "chat_1", None).failed);
+    let provider_failed = finalize_detached_image(
+        &root,
+        "chat_1",
+        Some(img(false, "", "", "upstream failed")),
+    );
+    assert!(provider_failed.failed);
+    assert_eq!(provider_failed.path, None);
+
+    let decode_failed = finalize_detached_image(
+        &root,
+        "chat_1",
+        Some(img(true, "image/png", "!!!not-base64!!!", "")),
+    );
+    assert!(decode_failed.failed);
+    assert_eq!(decode_failed.path, None);
+
+    let ok = finalize_detached_image(
+        &root,
+        "chat_1",
+        Some(img(
+            true,
+            "image/png",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
+            "",
+        )),
+    );
+    assert!(!ok.failed);
+    assert!(ok.path.as_deref().is_some_and(|p| Path::new(p).is_file()));
+    assert_eq!(ok.mime.as_deref(), Some("image/png"));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -494,6 +610,9 @@ impl InboxPayload {
             sticker: self.sticker,
             generated_image_mime: self.generated_image_mime,
             generated_image_is_sprite_sheet: self.generated_image_is_sprite_sheet,
+            image_failed: Some(self.image_failed),
+            cached_input_tokens: self.cached_input_tokens,
+            total_input_tokens: self.total_input_tokens,
             created_at_ms: self.created_at_ms,
             local_offset_minutes: self.local_offset_minutes,
             ok: self.ok,
@@ -583,6 +702,9 @@ pub(crate) fn insert_proactive_inbox_event(
         sticker: None,
         generated_image_mime: None,
         generated_image_is_sprite_sheet: false,
+        image_failed: false,
+        cached_input_tokens: None,
+        total_input_tokens: None,
         created_at_ms,
         local_offset_minutes,
         ok: true,
@@ -630,6 +752,9 @@ pub(crate) fn write_group_inbox_event(
         sticker: None,
         generated_image_mime: None,
         generated_image_is_sprite_sheet: false,
+        image_failed: false,
+        cached_input_tokens: None,
+        total_input_tokens: None,
         created_at_ms,
         local_offset_minutes,
         ok: true,
@@ -1323,6 +1448,9 @@ async fn execute_registered_job(
             sticker: None,
             generated_image_mime: mime,
             generated_image_is_sprite_sheet: img_res.ok && img_res.is_sprite_sheet_for_gif,
+            image_failed: !img_res.ok,
+            cached_input_tokens: None,
+            total_input_tokens: None,
             created_at_ms: done_ms,
             local_offset_minutes: input.local_offset_minutes,
             ok: img_res.ok,
@@ -1356,33 +1484,23 @@ async fn execute_registered_job(
     )
     .await;
 
-    let mut generated_image_path = None;
-    let mut generated_image_mime = None;
-    let mut generated_image_is_sprite_sheet = false;
-
-    if reply.ok && input.auto_generate_image {
+    let outcome = if reply.ok && input.auto_generate_image {
         if let Some(img_req) = reply.image_gen_request.clone() {
             let is_gif = img_req.is_gif || input.user_asked_for_gif;
-            let cid = card_id.clone();
-            let img_res = tokio::task::spawn_blocking(move || {
-                generate_luna_image(img_req.prompt, is_gif, None, None, Some(cid))
-            })
+            resolve_detached_image(
+                data_root,
+                &conversation_id,
+                card_id.clone(),
+                img_req.prompt,
+                is_gif,
+            )
             .await
-            .ok();
-            if let Some(img) = img_res.filter(|r| r.ok) {
-                if let Ok(path) = save_generated_image_file(
-                    data_root,
-                    &conversation_id,
-                    &img.mime_type,
-                    &img.base64_data,
-                ) {
-                    generated_image_path = Some(path);
-                    generated_image_mime = Some(img.mime_type);
-                    generated_image_is_sprite_sheet = img.is_sprite_sheet_for_gif;
-                }
-            }
+        } else {
+            DetachedImageOutcome::default()
         }
-    }
+    } else {
+        DetachedImageOutcome::default()
+    };
 
     let done_ms = now_ms();
     let event_id = unique_id("evt_rep");
@@ -1411,10 +1529,13 @@ async fn execute_registered_job(
         segment_quotes: quotes,
         recall_directive: recall,
         typing_rhythm: rhythm_str,
-        generated_image_path,
+        generated_image_path: outcome.path,
         sticker: reply.sticker,
-        generated_image_mime,
-        generated_image_is_sprite_sheet,
+        generated_image_mime: outcome.mime,
+        generated_image_is_sprite_sheet: outcome.is_sprite_sheet,
+        image_failed: outcome.failed,
+        cached_input_tokens: reply.cached_input_tokens,
+        total_input_tokens: reply.total_input_tokens,
         created_at_ms: done_ms,
         local_offset_minutes: input.local_offset_minutes,
         ok: reply.ok,
@@ -1611,31 +1732,22 @@ async fn execute_quick_reply(
     )
     .await;
 
-    let mut generated_image_path = None;
-    let mut generated_image_mime = None;
-    let mut generated_image_is_sprite_sheet = false;
-    if reply.ok {
+    let outcome = if reply.ok {
         if let Some(img_req) = reply.image_gen_request.clone() {
-            let cid = card.id.clone();
-            let img_res = tokio::task::spawn_blocking(move || {
-                generate_luna_image(img_req.prompt, img_req.is_gif, None, None, Some(cid))
-            })
+            resolve_detached_image(
+                data_root,
+                &conversation_id,
+                card.id.clone(),
+                img_req.prompt,
+                img_req.is_gif,
+            )
             .await
-            .ok();
-            if let Some(img) = img_res.filter(|r| r.ok) {
-                if let Ok(path) = save_generated_image_file(
-                    data_root,
-                    &conversation_id,
-                    &img.mime_type,
-                    &img.base64_data,
-                ) {
-                    generated_image_path = Some(path);
-                    generated_image_mime = Some(img.mime_type);
-                    generated_image_is_sprite_sheet = img.is_sprite_sheet_for_gif;
-                }
-            }
+        } else {
+            DetachedImageOutcome::default()
         }
-    }
+    } else {
+        DetachedImageOutcome::default()
+    };
 
     let done_ms = now_ms();
     let mut payload = InboxPayload {
@@ -1659,10 +1771,13 @@ async fn execute_quick_reply(
         segment_quotes: reply.segment_quotes.unwrap_or_default(),
         recall_directive: reply.recall_directive,
         typing_rhythm: typing_rhythm_label(reply.typing_rhythm).to_owned(),
-        generated_image_path,
+        generated_image_path: outcome.path,
         sticker: reply.sticker,
-        generated_image_mime,
-        generated_image_is_sprite_sheet,
+        generated_image_mime: outcome.mime,
+        generated_image_is_sprite_sheet: outcome.is_sprite_sheet,
+        image_failed: outcome.failed,
+        cached_input_tokens: reply.cached_input_tokens,
+        total_input_tokens: reply.total_input_tokens,
         created_at_ms: done_ms,
         local_offset_minutes,
         ok: reply.ok,

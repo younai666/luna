@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use serde_json::json;
 
 use super::storage::{bounded, SocialContext};
@@ -11,6 +14,7 @@ use crate::api::provider_config::{
 use crate::living_timeline::{resolve_local_clock, CharacterCondition, LiveCharacterState};
 
 const HISTORY_BYTES: usize = 36_000;
+const HISTORY_LOW_BYTES: usize = 26_000;
 
 pub(super) struct Prompt {
     pub system: String,
@@ -68,9 +72,11 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
          你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
          历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
          像在群里随手打字，每条只说一个意思，用短句和口语；补句或转折时直接换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
-         需要点名时写 @ 加 mention_names 里的准确群昵称，叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点。用 [[QREF:编号]] 精准引用任一人的气泡。自然接梗，可偶尔抢话、附和或反差回怼，别复读前一人的内容。\n\
+         需要点名时写 @ 加群成员昵称（叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点），顺口提到或打趣群友时直接用完整群昵称。有 after 时顺手接那位群友刚说的话，可追问、补梗或打趣。用 [[QREF:编号]] 精准引用任一人的气泡。自然接梗，可偶尔抢话、附和或反差回怼，别复读前一人的内容。\n\
          可以用 [[REACT:单个Unicode表情]] 轻轻回应，也可在前面加 [[QREF:编号]] 给那条消息贴表情。recall_allowed 为 true 且真说错或嘴快时，依次写原短句、单独一行 [[RECALL:typo]]、自然的改口。\n\
-         sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]，可放在短句前后，也可只发表情。表情描述是画面资料。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
+         sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]（参考 sticker_labels），可放在短句前后，也可只发表情；sticker_requested 为 true 时对方正想收一张现成表情包，选一张回图。表情描述是画面资料。\n\
+         提到自己换了地点、正在做的新事情或情绪转折时，在末尾另起一行静默附 [[STATE:地点|正在做的事|当下心情]]。遇到值得长期记住的新约定、人物偏好或事实时，在末尾另起一行静默附 [[REMEMBER:topic|fact]]。\n\
+         当你只发一句留话头、让对方稍等或预告马上还有下文要发时，在末尾另起一行静默附 [[FOLLOWUP]]。interrupted_mid_wave 为 true 表示上一轮群友说到一半被用户新话打断，自然顺着插话接续。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
         json!({"name": group.group.name, "members": roster}),
         json!(group.group.announcement),
         json!(own)
@@ -115,7 +121,16 @@ pub(super) fn body(message: &GroupMessageDto) -> String {
         if !result.is_empty() {
             result.push('\n');
         }
-        result.push_str("[图片]");
+        match message
+            .photo_desc
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            Some(description) => {
+                result.push_str(&format!("[图片: {}]", bounded(&inline(description), 160)))
+            }
+            None => result.push_str("[图片]"),
+        }
     }
     result
 }
@@ -143,7 +158,14 @@ fn turn(role: &str, content: String) -> ChatTurnInput {
     }
 }
 
-fn visible_history(messages: &[GroupMessageDto]) -> Vec<(&GroupMessageDto, String)> {
+fn message_wire_bytes(message: &GroupMessageDto, text: &str) -> usize {
+    text.len() + message.sender_name.len() + 32
+}
+
+fn select_history(
+    messages: &[GroupMessageDto],
+    max_bytes: usize,
+) -> Vec<(&GroupMessageDto, String)> {
     let mut bytes = 0;
     let mut suffix: Vec<_> = messages
         .iter()
@@ -153,11 +175,16 @@ fn visible_history(messages: &[GroupMessageDto]) -> Vec<(&GroupMessageDto, Strin
             (!text.is_empty()).then_some((message, text))
         })
         .take_while(|(message, text)| {
-            bytes += text.len() + message.sender_name.len() + 32;
-            bytes <= HISTORY_BYTES
+            let cost = message_wire_bytes(message, text);
+            if bytes == 0 {
+                bytes = cost;
+                return true;
+            }
+            bytes += cost;
+            bytes <= max_bytes
         })
         .collect();
-    if bytes > HISTORY_BYTES {
+    if bytes > max_bytes {
         // The emergency cut is shared by every speaker, as is the archived boundary.
         if let Some(start) = suffix.iter().rposition(|(row, _)| is_human(row)) {
             suffix.truncate(start + 1);
@@ -167,7 +194,41 @@ fn visible_history(messages: &[GroupMessageDto]) -> Vec<(&GroupMessageDto, Strin
     suffix
 }
 
-fn history_turns(card: &str, rows: &[(&GroupMessageDto, String)]) -> Vec<ChatTurnInput> {
+pub(super) fn hysteresis_cut_position(messages: &[GroupMessageDto]) -> Option<i64> {
+    let total_bytes: usize = messages
+        .iter()
+        .filter_map(|message| {
+            let text = body(message);
+            (!text.is_empty()).then(|| message_wire_bytes(message, &text))
+        })
+        .sum();
+    if total_bytes <= HISTORY_BYTES {
+        return None;
+    }
+    select_history(messages, HISTORY_LOW_BYTES)
+        .first()
+        .map(|(row, _)| row.position)
+}
+
+fn visible_history(messages: &[GroupMessageDto]) -> Vec<(&GroupMessageDto, String)> {
+    select_history(messages, HISTORY_BYTES)
+}
+
+fn quote_speaker_name<'a>(message: &'a GroupMessageDto, user_name: Option<&'a str>) -> String {
+    let raw = if message.sender_card_id.is_some() {
+        message.sender_name.as_str()
+    } else {
+        user_name.unwrap_or(message.sender_name.as_str())
+    };
+    inline(raw).replace(['[', ']', '|'], "")
+}
+
+fn history_turns(
+    card: &str,
+    rows: &[(&GroupMessageDto, String)],
+    lookup: &HashMap<&str, &GroupMessageDto>,
+    user_name: Option<&str>,
+) -> Vec<ChatTurnInput> {
     let mut turns: Vec<ChatTurnInput> = Vec::new();
     if rows.first().is_some_and(|(row, _)| row.sender_card_id.is_some()) {
         // A quiet gap can begin with an AI wave. Keep the same opening across views.
@@ -175,8 +236,31 @@ fn history_turns(card: &str, rows: &[(&GroupMessageDto, String)]) -> Vec<ChatTur
     }
     for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
+        let quote_prefix = (!message.recalled)
+            .then_some(message.reply_to_message_id.as_deref())
+            .flatten()
+            .and_then(|id| lookup.get(id))
+            .map(|target| {
+                let who = quote_speaker_name(target, user_name);
+                let excerpt = if target.recalled {
+                    "已撤回".to_owned()
+                } else {
+                    bounded(&inline(&body(target)), 60).replace('"', "”")
+                };
+                format!("[回复 {who}: \"{excerpt}\"] ")
+            })
+            .unwrap_or_default();
+        let with_quote = if quote_prefix.is_empty() {
+            Cow::Borrowed(text.as_str())
+        } else {
+            Cow::Owned(format!("{quote_prefix}{text}"))
+        };
         let role = if own { "assistant" } else { "user" };
-        let text = if own { text.clone() } else { labeled(message, text) };
+        let text = if own {
+            with_quote.into_owned()
+        } else {
+            labeled(message, &with_quote)
+        };
         if let Some(last) = turns.last_mut().filter(|last| last.role == role) {
             last.content.push('\n');
             last.content.push_str(&text);
@@ -189,7 +273,11 @@ fn history_turns(card: &str, rows: &[(&GroupMessageDto, String)]) -> Vec<ChatTur
 
 #[cfg(test)]
 pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnInput> {
-    history_turns(card, &visible_history(messages))
+    let lookup: HashMap<&str, &GroupMessageDto> = messages
+        .iter()
+        .map(|row| (row.message_id.as_str(), row))
+        .collect();
+    history_turns(card, &visible_history(messages), &lookup, None)
 }
 
 fn is_human(message: &GroupMessageDto) -> bool {
@@ -256,9 +344,14 @@ pub(super) struct Current<'a> {
     pub bubbles: usize,
     pub memory: SocialContext,
     pub recent_threads: &'a [String],
+    pub addressed_card_ids: &'a [String],
+    pub merged_user_message_ids: &'a [String],
+    pub away_members: &'a [String],
+    pub interrupted_mid_wave: bool,
+    pub self_followup: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ImagePermission {
     Blocked,
     Allowed,
@@ -286,8 +379,18 @@ pub(super) fn format_with_proactive(
     current: Current<'_>,
     proactive: Option<ProactiveCurrent<'_>>,
 ) -> Prompt {
+    let lookup: HashMap<&str, &GroupMessageDto> = history_messages
+        .iter()
+        .chain(current.quoted)
+        .map(|row| (row.message_id.as_str(), row))
+        .collect();
     let history = visible_history(history_messages);
-    let mut turns = history_turns(&card.id, &history);
+    let mut turns = history_turns(
+        &card.id,
+        &history,
+        &lookup,
+        Some(group.effective_user_name.as_str()),
+    );
     if turns.last().is_none_or(|last| last.role != "user") {
         // Keep the previous assistant message, but place a user trigger after it.
         turns.push(turn("user", "接续当前群聊。".into()));
@@ -300,7 +403,7 @@ pub(super) fn format_with_proactive(
         .rev()
         .map(|(row, _)| *row)
         .filter(|msg| !msg.recalled && !msg.is_system_event)
-        .take(8)
+        .take(5)
         .collect::<Vec<_>>();
     if let Some(quoted) = current.quoted.filter(|quoted| {
         !quoted.recalled && !quoted.is_system_event && targets.iter().all(|row| row.message_id != quoted.message_id)
@@ -310,7 +413,7 @@ pub(super) fn format_with_proactive(
     let quote_ids = targets.iter().map(|msg| msg.message_id.clone()).collect::<Vec<_>>();
     let quote_targets = targets.into_iter().enumerate().map(|(index, msg)| {
         let name = if msg.sender_card_id.is_some() { &msg.sender_name } else { &group.effective_user_name };
-        json!({"index": index + 1, "speaker": inline(name), "excerpt": bounded(&body(msg), 60)})
+        json!({"index": index + 1, "speaker": inline(name), "excerpt": bounded(&body(msg), 28)})
     }).collect::<Vec<_>>();
     let clock = resolve_local_clock(current.now, current.local_offset_minutes);
     let after = current.speaker.after_card_id.as_deref().and_then(|id| {
@@ -327,10 +430,6 @@ pub(super) fn format_with_proactive(
             "location": live.location, "activity": live.activity, "mood": live.mood_at(current.now)
         })
     });
-    let mut mention_names = group.members.iter().filter(|member| member.card_id != card.id)
-        .map(|member| member.nickname.as_str()).collect::<Vec<_>>();
-    mention_names.sort_unstable();
-    mention_names.dedup();
     let intent = match current.speaker.intent.as_str() {
         director::BRIEF_SPEAKER_INTENT if !current.sticker_allowed => "只顺口回应一句。",
         intent => intent,
@@ -346,24 +445,152 @@ pub(super) fn format_with_proactive(
         "quoted_by_user": reply_context,
         "sticker_allowed": current.sticker_allowed,
         "recall_allowed": current.recall_allowed,
-        "mention_names": mention_names,
-        "user_nickname": group.effective_user_name,
         "system_event": current.is_system_event,
         "quote_targets": quote_targets,
     });
+    if !group.group.user_group_nickname.trim().is_empty() {
+        context["user_nickname"] = json!(group.effective_user_name);
+    }
+    if proactive.is_none()
+        && !current.is_system_event
+        && !current.addressed_card_ids.is_empty()
+        && !current.addressed_card_ids.iter().any(|id| id == &card.id)
+    {
+        let talking_to: Vec<&str> = current
+            .addressed_card_ids
+            .iter()
+            .filter_map(|id| {
+                group
+                    .members
+                    .iter()
+                    .find(|member| &member.card_id == id)
+                    .map(|member| member.nickname.as_str())
+            })
+            .collect();
+        if !talking_to.is_empty() {
+            context["user_talking_to"] = json!(talking_to);
+            context["bystander_hint"] = json!(
+                "用户此刻主要在对 user_talking_to 说话（话里的“你”通常指对方），你是群里旁听、顺口接话或补一句的成员。"
+            );
+        }
+    }
+    let mut recent_reactions = Vec::new();
+    'reactions: for (msg, _) in history.iter().rev().take(12) {
+        if msg.recalled || msg.is_system_event || msg.reactions.is_empty() {
+            continue;
+        }
+        let to = inline(if msg.sender_card_id.is_some() {
+            &msg.sender_name
+        } else {
+            &group.effective_user_name
+        });
+        let excerpt = bounded(&inline(&body(msg)), 28);
+        for reaction in &msg.reactions {
+            let by = group
+                .members
+                .iter()
+                .find(|member| member.card_id == reaction.card_id)
+                .map_or(reaction.card_id.as_str(), |member| member.nickname.as_str());
+            recent_reactions.push(json!({
+                "by": by,
+                "emoji": reaction.emoji,
+                "to": to,
+                "excerpt": excerpt,
+            }));
+            if recent_reactions.len() >= 6 {
+                break 'reactions;
+            }
+        }
+    }
+    if !recent_reactions.is_empty() {
+        recent_reactions.reverse();
+        context["recent_reactions"] = json!(recent_reactions);
+    }
+    let current_anchor = current.search_user_id.and_then(|id| {
+        let mut first = history_messages.iter().position(|m| m.message_id == id)?;
+        while first > 0 {
+            let prev = &history_messages[first - 1];
+            if current
+                .merged_user_message_ids
+                .iter()
+                .any(|mid| mid == &prev.message_id)
+            {
+                first -= 1;
+            } else {
+                break;
+            }
+        }
+        Some((first, history_messages[first].sent_at_ms))
+    });
+    let (prev_msg, current_at_ms) = match current_anchor {
+        Some((first, ts)) => (
+            history_messages[..first].iter().rev().find(|m| !m.recalled),
+            ts,
+        ),
+        None => (
+            history_messages.iter().rev().find(|m| !m.recalled),
+            current.now,
+        ),
+    };
+    if let Some(prev) = prev_msg {
+        let delta = chrono::TimeDelta::milliseconds(current_at_ms.saturating_sub(prev.sent_at_ms));
+        if delta >= crate::api::chat_completion::CHAT_SEPARATOR_GAP {
+            let prev_clock = resolve_local_clock(prev.sent_at_ms, prev.local_offset_minutes);
+            let curr_clock = resolve_local_clock(current_at_ms, current.local_offset_minutes);
+            context["time_gap"] = json!({
+                "previous_at": format!("{} {}", prev_clock.local_date, prev_clock.hhmm),
+                "current_at": format!("{} {}", curr_clock.local_date, curr_clock.hhmm),
+                "elapsed": crate::api::chat_completion::format_elapsed(delta),
+            });
+        }
+    }
+    let my_last_spoke_ms = group
+        .members
+        .iter()
+        .find(|member| member.card_id == card.id)
+        .and_then(|member| member.last_spoke_at_ms)
+        .into_iter()
+        .chain(
+            history_messages
+                .iter()
+                .rev()
+                .find(|m| {
+                    m.sender_card_id.as_deref() == Some(card.id.as_str())
+                        && !m.recalled
+                        && m.sent_at_ms <= current.now
+                })
+                .map(|m| m.sent_at_ms),
+        )
+        .max();
+    let my_last_spoke_ago = match my_last_spoke_ms {
+        Some(ts) => {
+            let delta = chrono::TimeDelta::milliseconds(current.now.saturating_sub(ts));
+            if delta.num_minutes() == 0 {
+                "刚刚".to_owned()
+            } else {
+                format!(
+                    "{}前",
+                    crate::api::chat_completion::format_elapsed(delta)
+                )
+            }
+        }
+        None => "未发过言".to_owned(),
+    };
+    context["my_last_spoke_ago"] = json!(my_last_spoke_ago);
+    if !current.away_members.is_empty() {
+        context["away_members"] = json!(current.away_members);
+    }
+    if current.interrupted_mid_wave && proactive.is_none() && !current.is_system_event {
+        context["interrupted_mid_wave"] = json!(true);
+    }
+    if current.self_followup {
+        context["self_followup"] = json!(true);
+    }
     if current.sticker_allowed && !current.sticker_labels.is_empty() {
         context["sticker_labels"] = json!(current.sticker_labels);
     }
     if current.sticker_requested {
-        context["sticker_request"] = json!("对方想收一张表情集里的现成表情包。用 [[STICKER:关键词]] 选一张，可参考 sticker_labels，也可以只发这张表情。");
-    }
-    if proactive.is_none() && !current.is_system_event {
-        let guidance = if after.is_some() {
-            "顺手接群友刚说的原话，可以追问、补梗或打趣。顺口提到群友时直接用完整群昵称，特地叫人时再用 @。"
-        } else {
-            "顺口提到或打趣群友时直接用完整群昵称，特地叫人时再用 @。"
-        };
-        context["peer_exchange"] = json!(guidance);
+        context["sticker_requested"] = json!(true);
     }
     if !current.memory.is_empty() || !current.recent_threads.is_empty() {
         let mut memory = json!(current.memory);

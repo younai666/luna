@@ -35,15 +35,17 @@ class LunaEncodedPhoto {
   final int sliceCount;
 }
 
-/// Reserve whole photos in the existing newest-first order before spending
-/// any spare slots or bytes on higher-resolution slices.
+/// Reserve whole photos in the provided order before expanding eligible
+/// tall-image slices. Leaving [maxVisionImagesInWindow] null keeps active
+/// history blocks stable across turns so older images are neither evicted nor
+/// downgraded mid-window when newer images arrive.
 Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
   Iterable<MapEntry<String, LunaPickedPhoto>> photos, {
   required Future<LunaEncodedPhoto?> Function(LunaPickedPhoto) loadPhoto,
   required Future<List<LunaEncodedPhoto>> Function(LunaPickedPhoto, int)
   loadSlices,
   required bool Function() isCurrent,
-  int maxVisionImagesInWindow = 4,
+  int? maxVisionImagesInWindow,
   int maxEncodedBytes = 16 * 1024 * 1024,
 }) async {
   final selected = <(MapEntry<String, LunaPickedPhoto>, LunaEncodedPhoto)>[];
@@ -55,15 +57,16 @@ Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
     if (!isCurrent()) return {};
     if (whole == null || whole.encodedLength > bytes) continue;
     selected.add((entry, whole));
-    slots--;
+    if (slots != null) slots--;
     bytes -= whole.encodedLength;
   }
 
-  // Keep earlier image blocks stable when a newer photo can fit as a whole.
+  // Keep earlier image blocks stable when newer photos arrive.
   final upgrades = <int, List<LunaEncodedPhoto>>{};
   for (var index = selected.length - 1; index >= 0; index--) {
     final (entry, whole) = selected[index];
-    if (whole.sliceCount >= 2 && whole.sliceCount - 1 <= slots) {
+    final fitsSlotBudget = slots == null || whole.sliceCount - 1 <= slots;
+    if (whole.sliceCount >= 2 && fitsSlotBudget) {
       final slices = await loadSlices(entry.value, whole.sliceCount);
       if (!isCurrent()) return {};
       final extraBytes = slices.fold<int>(
@@ -72,7 +75,7 @@ Future<Map<String, List<LunaEncodedPhoto>>> encodeVisionWindow(
       );
       if (slices.length == whole.sliceCount && extraBytes <= bytes) {
         upgrades[index] = slices;
-        slots -= slices.length - 1;
+        if (slots != null) slots -= slices.length - 1;
         bytes -= extraBytes;
       }
     }

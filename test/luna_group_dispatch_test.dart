@@ -75,9 +75,14 @@ typedef _Call = ({String group, String turn, String card, int request});
 class _GroupApi extends RustLibApi {
   final rows = <String, List<GroupMessageDto>>{};
   final scheduled = <({String group, String user, List<String> merged})>[];
+  final scheduledFlags =
+      <({String group, String user, bool interruptedMidWave})>[];
   final prepared = <_Call>[];
+  final followupsPrepared = <_Call>[];
   final committed =
       <({String group, String turn, String card, int index, int at})>[];
+  final gracefulCommits =
+      <({String group, String turn, String card, int index, bool graceful})>[];
   final observations = <({String group, bool flush, int replies})>[];
   final canceled = <int>[];
   final reacted = <({String target, int at})>[];
@@ -87,6 +92,7 @@ class _GroupApi extends RustLibApi {
   String? lateCard;
   bool hot = false;
   bool singleBubble = false;
+  final followupCards = <String>{};
   List<String> Function(String) speakers = (_) => ['lin', 'yun'];
   final independent = <String>{};
   final dependencies = <String, String>{};
@@ -221,12 +227,18 @@ class _GroupApi extends RustLibApi {
     required String groupId,
     required String userMessageId,
     required List<String> mergedUserMessageIds,
+    required bool interruptedMidWave,
     required int requestId,
   }) async {
     scheduled.add((
       group: groupId,
       user: userMessageId,
       merged: mergedUserMessageIds,
+    ));
+    scheduledFlags.add((
+      group: groupId,
+      user: userMessageId,
+      interruptedMidWave: interruptedMidWave,
     ));
     final feed = history(groupId);
     final index = feed.indexWhere((row) => row.messageId == userMessageId);
@@ -265,6 +277,8 @@ class _GroupApi extends RustLibApi {
         reactions: reactions,
         lateLurker: ids.contains(lateCard) ? lateCard : null,
         aiStickerBudget: 1,
+        interruptedMidWave: interruptedMidWave,
+        selfFollowup: false,
       ),
     );
   }
@@ -328,6 +342,7 @@ class _GroupApi extends RustLibApi {
       completed: false,
       attention: ReplyAttention.engaged,
       rhythm: ReplyTypingRhythm.steady,
+      followup: followupCards.contains(cardId),
       image: image
           ? const GroupReplyImageDto(
               messageIndex: 1,
@@ -338,6 +353,33 @@ class _GroupApi extends RustLibApi {
               ),
             )
           : null,
+    );
+  }
+
+  @override
+  Future<GroupPreparedReplyDto> crateApiGroupChatPrepareGroupFollowup({
+    required String groupId,
+    required String turnId,
+    required String cardId,
+    required int requestId,
+  }) async {
+    final call = (
+      group: groupId,
+      turn: turnId,
+      card: cardId,
+      request: requestId,
+    );
+    followupsPrepared.add(call);
+    await beforePrepare?.call(call);
+    final followupTurnId = '$turnId:followup';
+    return GroupPreparedReplyDto(
+      status: GroupReplyStatus.sent,
+      messages: [_replyRow(groupId, followupTurnId, cardId, 0, 0)],
+      nextMessageIndex: 0,
+      completed: false,
+      attention: ReplyAttention.engaged,
+      rhythm: ReplyTypingRhythm.steady,
+      followup: false,
     );
   }
 
@@ -399,6 +441,7 @@ class _GroupApi extends RustLibApi {
     required String cardId,
     required int messageIndex,
     required bool imageSaved,
+    required bool graceful,
     required int requestId,
   }) async {
     committed.add((
@@ -407,6 +450,13 @@ class _GroupApi extends RustLibApi {
       card: cardId,
       index: messageIndex,
       at: _now,
+    ));
+    gracefulCommits.add((
+      group: groupId,
+      turn: turnId,
+      card: cardId,
+      index: messageIndex,
+      graceful: graceful,
     ));
     final feed = history(groupId);
     final row = _replyRow(
@@ -1342,6 +1392,95 @@ void main() {
       var pinned = false;
       unawaited(chats.togglePin(_oak).then((_) => pinned = true));
       await pumpUntilIo(tester, () => pinned);
+    },
+  );
+
+  testWidgets(
+    'mid-wave interjection lets imminent bubble drain gracefully while canceling remaining speakers',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.speakers = (text) => text.startsWith('第一') ? ['lin', 'yun'] : ['yun'];
+      await _send(tester, chats, _oak, '第一句');
+      await _advance(
+        tester,
+        () => chats.typingTextFor(_oak) == '${_names['lin']} 正在输入',
+      );
+      expect(api.committed, isEmpty);
+
+      await _send(tester, chats, _oak, '插一句');
+      await _advance(
+        tester,
+        () => api.gracefulCommits.any((commit) => commit.graceful),
+      );
+      expect(
+        api.gracefulCommits.where((commit) => commit.graceful).toList(),
+        hasLength(1),
+      );
+      expect(api.gracefulCommits.single.card, 'lin');
+      expect(api.gracefulCommits.single.index, 0);
+
+      await _advance(tester, () => api.committed.length == 2);
+      expect(api.scheduledFlags, hasLength(2));
+      expect(api.scheduledFlags.first.interruptedMidWave, isFalse);
+      expect(api.scheduledFlags.last.interruptedMidWave, isTrue);
+      expect(api.committed.map((c) => c.card).toList(), ['lin', 'yun']);
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'single-step group followup reserves one slot per wave and skips director after quiet pause',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.followupCards.addAll(['lin', 'yun']);
+      await _send(tester, chats, _oak, '等等发我');
+      await _advance(tester, () => api.committed.length == 3);
+      expect(api.followupsPrepared, isEmpty);
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(api.followupsPrepared, isEmpty);
+
+      await _advance(
+        tester,
+        () => api.followupsPrepared.length == 1,
+        limit: 5000,
+      );
+      expect(api.scheduled, hasLength(1));
+
+      await _advance(tester, () => api.committed.length == 4);
+      expect(api.committed.last.turn, endsWith(':followup'));
+
+      await tester.pump(const Duration(seconds: 9));
+      expect(api.followupsPrepared, hasLength(1));
+      expect(api.committed, hasLength(4));
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'user message during silent followup countdown cancels pending followup cleanly',
+    (tester) async {
+      await _open(tester, chats, _oak);
+      api.singleBubble = true;
+      api.speakers = (_) => ['lin'];
+      api.followupCards.add('lin');
+      await _send(tester, chats, _oak, '先等会');
+      await _advance(tester, () => api.committed.length == 1);
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.followupsPrepared, isEmpty);
+
+      api.followupCards.clear();
+      await _send(tester, chats, _oak, '不用等了');
+      await _advance(tester, () => api.committed.length == 2);
+      expect(api.scheduledFlags.last.interruptedMidWave, isFalse);
+
+      await tester.pump(const Duration(seconds: 9));
+      expect(api.followupsPrepared, isEmpty);
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      await _snapshot(tester, _oak);
     },
   );
 }

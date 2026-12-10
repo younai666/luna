@@ -10,9 +10,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'provider_config.dart';
 import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `chat_system_with_stickers`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `err_reply`, `keep_reaction`, `label`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `sticker_vision_provider`, `update_runtime_context`, `within_image_budget`
+// These functions are ignored because they are not marked as `pub`: `apply_dm_reaction_context`, `chat_system_with_stickers`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_chat`, `complete_memory_json`, `complete_plain_prompt`, `complete_routed`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `no_search_note`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `runtime_context_note`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `short_followup_tail`, `stable_chat_system`, `sticker_vision_provider`, `update_runtime_context`, `within_image_budget`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StickerVisionProvider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Cleans AI text read from a pre-existing local conversation snapshot.
 String assistantDisplayText({required String raw}) =>
@@ -108,6 +108,9 @@ class ChatInteractionContextDto {
   /// Optional group-level collision filter, unused by private chats.
   final List<String>? excludedStickerIds;
 
+  /// Recent emoji reactions on private chat messages, surfaced only in Depth-0 LUNA_CONTEXT.
+  final List<ChatRecentReactionDto>? recentReactions;
+
   const ChatInteractionContextDto({
     this.shortFollowup,
     this.singleUserMessageId,
@@ -118,6 +121,7 @@ class ChatInteractionContextDto {
     this.previousAiStickerId,
     this.stickerFeedbackMessageId,
     this.excludedStickerIds,
+    this.recentReactions,
   });
 
   static Future<ChatInteractionContextDto> default_() => RustLib.instance.api
@@ -133,7 +137,8 @@ class ChatInteractionContextDto {
       currentStickers.hashCode ^
       previousAiStickerId.hashCode ^
       stickerFeedbackMessageId.hashCode ^
-      excludedStickerIds.hashCode;
+      excludedStickerIds.hashCode ^
+      recentReactions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -148,7 +153,8 @@ class ChatInteractionContextDto {
           currentStickers == other.currentStickers &&
           previousAiStickerId == other.previousAiStickerId &&
           stickerFeedbackMessageId == other.stickerFeedbackMessageId &&
-          excludedStickerIds == other.excludedStickerIds;
+          excludedStickerIds == other.excludedStickerIds &&
+          recentReactions == other.recentReactions;
 }
 
 class ChatMessageTimeInput {
@@ -170,6 +176,33 @@ class ChatMessageTimeInput {
           runtimeType == other.runtimeType &&
           afterBytes == other.afterBytes &&
           sentAt == other.sentAt;
+}
+
+class ChatRecentReactionDto {
+  final bool fromUser;
+  final String emoji;
+  final String excerpt;
+
+  const ChatRecentReactionDto({
+    required this.fromUser,
+    required this.emoji,
+    required this.excerpt,
+  });
+
+  static Future<ChatRecentReactionDto> default_() =>
+      RustLib.instance.api.crateApiChatCompletionChatRecentReactionDtoDefault();
+
+  @override
+  int get hashCode => fromUser.hashCode ^ emoji.hashCode ^ excerpt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatRecentReactionDto &&
+          runtimeType == other.runtimeType &&
+          fromUser == other.fromUser &&
+          emoji == other.emoji &&
+          excerpt == other.excerpt;
 }
 
 /// Live chat completion result returned to Flutter UI.
@@ -208,6 +241,8 @@ class ChatReplyResultDto {
   final String errorMessage;
   final String usedModel;
   final ReasoningEffort reasoningEffort;
+  final int? cachedInputTokens;
+  final int? totalInputTokens;
 
   const ChatReplyResultDto({
     this.checkinDelivery,
@@ -231,6 +266,8 @@ class ChatReplyResultDto {
     required this.errorMessage,
     required this.usedModel,
     required this.reasoningEffort,
+    this.cachedInputTokens,
+    this.totalInputTokens,
   });
 
   @override
@@ -255,7 +292,9 @@ class ChatReplyResultDto {
       memoryUnavailable.hashCode ^
       errorMessage.hashCode ^
       usedModel.hashCode ^
-      reasoningEffort.hashCode;
+      reasoningEffort.hashCode ^
+      cachedInputTokens.hashCode ^
+      totalInputTokens.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -282,7 +321,9 @@ class ChatReplyResultDto {
           memoryUnavailable == other.memoryUnavailable &&
           errorMessage == other.errorMessage &&
           usedModel == other.usedModel &&
-          reasoningEffort == other.reasoningEffort;
+          reasoningEffort == other.reasoningEffort &&
+          cachedInputTokens == other.cachedInputTokens &&
+          totalInputTokens == other.totalInputTokens;
 }
 
 /// The current send batch and the message immediately before it, taken from

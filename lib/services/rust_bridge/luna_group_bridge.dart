@@ -287,12 +287,28 @@ abstract final class LunaGroupBridge {
     String groupId, {
     required String userMessageId,
     required List<String> mergedUserMessageIds,
+    bool interruptedMidWave = false,
     required int requestId,
   }) => _withRust(
     () => rust.scheduleGroupTurn(
       groupId: groupId,
       userMessageId: userMessageId,
       mergedUserMessageIds: mergedUserMessageIds,
+      interruptedMidWave: interruptedMidWave,
+      requestId: requestId,
+    ),
+  );
+
+  static Future<rust.GroupPreparedReplyDto> prepareFollowupReply({
+    required String groupId,
+    required String turnId,
+    required String cardId,
+    required int requestId,
+  }) => _withRust(
+    () => rust.prepareGroupFollowup(
+      groupId: groupId,
+      turnId: turnId,
+      cardId: cardId,
       requestId: requestId,
     ),
   );
@@ -341,6 +357,7 @@ abstract final class LunaGroupBridge {
     required String cardId,
     required int messageIndex,
     required int requestId,
+    bool graceful = false,
     ({String messageId, LunaPickedPhoto photo})? image,
   }) {
     Future<rust.GroupReplyResultDto> deliver({required bool imageSaved}) =>
@@ -350,6 +367,7 @@ abstract final class LunaGroupBridge {
           cardId: cardId,
           messageIndex: messageIndex,
           imageSaved: imageSaved,
+          graceful: graceful,
           requestId: requestId,
         );
     if (image == null) {

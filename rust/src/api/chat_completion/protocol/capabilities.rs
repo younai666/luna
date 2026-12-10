@@ -17,6 +17,8 @@ pub(super) enum Feature {
     ReasoningEffort,
     EnableThinking,
     Stream,
+    StreamOptions,
+    PromptCacheKey,
     CacheControl,
     Thinking,
     ThinkingConfig,
@@ -350,6 +352,16 @@ fn classify_diagnostic(
                 Feature::Stream,
                 &["stream"],
                 payload.get("stream").is_some(),
+            ),
+            (
+                Feature::StreamOptions,
+                &["stream_options", "include_usage"],
+                payload.get("stream_options").is_some(),
+            ),
+            (
+                Feature::PromptCacheKey,
+                &["prompt_cache_key"],
+                payload.get("prompt_cache_key").is_some(),
             ),
         ],
         ApiProtocol::Anthropic => &[

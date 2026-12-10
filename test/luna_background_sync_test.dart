@@ -16,6 +16,7 @@ import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/startup_agreement.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
@@ -1120,6 +1121,237 @@ void main() {
         LunaRustBridge.sceneForCard(defaultCard.id),
         '住在城南老洋房二楼，阳台养着龟背竹，周末常去街角咖啡馆。',
       );
+    },
+  );
+
+  testWidgets(
+    'detached_reply reports imageReady and imageFailed with non-blocking toast',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('luna_detached_img_');
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() => temp.deleteSync(recursive: true));
+      await tester.runAsync(LunaDiagnostics.clear);
+      addTearDown(LunaDiagnostics.clear);
+
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+
+      final toasts = <({String message, bool isError})>[];
+      final engine = LunaChatEngine(
+        onToast: (message, {bool isError = false}) =>
+            toasts.add((message: message, isError: isError)),
+      );
+      addTearDown(engine.dispose);
+      await pumpUntilIo(tester, () => engine.historyHydrated);
+      await engine.enterRoleChat(card);
+
+      final imgFile = File('${temp.path}/ok.png')..writeAsBytesSync(const [1, 2, 3]);
+      final now = clock.now().millisecondsSinceEpoch;
+      events.addAll([
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_img_ok',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          aiSegments: const ['拍照好啦'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImagePath: imgFile.path,
+          generatedImageMime: 'image/png',
+          generatedImageIsSpriteSheet: false,
+          imageFailed: false,
+          createdAtMs: now - 1000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+        BackgroundInboxEventDto(
+          seq: 2,
+          eventId: 'evt_img_fail',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          aiSegments: const ['先跟你说一声'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          imageFailed: true,
+          createdAtMs: now - 500,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      ]);
+
+      await engine.syncBackgroundInbox();
+      await pumpUntilIo(tester, () => events.isEmpty);
+      await tester.pumpAndSettle();
+
+      expect(
+        LunaDiagnostics.entries.value.where((e) => e.event == LunaEvent.imageReady),
+        hasLength(1),
+      );
+      expect(
+        LunaDiagnostics.entries.value.where((e) => e.event == LunaEvent.imageFailed),
+        hasLength(1),
+      );
+      expect(toasts, [(message: '图片生成失败，请稍后重试', isError: true)]);
+      expect(
+        engine.visibleMessagesForCard(card).map((m) => m.text),
+        containsAll(['拍照好啦', '先跟你说一声']),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainDiskIo(tester);
+    },
+  );
+
+  testWidgets(
+    'detached_reply preserves followupDelay and sustain when localTurn was reconstructed',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('luna_detached_followup_');
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() => temp.deleteSync(recursive: true));
+      await tester.runAsync(LunaDiagnostics.clear);
+      addTearDown(LunaDiagnostics.clear);
+
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+
+      final followupCalls = <ShortFollowupDto?>[];
+      final engine = LunaChatEngine(
+        chatCompletion: ({
+          required List<ChatTurnInput> messages,
+          required String conversationId,
+          required int retainedStart,
+          required String cardId,
+          required int? requestId,
+          required ChatInteractionContextDto interactionContext,
+          ChatTimeContextDto? timeContext,
+          String? systemPromptOverride,
+        }) async {
+          followupCalls.add(interactionContext.shortFollowup);
+          return ChatReplyResultDto(
+            ok: true,
+            statusCode: 200,
+            latencyMs: 10,
+            replyText: '接着刚才的话往下说',
+            segments: const ['接着刚才的话往下说'],
+            postImageSegments: const [],
+            silentCompletion: false,
+            typingRhythm: ReplyTypingRhythm.steady,
+            memoryUnavailable: false,
+            errorMessage: '',
+            usedModel: 'fixture',
+            reasoningEffort: ReasoningEffort.off,
+          );
+        },
+      );
+      addTearDown(engine.dispose);
+      await pumpUntilIo(tester, () => engine.historyHydrated);
+      await engine.enterRoleChat(card);
+
+      final now = clock.now().millisecondsSinceEpoch;
+      events.add(
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_reconstructed_followup',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          aiSegments: const ['等一下，我还有句话要说'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          followupDelaySec: 3,
+          followupSustain: true,
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: now - 500,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      );
+
+      await engine.syncBackgroundInbox();
+      await pumpUntilIo(tester, () => events.isEmpty);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+
+      expect(followupCalls, hasLength(1));
+      expect(followupCalls.single?.sustain, isTrue);
+      expect(
+        engine.visibleMessagesForCard(card).map((m) => m.text),
+        ['等一下，我还有句话要说', '接着刚才的话往下说'],
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainDiskIo(tester);
+    },
+  );
+
+  testWidgets(
+    'detached_reply records prompt cache hit summary in LunaDiagnostics',
+    (tester) async {
+      final temp = Directory.systemTemp.createTempSync('luna_detached_cache_');
+      LunaChatStorage.storageDirOverride = temp.path;
+      addTearDown(() => temp.deleteSync(recursive: true));
+      await tester.runAsync(LunaDiagnostics.clear);
+      addTearDown(LunaDiagnostics.clear);
+
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+
+      final engine = LunaChatEngine();
+      addTearDown(engine.dispose);
+      await pumpUntilIo(tester, () => engine.historyHydrated);
+      await engine.enterRoleChat(card);
+
+      final now = clock.now().millisecondsSinceEpoch;
+      events.add(
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'evt_cache_hit',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: 'chat_1',
+          aiSegments: const ['后台回复已到'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          cachedInputTokens: 4120,
+          totalInputTokens: 4800,
+          createdAtMs: now - 500,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      );
+
+      await engine.syncBackgroundInbox();
+      await pumpUntilIo(tester, () => events.isEmpty);
+      await tester.pumpAndSettle();
+
+      final chatReady = LunaDiagnostics.entries.value.firstWhere(
+        (entry) => entry.event == LunaEvent.chatReady,
+      );
+      expect(chatReady.detail, '缓存命中 4120/4800 (85%)');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainDiskIo(tester);
     },
   );
 }

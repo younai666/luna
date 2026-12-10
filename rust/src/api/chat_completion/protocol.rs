@@ -23,9 +23,39 @@ use crate::provider_endpoint::dns_error_message;
 
 mod capabilities;
 use capabilities::{Feature, Rejection};
+use ring::digest::{digest, SHA256};
 
 pub(super) type Reply = Result<(u16, String), (u16, String)>;
-type Attempt = Result<(u16, String), AttemptError>;
+pub(super) type DetailedReply = Result<(u16, String, Option<PromptUsage>), (u16, String)>;
+type Attempt = Result<(u16, String, Option<PromptUsage>), AttemptError>;
+
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PromptUsage {
+    pub cached_tokens: u64,
+    pub input_tokens: u64,
+}
+
+impl PromptUsage {
+    pub(super) fn from_openai_fields(input: Option<u64>, cached: Option<u64>) -> Option<Self> {
+        let input = input.filter(|&count| count > 0)?;
+        let cached = cached?;
+        Some(Self {
+            cached_tokens: cached,
+            input_tokens: input,
+        })
+    }
+}
+
+pub(super) fn stable_cache_key(scope: &str) -> String {
+    let hash = digest(&SHA256, scope.as_bytes());
+    let mut key = String::from("luna-");
+    for byte in &hash.as_ref()[..12] {
+        use std::fmt::Write;
+        let _ = write!(key, "{byte:02x}");
+    }
+    key
+}
 
 const MAX_RETRIES: usize = 2;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(2);
@@ -43,6 +73,7 @@ impl From<(u16, String)> for AttemptError {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ChatModel<'a> {
     pub protocol: ApiProtocol,
     pub endpoint: &'a str,
@@ -51,15 +82,28 @@ pub(super) struct ChatModel<'a> {
     pub effort: ReasoningEffort,
     pub local_time: Option<&'a str>,
     pub reply_targets: Option<&'a ReplyTargets<'a>>,
+    pub prompt_cache_key: Option<&'a str>,
 }
 
 impl ChatModel<'_> {
+    #[cfg(test)]
     pub async fn complete(
         &self,
         system: &str,
         turns: &[ChatTurnInput],
         context: Option<&str>,
     ) -> Reply {
+        self.complete_with_usage(system, turns, context)
+            .await
+            .map(|(code, text, _)| (code, text))
+    }
+
+    pub(super) async fn complete_with_usage(
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        context: Option<&str>,
+    ) -> DetailedReply {
         let has_stickers = turns.iter().flat_map(|turn| &turn.images)
             .any(|image| image.is_sticker == Some(true));
         if !has_stickers || self.accepts_vision() {
@@ -77,17 +121,17 @@ impl ChatModel<'_> {
         self.send_turns(system, wire, None).await
     }
 
-    pub(super) async fn complete_followup(
+    pub(super) async fn complete_followup_with_usage(
         &self,
         system: &str,
         turns: &[ChatTurnInput],
         tail: &str,
-    ) -> Reply {
+    ) -> DetailedReply {
         let wire = build_provider_turns(self.protocol, turns, None, None);
         self.send_turns(system, wire, Some(tail)).await
     }
 
-    async fn send_turns(&self, system: &str, mut wire: Vec<Value>, tail: Option<&str>) -> Reply {
+    async fn send_turns(&self, system: &str, mut wire: Vec<Value>, tail: Option<&str>) -> DetailedReply {
         match self.protocol {
             ApiProtocol::Anthropic => self.anthropic(system, wire, tail).await,
             ApiProtocol::OpenAiCompatible => {
@@ -114,7 +158,7 @@ impl ChatModel<'_> {
             payload["temperature"] = json!(0.1);
         }
         let reply = self.send(payload).await;
-        reply.map(|(_, reply)| reply).map_err(|(status, error)| {
+        reply.map(|(_, reply, _)| reply).map_err(|(status, error)| {
             if status == 0 {
                 "记忆整理网络请求失败".to_owned()
             } else if status == 200 {
@@ -132,27 +176,20 @@ impl ChatModel<'_> {
         input: &str,
         max_tokens: u32,
     ) -> Option<String> {
-        let mut payload = self.json_payload(system, input, max_tokens);
-        let known =
-            capabilities::known(capabilities::key(self.protocol, self.endpoint, self.model));
-        self.apply_capabilities(&mut payload, &known);
-        self.post(&payload, false, false)
-            .await
-            .ok()
-            .map(|(_, content)| content)
-    }
-
-    pub(super) async fn complete_group_director(&self, system: &str, input: &str) -> Option<String> {
-        debug_assert_eq!(self.effort, ReasoningEffort::Off);
-        let mut payload = self.json_payload(system, input, 160);
-        if self.protocol == ApiProtocol::Gemini {
+        let model = ChatModel {
+            effort: ReasoningEffort::Off,
+            prompt_cache_key: None,
+            ..*self
+        };
+        let mut payload = model.json_payload(system, input, max_tokens);
+        if model.protocol == ApiProtocol::Gemini {
             payload["generationConfig"]["thinkingConfig"] = json!({"thinkingBudget": 0});
         }
-        let key = capabilities::key(self.protocol, self.endpoint, self.model);
+        let key = capabilities::key(model.protocol, model.endpoint, model.model);
         let known = capabilities::known(key);
-        self.apply_capabilities(&mut payload, &known);
-        match self.post(&payload, false, false).await {
-            Ok((_, output)) => Some(output),
+        model.apply_capabilities(&mut payload, &known);
+        match model.post(&payload, false, false).await {
+            Ok((_, content, _)) => Some(content),
             Err(AttemptError::Rejected(_, rejection)) => {
                 capabilities::record(key, rejection);
                 None
@@ -161,12 +198,17 @@ impl ChatModel<'_> {
         }
     }
 
+    pub(super) async fn complete_group_director(&self, system: &str, input: &str) -> Option<String> {
+        debug_assert_eq!(self.effort, ReasoningEffort::Off);
+        self.complete_json_once(system, input, 160).await
+    }
+
     pub(super) async fn complete_group_chat(
         &self,
         system: &str,
         turns: &[ChatTurnInput],
         context: &str,
-    ) -> Reply {
+    ) -> DetailedReply {
         let has_images = turns.iter().any(|turn| !turn.images.is_empty());
         if !has_images || self.accepts_vision() {
             let result = self.send_group_chat(system, turns, context).await;
@@ -189,7 +231,7 @@ impl ChatModel<'_> {
         system: &str,
         turns: &[ChatTurnInput],
         context: &str,
-    ) -> Reply {
+    ) -> DetailedReply {
         const OUTPUT_TOKENS: u32 = 384;
         let reasoning_allowance = match self.effort {
             ReasoningEffort::Off => 0,
@@ -277,7 +319,7 @@ impl ChatModel<'_> {
             self.apply_capabilities(&mut payload, &known);
         }
         match self.post(&payload, false, false).await {
-            Ok((_, reply)) => Ok(reply),
+            Ok((_, reply, _)) => Ok(reply),
             Err(AttemptError::Final(error) | AttemptError::Retry(error, _) | AttemptError::Rejected(error, _)) => {
                 self.record_vision_error(error.0, &error.1);
                 Err(error)
@@ -298,7 +340,7 @@ impl ChatModel<'_> {
         } else {
             payload["temperature"] = json!(temperature);
         }
-        self.send(payload).await
+        self.send(payload).await.map(|(code, text, _)| (code, text))
     }
 
     fn json_payload(&self, system: &str, input: &str, max_tokens: u32) -> Value {
@@ -326,7 +368,7 @@ impl ChatModel<'_> {
         }
     }
 
-    async fn send(&self, mut payload: Value) -> Reply {
+    async fn send(&self, mut payload: Value) -> DetailedReply {
         let key = capabilities::key(self.protocol, self.endpoint, self.model);
         let mut known = capabilities::known(key);
         let mut retries = 0;
@@ -404,6 +446,21 @@ impl ChatModel<'_> {
                     payload.insert("enable_thinking".into(), json!(false));
                 } else {
                     payload.remove("enable_thinking");
+                }
+                if stream && !Rejection::disables(known, Feature::StreamOptions, true) {
+                    payload.insert("stream_options".into(), json!({"include_usage": true}));
+                } else {
+                    payload.remove("stream_options");
+                }
+                match self.prompt_cache_key {
+                    Some(cache_key)
+                        if !Rejection::disables(known, Feature::PromptCacheKey, stream) =>
+                    {
+                        payload.insert("prompt_cache_key".into(), json!(cache_key));
+                    }
+                    _ => {
+                        payload.remove("prompt_cache_key");
+                    }
                 }
             }
             ApiProtocol::Anthropic => {
@@ -558,10 +615,11 @@ impl ChatModel<'_> {
             ApiProtocol::Gemini => extract_gemini_reply(&root).ok_or(MISSING_REPLY_TEXT),
         }
         .map_err(|error| (code, error.to_owned()))?;
-        Ok((code, text))
+        let usage = extract_usage(self.protocol, &root);
+        Ok((code, text, usage))
     }
 
-    async fn openai(&self, system_prompt: &str, wire_messages: Vec<Value>) -> Reply {
+    async fn openai(&self, system_prompt: &str, wire_messages: Vec<Value>) -> DetailedReply {
         let wire_messages = openai_messages(system_prompt, wire_messages);
         let stream = self
             .reply_targets
@@ -570,7 +628,7 @@ impl ChatModel<'_> {
             .await
     }
 
-    async fn anthropic(&self, system_prompt: &str, wire_messages: Vec<Value>, tail: Option<&str>) -> Reply {
+    async fn anthropic(&self, system_prompt: &str, wire_messages: Vec<Value>, tail: Option<&str>) -> DetailedReply {
         let (model, effort) = (self.model, self.effort);
 
         let mut payload =
@@ -586,7 +644,7 @@ impl ChatModel<'_> {
         self.send(payload).await
     }
 
-    async fn gemini(&self, system_prompt: &str, contents: Vec<Value>) -> Reply {
+    async fn gemini(&self, system_prompt: &str, contents: Vec<Value>) -> DetailedReply {
         let effort = self.effort;
 
         let mut payload = gemini_payload(system_prompt, contents);
@@ -663,7 +721,7 @@ async fn read_openai_stream(mut response: reqwest::Response) -> Attempt {
         }
     }
     match stream.finish() {
-        Ok(text) => Ok((code, text)),
+        Ok(text) => Ok((code, text, stream.take_usage())),
         Err(StreamError::Incomplete) if !stream.has_content() => Err(AttemptError::Retry(
             (code, StreamError::Incomplete.message().into()),
             None,
@@ -834,7 +892,19 @@ fn build_provider_turns(
                         .as_array_mut()
                         .expect("Gemini parts")
                         .push(json!({"text":note})),
-                    _ => match &mut message["content"] {
+                    ApiProtocol::Anthropic => match &mut message["content"] {
+                        Value::Array(parts) => parts.push(json!({"type":"text","text":note})),
+                        Value::String(text) => {
+                            let mut parts = Vec::new();
+                            if !text.is_empty() {
+                                parts.push(json!({"type":"text","text":std::mem::take(text)}));
+                            }
+                            parts.push(json!({"type":"text","text":note}));
+                            message["content"] = Value::Array(parts);
+                        }
+                        _ => unreachable!("provider content is text or blocks"),
+                    },
+                    ApiProtocol::OpenAiCompatible => match &mut message["content"] {
                         Value::Array(parts) => parts.push(json!({"type":"text","text":note})),
                         Value::String(text) => {
                             text.push_str("\n\n");
@@ -974,6 +1044,51 @@ fn extract_anthropic_reply(root: &Value) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+fn extract_usage(protocol: ApiProtocol, root: &Value) -> Option<PromptUsage> {
+    match protocol {
+        ApiProtocol::OpenAiCompatible => {
+            let usage = root.get("usage")?;
+            let input = usage
+                .get("prompt_tokens")
+                .and_then(Value::as_u64)
+                .or_else(|| usage.get("input_tokens").and_then(Value::as_u64));
+            let cached = usage
+                .get("prompt_tokens_details")
+                .and_then(|details| details.get("cached_tokens"))
+                .and_then(Value::as_u64)
+                .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64));
+            PromptUsage::from_openai_fields(input, cached)
+        }
+        ApiProtocol::Anthropic => {
+            let usage = root.get("usage")?;
+            let read = usage.get("cache_read_input_tokens").and_then(Value::as_u64);
+            let create = usage.get("cache_creation_input_tokens").and_then(Value::as_u64);
+            if read.is_none() && create.is_none() {
+                return None;
+            }
+            let input = usage
+                .get("input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                + read.unwrap_or(0)
+                + create.unwrap_or(0);
+            (input > 0).then_some(PromptUsage {
+                cached_tokens: read.unwrap_or(0),
+                input_tokens: input,
+            })
+        }
+        ApiProtocol::Gemini => {
+            let meta = root.get("usageMetadata")?;
+            let input = meta.get("promptTokenCount").and_then(Value::as_u64)?;
+            let cached = meta.get("cachedContentTokenCount").and_then(Value::as_u64)?;
+            (input > 0).then_some(PromptUsage {
+                cached_tokens: cached,
+                input_tokens: input,
+            })
+        }
     }
 }
 
@@ -1165,6 +1280,7 @@ mod tests {
             effort,
             local_time: None,
             reply_targets: streaming.then_some(&targets),
+            prompt_cache_key: None,
         };
         let (reply, requests) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(model.complete("", &turns, None), server)
@@ -1295,6 +1411,7 @@ mod tests {
             effort: ReasoningEffort::Off,
             local_time: Some("not part of the auxiliary call"),
             reply_targets: None,
+            prompt_cache_key: None,
         };
         let (reply, requests) = tokio::time::timeout(Duration::from_secs(1), async {
             tokio::join!(
@@ -1315,6 +1432,67 @@ mod tests {
         );
         assert_eq!(requests[0].1["model"], "fixture");
         assert_eq!(requests[0].1["stream"], false);
+    }
+
+    #[tokio::test]
+    async fn complete_json_once_forces_non_thinking_across_protocols() {
+        let openai_ok = response(200, &[br#"{"choices":[{"message":{"content":"no_split"}}]}"#]);
+        let gemini_ok = response(
+            200,
+            &[br#"{"candidates":[{"content":{"parts":[{"text":"no_split"}]}}]}"#],
+        );
+        let anthropic_ok = response(
+            200,
+            &[br#"{"content":[{"type":"text","text":"no_split"}]}"#],
+        );
+        for (protocol, wire, check) in [
+            (
+                ApiProtocol::OpenAiCompatible,
+                openai_ok,
+                (|req: &Value| {
+                    assert_eq!(req["reasoning_effort"], "none");
+                    assert_eq!(req["enable_thinking"], false);
+                }) as fn(&Value),
+            ),
+            (
+                ApiProtocol::Gemini,
+                gemini_ok,
+                (|req: &Value| {
+                    assert_eq!(req["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0);
+                }) as fn(&Value),
+            ),
+            (
+                ApiProtocol::Anthropic,
+                anthropic_ok,
+                (|req: &Value| {
+                    assert!(req.get("thinking").is_none());
+                }) as fn(&Value),
+            ),
+        ] {
+            let (endpoint, server) = provider_fixture(vec![wire]).await;
+            let model = ChatModel {
+                protocol,
+                endpoint: &endpoint,
+                model: "fixture",
+                secret: "",
+                effort: ReasoningEffort::High,
+                local_time: None,
+                reply_targets: None,
+                prompt_cache_key: None,
+            };
+            let (reply, requests) = tokio::time::timeout(Duration::from_secs(1), async {
+                tokio::join!(
+                    model.complete_json_once("split", r#"["source"]"#, 256),
+                    server
+                )
+            })
+            .await
+            .expect("complete_json_once must finish quickly");
+            assert_eq!(reply.as_deref(), Some("no_split"));
+            let requests = requests.unwrap();
+            assert_eq!(requests.len(), 1);
+            check(&requests[0].1);
+        }
     }
 
     #[tokio::test]
@@ -1440,6 +1618,7 @@ mod tests {
             effort: ReasoningEffort::High,
             local_time: None,
             reply_targets: None,
+            prompt_cache_key: None,
         };
         let turns = [
             text_turn("user", "first"),
@@ -1493,6 +1672,7 @@ mod tests {
             effort: ReasoningEffort::High,
             local_time: None,
             reply_targets: None,
+            prompt_cache_key: None,
         };
         let turns = [text_turn("user", "latest")];
         assert!(model.complete("persona", &turns, None).await.is_ok());
@@ -1529,6 +1709,7 @@ mod tests {
             effort: ReasoningEffort::Off,
             local_time: None,
             reply_targets: Some(&targets),
+            prompt_cache_key: None,
         };
         for _ in 0..2 {
             assert!(model.complete("persona", &turns, None).await.is_ok());
@@ -1581,6 +1762,7 @@ mod tests {
             effort: ReasoningEffort::Low,
             local_time: None,
             reply_targets: None,
+            prompt_cache_key: None,
         };
         assert_eq!(
             model.complete("", &[], None).await,
@@ -1692,6 +1874,7 @@ mod tests {
                 effort: ReasoningEffort::Low,
                 local_time: None,
                 reply_targets: None,
+                prompt_cache_key: None,
             };
             crate::request_tasks::run(Some(id), model.complete("", &[], None)).await
         });
@@ -1881,7 +2064,10 @@ mod tests {
             assert_eq!(later[..2], historical);
             match protocol {
                 ApiProtocol::Gemini => assert_eq!(first[1]["parts"][0], later[1]["parts"][0]),
-                _ => assert!(first[1]["content"]
+                ApiProtocol::Anthropic => {
+                    assert_eq!(first[1]["content"][0]["text"], later[1]["content"]);
+                }
+                ApiProtocol::OpenAiCompatible => assert!(first[1]["content"]
                     .as_str()
                     .unwrap()
                     .starts_with(later[1]["content"].as_str().unwrap())),
@@ -1908,13 +2094,22 @@ mod tests {
             assert_eq!(timed.len(), plain.len());
             assert_eq!(&timed[..2], &plain[..2], "{protocol:?}");
             assert_eq!(timed[2]["role"], "user");
-            if protocol == ApiProtocol::Gemini {
-                assert_eq!(
-                    timed[2]["parts"],
-                    json!([{"text": "现在几点？"}, {"text": NOTE}])
-                );
-            } else {
-                assert_eq!(timed[2]["content"], format!("现在几点？\n\n{NOTE}"));
+            match protocol {
+                ApiProtocol::Gemini => {
+                    assert_eq!(
+                        timed[2]["parts"],
+                        json!([{"text": "现在几点？"}, {"text": NOTE}])
+                    );
+                }
+                ApiProtocol::Anthropic => {
+                    assert_eq!(
+                        timed[2]["content"],
+                        json!([{"type": "text", "text": "现在几点？"}, {"type": "text", "text": NOTE}])
+                    );
+                }
+                ApiProtocol::OpenAiCompatible => {
+                    assert_eq!(timed[2]["content"], format!("现在几点？\n\n{NOTE}"));
+                }
             }
             assert_eq!(
                 build_provider_turns(protocol, &turns[..2], Some(DEVICE_TIME), None),
@@ -1958,7 +2153,12 @@ mod tests {
                     assert_eq!(wire[1]["parts"][1]["text"], NOTE);
                     wire[1]["parts"][0]["text"].as_str().unwrap()
                 }
-                _ => {
+                ApiProtocol::Anthropic => {
+                    assert_eq!(wire[0]["content"], "之前的消息");
+                    assert_eq!(wire[1]["content"][1]["text"], NOTE);
+                    wire[1]["content"][0]["text"].as_str().unwrap()
+                }
+                ApiProtocol::OpenAiCompatible => {
                     assert_eq!(wire[0]["content"], "之前的消息");
                     wire[1]["content"]
                         .as_str()
@@ -2089,5 +2289,119 @@ mod tests {
                 assert_eq!(with_note.last(), Some(&note));
             }
         }
+    }
+
+    #[test]
+    fn extracts_prompt_cache_usage_across_all_three_protocols() {
+        assert_eq!(
+            extract_usage(
+                ApiProtocol::OpenAiCompatible,
+                &json!({"usage": {"prompt_tokens": 4800, "prompt_tokens_details": {"cached_tokens": 4120}}}),
+            ),
+            Some(PromptUsage {
+                cached_tokens: 4120,
+                input_tokens: 4800,
+            })
+        );
+        assert_eq!(
+            extract_usage(
+                ApiProtocol::OpenAiCompatible,
+                &json!({"usage": {"prompt_tokens": 3000, "prompt_cache_hit_tokens": 2400}}),
+            ),
+            Some(PromptUsage {
+                cached_tokens: 2400,
+                input_tokens: 3000,
+            })
+        );
+        assert_eq!(
+            extract_usage(
+                ApiProtocol::OpenAiCompatible,
+                &json!({"usage": {"prompt_tokens": 500, "completion_tokens": 20}}),
+            ),
+            None
+        );
+        assert_eq!(
+            extract_usage(
+                ApiProtocol::Anthropic,
+                &json!({"usage": {"input_tokens": 180, "cache_read_input_tokens": 4120, "cache_creation_input_tokens": 500}}),
+            ),
+            Some(PromptUsage {
+                cached_tokens: 4120,
+                input_tokens: 4800,
+            })
+        );
+        assert_eq!(
+            extract_usage(
+                ApiProtocol::Gemini,
+                &json!({"usageMetadata": {"promptTokenCount": 4800, "cachedContentTokenCount": 4120}}),
+            ),
+            Some(PromptUsage {
+                cached_tokens: 4120,
+                input_tokens: 4800,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_downgrades_rejected_prompt_cache_key_and_stream_options_on_400() {
+        let (endpoint, server) = provider_fixture(vec![
+            response(400, &[b"Unknown parameter: prompt_cache_key"]),
+            response(400, &[b"Unknown parameter: stream_options"]),
+            sse_response(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                false,
+            ),
+            sse_response(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"next\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                false,
+            ),
+        ])
+        .await;
+        let turns = [stream_turn()];
+        let targets = ReplyTargets::new(&turns, None);
+        let cache_key = stable_cache_key("group:g1:card_a");
+        assert!(cache_key.starts_with("luna-") && !cache_key.contains("card_a"));
+        assert_eq!(cache_key, stable_cache_key("group:g1:card_a"));
+        let model = ChatModel {
+            protocol: ApiProtocol::OpenAiCompatible,
+            endpoint: &endpoint,
+            model: "fixture-cache",
+            secret: "",
+            effort: ReasoningEffort::Off,
+            local_time: None,
+            reply_targets: Some(&targets),
+            prompt_cache_key: Some(&cache_key),
+        };
+        assert_eq!(model.complete("persona", &turns, None).await, Ok((200, "reply".into())));
+        assert_eq!(model.complete("persona", &turns, None).await, Ok((200, "next".into())));
+        let requests = server.await.unwrap();
+        assert_eq!(requests[0].1["prompt_cache_key"], cache_key);
+        assert_eq!(requests[0].1["stream_options"], json!({"include_usage": true}));
+        assert!(requests[1].1.get("prompt_cache_key").is_none());
+        assert_eq!(requests[1].1["stream_options"], json!({"include_usage": true}));
+        assert!(requests[2].1.get("prompt_cache_key").is_none());
+        assert!(requests[2].1.get("stream_options").is_none());
+        assert_eq!(requests[2].1, requests[3].1);
+    }
+
+    #[test]
+    fn anthropic_and_gemini_isolate_trailing_context_across_reroutes() {
+        let turns = [
+            text_turn("user", "早安"),
+            text_turn("assistant", "早安呀"),
+            text_turn("user", "帮我查查今天有什么热点"),
+        ];
+        let first_ctx = r#"[[LUNA_CONTEXT:{"time_gap":"1小时"}]]"#;
+        let second_ctx = r#"[[LUNA_CONTEXT:{"search_results":"公开头条"}]]"#;
+        for protocol in PROTOCOLS {
+            let p1 = prefix_for_test(protocol, "sys", &turns, first_ctx, 2);
+            let p2 = prefix_for_test(protocol, "sys", &turns, second_ctx, 2);
+            assert_eq!(p1, p2, "{protocol:?}");
+        }
+        let w1 = build_provider_turns(ApiProtocol::Anthropic, &turns, Some(DEVICE_TIME), Some(first_ctx));
+        let w2 = build_provider_turns(ApiProtocol::Anthropic, &turns, Some(DEVICE_TIME), Some(second_ctx));
+        assert_eq!(w1[2]["content"][0], w2[2]["content"][0]);
+        assert_eq!(w1[2]["content"][1], w2[2]["content"][1]);
+        assert_ne!(w1[2]["content"][2], w2[2]["content"][2]);
     }
 }

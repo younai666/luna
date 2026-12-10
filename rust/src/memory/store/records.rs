@@ -387,26 +387,55 @@ impl Store {
         source_at: i64,
         request: Option<u32>,
     ) -> DbResult<()> {
+        self.remember_in_scope(card, notes, "dm", None, request_text, today, source_at, request)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remember_in_scope(
+        &self,
+        card: &str,
+        notes: Vec<RememberNote>,
+        source_scope: &str,
+        source_evidence: Option<(&str, &str)>,
+        request_text: &str,
+        today: &str,
+        source_at: i64,
+        request: Option<u32>,
+    ) -> DbResult<()> {
+        let is_dm = source_scope == "dm";
+        if !is_dm
+            && !(source_scope.starts_with("group:")
+                && source_scope.len() > "group:".len())
+        {
+            return Err("记忆作用域无效".into());
+        }
         valid_day(today)?;
         self.ensure_role(card)?;
         let at = now_ms();
-        let private_request = explicitly_private(&crate::stickers::without_captions(request_text));
+        let private_request =
+            is_dm && explicitly_private(&crate::stickers::without_captions(request_text));
         self.write(request, |tx| {
             let cutoff: i64 = tx.query_row("SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0", [card], |row| row.get(0))?;
             if cutoff != 0 && source_at <= cutoff {
                 return Ok(());
             }
             let mut wrote = false;
-            for note in notes.into_iter().filter_map(|note| note.grounded(request_text, today)) {
+            for note in notes.into_iter().filter_map(|note| {
+                if is_dm {
+                    note.grounded(request_text, today)
+                } else {
+                    note.grounded_in_group(request_text, today)
+                }
+            }) {
                 let normalized = normalize(&note.fact);
                 let subject = subject_boundary(&note.fact).unwrap_or_default();
                 let mut is_private = private_request;
                 let existing: Option<(String, String, i64, bool, u8, bool)> = tx.query_row(
                     "SELECT note_id,normalized,source_at_ms,pinned,origin,is_private FROM memories
-                     WHERE card_id=?1 AND retired=0 AND kind=0 AND source_scope='dm'
+                     WHERE card_id=?1 AND retired=0 AND kind=0 AND source_scope=?5
                      AND ((topic=?2 AND subject=?3) OR normalized=?4)
                      ORDER BY topic=?2 DESC,source_at_ms DESC LIMIT 1",
-                    params![card,note.topic,subject,normalized],
+                    params![card,note.topic,subject,normalized,source_scope],
                     |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
                 ).optional()?;
                 if let Some((old_id, old_key, old_at, pinned, origin, old_private)) = existing {
@@ -427,21 +456,35 @@ impl Store {
                             checkin_delivery=CASE WHEN expires_on IS ?6 THEN checkin_delivery END WHERE card_id=?1 AND note_id=?2
                             AND (source_at_ms<?3 OR archived=1)",
                             params![card,old_id,source_at,at,today,note.expires_on])? != 0;
-                        link_at(tx, card, &old_id, source_at)?;
+                        if is_dm {
+                            link_at(tx, card, &old_id, source_at)?;
+                        } else if let Some((group_id, msg_id)) = source_evidence {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id) VALUES(?1,?2,?3,?4)",
+                                params![card, old_id, group_id, msg_id],
+                            )?;
+                        }
                         continue;
                     }
-                    if origin == 2 {
+                    if origin == 2 && is_dm {
                         link_at(tx, card, &old_id, old_at)?;
                     }
                     retire(tx, card, &old_id, at)?;
                 }
                 let id = id()?;
                 tx.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,
-                    terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,expires_on,is_private)
-                    VALUES(?1,?2,0,2,?3,?4,?5,?6,?7,5,?8,?9,?8,?10,?10,?11,?12)", params![
+                    terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,expires_on,is_private,source_scope,self_contained)
+                    VALUES(?1,?2,0,2,?3,?4,?5,?6,?7,5,?8,?9,?8,?10,?10,?11,?12,?13,?14)", params![
                     card,id,note.topic,subject,note.fact,normalized,note.request_terms(request_text),
-                    source_at,at,today,note.expires_on,is_private])?;
-                link_at(tx, card, &id, source_at)?;
+                    source_at,at,today,note.expires_on,is_private,source_scope,!is_dm])?;
+                if is_dm {
+                    link_at(tx, card, &id, source_at)?;
+                } else if let Some((group_id, msg_id)) = source_evidence {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id) VALUES(?1,?2,?3,?4)",
+                        params![card, id, group_id, msg_id],
+                    )?;
+                }
                 wrote = true;
             }
             if wrote { revisions(tx, card, at)?; }

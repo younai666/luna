@@ -8,7 +8,7 @@ pub(super) const LOCAL_TIME_TAG: &str = "LOCAL_TIME";
 pub(super) const HISTORY_TIME_TAG: &str = "CHAT_TIME";
 
 // Matches the chat feed's separator for dated, forward-moving messages.
-pub(in crate::api::chat_completion) const CHAT_SEPARATOR_GAP: TimeDelta = TimeDelta::minutes(20);
+pub(crate) const CHAT_SEPARATOR_GAP: TimeDelta = TimeDelta::minutes(20);
 
 pub(in crate::api::chat_completion) const TIMELINE_GUIDANCE: &str = "[[CHAT_TIME:…]] 是紧随其后的气泡的本地发送时间。time_gap 表示上一条气泡发出到本轮第一条用户气泡发出的间隔。事情何时发生、持续多久，以对话中提到的线索为准。随语境接话或翻篇。";
 
@@ -61,7 +61,7 @@ pub(in crate::api::chat_completion) fn time_gap_note(
     })
 }
 
-fn format_elapsed(elapsed: TimeDelta) -> String {
+pub(crate) fn format_elapsed(elapsed: TimeDelta) -> String {
     let minutes = elapsed.num_minutes();
     if minutes == 0 {
         return "不到1分钟".into();

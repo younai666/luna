@@ -30,8 +30,9 @@ pub(super) use context::strip_request_context;
 pub(super) use syntax::{matching_brackets, trim_horizontal_start, CLOSE, OPEN};
 pub(super) use time::{
     history_time_note, local_time_note, needs_local_time, time_gap_note, TimeGapNote,
-    CHAT_SEPARATOR_GAP, LOCAL_TIME_GUIDANCE, TIMELINE_GUIDANCE,
+    LOCAL_TIME_GUIDANCE, TIMELINE_GUIDANCE,
 };
+pub(crate) use time::{format_elapsed, CHAT_SEPARATOR_GAP};
 
 pub(super) const RUNTIME_CONTEXT_TAG: &str = "LUNA_CONTEXT";
 
@@ -47,7 +48,7 @@ pub(super) const DIALOGUE_QUOTES_GUIDANCE: &str = concat!(
     "speaker 区分用户和角色。scope 为 same_day 或 recent_conversation 时说明实际范围。"
 );
 
-pub(super) const STICKER_GUIDANCE: &str = "\n<stickers>可偶尔用 [[STICKER:情绪或画面关键词]] 发一张表情。关键词用一个简短中文词。贴合角色与当下语境，允许嘴硬反差或纯图回击。指令可放正文前后，平时克制，别复读情绪。[表情包: …] 是画面资料，配字不是对方原话。</stickers>";
+pub(super) const STICKER_GUIDANCE: &str = "\n<stickers>可偶尔用 [[STICKER:情绪或画面关键词]] 发一张表情。关键词用一个简短中文词。贴合角色与当下语境，允许嘴硬反差或纯图回击。对方刚发来表情包或 sticker_exchange 为 true、斗图合拍时，优先回一张贴切的表情，也可以只回图；没有合适的反应就自然接话。指令可放正文前后，平时克制，别复读情绪。[表情包: …] 是画面资料，配字不是对方原话。</stickers>";
 
 pub(super) fn valid_reaction_emoji(value: &str) -> bool {
     is_valid_reaction_emoji(value)

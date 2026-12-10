@@ -23,7 +23,9 @@ const GROUP_MEMORY_VERSION: i64 = GROUP_CHAT_VERSION + 1;
 const GROUP_SOCIAL_VERSION: i64 = GROUP_MEMORY_VERSION + 1;
 const GROUP_PROACTIVE_VERSION: i64 = GROUP_SOCIAL_VERSION + 1;
 const STICKER_HISTORY_VERSION: i64 = GROUP_PROACTIVE_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = STICKER_HISTORY_VERSION + 1;
+const MEMORY_CONTEXT_VERSION: i64 = STICKER_HISTORY_VERSION + 1;
+const GROUP_PHOTO_DESC_VERSION: i64 = MEMORY_CONTEXT_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = GROUP_PHOTO_DESC_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -137,11 +139,32 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     // Earlier S2 validation builds could advance user_version before these
     // side tables existed. Preserve rows in either table if already present.
     tx.execute_batch(include_str!("sticker_history.sql"))?;
-    if version < SCHEMA_VERSION {
+    if version < MEMORY_CONTEXT_VERSION {
         tx.execute_batch(
             "ALTER TABLE memories ADD COLUMN self_contained INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE chat_groups ADD COLUMN retained_position INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE chat_groups ADD COLUMN recent_threads TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
+    if version < GROUP_PHOTO_DESC_VERSION
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('group_messages') WHERE name='photo_desc')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        tx.execute("ALTER TABLE group_messages ADD COLUMN photo_desc TEXT", [])?;
+    }
+    if version < SCHEMA_VERSION
+        && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_groups') WHERE name='history_cut_position')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        tx.execute(
+            "ALTER TABLE chat_groups ADD COLUMN history_cut_position INTEGER NOT NULL DEFAULT 0",
+            [],
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

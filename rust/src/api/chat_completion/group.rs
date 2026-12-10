@@ -70,7 +70,11 @@ impl GroupProvider {
         })
     }
 
-    fn model(&self, effort: ReasoningEffort) -> super::protocol::ChatModel<'_> {
+    fn model<'a>(
+        &'a self,
+        effort: ReasoningEffort,
+        prompt_cache_key: Option<&'a str>,
+    ) -> super::protocol::ChatModel<'a> {
         super::protocol::ChatModel {
             protocol: self.protocol,
             endpoint: &self.endpoint,
@@ -79,6 +83,7 @@ impl GroupProvider {
             effort,
             local_time: None,
             reply_targets: None,
+            prompt_cache_key,
         }
     }
 
@@ -121,24 +126,27 @@ impl GroupProvider {
         system: &str,
         turns: &[ChatTurnInput],
         tail: &str,
+        cache_key: &str,
         budget: Duration,
-    ) -> Result<protocol::Reply, Elapsed> {
+    ) -> Result<protocol::DetailedReply, Elapsed> {
         self.request(
             budget,
-            self.model(self.effort).complete_group_chat(system, turns, tail),
+            self.model(self.effort, Some(cache_key)).complete_group_chat(system, turns, tail),
         )
         .await
     }
 
     pub(crate) async fn direct(&self, system: &str, input: &str) -> Option<String> {
         let _permit = self.acquire().await;
-        self.model(ReasoningEffort::Off)
+        self.model(ReasoningEffort::Off, None)
             .complete_group_director(system, input)
             .await
     }
 
     pub(crate) async fn reply(
         &self,
+        group_id: &str,
+        card_id: &str,
         system: &str,
         mut turns: Vec<ChatTurnInput>,
         tail: &str,
@@ -150,6 +158,7 @@ impl GroupProvider {
         }
         let turns = &turns;
         let current = user_turns.last().map_or("", |turn| turn.content.as_str());
+        let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
         let memory = DialogueContext::default();
         let (result, _) = complete_routed(
             search_grounding::plan(user_turns, current),
@@ -157,32 +166,38 @@ impl GroupProvider {
             current.is_ascii(),
             Some(|raw: &str| search_grounding::from_directive(raw, current, user_turns, &memory)),
             None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
-            |note: Option<String>| async move {
-                self.complete_chat(system, turns, note.as_deref().unwrap_or(tail), budget)
-                    .await
-                    .unwrap_or_else(|_| {
-                        let (status, message) = LOCAL_COMPLETION_DEADLINE;
-                        Err((status, message.into()))
-                    })
+            |note: Option<String>| {
+                let cache_key = cache_key.as_str();
+                async move {
+                    self.complete_chat(system, turns, note.as_deref().unwrap_or(tail), cache_key, budget)
+                        .await
+                        .unwrap_or_else(|_| {
+                            let (status, message) = LOCAL_COMPLETION_DEADLINE;
+                            Err((status, message.into()))
+                        })
+                }
             },
             SearchTarget::run,
         ).await;
-        result.ok().map(|(_, output)| output)
+        result.ok().map(|(_, output, _)| output)
     }
 
     pub(crate) async fn proactive_reply(
         &self,
+        group_id: &str,
+        card_id: &str,
         system: &str,
         turns: &[ChatTurnInput],
         tail: &str,
         budget: Duration,
     ) -> Option<String> {
+        let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
         // A background wave has no human query authorizing W1 search.
-        self.complete_chat(system, turns, tail, budget)
+        self.complete_chat(system, turns, tail, &cache_key, budget)
             .await
             .ok()?
             .ok()
-            .map(|(_, text)| text)
+            .map(|(_, text, _)| text)
     }
 }
 
@@ -247,6 +262,18 @@ pub(crate) fn group_directive_draft(raw: &str) -> GroupDraft {
 impl GroupDraft {
     pub(crate) fn take_sticker_query(&mut self) -> Option<crate::stickers::StickerQuery> {
         self.0.take_sticker_query()
+    }
+
+    pub(crate) fn take_state_update(&mut self) -> Option<crate::living_timeline::ScheduleMutationCue> {
+        self.0.state.take()
+    }
+
+    pub(crate) fn take_remember_notes(&mut self) -> Vec<crate::memory::RememberNote> {
+        std::mem::take(&mut self.0.remember)
+    }
+
+    pub(crate) fn take_followup(&mut self) -> bool {
+        self.0.followup.take().is_some()
     }
 
     pub(crate) fn reaction(&self, quote_ids: &[String]) -> Option<(String, Option<String>)> {

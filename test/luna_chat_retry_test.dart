@@ -239,6 +239,8 @@ ChatReplyResultDto _reply(
   String? replyToMessageId,
   List<ReplySegmentQuoteDto>? segmentQuotes,
   int latencyMs = 20,
+  int? cachedInputTokens,
+  int? totalInputTokens,
   bool silentCompletion = false,
   RecallDirectiveDto? recallDirective,
   ImageGenDirectiveDto? imageGenRequest,
@@ -249,6 +251,8 @@ ChatReplyResultDto _reply(
   ok: error == null,
   statusCode: status,
   latencyMs: latencyMs,
+  cachedInputTokens: cachedInputTokens,
+  totalInputTokens: totalInputTokens,
   replyText: segments.join('\n'),
   segments: segments,
   postImageSegments: const [],
@@ -447,7 +451,7 @@ void main() {
     await tester.pump(_mergeWindow);
     await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
     final user = fixture.calls.single.messages.last;
-    expect(user.images, hasLength(4));
+    expect(user.images, hasLength(5));
     expect(
       user.images.every(
         (image) =>
@@ -519,10 +523,10 @@ void main() {
         expect(first.timeContext, isNull);
         expect(
           first.interactionContext.shortFollowup!.budgetSec,
-          sustain ? 90 : 30,
+          sustain ? 90 : 60,
         );
         expect(first.interactionContext.shortFollowup!.wrapUp, false);
-        final budget = sustain ? 90 : 30;
+        final budget = sustain ? 90 : 60;
         await tick((budget - 14) * 1000);
         // Returning another directive cannot restart the clock or change its tier.
         first.result.complete(
@@ -568,6 +572,102 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'decoupled followup API timeout allows slow wrap-up responses past 60s and logs timeout',
+    (tester) async {
+      await tester.runAsync(LunaDiagnostics.clear);
+      addTearDown(LunaDiagnostics.clear);
+      final fixture = _ChatFixture();
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
+      addTearDown(engine.dispose);
+      await tester.pump();
+      final card = LunaRustBridge.activeCharacterCard.id;
+      await engine.enterRoleChat(card);
+      Future<void> tick(int delta) async {
+        await tester.pump(Duration(milliseconds: delta));
+        await tester.pump();
+      }
+
+      expect(
+        engine.sendMessage(
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '慢慢讲', photos: []),
+          photos: const [],
+          quoteId: null,
+        ),
+        isTrue,
+      );
+      await tick(2200);
+      fixture.calls.single.result.complete(_reply(['开头'], followupDelay: 3));
+      await tick(0);
+      await tick(1500);
+      engine.updateMergeTyping('');
+      await tick(1800);
+      expect(fixture.calls.length, 2);
+
+      // Advance 50s while first followup arrives; remaining chain budget is 10s (< 15s -> wrapUp).
+      await tick(50000);
+      fixture.calls[1].result.complete(_reply(['中段'], followupDelay: 3));
+      await tick(0);
+      await tick(1500);
+      await tick(2000);
+      expect(fixture.calls.length, 3);
+      final slowCall = fixture.calls[2];
+      expect(slowCall.interactionContext.shortFollowup!.wrapUp, isTrue);
+
+      // Slow thinking model takes 25s (past 60s chain deadline, well within 60s API budget).
+      await tick(25000);
+      slowCall.result.complete(_reply(['结尾总算到了']));
+      await tick(0);
+      await tick(2500);
+      expect(engine.visibleMessagesForCard(card).map((m) => m.text), [
+        '慢慢讲',
+        '开头',
+        '中段',
+        '结尾总算到了',
+      ]);
+      expect(
+        LunaDiagnostics.entries.value.where(
+          (e) => e.event == LunaEvent.followupTriggered,
+        ),
+        hasLength(2),
+      );
+      expect(
+        LunaDiagnostics.entries.value.where(
+          (e) => e.event == LunaEvent.followupTimedOut,
+        ),
+        isEmpty,
+      );
+
+      // Now verify a truly hung followup times out after its dedicated 60s API budget.
+      expect(
+        engine.sendMessage(
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '第二段', photos: []),
+          photos: const [],
+          quoteId: null,
+        ),
+        isTrue,
+      );
+      await tick(2200);
+      fixture.calls.last.result.complete(_reply(['起头'], followupDelay: 3));
+      await tick(0);
+      await tick(1500);
+      engine.updateMergeTyping('');
+      await tick(1800);
+      expect(fixture.calls.length, 5);
+      await tick(60000);
+      expect(
+        LunaDiagnostics.entries.value.where(
+          (e) => e.event == LunaEvent.followupTimedOut,
+        ),
+        hasLength(1),
+      );
+    },
+  );
 
   testWidgets(
     'typing grace, send interruption, page and lifecycle cancel followups',
@@ -2287,5 +2387,61 @@ void main() {
     expect(find.text('上一会话迟到的回复'), findsOneWidget);
     expect(find.text('当前会话正常回复'), findsNothing);
     expect(fixture.calls, hasLength(2));
+  });
+
+  testWidgets('interactionContext carries recentReactions across DM turns', (
+    tester,
+  ) async {
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture);
+    await _send(tester, '早安呀');
+    fixture.calls.last.result.complete(
+      _reply(['早安！'], reactionEmoji: '☕'),
+    );
+    await _finishMotion(tester);
+
+    await _send(tester, '喝咖啡吗');
+    final recent = fixture.calls.last.interactionContext.recentReactions;
+    expect(recent, isNotNull);
+    expect(recent, hasLength(1));
+    expect(recent!.single.fromUser, isFalse);
+    expect(recent.single.emoji, '☕');
+    expect(recent.single.excerpt, '早安呀');
+    fixture.calls.last.result.complete(_reply(['走，喝一杯']));
+    await _finishMotion(tester);
+  });
+
+  testWidgets('chatReady records cache hit summary in LunaDiagnostics when usage present', (
+    tester,
+  ) async {
+    await tester.runAsync(LunaDiagnostics.clear);
+    addTearDown(LunaDiagnostics.clear);
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture);
+
+    await _send(tester, '测试缓存日志');
+    fixture.calls.last.result.complete(
+      _reply(
+        ['命中了'],
+        cachedInputTokens: 4120,
+        totalInputTokens: 4800,
+      ),
+    );
+    await _finishMotion(tester);
+
+    final withCache = LunaDiagnostics.entries.value.firstWhere(
+      (entry) => entry.event == LunaEvent.chatReady,
+    );
+    expect(withCache.detail, '缓存命中 4120/4800 (85%)');
+
+    await tester.runAsync(LunaDiagnostics.clear);
+    await _send(tester, '测试无usage静默省略');
+    fixture.calls.last.result.complete(_reply(['普通回复']));
+    await _finishMotion(tester);
+
+    final withoutCache = LunaDiagnostics.entries.value.firstWhere(
+      (entry) => entry.event == LunaEvent.chatReady,
+    );
+    expect(withoutCache.detail, isNull);
   });
 }

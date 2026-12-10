@@ -242,6 +242,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatMessageTimeInput dco_decode_chat_message_time_input(dynamic raw);
 
   @protected
+  ChatRecentReactionDto dco_decode_chat_recent_reaction_dto(dynamic raw);
+
+  @protected
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw);
 
   @protected
@@ -365,6 +368,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChatMessageTimeInput> dco_decode_list_chat_message_time_input(
+    dynamic raw,
+  );
+
+  @protected
+  List<ChatRecentReactionDto> dco_decode_list_chat_recent_reaction_dto(
     dynamic raw,
   );
 
@@ -633,6 +641,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChatMessageTimeInput>? dco_decode_opt_list_chat_message_time_input(
+    dynamic raw,
+  );
+
+  @protected
+  List<ChatRecentReactionDto>? dco_decode_opt_list_chat_recent_reaction_dto(
     dynamic raw,
   );
 
@@ -1052,6 +1065,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChatRecentReactionDto sse_decode_chat_recent_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChatReplyResultDto sse_decode_chat_reply_result_dto(
     SseDeserializer deserializer,
   );
@@ -1211,6 +1229,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChatMessageTimeInput> sse_decode_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChatRecentReactionDto> sse_decode_list_chat_recent_reaction_dto(
     SseDeserializer deserializer,
   );
 
@@ -1547,6 +1570,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ChatMessageTimeInput>? sse_decode_opt_list_chat_message_time_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChatRecentReactionDto>? sse_decode_opt_list_chat_recent_reaction_dto(
     SseDeserializer deserializer,
   );
 
@@ -2091,6 +2119,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_chat_recent_reaction_dto(
+    ChatRecentReactionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_chat_reply_result_dto(
     ChatReplyResultDto self,
     SseSerializer serializer,
@@ -2309,6 +2343,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_chat_message_time_input(
     List<ChatMessageTimeInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_chat_recent_reaction_dto(
+    List<ChatRecentReactionDto> self,
     SseSerializer serializer,
   );
 
@@ -2726,6 +2766,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_chat_message_time_input(
     List<ChatMessageTimeInput>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_chat_recent_reaction_dto(
+    List<ChatRecentReactionDto>? self,
     SseSerializer serializer,
   );
 

@@ -35,8 +35,10 @@ Future<void> checkAndShowLunaUpdate(
     return;
   }
   if (release == null) {
-    LunaDiagnostics.record(LunaEvent.current);
-    if (manual && context.mounted) showLunaToast(context, '当前已是最新版本');
+    if (manual) {
+      LunaDiagnostics.record(LunaEvent.current);
+      if (context.mounted) showLunaToast(context, '当前已是最新版本');
+    }
     return;
   }
   if (_updateVisible || info == null || !navigator.mounted) return;

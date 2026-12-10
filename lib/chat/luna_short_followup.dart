@@ -34,17 +34,17 @@ extension _LunaShortFollowup on LunaChatEngine {
     final now = _nowMs();
     _followupStarted ??= now;
     if (turn.followup == null) _followupSustain = turn.sustain;
-    final budget = _followupSustain ? 90 : 30;
+    final budget = _followupSustain ? 90 : 60;
     final limit = _followupSustain ? 10 : 3;
     final deadline = _followupStarted! + budget * 1000;
     final gap = delay.clamp(3, 10) * 1000 + _followupRounds * 200;
     final breatheUntil = now + 1800 + _followupRounds * 200;
     final leftAfterPreload = gap - (breatheUntil - now);
-    if (now + gap >= deadline || _followupRounds >= limit) return;
+    if (now >= deadline || _followupRounds >= limit) return;
     void resume() {
       _followupTimer?.cancel();
       final tick = _nowMs();
-      if (tick + leftAfterPreload >= deadline) {
+      if (tick >= deadline) {
         _endFollowupChain();
         return;
       }
@@ -85,10 +85,14 @@ extension _LunaShortFollowup on LunaChatEngine {
             ..attention = turn.attention
             ..earliestBubbleMs = LunaChatEngine._epochMs() + leftAfterPreload
             ..systemPromptOverride = turn.systemPromptOverride;
+      LunaDiagnostics.record(LunaEvent.followupTriggered);
       followup.deadlineTimer = Timer(
-        Duration(milliseconds: deadline - tick),
+        Duration(seconds: budget),
         () {
-          if (_isCurrentReply(followup)) _invalidateFollowupView();
+          if (_isCurrentReply(followup)) {
+            LunaDiagnostics.record(LunaEvent.followupTimedOut);
+            _invalidateFollowupView();
+          }
         },
       );
       _enqueueReply(followup);

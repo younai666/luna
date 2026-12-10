@@ -22,6 +22,7 @@ const SUPERSEDED: &str = "群聊回合已更新";
 #[flutter_rust_bridge::frb(ignore)]
 struct Activity {
     writer: Mutex<HashMap<ReplyKey, DraftSlot>>,
+    draining: Mutex<HashMap<ReplyKey, DraftSlot>>,
     planning: AsyncMutex<()>,
     changes: watch::Sender<()>,
 }
@@ -31,6 +32,7 @@ impl Default for Activity {
     fn default() -> Self {
         Self {
             writer: Mutex::new(HashMap::new()),
+            draining: Mutex::new(HashMap::new()),
             planning: AsyncMutex::new(()),
             changes: watch::channel(()).0,
         }
@@ -67,6 +69,7 @@ pub(super) fn clear(store: &Store, group: &str, delete: bool) -> Result<(), Stri
         .write_with(|tx| storage::clear(tx, group, delete))
         .map_err(|e| e.to_string())?;
     draft.clear();
+    activity.draining.lock().expect("group draining").clear();
     activity.changes.send_replace(());
     proactive::wake_changed(store, group);
     crate::stickers::clear_group_media(store.data_dir(), group).map_err(|e| e.to_string())
@@ -80,6 +83,7 @@ fn mutate_group(
     let result = run()?;
     if result.event.is_some() {
         draft.clear();
+        activity.draining.lock().expect("group draining").clear();
         activity.changes.send_replace(());
         proactive::wake_changed(store, group);
     }
@@ -105,6 +109,7 @@ pub(super) fn pat(store: &Store, group: &str, card: &str, offset: i32) -> DbResu
     let mut draft = activity.writer.lock().expect("group writer");
     let row = storage::pat(store, group, card, offset)?;
     draft.clear();
+    activity.draining.lock().expect("group draining").clear();
     activity.changes.send_replace(());
     proactive::wake_changed(store, group);
     Ok(row)
@@ -374,7 +379,13 @@ fn begin(
         Ok((turn, appended, message))
     })?;
     if appended {
-        draft.clear();
+        let mut draining = activity.draining.lock().expect("group draining");
+        draining.clear();
+        for (key, slot) in draft.drain() {
+            if matches!(slot, DraftSlot::Ready(_)) {
+                draining.insert(key, slot);
+            }
+        }
         activity.changes.send_replace(());
         proactive::wake_changed(store, group);
     }
@@ -407,6 +418,7 @@ pub(super) async fn append_and_observe(
     };
     if appended {
         observe_sticker(&store, &group, &row);
+        observe_photo(&store, &group, &row);
     }
     Ok(row)
 }
@@ -428,6 +440,7 @@ pub(super) async fn plan(
     };
     if appended {
         observe_sticker(&store, &group, &row);
+        observe_photo(&store, &group, &row);
     }
     if let Some(plan) = turn.plan {
         return Ok(plan);
@@ -435,7 +448,7 @@ pub(super) async fn plan(
     tokio::select! {
         biased;
         _ = reset.changed() => Err(SUPERSEDED.into()),
-        result = prepare_plan(&store, &group, &activity, &turn.id, Vec::new(), None) =>
+        result = prepare_plan(&store, &group, &activity, &turn.id, Vec::new(), false, None) =>
             result.map(|scheduled| scheduled.plan),
     }
 }
@@ -445,6 +458,7 @@ pub(super) async fn schedule(
     group: String,
     user_message: String,
     earlier: Vec<String>,
+    interrupted_mid_wave: bool,
     request: u32,
 ) -> Result<GroupScheduledTurnDto, String> {
     request_tasks::run(Some(request), async {
@@ -461,8 +475,15 @@ pub(super) async fn schedule(
         tokio::select! {
             biased;
             _ = reset.changed() => Err(SUPERSEDED.into()),
-            result = prepare_plan(&store, &group, &activity, &turn.id, earlier, Some(request)) =>
-                result,
+            result = prepare_plan(
+                &store,
+                &group,
+                &activity,
+                &turn.id,
+                earlier,
+                interrupted_mid_wave,
+                Some(request),
+            ) => result,
         }
     })
     .await
@@ -475,6 +496,7 @@ async fn prepare_plan(
     activity: &Activity,
     turn_id: &str,
     earlier: Vec<String>,
+    interrupted_mid_wave: bool,
     request: Option<u32>,
 ) -> Result<GroupScheduledTurnDto, String> {
     // Only callers of the same turn can reach the provider together. A second
@@ -493,7 +515,7 @@ async fn prepare_plan(
                 return Ok(Err(GroupScheduledTurnDto { plan, user_message }));
             }
             let context = context(&tx, group, &active, at, &earlier)?;
-            let history = storage::page(&tx, group, None, 5)?;
+            let history = storage::page(&tx, group, None, 12)?;
             let weights = social::activity_weights(&tx, group, at)?;
             let eligible = context
                 .details
@@ -515,7 +537,6 @@ async fn prepare_plan(
         Ok(data) => data,
         Err(saved) => return Ok(saved),
     };
-    let image = images::ImageRequest::from_user(&context.user, context.quote.as_ref(), &context.details);
     let selection = director::Preselection::new(
         director::TurnContext {
             turn_id,
@@ -526,7 +547,7 @@ async fn prepare_plan(
             minute: context.clock.minute_of_day,
             density,
             event: context.event,
-            sticker_requested: image.prefers_library_sticker(),
+            sticker_requested: images::prefers_library_sticker(&context.user),
         },
         context.details.members.iter().zip(eligible.iter()).map(
             |(member, (provider, condition, awake, weight))| director::Eligible {
@@ -535,8 +556,7 @@ async fn prepare_plan(
                 configured: provider.is_some(),
                 awake: *awake,
                 social_weight: *weight,
-                requested_image: image.requested_from(&member.card_id)
-                    && is_image_provider_ready_internal(&member.card_id),
+                can_image: is_image_provider_ready_internal(&member.card_id),
             },
         ),
     );
@@ -548,6 +568,7 @@ async fn prepare_plan(
         })
         .await;
     plan.merged_user_message_ids = (!context.merged_ids.is_empty()).then_some(context.merged_ids);
+    plan.interrupted_mid_wave = interrupted_mid_wave;
     let _writer = activity.writer.lock().expect("group writer");
     store
         .write(request, |tx| {
@@ -664,6 +685,7 @@ pub(super) async fn generate(
             card.clone(),
             index,
             false,
+            false,
             None,
         )
         .await?;
@@ -706,6 +728,91 @@ pub(super) async fn prepare(
     }).await.unwrap_or_else(|| Ok(superseded_draft()))
 }
 
+pub(super) async fn prepare_followup(
+    store: Store,
+    group: String,
+    turn: String,
+    card: String,
+    request: Option<u32>,
+) -> Result<GroupPreparedReplyDto, String> {
+    request_tasks::run(request, async {
+        let activity = activity(&store, &group);
+        let followup_turn_id = format!("{turn}:followup");
+        let reset = {
+            let _writer = activity.writer.lock().expect("group writer");
+            let ready = store
+                .write(request, |db| {
+                    let Some(active) = storage::active(db, &group)?
+                        .filter(|active| active.id == turn)
+                    else {
+                        return Ok(false);
+                    };
+                    let Some(old_plan) = active.plan.as_ref().filter(|p| !p.self_followup)
+                    else {
+                        return Ok(false);
+                    };
+                    if !active
+                        .completed
+                        .iter()
+                        .any(|(c, status)| c == &card && *status == GroupReplyStatus::Sent)
+                        || !storage::is_member(db, &group, &card)?
+                        || GroupProvider::configured(&card).is_none()
+                    {
+                        return Ok(false);
+                    }
+                    let followup_plan = GroupTurnPlanDto {
+                        turn_id: followup_turn_id.clone(),
+                        user_message_id: old_plan.user_message_id.clone(),
+                        mode: GroupTurnMode::Respond,
+                        hot: false,
+                        speakers: vec![GroupSpeakerPlanDto {
+                            card_id: card.clone(),
+                            after_card_id: None,
+                            wave: GroupReplyWave::First,
+                            not_before_ms: now_ms(),
+                            brief: false,
+                            intent: "把你刚才留话头或预告的内容自然补完这一步。".into(),
+                        }],
+                        reactions: Vec::new(),
+                        late_lurker: None,
+                        ai_sticker_budget: 0,
+                        merged_user_message_ids: old_plan.merged_user_message_ids.clone(),
+                        image_attempts: old_plan.image_attempts.clone(),
+                        image_speakers: None,
+                        addressed_card_ids: None,
+                        interrupted_mid_wave: false,
+                        self_followup: true,
+                    };
+                    db.execute(
+                        "UPDATE group_active_turns SET turn_id=?2,plan_json=?3,completed_json='[]'
+                         WHERE group_id=?1 AND turn_id=?4",
+                        rusqlite::params![
+                            &group,
+                            &followup_turn_id,
+                            serde_json::to_string(&followup_plan)?,
+                            &turn,
+                        ],
+                    )?;
+                    Ok(true)
+                })
+                .map_err(|e| e.to_string())?;
+            if !ready {
+                return Ok(superseded_draft());
+            }
+            activity.changes.subscribe()
+        };
+        let mut reset = reset;
+        tokio::select! {
+            biased;
+            _ = reset.changed() => Ok(superseded_draft()),
+            result = prepare_current(&store, &group, &followup_turn_id, &card, Vec::new(), &activity, request) =>
+                result.map_err(|e| e.to_string()),
+        }
+    })
+    .await
+    .unwrap_or_else(|| Ok(superseded_draft()))
+}
+
 fn finished_draft(result: GroupReplyResultDto) -> GroupPreparedReplyDto {
     GroupPreparedReplyDto {
         next_message_index: result.messages.len() as u32,
@@ -716,6 +823,7 @@ fn finished_draft(result: GroupReplyResultDto) -> GroupPreparedReplyDto {
         rhythm: ReplyTypingRhythm::Steady,
         pending_reaction: None,
         image: None,
+        followup: false,
     }
 }
 
@@ -816,7 +924,7 @@ async fn prepare_current(
         }
     }
     let at = now_ms();
-    let Some((context, window, persona, condition, live, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
+    let Some((context, window, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
         let tx = db.unchecked_transaction()?;
         if !storage::active(&tx, group)?.is_some_and(|active| active.id == turn)
             || !storage::is_member(&tx, group, card)?
@@ -848,14 +956,27 @@ async fn prepare_current(
             || director::clock_condition(context.clock.minute_of_day),
             |live| live.condition_at(at),
         );
+        let mut away_members = Vec::new();
+        for member in &context.details.members {
+            if member.card_id == card {
+                continue;
+            }
+            let member_live = live_today(&tx, &member.card_id, &context.clock)?;
+            let (member_cond, member_awake) = condition_for(member_live.as_ref(), &context.clock, at);
+            if member_cond.availability == Availability::Busy || !member_awake {
+                let status = if !member_awake { "睡眠中" } else { "忙碌" };
+                away_members.push(format!("{}({status})", member.nickname));
+            }
+        }
         let (used, _) = storage::sticker_context(&tx, group, turn, false)?;
         let sticker_allowed = used < slot.sticker_budget && crate::stickers::ready(&tx)?;
         let sticker_labels = if sticker_allowed { crate::stickers::label_summary(&tx)? } else { vec![] };
-        let recall_allowed = context.event.is_none() && !slot.plan.brief
+        let recall_allowed = !slot.active.plan.as_ref().expect("planned slot").self_followup
+            && context.event.is_none() && !slot.plan.brief
             && slot.active.plan.as_ref().expect("planned slot").speakers[0].card_id == card
             && crate::proactive_engine::secure_random_u64().is_multiple_of(45)
             && !storage::recent_recall(&tx, group, at - 60 * 60_000)?;
-        Ok(Some((context, window, persona, condition, live, sticker_allowed, sticker_labels, recall_allowed)))
+        Ok(Some((context, window, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)))
     })?
     else {
         return finish_empty(
@@ -880,7 +1001,21 @@ async fn prepare_current(
         );
     };
     let mut bytes = 0usize;
-    let mut photos_left = context.user.photo_count;
+    let recent_window_photos: u32 = context
+        .quote
+        .iter()
+        .filter(|q| !q.recalled)
+        .map(|q| q.photo_count)
+        .sum::<u32>()
+        + window
+            .messages
+            .iter()
+            .rev()
+            .take(6)
+            .filter(|m| !m.recalled && m.message_id != context.user.message_id)
+            .map(|m| m.photo_count)
+            .sum::<u32>();
+    let mut photos_left = (context.user.photo_count + recent_window_photos).min(6);
     let mut frames_left = context.frames;
     let photos = current_photos
         .into_iter()
@@ -933,26 +1068,16 @@ async fn prepare_current(
             }
         }
     };
-    let request_image = images::ImageRequest::from_user(&context.user, context.quote.as_ref(), &context.details);
-    let prefers_sticker = request_image.prefers_library_sticker();
-    let image = is_image_provider_ready_internal(card).then(|| {
-        let attempts = slot
-            .active
-            .plan
-            .as_ref()
-            .expect("active speaker has a plan")
-            .image_attempts
-            .as_deref()
-            .unwrap_or_default();
-        if request.is_none() || context.user.is_system_event || prefers_sticker
-            || !request_image.allowed_for(card, attempts) {
-            formatter::ImagePermission::Blocked
-        } else if request_image.requested_from(card) {
-            formatter::ImagePermission::Requested
-        } else {
-            formatter::ImagePermission::Allowed
-        }
-    });
+    let plan_ref = slot.active.plan.as_ref().expect("active speaker has a plan");
+    let image_policy = images::ImagePolicy::from_turn(&context.user, plan_ref.image_speakers.as_deref());
+    let prefers_sticker = image_policy.prefers_library_sticker();
+    let image = image_policy.permission(
+        card,
+        is_image_provider_ready_internal(card),
+        context.user.is_system_event,
+        request.is_some(),
+        plan_ref.image_attempts.as_deref().unwrap_or_default(),
+    );
     let prompt = formatter::format(
         &persona,
         &context.details,
@@ -975,10 +1100,15 @@ async fn prepare_current(
             bubbles: slot.bubbles,
             memory,
             recent_threads: &window.recent_threads,
+            addressed_card_ids: plan_ref.addressed_card_ids.as_deref().unwrap_or(&[]),
+            merged_user_message_ids: plan_ref.merged_user_message_ids.as_deref().unwrap_or(&[]),
+            away_members: &away_members,
+            interrupted_mid_wave: plan_ref.interrupted_mid_wave,
+            self_followup: plan_ref.self_followup,
         },
     );
     let Some(raw) = provider
-        .reply(&prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
+        .reply(group, card, &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
         .await
     else {
         return finish_empty(
@@ -993,132 +1123,178 @@ async fn prepare_current(
     };
     let persona_reply = formatter::clean_reply(&raw, &persona, &context.details);
     let mut parsed = group_directive_draft(&persona_reply);
-    let mut pending = activity.writer.lock().expect("group writer");
-    let current = store.read_with(|db| read_slot(db, group, turn, card, request.is_none()))?;
-    let current = match current {
-        Ok(slot) => slot,
-        Err(existing) => return Ok(finished_draft(existing)),
-    };
-    let plan = current.active.plan.as_ref().expect("planned slot");
-    let candidate = match parsed.take_sticker_query().filter(|_| sticker_allowed) {
-        Some(query) if !request_tasks::cancelled(request) => {
-            let (used, mut excluded, styles) = store.read_with(|db| {
-                let allow_repeat = slot.sticker_budget == 3 && director::sticker_duel(&context.user);
-                let (used, excluded) = storage::sticker_context(db, group, turn, allow_repeat)?;
-                Ok((used, excluded, social::style_weights(db, group, card, at)?))
-            })?;
-            // Count prepared stickers until their individual bubbles land.
-            let reserved = pending.values().filter_map(|entry| match entry {
-                DraftSlot::Ready(draft) => Some(draft),
-                DraftSlot::Loading(_) => None,
-            }).flat_map(|draft| draft.messages.iter().skip(draft.next_message_index as usize))
-                .filter_map(|row| row.sticker_id.clone()).collect::<Vec<_>>();
-            if used as usize + reserved.len() < slot.sticker_budget as usize {
-                excluded.extend(reserved);
-                crate::stickers::retrieve_with_style(store, &persona, &query, &excluded, &styles)?
-            } else {
-                None
+    let state_update = parsed.take_state_update();
+    let remember_notes = parsed.take_remember_notes();
+    let requested_followup = parsed.take_followup();
+    let (draft, stored) = {
+        let mut pending = activity.writer.lock().expect("group writer");
+        let current = store.read_with(|db| read_slot(db, group, turn, card, request.is_none()))?;
+        let current = match current {
+            Ok(slot) => slot,
+            Err(existing) => return Ok(finished_draft(existing)),
+        };
+        let plan = current.active.plan.as_ref().expect("planned slot");
+        let candidate = match parsed.take_sticker_query().filter(|_| sticker_allowed) {
+            Some(query) if !request_tasks::cancelled(request) => {
+                let (used, mut excluded, styles) = store.read_with(|db| {
+                    let allow_repeat = slot.sticker_budget == 3 && director::sticker_duel(&context.user);
+                    let (used, excluded) = storage::sticker_context(db, group, turn, allow_repeat)?;
+                    Ok((used, excluded, social::style_weights(db, group, card, at)?))
+                })?;
+                // Count prepared stickers until their individual bubbles land.
+                let reserved = pending.values().filter_map(|entry| match entry {
+                    DraftSlot::Ready(draft) => Some(draft),
+                    DraftSlot::Loading(_) => None,
+                }).flat_map(|draft| draft.messages.iter().skip(draft.next_message_index as usize))
+                    .filter_map(|row| row.sticker_id.clone()).collect::<Vec<_>>();
+                if used as usize + reserved.len() < slot.sticker_budget as usize {
+                    excluded.extend(reserved);
+                    crate::stickers::retrieve_with_style(store, &persona, &query, &excluded, &styles)?
+                } else {
+                    None
+                }
             }
-        }
-        _ => None,
-    };
-    let nickname = context
-        .details
-        .members
-        .iter()
-        .find(|member| member.card_id == card)
-        .map(|member| &member.nickname)
-        .ok_or("群成员已移除")?;
-    let reaction = parsed.reaction(&prompt.quote_ids);
-    let image_allowed = matches!(image, Some(formatter::ImagePermission::Allowed | formatter::ImagePermission::Requested))
-        && request_image.allowed_for(card, plan.image_attempts.as_deref().unwrap_or_default());
-    let mut pieces = parsed.pieces(candidate.is_some(), image_allowed, &prompt.quote_ids, recall_allowed);
-    pieces.retain_mut(|piece| {
-        if piece.is_text() {
-            piece.content = formatter::clean_own_label(
-                &piece.content,
-                [nickname, &persona.name, &persona.remark_name],
+            _ => None,
+        };
+        let nickname = context
+            .details
+            .members
+            .iter()
+            .find(|member| member.card_id == card)
+            .map(|member| &member.nickname)
+            .ok_or("群成员已移除")?;
+        let reaction = parsed.reaction(&prompt.quote_ids);
+        let image_allowed = matches!(image, Some(formatter::ImagePermission::Allowed | formatter::ImagePermission::Requested))
+            && images::ImagePolicy::from_turn(&context.user, plan.image_speakers.as_deref())
+                .allowed_for(card, plan.image_attempts.as_deref().unwrap_or_default());
+        let mut pieces = parsed.pieces(candidate.is_some(), image_allowed, &prompt.quote_ids, recall_allowed);
+        pieces.retain_mut(|piece| {
+            if piece.is_text() {
+                piece.content = formatter::clean_own_label(
+                    &piece.content,
+                    [nickname, &persona.name, &persona.remark_name],
+                );
+            }
+            !piece.is_text() || !piece.content.is_empty()
+        });
+        pace_group_bubbles(&mut pieces, |text| {
+            social::mention_ranges(text, card, &context.details)
+        });
+        let pending_reaction = reaction.and_then(|(emoji, target)| {
+            let id = target.as_ref().into_iter().chain(pieces.iter().filter_map(|piece| piece.reply_to.as_ref()))
+                .find(|target| window.messages.iter().chain(context.quote.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(card)))
+                .cloned().or_else(|| (!context.user.is_system_event).then(|| context.user.message_id.clone()))?;
+            Some(GroupReactionDto { card_id: card.into(), emoji, message_id: Some(id) })
+        });
+        if pieces.is_empty() && pending_reaction.is_none() {
+            drop(pending);
+            return finish_empty(
+                store,
+                group,
+                turn,
+                card,
+                activity,
+                request,
+                GroupReplyStatus::Silent,
             );
         }
-        !piece.is_text() || !piece.content.is_empty()
-    });
-    pace_group_bubbles(&mut pieces, |text| {
-        social::mention_ranges(text, card, &context.details)
-    });
-    let pending_reaction = reaction.and_then(|(emoji, target)| {
-        let id = target.as_ref().into_iter().chain(pieces.iter().filter_map(|piece| piece.reply_to.as_ref()))
-            .find(|target| window.messages.iter().chain(context.quote.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(card)))
-            .cloned().or_else(|| (!context.user.is_system_event).then(|| context.user.message_id.clone()))?;
-        Some(GroupReactionDto { card_id: card.into(), emoji, message_id: Some(id) })
-    });
-    if pieces.is_empty() && pending_reaction.is_none() {
-        drop(pending);
-        return finish_empty(
-            store,
-            group,
-            turn,
-            card,
-            activity,
-            request,
-            GroupReplyStatus::Silent,
-        );
-    }
-    let mut image = None;
-    let messages = pieces
-        .into_iter()
-        .enumerate()
-        .map(|(index, piece)| {
-            let (media, photo_count) = match piece.kind {
-                GroupPieceKind::Text => (None, 0),
-                GroupPieceKind::Sticker => (candidate.clone(), 0),
-                GroupPieceKind::Image(directive) => {
-                    image = Some(GroupReplyImageDto { message_index: index as u32, directive });
-                    (None, 1)
+        let mut image = None;
+        let messages: Vec<GroupMessageDto> = pieces
+            .into_iter()
+            .enumerate()
+            .map(|(index, piece)| {
+                let (media, photo_count, photo_desc) = match piece.kind {
+                    GroupPieceKind::Text => (None, 0, None),
+                    GroupPieceKind::Sticker => (candidate.clone(), 0, None),
+                    GroupPieceKind::Image(directive) => {
+                        let desc = (!directive.prompt.trim().is_empty())
+                            .then(|| storage::bounded(directive.prompt.trim(), 160));
+                        image = Some(GroupReplyImageDto { message_index: index as u32, directive });
+                        (None, 1, desc)
+                    }
+                };
+                let tags = if piece.recalled { vec![] } else { social::mentions(&piece.content, card, &context.details) };
+                GroupMessageDto {
+                    position: 0,
+                    message_id: unique_id("group_msg"),
+                    sender_card_id: Some(card.to_owned()),
+                    sender_name: nickname.clone(),
+                    content: piece.content,
+                    mentioned_card_ids: social::mentioned_cards(&tags),
+                    is_mention_all: false,
+                    is_system_event: false,
+                    mentions_user: tags.iter().any(|tag| tag.is_user),
+                    mention_tags: (!tags.is_empty()).then_some(tags),
+                    reactions: Vec::new(),
+                    sticker_id: media.as_ref().and_then(|media| media.sticker_id.clone()),
+                    sticker_desc: media.as_ref().and_then(|media| media.description.clone()),
+                    sticker: media,
+                    photo_count,
+                    photo_desc,
+                    reply_to_message_id: piece.reply_to,
+                    sent_at_ms: 0,
+                    local_date: String::new(),
+                    local_offset_minutes: context.user.local_offset_minutes,
+                    recalled: piece.recalled,
                 }
-            };
-            let tags = if piece.recalled { vec![] } else { social::mentions(&piece.content, card, &context.details) };
-            GroupMessageDto {
-                position: 0,
-                message_id: unique_id("group_msg"),
-                sender_card_id: Some(card.to_owned()),
-                sender_name: nickname.clone(),
-                content: piece.content,
-                mentioned_card_ids: social::mentioned_cards(&tags),
-                is_mention_all: false,
-                is_system_event: false,
-                mentions_user: tags.iter().any(|tag| tag.is_user),
-                mention_tags: (!tags.is_empty()).then_some(tags),
-                reactions: Vec::new(),
-                sticker_id: media.as_ref().and_then(|media| media.sticker_id.clone()),
-                sticker_desc: media.as_ref().and_then(|media| media.description.clone()),
-                sticker: media,
-                photo_count,
-                reply_to_message_id: piece.reply_to,
-                sent_at_ms: 0,
-                local_date: String::new(),
-                local_offset_minutes: context.user.local_offset_minutes,
-                recalled: piece.recalled,
-            }
-        })
-        .collect();
-    let draft = GroupPreparedReplyDto {
-        status: GroupReplyStatus::Sent,
-        messages,
-        next_message_index: 0,
-        completed: false,
-        attention: condition.attention(),
-        rhythm: ReplyTypingRhythm::Steady,
-        pending_reaction,
-        image,
+            })
+            .collect();
+        let followup = !plan.self_followup && !messages.is_empty() && requested_followup;
+        let draft = GroupPreparedReplyDto {
+            status: GroupReplyStatus::Sent,
+            messages,
+            next_message_index: 0,
+            completed: false,
+            attention: condition.attention(),
+            rhythm: ReplyTypingRhythm::Steady,
+            pending_reaction,
+            image,
+            followup,
+        };
+        if draft.image.is_some() {
+            // Book the attempt before handing the draft to Flutter. The next
+            // speaker (or a restarted process) sees the same spent budget.
+            store.write(request, |db| storage::reserve_image(db, group, plan, card))?;
+        }
+        let stored = request_tasks::commit_if_active(request, || {
+            *pending.get_mut(&claim.key).expect("claimed reply slot") = DraftSlot::Ready(draft.clone());
+        });
+        (draft, stored)
     };
-    if draft.image.is_some() {
-        // Book the attempt before handing the draft to Flutter. The next
-        // speaker (or a restarted process) sees the same spent budget.
-        store.write(request, |db| storage::reserve_image(db, group, plan, card))?;
+    if stored.is_some() && (state_update.is_some() || !remember_notes.is_empty()) {
+        let store = store.clone();
+        let group = group.to_owned();
+        let persona = persona.clone();
+        let user = context.user.clone();
+        let recent_context = window
+            .messages
+            .iter()
+            .rev()
+            .take(6)
+            .filter(|m| !m.recalled && !m.is_system_event)
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .chain(std::iter::once(user.content.as_str()))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = tokio::task::spawn_blocking(move || {
+            apply_reply_side_effects(
+                &store,
+                &group,
+                &persona,
+                &user,
+                &recent_context,
+                state_update,
+                remember_notes,
+                at,
+                request,
+            );
+        })
+        .await;
     }
-    let stored = request_tasks::commit_if_active(request, || {
-        *pending.get_mut(&claim.key).expect("claimed reply slot") = DraftSlot::Ready(draft.clone());
-    });
     Ok(if stored.is_some() {
         draft
     } else {
@@ -1164,6 +1340,7 @@ fn finish_empty(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn deliver(
     store: Store,
     group: String,
@@ -1171,13 +1348,14 @@ pub(super) async fn deliver(
     card: String,
     index: usize,
     image_saved: bool,
+    graceful: bool,
     request: Option<u32>,
 ) -> Result<GroupReplyResultDto, String> {
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         // The archive needs the transaction's actual outcome to decide file
         // ownership. Store::write still orders the commit against cancellation.
-        let result = commit_due(&store, &group, &turn, &card, index, image_saved, request);
+        let result = commit_due(&store, &group, &turn, &card, index, image_saved, graceful, request);
         let cancelled = request_tasks::cancelled(request);
         if let Some(id) = request {
             request_tasks::cancel(id);
@@ -1201,6 +1379,7 @@ struct CommittedReply {
     new_row: Option<GroupMessageDto>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_due(
     store: &Store,
     group: &str,
@@ -1208,11 +1387,57 @@ fn commit_due(
     card: &str,
     index: usize,
     image_saved: bool,
+    graceful: bool,
     request: Option<u32>,
 ) -> DbResult<CommittedReply> {
     let activity = activity(store, group);
-    let mut pending = activity.writer.lock().expect("group writer");
     let key = ReplyKey::new(turn, card);
+    let mut pending = activity.writer.lock().expect("group writer");
+    let has_active_draft = matches!(pending.get(&key), Some(DraftSlot::Ready(_)));
+    if !has_active_draft && graceful {
+        drop(pending);
+        let draining_draft = {
+            let mut draining = activity.draining.lock().expect("group draining");
+            match draining.remove(&key) {
+                Some(DraftSlot::Ready(draft)) => Some(draft),
+                _ => None,
+            }
+        };
+        let Some(draft) = draining_draft else {
+            return Ok(CommittedReply {
+                reply: dto(GroupReplyStatus::Superseded),
+                new_row: None,
+            });
+        };
+        if draft.next_message_index as usize != index {
+            return Ok(CommittedReply {
+                reply: dto(GroupReplyStatus::Superseded),
+                new_row: None,
+            });
+        }
+        let Some(target) = draft.messages.get(index) else {
+            return Ok(CommittedReply {
+                reply: dto(GroupReplyStatus::Superseded),
+                new_row: None,
+            });
+        };
+        if target.photo_count != 0 && !image_saved {
+            return Ok(CommittedReply {
+                reply: dto(GroupReplyStatus::Failed),
+                new_row: None,
+            });
+        }
+        let row = target.clone();
+        let new_row = store.write(request, |db| {
+            let Some(nickname) = storage::member_name(db, group, card)? else {
+                return Ok(None);
+            };
+            publish_row(store, db, group, turn, card, nickname, row)
+        })?;
+        let mut reply = dto(GroupReplyStatus::Sent);
+        reply.messages.extend(new_row.clone());
+        return Ok(CommittedReply { reply, new_row });
+    }
     let prepared = pending.get_mut(&key).and_then(|entry| match entry {
         DraftSlot::Ready(draft) => Some(draft),
         DraftSlot::Loading(_) => None,
@@ -1267,7 +1492,7 @@ fn commit_due(
         }
         let new_row = target
             .cloned()
-            .map(|row| publish(store, db, group, &slot, nickname, row))
+            .map(|row| publish_row(store, db, group, &slot.active.id, &slot.plan.card_id, nickname, row))
             .transpose()?
             .flatten();
         let last = index + 1 >= prepared.messages.len();
@@ -1363,22 +1588,23 @@ fn observe_reply(
     Ok(observers)
 }
 
-fn publish(
+fn publish_row(
     store: &Store,
     db: &rusqlite::Connection,
     group: &str,
-    slot: &Slot,
+    turn_id: &str,
+    card_id: &str,
     nickname: String,
     mut row: GroupMessageDto,
 ) -> DbResult<Option<GroupMessageDto>> {
     let at = now_ms();
-    if !archive_ai_sticker(store, db, group, &slot.plan.card_id, &mut row, at)? {
+    if !archive_ai_sticker(store, db, group, card_id, &mut row, at)? {
         return Ok(None);
     }
     row.sender_name = nickname;
     row.sent_at_ms = at;
     row.local_date = resolve_local_clock(at, row.local_offset_minutes).local_date;
-    Ok(Some(storage::insert(db, group, &slot.active.id, row)?))
+    Ok(Some(storage::insert(db, group, turn_id, row)?))
 }
 
 pub(super) fn archive_ai_sticker(
@@ -1414,6 +1640,125 @@ pub(super) fn archive_ai_sticker(
 pub(super) fn observe_sticker(store: &Store, group: &str, row: &GroupMessageDto) {
     if row.sticker.is_some() && !row.recalled {
         crate::stickers::schedule_group(store.clone(), group.to_owned(), row.message_id.clone());
+    }
+}
+
+pub(super) fn observe_photo(store: &Store, group: &str, row: &GroupMessageDto) {
+    if row.sender_card_id.is_some()
+        || row.photo_count == 0
+        || row.photo_desc.is_some()
+        || row.recalled
+    {
+        return;
+    }
+    let store = store.clone();
+    let group = group.to_owned();
+    let message_id = row.message_id.clone();
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        let Ok(Ok(Some((encoded, cards)))) = tokio::task::spawn_blocking({
+            let store = store.clone();
+            let group = group.clone();
+            let message_id = message_id.clone();
+            move || -> DbResult<Option<((&'static str, String), Vec<String>)>> {
+                let media_dir = store
+                    .data_dir()
+                    .with_file_name("luna_group_media")
+                    .join(&group)
+                    .join(&message_id);
+                let manifest = std::fs::read_to_string(media_dir.join("photos.json")).ok();
+                let Some(manifest) = manifest else {
+                    return Ok(None);
+                };
+                #[derive(serde::Deserialize)]
+                struct Entry {
+                    file: String,
+                }
+                let Ok(entries) = serde_json::from_str::<Vec<Entry>>(&manifest) else {
+                    return Ok(None);
+                };
+                let Some(leaf) = entries.into_iter().next().map(|e| e.file) else {
+                    return Ok(None);
+                };
+                let safe = crate::background_inbox::sanitize_path_segment(&leaf);
+                let Ok(bytes) = std::fs::read(media_dir.join(safe)) else {
+                    return Ok(None);
+                };
+                let Ok(encoded) = crate::api::image_generation::encode_downloaded_image(
+                    bytes.as_slice(),
+                    bytes.len(),
+                ) else {
+                    return Ok(None);
+                };
+                let cards = store.read_with(|db| {
+                    Ok(storage::details(db, &group)?
+                        .members
+                        .into_iter()
+                        .map(|m| m.card_id)
+                        .collect::<Vec<_>>())
+                })?;
+                Ok(Some((encoded, cards)))
+            }
+        })
+        .await
+        else {
+            return;
+        };
+        let (mime, base64) = encoded;
+        for card_id in cards {
+            let Some(provider) = crate::api::chat_completion::sticker_vision_provider(&card_id)
+            else {
+                continue;
+            };
+            if let Ok(Some(desc)) = provider.describe_photo(&mime, &base64).await {
+                let _ = tokio::task::spawn_blocking(move || {
+                    store.write_with(|db| storage::set_photo_desc(db, &group, &message_id, &desc))
+                })
+                .await;
+                break;
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_reply_side_effects(
+    store: &Store,
+    group: &str,
+    persona: &crate::api::provider_config::CharacterCardDto,
+    user: &GroupMessageDto,
+    recent_context: &str,
+    state_update: Option<crate::living_timeline::ScheduleMutationCue>,
+    remember_notes: Vec<crate::memory::RememberNote>,
+    at: i64,
+    request: Option<u32>,
+) {
+    if let Some(cue) = state_update {
+        let _ = crate::living_timeline::apply_reactive_replan(
+            store,
+            persona,
+            at,
+            user.local_offset_minutes,
+            Some(&cue),
+            crate::living_timeline::PlanSource::ChatMutation,
+            request,
+        );
+    }
+    if !remember_notes.is_empty() && !user.is_system_event {
+        let today = resolve_local_clock(at, user.local_offset_minutes).local_date;
+        let scope = format!("group:{group}");
+        let _ = store.remember_in_scope(
+            &persona.id,
+            remember_notes,
+            &scope,
+            Some((group, &user.message_id)),
+            recent_context,
+            &today,
+            at,
+            request,
+        );
     }
 }
 
@@ -1464,6 +1809,10 @@ mod tests {
                         ai_sticker_budget: 1,
                         merged_user_message_ids: None,
                         image_attempts: None,
+                        image_speakers: None,
+                        addressed_card_ids: None,
+                        interrupted_mid_wave: false,
+                        self_followup: false,
                     },
                 )
             })
@@ -1480,6 +1829,7 @@ mod tests {
             rhythm: ReplyTypingRhythm::Steady,
             pending_reaction: None,
             image: None,
+            followup: false,
         }
     }
 
@@ -1516,9 +1866,10 @@ mod tests {
                         message_index: 0,
                         directive: ImageGenDirectiveDto { prompt: "blue cat".into(), is_gif: false, use_img2img: false },
                     }),
+                    followup: false,
                 }),
             );
-            let delivered = deliver(store.clone(), group.into(), plan.turn_id, card.into(), 0, saved, None).await.unwrap();
+            let delivered = deliver(store.clone(), group.into(), plan.turn_id, card.into(), 0, saved, false, None).await.unwrap();
             let archived = store.read_with(|db| storage::message(db, group, photo)).unwrap();
             if saved {
                 let archived = archived.unwrap();
@@ -1559,7 +1910,7 @@ mod tests {
         assert!(active.plan.is_none());
         append(&store, group, input("interrupt", "先等一等")).unwrap();
         assert!(revision.has_changed().unwrap());
-        assert!(schedule(store.clone(), group.into(), event.message_id, vec![], request_tasks::start()).await.is_err());
+        assert!(schedule(store.clone(), group.into(), event.message_id, vec![], false, request_tasks::start()).await.is_err());
     }
 
     #[test]
@@ -1637,7 +1988,7 @@ mod tests {
             }
         }
         let commit = |card, index, request| {
-            commit_due(&store, group, turn, card, index, false, request)
+            commit_due(&store, group, turn, card, index, false, false, request)
                 .map(|outcome| outcome.reply)
         };
         let dependency_ready = || store.read_with(|db| read_slot(db, group, turn, "card_1", false)).unwrap().is_ok();
@@ -1653,7 +2004,7 @@ mod tests {
         assert_eq!(a0.messages[0].position, 3);
         let canceled = request_tasks::start();
         request_tasks::cancel(canceled);
-        let out = deliver(store.clone(), group.into(), turn.clone(), "card_2".into(), 1, false, Some(canceled)).await.unwrap();
+        let out = deliver(store.clone(), group.into(), turn.clone(), "card_2".into(), 1, false, false, Some(canceled)).await.unwrap();
         assert_eq!(out.status, GroupReplyStatus::Superseded);
         assert!(state.writer.lock().unwrap().contains_key(&ReplyKey::new(turn, "card_2")));
         append(&store, group, input("new", "等等")).unwrap();
@@ -1726,6 +2077,7 @@ mod tests {
             rhythm: ReplyTypingRhythm::Steady,
             pending_reaction: Some(GroupReactionDto { card_id: card.into(), emoji: "😂".into(), message_id: Some("ask".into()) }),
             image: None,
+            followup: false,
         };
         activity.writer.lock().unwrap().insert(ReplyKey::new(id, card), DraftSlot::Ready(draft));
         let page = || {
@@ -1742,6 +2094,7 @@ mod tests {
             card.into(),
             1,
             false,
+            false,
             Some(future),
         )
         .await
@@ -1754,6 +2107,7 @@ mod tests {
             id.clone(),
             card.into(),
             0,
+            false,
             false,
             Some(request),
         )
@@ -1769,6 +2123,7 @@ mod tests {
             id.clone(),
             card.into(),
             0,
+            false,
             false,
             None,
         )
@@ -1797,6 +2152,7 @@ mod tests {
             card.into(),
             1,
             false,
+            false,
             Some(canceled),
         )
         .await
@@ -1811,6 +2167,7 @@ mod tests {
             id.clone(),
             card.into(),
             1,
+            false,
             false,
             None,
         )
@@ -1884,6 +2241,7 @@ mod tests {
             group.into(),
             last.message_id.clone(),
             vec![first.message_id.clone()],
+            false,
             canceled
         )
         .await
@@ -1897,6 +2255,7 @@ mod tests {
                 first.message_id.clone(),
                 last.message_id.clone(),
             ],
+            false,
             request_tasks::start(),
         )
         .await
@@ -1912,6 +2271,7 @@ mod tests {
             group.into(),
             last.message_id,
             Vec::new(),
+            false,
             request_tasks::start()
         )
         .await
@@ -1969,5 +2329,74 @@ mod tests {
             .read_with(|db| read_slot(db, group, &plan.turn_id, "card_0", false))
             .unwrap()
             .is_ok());
+    }
+
+    #[tokio::test]
+    async fn graceful_single_bubble_drain_commits_one_imminent_bubble_after_interjection_and_rejects_second() {
+        let temp = Temp::new();
+        let store = Store::at(&temp.0).unwrap();
+        store.write_with(|db| seed(db)).unwrap();
+        let group = "group_test";
+        let card = "card_0";
+        append(&store, group, input("ask", "刚才说什么")).unwrap();
+        let plan = slots(&store, "ask", &[card, "card_1"]);
+        let state = activity(&store, group);
+        state.writer.lock().unwrap().insert(
+            ReplyKey::new(&plan.turn_id, card),
+            DraftSlot::Ready(draft(vec![
+                message("imm_0", Some(card), "晚晚", "这一句马上发"),
+                message("imm_1", Some(card), "晚晚", "下一句不该发"),
+            ])),
+        );
+        // User interjects mid-wave, which moves Ready slots into `draining`.
+        append(&store, group, input("interject", "等一下先看我")).unwrap();
+
+        let non_graceful = deliver(
+            store.clone(),
+            group.into(),
+            plan.turn_id.clone(),
+            card.into(),
+            0,
+            false,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(non_graceful.status, GroupReplyStatus::Superseded);
+
+        let drained = deliver(
+            store.clone(),
+            group.into(),
+            plan.turn_id.clone(),
+            card.into(),
+            0,
+            false,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(drained.status, GroupReplyStatus::Sent);
+        assert_eq!(drained.messages[0].message_id, "imm_0");
+
+        let second = deliver(
+            store.clone(),
+            group.into(),
+            plan.turn_id,
+            card.into(),
+            1,
+            false,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.status, GroupReplyStatus::Superseded);
+        let history = store.read_with(|db| storage::page(db, group, None, 10)).unwrap();
+        assert_eq!(
+            history.iter().map(|row| row.message_id.as_str()).collect::<Vec<_>>(),
+            ["ask", "interject", "imm_0"]
+        );
     }
 }

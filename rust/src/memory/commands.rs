@@ -73,6 +73,21 @@ impl RememberNote {
         Some(self)
     }
 
+    pub(super) fn grounded_in_group(mut self, context: &str, local_date: &str) -> Option<Self> {
+        let fact = anchor(&self.fact, day(local_date))?;
+        let source = anchor(context, day(local_date))?;
+        if meta(&self.fact)
+            || signal(&self.fact) == Some(Signal::Moment)
+            || !dates(&fact.text).is_subset(&dates(&source.text))
+            || !(self.matches_request(context) || grounded(&fact.text, &[&source.text]))
+        {
+            return None;
+        }
+        self.expires_on = source.expires_on.or(fact.expires_on);
+        self.fact = fact.text;
+        Some(self)
+    }
+
     pub(crate) fn request_terms(&self, text: &str) -> String {
         let mut tokens = terms(&self.fact);
         tokens.extend(terms(&self.topic));

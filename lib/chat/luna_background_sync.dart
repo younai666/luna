@@ -132,6 +132,15 @@ extension _LunaBackgroundSync on LunaChatEngine {
         'sticker_feedback_message_id':
             ?interactionContext.stickerFeedbackMessageId,
         'excluded_sticker_ids': ?interactionContext.excludedStickerIds,
+        if (interactionContext.recentReactions case final reactions?)
+          'recent_reactions': [
+            for (final reaction in reactions)
+              {
+                'from_user': reaction.fromUser,
+                'emoji': reaction.emoji,
+                'excerpt': reaction.excerpt,
+              },
+          ],
       },
       if (timeContext != null)
         'time_context': <String, Object?>{
@@ -557,11 +566,12 @@ extension _LunaBackgroundSync on LunaChatEngine {
       }
       if (localTurn != null) {
         localTurn.stagedFromInbox = true;
-        localTurn.detachedErrorEvent = LunaDiagnostics.chatFailureFor(
-          0,
-          event.errorMessage,
-        );
+        localTurn.detachedErrorEvent = event.kind == 'detached_image'
+            ? LunaEvent.imageFailed
+            : LunaDiagnostics.chatFailureFor(0, event.errorMessage);
         _signalDetachedResult(localTurn.detachedJobId!);
+      } else if (event.kind == 'detached_image') {
+        LunaDiagnostics.record(LunaEvent.imageFailed);
       }
       return owner >= 0;
     }
@@ -573,6 +583,14 @@ extension _LunaBackgroundSync on LunaChatEngine {
       ),
       _ => null,
     };
+    if (photo != null) {
+      LunaDiagnostics.record(LunaEvent.imageReady);
+    } else if (event.imageFailed == true) {
+      LunaDiagnostics.record(LunaEvent.imageFailed);
+      if (_foreground && _openCardId == event.cardId) {
+        onToast?.call('图片生成失败，请稍后重试', isError: true);
+      }
+    }
     final sticker = event.sticker == null
         ? null
         : LunaStickerAttachment.fromMedia(event.sticker!);
@@ -630,13 +648,32 @@ extension _LunaBackgroundSync on LunaChatEngine {
           fromInbox: true,
         );
     turn.stagedFromInbox = true;
+    turn.cachedInputTokens = event.cachedInputTokens;
+    turn.totalInputTokens = event.totalInputTokens;
     if ((event.deliveryTiming?.lastOrNull?.deliverAtMs.toInt() ?? 0) >
         LunaChatEngine._epochMs()) {
       turn.inboxEventId = event.eventId;
     }
-    if (localTurn != null && bubbles.isNotEmpty) {
+    final canFollowup =
+        event.followupDelaySec != null &&
+        bubbles.isNotEmpty &&
+        (localTurn != null ||
+            (event.kind == 'detached_reply' &&
+                _foreground &&
+                _openCardId == event.cardId &&
+                session.active == null &&
+                session.queue.isEmpty));
+    if (canFollowup) {
       turn.followupDelay = event.followupDelaySec;
       turn.sustain = event.followupSustain == true;
+      if (_foreground &&
+          _openCardId == event.cardId &&
+          _followupAnchor == null) {
+        _followupAnchor = turn.id;
+        _followupStarted = null;
+        _followupSustain = turn.sustain;
+        _followupRounds = 0;
+      }
     }
 
     final reaction = event.reactionEmoji;

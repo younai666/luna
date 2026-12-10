@@ -43,6 +43,7 @@ pub(super) fn message(
         sticker_desc: None,
         sticker: None,
         photo_count: 0,
+        photo_desc: None,
         reply_to_message_id: None,
         sent_at_ms: 1_796_663_400_000,
         local_date: "2026-12-08".into(),
@@ -83,7 +84,7 @@ fn select<'a>(
                 configured: configured(index),
                 social_weight: 0,
                 awake: true,
-                requested_image: false,
+                can_image: false,
             }),
     )
 }
@@ -463,6 +464,8 @@ fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
         now: event.sent_at_ms, condition: CharacterCondition::default(),
         sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: None, recall_allowed: false, photos: vec![], bubbles: 1,
         memory: Default::default(), recent_threads: &[],
+        addressed_card_ids: &[], merged_user_message_ids: &[], away_members: &[],
+        interrupted_mid_wave: false, self_followup: false,
     });
     assert!(prompt.turns.last().unwrap().content.contains("[群动态 | 2026-12-08 "));
     assert_eq!(prompt.quote_ids, ["peer", "user"]);
@@ -489,7 +492,7 @@ async fn foreground_events_schedule_one_small_awake_wave() {
             sticker_requested: false,
         }, members.iter().enumerate().map(|(index, member)| director::Eligible {
             member, condition: CharacterCondition::default(), configured: index != 2,
-            social_weight: 0, awake: index != 0, requested_image: false,
+            social_weight: 0, awake: index != 0, can_image: false,
         }));
         let plan = selection.schedule(Duration::from_millis(10), async |_, _| panic!("local event needs no director call")).await;
         assert!((1..=max).contains(&plan.speakers.len()));
@@ -623,6 +626,8 @@ fn planned_reactions_target_peer_media_and_commit_at_most_once() {
             hot: false,
             speakers: vec![], reactions: vec![reaction.clone()], late_lurker: None,
             ai_sticker_budget: 1, merged_user_message_ids: None, image_attempts: None,
+            image_speakers: None, addressed_card_ids: None,
+            interrupted_mid_wave: false, self_followup: false,
         })?;
         assert_eq!(plan.reactions.as_slice(), std::slice::from_ref(&reaction));
         assert!(storage::message(db, group, "photo")?.unwrap().reactions.is_empty());
@@ -686,6 +691,11 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
                 bubbles: 2,
                 memory,
                 recent_threads: &[],
+                addressed_card_ids: &[],
+                merged_user_message_ids: &[],
+                away_members: &[],
+                interrupted_mid_wave: false,
+                self_followup: false,
             },
         )
     };
@@ -718,8 +728,8 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
     assert!(next.tail.contains("\"image_allowed\":false"));
     assert!(first.tail.contains("\"sticker_labels\":[\"惊讶\",\"偷笑\"]"));
     assert!(!first.system.contains("惊讶") && !next.tail.contains("sticker_labels"));
-    assert!(first.tail.contains("\"sticker_request\""));
-    assert!(!first.system.contains("sticker_request") && !next.tail.contains("sticker_request"));
+    assert!(first.tail.contains("\"sticker_requested\":true"));
+    assert!(!first.system.contains("sticker_requested\":true") && !next.tail.contains("sticker_requested"));
     assert_ne!(first.tail, next.tail);
     assert!(next.tail.contains("周五的旧地图成为接头暗号"));
     assert!(next.tail.contains("接梗快，会给台阶"));
@@ -786,6 +796,11 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
             bubbles: 1,
             memory: Default::default(),
             recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
         },
     );
     assert_eq!(next_trigger.turns.last().unwrap().role, "user");
@@ -842,6 +857,11 @@ fn retained_group_window_preserves_wire_prefix_and_does_not_change_pagination() 
             bubbles: 1,
             memory: Default::default(),
             recent_threads: &window.recent_threads,
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
         }))
     }).unwrap();
 
@@ -903,12 +923,17 @@ fn oversized_group_window_uses_a_shared_human_start_and_scopes_prompt_evidence()
             bubbles: 1,
             memory: Default::default(),
             recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
         });
         assert_eq!(prompt.turns[0].role, "user");
         assert!(prompt.turns[0].content.contains("消息 9 "));
         assert!(prompt.turns.iter().all(|turn| !turn.content.contains("消息 8 ")));
         assert_eq!(
-            prompt.quote_ids, ["row_14", "row_13", "row_12", "row_11", "row_10", "row_9", "row_6"],
+            prompt.quote_ids, ["row_14", "row_13", "row_12", "row_11", "row_10", "row_6"],
         );
         assert_eq!(prompt.search_turns.len(), 2);
         assert!(prompt.search_turns[0].content.starts_with("消息 9 "));
@@ -936,62 +961,173 @@ fn group_history_preserves_a_cold_start_wave_for_each_speaker() {
 }
 
 #[test]
-fn group_image_budget_shares_one_slot_except_for_separate_explicit_requests() {
-    let (_, group, _) = prompt_fixture();
-    let mut user = message("ask", None, "我", "@所有人 发一张蓝色海报图");
-    user.is_mention_all = true;
-    let everyone = images::ImageRequest::from_user(&user, None, &group);
-    assert!(everyone.requested_from("card_0"));
-    assert!(everyone.allowed_for("card_0", &[]));
-    assert!(!everyone.allowed_for("card_1", &["card_0".into()]));
+fn group_image_policy_grants_independent_slots_to_director_speakers_and_shares_fallback() {
+    let user = message("ask", None, "我", "@所有人 拍张现在的桌面给我看看");
+    let designated = vec!["card_1".to_owned(), "card_2".to_owned()];
+    let policy = images::ImagePolicy::from_turn(&user, Some(&designated));
 
-    user.is_mention_all = false;
-    user.mentioned_card_ids = vec!["card_1".into(), "card_2".into()];
-    for text in ["@群友1 @群友2 各发一张照片", "@群友1 画一只猫，@群友2 画一条狗"] {
-        user.content = text.into();
-        let separate = images::ImageRequest::from_user(&user, None, &group);
-        assert!(!separate.allowed_for("card_0", &[]));
-        assert!(separate.allowed_for("card_2", &["card_1".into()]));
-        assert!(!separate.allowed_for("card_1", &["card_1".into()]));
-    }
-    user.content = "@群友1 @群友2 商量完发张图".into();
-    let shared = images::ImageRequest::from_user(&user, None, &group);
-    assert!(!shared.allowed_for("card_2", &["card_1".into()]));
-    user.content = "@群友1 @群友2 不用发图，只贴表情".into();
-    assert!(!images::ImageRequest::from_user(&user, None, &group).requested_from("card_1"));
+    assert_eq!(
+        policy.permission("card_1", true, false, true, &[]),
+        Some(formatter::ImagePermission::Requested)
+    );
+    assert_eq!(
+        policy.permission("card_2", true, false, true, &["card_1".into()]),
+        Some(formatter::ImagePermission::Requested)
+    );
+    assert_eq!(
+        policy.permission("card_1", true, false, true, &["card_1".into()]),
+        Some(formatter::ImagePermission::Blocked)
+    );
+    assert_eq!(
+        policy.permission("card_0", true, false, true, &[]),
+        Some(formatter::ImagePermission::Blocked)
+    );
+    assert_eq!(policy.permission("card_1", false, false, true, &[]), None);
+    assert!(policy.allowed_for("card_2", &["card_1".into()]));
+    assert!(!policy.allowed_for("card_0", &[]));
+
+    // Director omitted or timed out -> single shared fallback slot.
+    let fallback = images::ImagePolicy::from_turn(&user, None);
+    assert_eq!(
+        fallback.permission("card_0", true, false, true, &[]),
+        Some(formatter::ImagePermission::Allowed)
+    );
+    assert_eq!(
+        fallback.permission("card_1", true, false, true, &["card_0".into()]),
+        Some(formatter::ImagePermission::Blocked)
+    );
+    assert!(fallback.allowed_for("card_0", &[]));
+    assert!(!fallback.allowed_for("card_1", &["card_0".into()]));
+
+    // Legacy plan JSON without `image_speakers` deserializes cleanly.
+    let legacy_json = r#"{"turn_id":"t1","user_message_id":"u1","mode":"respond","speakers":[],"reactions":[],"late_lurker":null,"ai_sticker_budget":1}"#;
+    let decoded: GroupTurnPlanDto = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(decoded.image_speakers, None);
 }
 
 #[tokio::test]
-async fn explicit_everyone_image_request_selects_a_capable_foreground_speaker() {
+async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_filter_and_shortlist() {
+    let (card, group, speaker_template) = prompt_fixture();
     let members = members();
-    let mut user = message("ask", None, "我", "@所有人 发一张照片");
+    let mut user = message("ask", None, "我", "@所有人 各自拍张自拍看看");
     user.is_mention_all = true;
     let selection = director::Preselection::new(
         director::TurnContext {
-            turn_id: "image-turn", user: &user, quote: None, history: &[],
+            turn_id: "image-multi", user: &user, quote: None, history: &[],
             now: user.sent_at_ms, minute: 720, density: 0, event: None,
             sticker_requested: false,
         },
         members.iter().enumerate().map(|(index, member)| director::Eligible {
             member, condition: CharacterCondition::default(), configured: true,
-            social_weight: 0, awake: true, requested_image: index == 9,
+            social_weight: if index < 3 { 30 } else { 0 },
+            awake: true, can_image: index < 3,
         }),
     );
-    let plan = selection.schedule(Duration::from_secs(1), async |_, _| {
-        Some(r#"{"mode":"react_only","reactions":[{"n":2,"emoji":"👍"}]}"#.into())
+    let candidate_payload: serde_json::Value = serde_json::from_str(&selection.director_input()).unwrap();
+    let can_image_flags: Vec<_> = candidate_payload["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["can_image"] == true)
+        .map(|entry| entry["n"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(can_image_flags.len(), 3);
+    // Ask director for 3 capable speakers plus one non-capable speaker (`image:true` on unconfigured must be ignored).
+    let capable_1 = can_image_flags[0];
+    let capable_2 = can_image_flags[1];
+    let capable_3 = can_image_flags[2];
+    let non_capable = (1..=6).find(|n| !can_image_flags.contains(n)).unwrap();
+    let reply_json = format!(
+        r#"{{"mode":"respond","speakers":[{{"n":{capable_1},"image":true}},{{"n":{capable_2},"image":true}},{{"n":{non_capable},"image":true}}],"image_speakers":[{capable_3}],"late_lurker":{capable_2}}}"#
+    );
+    let plan = selection.schedule(director::DEADLINE, async |_, _| Some(reply_json)).await;
+    let chosen_images = plan.image_speakers.as_ref().unwrap();
+    assert_eq!(chosen_images.len(), 3);
+    for id in ["card_0", "card_1", "card_2"] {
+        assert!(chosen_images.contains(&id.to_owned()), "missing {id} in {chosen_images:?}");
+        let sp = plan.speakers.iter().find(|s| s.card_id == id).unwrap();
+        assert_eq!(sp.wave, GroupReplyWave::First);
+        assert!(!sp.brief);
+    }
+    assert_ne!(plan.late_lurker.as_deref(), Some("card_1"));
+
+    // Every designated speaker receives ImagePermission::Requested and keeps static system identical.
+    let policy = images::ImagePolicy::from_turn(&user, plan.image_speakers.as_deref());
+    let mut sys_bytes = None;
+    for (idx, id) in chosen_images.iter().enumerate() {
+        let perm = policy.permission(id, true, false, true, &chosen_images[..idx]);
+        assert_eq!(perm, Some(formatter::ImagePermission::Requested));
+        let mut sp = speaker_template.clone();
+        sp.card_id = id.clone();
+        let prompt = formatter::format(&card, &group, &[], formatter::Current {
+            speaker: &sp,
+            search_user_id: None,
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now: user.sent_at_ms,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: perm,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 2,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        });
+        assert!(prompt.tail.contains("\"image_requested\":true"));
+        if let Some(prev) = &sys_bytes {
+            assert_eq!(prompt.system.as_bytes(), *prev);
+        } else {
+            sys_bytes = Some(prompt.system.into_bytes());
+        }
+    }
+
+    // A lone image-capable member outside the top 6 still enters the director shortlist.
+    let lone_selection = director::Preselection::new(
+        director::TurnContext {
+            turn_id: "lone-image", user: &user, quote: None, history: &[],
+            now: user.sent_at_ms, minute: 720, density: 0, event: None,
+            sticker_requested: false,
+        },
+        members.iter().enumerate().map(|(index, member)| director::Eligible {
+            member, condition: CharacterCondition::default(), configured: true,
+            social_weight: if index == 9 { -50 } else { 10 },
+            awake: true, can_image: index == 9,
+        }),
+    );
+    let lone_payload: serde_json::Value = serde_json::from_str(&lone_selection.director_input()).unwrap();
+    let lone_n = lone_payload["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["can_image"] == true)
+        .expect("lone image-capable member must enter shortlist")["n"]
+        .as_u64()
+        .unwrap();
+    let lone_plan = lone_selection.schedule(director::DEADLINE, async move |_, _| {
+        Some(format!(r#"{{"mode":"respond","speakers":[{{"n":{lone_n},"image":true}}]}}"#))
     }).await;
-    assert_eq!(plan.speakers[0].card_id, "card_9");
-    assert_eq!(plan.speakers[0].wave, GroupReplyWave::First);
-    assert!(!plan.speakers[0].brief);
+    assert_eq!(lone_plan.image_speakers.as_deref(), Some(&["card_9".to_owned()][..]));
+    assert_eq!(lone_plan.speakers[0].card_id, "card_9");
+    assert_eq!(lone_plan.speakers[0].wave, GroupReplyWave::First);
+    assert!(!lone_plan.speakers[0].brief);
 }
 
 #[tokio::test]
 async fn everyone_sticker_request_budgets_up_to_three_speakers() {
-    let (_, group, _) = prompt_fixture();
     let members = members();
     let mut user = message("ask", None, "我", "@所有人 发个表情包来");
     user.is_mention_all = true;
-    let request = images::ImageRequest::from_user(&user, None, &group);
+    let sticker_requested = images::prefers_library_sticker(&user);
     for (online, expected) in [(1, 1), (2, 2), (10, 3)] {
         let selection = director::Preselection::new(
             director::TurnContext {
@@ -1003,7 +1139,7 @@ async fn everyone_sticker_request_budgets_up_to_three_speakers() {
                 minute: 720,
                 density: 0,
                 event: None,
-                sticker_requested: request.prefers_library_sticker(),
+                sticker_requested,
             },
             members.iter().take(online).map(|member| director::Eligible {
                 member,
@@ -1011,7 +1147,7 @@ async fn everyone_sticker_request_budgets_up_to_three_speakers() {
                 configured: true,
                 social_weight: 0,
                 awake: true,
-                requested_image: false,
+                can_image: false,
             }),
         );
         let plan = selection
@@ -1048,6 +1184,11 @@ fn brief_speaker_intent_tracks_sticker_allowance_in_the_request_tail() {
             bubbles: 1,
             memory: Default::default(),
             recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
         })
     };
     let allowed = prompt(true);
@@ -1060,21 +1201,17 @@ fn brief_speaker_intent_tracks_sticker_allowance_in_the_request_tail() {
 
 #[test]
 fn available_library_sticker_requests_are_distinct_from_generating_media() {
-    let (_, group, _) = prompt_fixture();
-    let request = |text| images::ImageRequest::from_user(
-        &message("ask", None, "我", text), None, &group,
-    );
     for text in ["给我来一张紫色三角帽的表情包。", "从表情集挑张快乐的发给我", "Send me a smiling sticker"] {
-        let intent = request(text);
-        assert!(intent.prefers_library_sticker());
-        assert!(!intent.requested_from("card_0"));
+        let user = message("ask", None, "我", text);
+        assert!(images::prefers_library_sticker(&user));
+        assert!(images::ImagePolicy::from_turn(&user, None).prefers_library_sticker());
+        let designated = vec!["card_0".to_owned()];
+        assert!(!images::ImagePolicy::from_turn(&user, Some(&designated)).prefers_library_sticker());
     }
-    for text in ["生成一张橘猫表情包", "给我画一张图。可以再挑个表情包。", "Draw me a custom sticker"] {
-        let intent = request(text);
-        assert!(!intent.prefers_library_sticker());
-        assert!(intent.requested_from("card_0"));
+    for text in ["生成一张橘猫表情包", "Draw me a custom sticker", "别发表情包"] {
+        let user = message("ask", None, "我", text);
+        assert!(!images::prefers_library_sticker(&user));
     }
-    assert!(!request("别发表情包").prefers_library_sticker());
 }
 
 #[test]
@@ -1711,6 +1848,10 @@ fn merged_burst_keeps_earlier_rounds_in_sticker_cooldown() {
                     ai_sticker_budget: 1,
                     merged_user_message_ids: Some(candidates),
                     image_attempts: None,
+                    image_speakers: None,
+                    addressed_card_ids: None,
+                    interrupted_mid_wave: false,
+                    self_followup: false,
                 },
             )?;
             assert_eq!(plan.merged_user_message_ids, Some(earlier));
@@ -1735,4 +1876,686 @@ fn merged_burst_keeps_earlier_rounds_in_sticker_cooldown() {
             Ok(())
         })
         .unwrap();
+}
+
+#[tokio::test]
+async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_bystanders() {
+    let (card, group, _) = prompt_fixture();
+    let members = members();
+    let now = 1_796_698_800_000;
+    // Card_9 just spoke 10 seconds ago so it incurs a cooldown penalty and loses on social_weight
+    // against 6 other members, yet last_ai_speaker protection keeps it in CANDIDATES=6.
+    let mut recent_ai = message("ai_recent", Some("card_9"), "群友9", "我刚才把东西放桌上了");
+    recent_ai.sent_at_ms = now - 10_000;
+    let user = message("user_q", None, "我", "为什么放那里呀？");
+    let history = [recent_ai];
+    let selection = director::Preselection::new(
+        director::TurnContext {
+            turn_id: "last-speaker-turn",
+            user: &user,
+            quote: None,
+            history: &history,
+            now,
+            minute: 90, // deep night (restrained)
+            density: 15, // dense chat (restrained + cooldown penalty)
+            event: None,
+            sticker_requested: false,
+        },
+        members.iter().enumerate().map(|(index, member)| director::Eligible {
+            member,
+            condition: CharacterCondition {
+                availability: if index == 8 { Availability::Busy } else { Availability::Available },
+                ..CharacterCondition::default()
+            },
+            configured: true,
+            social_weight: if index == 9 { -20 } else { 20 },
+            awake: index != 8,
+            can_image: false,
+        }),
+    );
+    let payload: serde_json::Value = serde_json::from_str(&selection.director_input()).unwrap();
+    let last_n = payload["last_speaker"]
+        .as_u64()
+        .expect("last_ai_speaker must be present in director_input") as usize;
+    let candidates = payload["candidates"].as_array().unwrap();
+    assert_eq!(candidates[last_n - 1]["name"], "群友9");
+
+    // Director infers single int `addressed_to` pointing to cooled last_speaker plus a bystander speaker.
+    let bystander_n = (1..=candidates.len()).find(|&n| n != last_n).unwrap();
+    let plan = selection
+        .schedule(director::DEADLINE, async move |_, _| {
+            Some(format!(
+                r#"{{"mode":"respond","addressed_to":{last_n},"speakers":[{{"n":{bystander_n}}}]}}"#
+            ))
+        })
+        .await;
+    assert_eq!(plan.addressed_card_ids.as_deref(), Some(&["card_9".to_owned()][..]));
+    let addressee_slot = plan.speakers.iter().find(|s| s.card_id == "card_9").expect("cooled addressee promoted to primary");
+    assert_eq!(addressee_slot.wave, GroupReplyWave::First);
+    assert!(!addressee_slot.brief);
+
+    // Non-addressee sees user_talking_to & bystander_hint, while addressee does not.
+    let bystander_slot = GroupSpeakerPlanDto {
+        card_id: "card_0".into(),
+        after_card_id: None,
+        wave: GroupReplyWave::First,
+        not_before_ms: now,
+        brief: false,
+        intent: "自然接当前群聊，分寸简短。".into(),
+    };
+    let bystander_prompt = formatter::format(
+        &card,
+        &group,
+        &[user.clone()],
+        formatter::Current {
+            speaker: &bystander_slot,
+            search_user_id: Some("user_q"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]),
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(bystander_prompt.tail.contains(r#""user_talking_to":["群友9"]"#));
+    assert!(bystander_prompt.tail.contains("bystander_hint"));
+
+    let mut addressee_card = card.clone();
+    addressee_card.id = "card_9".into();
+    let addressee_prompt = formatter::format(
+        &addressee_card,
+        &group,
+        &[user.clone()],
+        formatter::Current {
+            speaker: addressee_slot,
+            search_user_id: Some("user_q"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]),
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(!addressee_prompt.tail.contains("user_talking_to"));
+    assert!(!addressee_prompt.tail.contains("bystander_hint"));
+
+    // List syntax `"addressed_to":[n1,n2]` with an offline Busy addressee in the shortlist
+    // still records both addressed IDs so an online substitute knows who the user was addressing.
+    let busy_selection = director::Preselection::new(
+        director::TurnContext {
+            turn_id: "busy-addressed-turn",
+            user: &user,
+            quote: None,
+            history: &history,
+            now,
+            minute: 720,
+            density: 0,
+            event: None,
+            sticker_requested: false,
+        },
+        members.iter().take(6).enumerate().map(|(index, member)| director::Eligible {
+            member,
+            condition: CharacterCondition {
+                availability: if index == 3 { Availability::Busy } else { Availability::Available },
+                ..CharacterCondition::default()
+            },
+            configured: true,
+            social_weight: 0,
+            awake: index != 3,
+            can_image: false,
+        }),
+    );
+    let busy_payload: serde_json::Value =
+        serde_json::from_str(&busy_selection.director_input()).unwrap();
+    let busy_candidates = busy_payload["candidates"].as_array().unwrap();
+    let busy_n = busy_candidates
+        .iter()
+        .position(|c| c["name"] == "群友3")
+        .map(|i| i + 1)
+        .unwrap();
+    let online_n = busy_candidates
+        .iter()
+        .position(|c| c["name"] == "群友1")
+        .map(|i| i + 1)
+        .unwrap();
+    let substitute_n = busy_candidates
+        .iter()
+        .position(|c| c["name"] == "群友2")
+        .map(|i| i + 1)
+        .unwrap();
+    let multi_plan = busy_selection
+        .schedule(director::DEADLINE, async move |_, _| {
+            Some(format!(
+                r#"{{"mode":"respond","addressed_to":[{busy_n},{online_n}],"speakers":[{{"n":{substitute_n}}}]}}"#
+            ))
+        })
+        .await;
+    assert_eq!(
+        multi_plan.addressed_card_ids.as_deref(),
+        Some(&["card_3".to_owned(), "card_1".to_owned()][..])
+    );
+    assert!(multi_plan.speakers.iter().any(|s| s.card_id == "card_1"));
+    assert!(multi_plan.speakers.iter().any(|s| s.card_id == "card_2"));
+    assert!(multi_plan.speakers.iter().all(|s| s.card_id != "card_3"));
+}
+
+#[test]
+fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away() {
+    let (card, mut group, speaker) = prompt_fixture();
+    let base = 1_796_663_400_000;
+    group.members[0].last_spoke_at_ms = Some(base); // 2h ago relative to `now` below
+    let u0 = message("u0", None, "我", "今晚谁来带路");
+    let mut ai_reply_user = message("a0", Some("card_0"), "晚晚", "我来吧");
+    ai_reply_user.reply_to_message_id = Some("u0".into());
+    ai_reply_user.sent_at_ms = base;
+    let mut ai_reply_ai = message("a1", Some("card_1"), "群友1", "顺便带上伞");
+    ai_reply_ai.reply_to_message_id = Some("a0".into());
+    ai_reply_ai.sent_at_ms = base + 5_000;
+    ai_reply_ai.reactions.push(GroupReactionDto {
+        card_id: "card_2".into(),
+        emoji: "👍".into(),
+        message_id: None,
+    });
+    let now = base + 2 * 60 * 60_000;
+    let mut u1 = message("u1", None, "我", "我刚才是不是漏看那句");
+    u1.reply_to_message_id = Some("a1".into());
+    u1.sent_at_ms = now;
+
+    let rows = [u0, ai_reply_user, ai_reply_ai, u1];
+    let away = vec!["群友3(忙碌)".to_owned(), "群友4(睡眠中)".to_owned()];
+    let prompt = formatter::format(
+        &card,
+        &group,
+        &rows,
+        formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("u1"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 2,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &away,
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    // Assistant turns preserve no [date hh:mm | name] prefix, while rendering deterministic quote summary.
+    let wire: Vec<_> = prompt.turns.iter().map(|t| (t.role.as_str(), t.content.as_str())).collect();
+    assert_eq!(wire[1].0, "assistant");
+    assert!(!wire[1].1.contains("| 晚晚]"));
+    assert!(wire[1].1.starts_with(r#"[回复 我: "今晚谁来带路"] 我来吧"#));
+    assert!(!wire[1].1.contains("2026-12-08"));
+    assert!(wire[2].1.contains(r#"群友1]: [回复 晚晚: "我来吧"] 顺便带上伞"#));
+    assert!(wire[2].1.contains(r#"我]: [回复 群友1: "顺便带上伞"] 我刚才是不是漏看那句"#));
+
+    // Depth-0 LUNA_CONTEXT carries recent_reactions, time_gap, my_last_spoke_ago, and away_members.
+    assert!(prompt.tail.contains(r#""recent_reactions":[{"by":"群友2","emoji":"👍","excerpt":"顺便带上伞","to":"群友1"}]"#));
+    assert!(prompt.tail.contains(r#""time_gap":{"#));
+    assert!(prompt.tail.contains(r#""my_last_spoke_ago":"2小时前""#));
+    assert!(prompt.tail.contains(r#""away_members":["群友3(忙碌)","群友4(睡眠中)"]"#));
+
+    // Unspoken member reports "未发过言".
+    let mut silent_card = card.clone();
+    silent_card.id = "card_5".into();
+    let silent_prompt = formatter::format(
+        &silent_card,
+        &group,
+        &rows,
+        formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("u1"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(silent_prompt.tail.contains(r#""my_last_spoke_ago":"未发过言""#));
+}
+
+#[test]
+fn bidirectional_photo_desc_and_group_state_and_remember_directives() {
+    let temp = Temp::new();
+    let store = Store::at(&temp.0).unwrap();
+    let (card, group, _) = prompt_fixture();
+    let group_id = group.group.group_id.as_str();
+    let at = 1_796_698_800_000;
+    store
+        .write_with(|db| {
+            seed(db)?;
+            let mut user_photo = message("u_photo", None, "我", "刚拍的窗台");
+            user_photo.photo_count = 1;
+            storage::insert(db, group_id, "t_u", user_photo)?;
+            assert!(storage::set_photo_desc(db, group_id, "u_photo", "一只橘猫趴在阳光下的窗台上")?);
+
+            let mut ai_photo = message("a_photo", Some("card_0"), "晚晚", "给你看我画的");
+            ai_photo.photo_count = 1;
+            ai_photo.photo_desc = Some("harbor sketch with a blue boat".into());
+            storage::insert(db, group_id, "t_a", ai_photo)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let rows = store
+        .read_with(|db| storage::page(db, group_id, None, 10))
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(formatter::body(&rows[0]).contains("[图片: 一只橘猫趴在阳光下的窗台上]"));
+    assert!(formatter::body(&rows[1]).contains("[图片: harbor sketch with a blue boat]"));
+    assert!(formatter::body(&message("bare", None, "我", "")).is_empty());
+    let mut bare_photo = message("bare_p", None, "我", "");
+    bare_photo.photo_count = 1;
+    assert_eq!(formatter::body(&bare_photo), "[图片]");
+
+    let mut draft = group_directive_draft(
+        "我去洗个澡先\n[[STATE:浴室|准备去洗澡|轻松]]\n[[REMEMBER:饮品偏好|用户喜欢喝无糖乌龙茶]]",
+    );
+    let state_update = draft.take_state_update();
+    let remember_notes = draft.take_remember_notes();
+    assert!(state_update.is_some());
+    assert_eq!(remember_notes.len(), 1);
+    let pieces = draft.pieces(false, false, &[], false);
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].content, "我去洗个澡先");
+
+    store.ensure_role(&card.id).unwrap();
+    let user_msg = message("u_msg", None, "我", "我其实只喝无糖乌龙茶，你们记得点单时别加糖");
+    execution::apply_reply_side_effects(
+        &store,
+        group_id,
+        &card,
+        &user_msg,
+        &user_msg.content,
+        state_update,
+        remember_notes,
+        at,
+        None,
+    );
+    store
+        .read_with(|db| {
+            let live = crate::living_timeline::read_live(db, &card.id)?.unwrap();
+            assert_eq!(live.location, "浴室");
+            assert_eq!(live.activity, "准备去洗澡");
+            assert_eq!(live.mood, "轻松");
+
+            let (scope, is_private): (String, bool) = db.query_row(
+                "SELECT source_scope,is_private FROM memories WHERE card_id=?1 AND topic='饮品偏好'",
+                [&card.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(scope, "group:group_test");
+            assert!(!is_private);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn group_interrupted_mid_wave_and_self_followup_depth0_and_followup_stripping() {
+    let (card, group, speaker) = prompt_fixture();
+    let user = message("u1", None, "我", "等会儿先聊聊这个");
+    let rows = [user];
+    let make = |interrupted_mid_wave, self_followup| {
+        formatter::format(
+            &card,
+            &group,
+            &rows,
+            formatter::Current {
+                speaker: &speaker,
+                search_user_id: Some("u1"),
+                local_offset_minutes: 540,
+                is_system_event: false,
+                quoted: None,
+                now: rows[0].sent_at_ms,
+                live: None,
+                condition: CharacterCondition::default(),
+                sticker_allowed: false,
+                sticker_labels: &[],
+                sticker_requested: false,
+                image: None,
+                recall_allowed: false,
+                photos: vec![],
+                bubbles: 2,
+                memory: Default::default(),
+                recent_threads: &[],
+                addressed_card_ids: &[],
+                merged_user_message_ids: &[],
+                away_members: &[],
+                interrupted_mid_wave,
+                self_followup,
+            },
+        )
+    };
+    let normal = make(false, false);
+    let interrupted = make(true, false);
+    let followup = make(false, true);
+    assert_eq!(normal.system.as_bytes(), interrupted.system.as_bytes());
+    assert_eq!(normal.system.as_bytes(), followup.system.as_bytes());
+    assert!(!normal.tail.contains("interrupted_mid_wave"));
+    assert!(!normal.tail.contains("self_followup"));
+    assert!(interrupted.tail.contains(r#""interrupted_mid_wave":true"#));
+    assert!(followup.tail.contains(r#""self_followup":true"#));
+
+    let mut first_draft = group_directive_draft("等一下我去翻照片\n[[FOLLOWUP]]");
+    assert!(first_draft.take_followup());
+    let first_pieces = first_draft.pieces(false, false, &[], false);
+    assert_eq!(first_pieces.len(), 1);
+    assert_eq!(first_pieces[0].content, "等一下我去翻照片");
+
+    // In a self_followup turn, any secondary [[FOLLOWUP]] is stripped silently.
+    let mut nested = group_directive_draft("补完这一句\n[[FOLLOWUP]]");
+    let _ = nested.take_followup();
+    let nested_pieces = nested.pieces(false, false, &[], false);
+    assert_eq!(nested_pieces.len(), 1);
+    assert_eq!(nested_pieces[0].content, "补完这一句");
+
+    let legacy: GroupTurnPlanDto = serde_json::from_str(
+        r#"{"turn_id":"t","user_message_id":"u","mode":"respond","speakers":[],"reactions":[],"late_lurker":null,"ai_sticker_budget":1}"#,
+    )
+    .unwrap();
+    assert!(!legacy.interrupted_mid_wave);
+    assert!(!legacy.self_followup);
+}
+
+#[test]
+fn group_hysteresis_cut_keeps_wire_prefix_identical_for_many_turns_after_36kb_overflow() {
+    let _identity = crate::api::provider_config::STATE_TEST_LOCK.lock().unwrap();
+    let (card, group, speaker) = prompt_fixture();
+    let temp = Temp::new();
+    let store = Store::at(&temp.0).unwrap();
+    let id = "group_test";
+    let pad = "群聊历史正文缓存测试".repeat(38);
+    store
+        .write_with(|db| {
+            seed(db)?;
+            for position in 1..=36 {
+                let row = message(
+                    &format!("m_{position}"),
+                    (position % 2 == 0).then_some("card_0"),
+                    if position % 2 == 0 { "晚晚" } else { "我" },
+                    &format!("第{position}句 {pad}"),
+                );
+                storage::insert(db, id, &format!("t_{position}"), row)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    // Crossing 36_000 bytes during begin() steps history_cut_position down to ~26_000 bytes.
+    execution::append(
+        &store,
+        id,
+        GroupUserMessageInput {
+            message_id: "overflow_trigger".into(),
+            sender_name: "我".into(),
+            content: format!("触发步进截断 {pad}"),
+            mentioned_card_ids: vec![],
+            is_mention_all: false,
+            sticker: None,
+            photo_count: 0,
+            reply_to_message_id: None,
+            local_offset_minutes: 540,
+        },
+    )
+    .unwrap();
+
+    let (initial_cut, initial_start) = store
+        .read_with(|db| {
+            let tx = db.unchecked_transaction()?;
+            let cut: i64 = tx.query_row(
+                "SELECT history_cut_position FROM chat_groups WHERE group_id=?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            let window = storage::prompt_window(&tx, id)?;
+            Ok((cut, window.messages[0].position))
+        })
+        .unwrap();
+    assert!(initial_cut > 1 && initial_cut == initial_start);
+
+    let wire = |turn_id: &str| {
+        store
+            .read_with(|db| {
+                let tx = db.unchecked_transaction()?;
+                let window = storage::prompt_window(&tx, id)?;
+                Ok(formatter::format(
+                    &card,
+                    &group,
+                    &window.messages,
+                    formatter::Current {
+                        speaker: &speaker,
+                        search_user_id: Some(turn_id),
+                        local_offset_minutes: 540,
+                        is_system_event: false,
+                        quoted: None,
+                        now: 1_796_663_400_000,
+                        live: None,
+                        condition: CharacterCondition::default(),
+                        sticker_allowed: false,
+                        sticker_labels: &[],
+                        sticker_requested: false,
+                        image: None,
+                        recall_allowed: false,
+                        photos: vec![],
+                        bubbles: 1,
+                        memory: Default::default(),
+                        recent_threads: &[],
+                        addressed_card_ids: &[],
+                        merged_user_message_ids: &[],
+                        away_members: &[],
+                        interrupted_mid_wave: false,
+                        self_followup: false,
+                    },
+                ))
+            })
+            .unwrap()
+    };
+
+    let base_prompt = wire("overflow_trigger");
+    let base_prefix = group_wire_prefix(
+        ApiProtocol::Anthropic,
+        &base_prompt.system,
+        &base_prompt.turns,
+        &base_prompt.tail,
+    );
+
+    // Over several subsequent short turns (<36KB total), cut stays locked and prefix bytes stay identical.
+    for step in 1..=6 {
+        let user_id = format!("follow_{step}");
+        execution::append(
+            &store,
+            id,
+            GroupUserMessageInput {
+                message_id: user_id.clone(),
+                sender_name: "我".into(),
+                content: format!("短消息 {step}"),
+                mentioned_card_ids: vec![],
+                is_mention_all: false,
+                sticker: None,
+                photo_count: 0,
+                reply_to_message_id: None,
+                local_offset_minutes: 540,
+            },
+        )
+        .unwrap();
+        let next_cut: i64 = store
+            .read_with(|db| {
+                db.query_row(
+                    "SELECT history_cut_position FROM chat_groups WHERE group_id=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        assert_eq!(next_cut, initial_cut);
+        let next_prompt = wire(&user_id);
+        let next_prefix = group_wire_prefix(
+            ApiProtocol::Anthropic,
+            &next_prompt.system,
+            &next_prompt.turns,
+            &next_prompt.tail,
+        );
+        assert!(next_prefix.starts_with(&base_prefix));
+    }
+}
+
+#[test]
+fn group_context_dedups_static_rules_members_and_caps_quote_targets_at_5x28() {
+    let (card, mut group, mut speaker) = prompt_fixture();
+    speaker.after_card_id = Some("card_1".into());
+    let rows: Vec<_> = (1..=8)
+        .map(|i| {
+            let sender = (i % 2 == 0).then_some("card_1");
+            message(
+                &format!("msg_{i}"),
+                sender,
+                if sender.is_some() { "群友1" } else { "我" },
+                &format!("第{i}条超过二十八个字符的长聊天消息正文内容用来测试截断效果"),
+            )
+        })
+        .collect();
+    let prompt_default_nick = formatter::format(
+        &card,
+        &group,
+        &rows,
+        formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("msg_7"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: Some(&rows[0]),
+            now: 1_796_663_400_000,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(prompt_default_nick.system.contains("顺口提到或打趣群友时直接用完整群昵称"));
+    assert!(prompt_default_nick.system.contains("sticker_requested 为 true"));
+    assert!(!prompt_default_nick.tail.contains("\"mention_names\""));
+    assert!(!prompt_default_nick.tail.contains("\"peer_exchange\""));
+    assert!(!prompt_default_nick.tail.contains("\"user_nickname\""));
+    let json_ctx: serde_json::Value = serde_json::from_str(
+        prompt_default_nick
+            .tail
+            .strip_prefix("[[LUNA_CONTEXT:")
+            .and_then(|s| s.strip_suffix("]]"))
+            .unwrap(),
+    )
+    .unwrap();
+    let targets = json_ctx["quote_targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 6);
+    assert!(targets
+        .iter()
+        .all(|t| t["excerpt"].as_str().unwrap().chars().count() <= 28));
+    assert_eq!(
+        prompt_default_nick.quote_ids,
+        ["msg_8", "msg_7", "msg_6", "msg_5", "msg_4", "msg_1"]
+    );
+
+    group.group.user_group_nickname = "阿茶".into();
+    group.effective_user_name = "阿茶".into();
+    let prompt_custom_nick = formatter::format(
+        &card,
+        &group,
+        &rows,
+        formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("msg_7"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: Some(&rows[0]),
+            now: 1_796_663_400_000,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(prompt_custom_nick.tail.contains(r#""user_nickname":"阿茶""#));
 }

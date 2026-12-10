@@ -26,6 +26,8 @@ enum LunaEvent {
   chatRateLimited('对话', '对话服务限流（HTTP 429）', warning: true),
   chatClientFailed('对话', '对话请求被拒绝（HTTP 4xx）', warning: true),
   chatServerFailed('对话', '对话服务报错（HTTP 5xx）', warning: true),
+  followupTriggered('对话', '触发续发回复'),
+  followupTimedOut('对话', '续发回复超时', warning: true),
   imageReady('图片', '图片或 GIF 已生成'),
   imageFailed('图片', '媒体生成失败', warning: true),
   mediaOpened('图片', '已打开图片预览'),
@@ -183,8 +185,26 @@ class LunaDiagnostics {
     _record(LunaEvent.memoryFailed, detail: _localDetail(cause));
   }
 
-  static void record(LunaEvent event, {int? statusCode, int? latencyMs}) =>
-      _record(event, statusCode: statusCode, latencyMs: latencyMs);
+  static String? cacheHitSummary(int? cachedTokens, int? totalTokens) {
+    if (cachedTokens == null || totalTokens == null || totalTokens <= 0) {
+      return null;
+    }
+    final clamped = cachedTokens.clamp(0, totalTokens);
+    final pct = (clamped * 100) ~/ totalTokens;
+    return '缓存命中 $clamped/$totalTokens ($pct%)';
+  }
+
+  static void record(
+    LunaEvent event, {
+    int? statusCode,
+    int? latencyMs,
+    String? detail,
+  }) => _record(
+    event,
+    statusCode: statusCode,
+    latencyMs: latencyMs,
+    detail: detail != null ? _localDetail(detail) : null,
+  );
 
   static void _record(
     LunaEvent event, {

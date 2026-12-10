@@ -133,6 +133,20 @@ fn refine_clause(segments: &mut Vec<Segment>) {
     }
 }
 
+fn fallback_overlong(segments: &mut Vec<Segment>) {
+    let mut index = 0;
+    while index < segments.len() {
+        if let Some(parts) = layout::overlong_split(&segments[index].text) {
+            let count = parts.len();
+            let children = segments[index].children(parts);
+            segments.splice(index..=index, children);
+            index += count;
+        } else {
+            index += 1;
+        }
+    }
+}
+
 impl ReplyPlan {
     pub(super) fn new(
         visible: ReplyBody,
@@ -180,6 +194,19 @@ impl ReplyPlan {
             image_slot,
             reply_text,
         }
+    }
+
+    pub(super) fn apply_local_fallback(&mut self) {
+        if self
+            .before
+            .iter()
+            .chain(&self.after)
+            .any(|s| layout::preserves_layout(&s.text) || s.text.contains(['$', '\\']))
+        {
+            return;
+        }
+        fallback_overlong(&mut self.before);
+        fallback_overlong(&mut self.after);
     }
 
     pub(super) fn finish(self, targets: &ReplyTargets<'_>) -> Delivery {
