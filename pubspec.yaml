@@ -1,7 +1,7 @@
 name: luna
 description: "Luna Android application (Flutter + Rust)"
 publish_to: 'none'
-version: 1.0.8+4018
+version: 1.0.9+4019
 
 environment:
   sdk: ^3.13.7

@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/发行版-Alpha%200.1.6-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.6"></a>
+  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/发行版-Alpha%200.1.7-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.7"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/技术栈-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/隐私-纯本地%20%C2%B7%20自带密钥-EC4899?style=flat-square" alt="Local-First BYOK">
@@ -29,20 +29,20 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.8"><strong>下载 luna Alpha 0.1.6</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.9"><strong>下载 luna Alpha 0.1.7</strong></a> ·
   <a href="#qq-交流群">QQ 交流群</a> ·
   <a href="#为什么-luna-聊起来更像真人">核心亮点</a> ·
-  <a href="#alpha-016-更新了什么">更新亮点</a> ·
+  <a href="#alpha-017-更新了什么">更新亮点</a> ·
   <a href="#安装与上手">安装指南</a> ·
   <a href="docs/PRIVACY.md">隐私说明</a> ·
   <a href="README.md"><strong>English</strong></a>
 </p>
 
 <p align="center">
-  <strong>安卓签名 APK</strong> ·
-  <a href="https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-arm64-v8a.apk">ARM64（推荐）</a> ·
-  <a href="https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-armeabi-v7a.apk">ARMv7</a> ·
-  <a href="https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-x86_64.apk">x86_64</a>
+  <strong>安卓签名 APK（v1.0.9）</strong> ·
+  <a href="https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-arm64-v8a.apk">ARM64（推荐）</a> ·
+  <a href="https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-armeabi-v7a.apk">ARMv7</a> ·
+  <a href="https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-x86_64.apk">x86_64</a>
 </p>
 
 <br>
@@ -116,27 +116,26 @@ Luna 内置自研 **GLSL Liquid Glass（液态玻璃）** 折射与底部柔边�
 
 ---
 
-## Alpha 0.1.6 更新了什么
+## Alpha 0.1.7 更新了什么
 
-- **私聊可以中途插话。** 角色分条回复时发出新消息，已发内容保留，临近发出的那一泡可以发完，其余待发气泡停止，角色接着回应你的插话。
-- **聊天节拍更自然。** 角色偶尔会顿一下再发出短句。群聊里互不依赖的短回复可以更快接上，原有分段和图片位置保留。
-- **群聊索要表情包。** 明确开口时，一轮可以有多位角色发出真实表情包。中文表情标签有匹配就出图，额度用完或没匹配时会直接清理。
-- **记忆更少碎片，长群聊更能接上话。** 新记忆写成独立可读的短句，点名要求只进入被点名角色的记忆。群聊会整理一段近期前情，原始记录仍可向上翻阅。
-- **同一个中转站也能并行。** 同地址、同密钥最多同时处理三个群聊模型请求。排队时间与实际请求超时分开计时。
+- **私聊断句更利落，短续发与生图不再掉链子。** 辅助分句请求强制关闭思考预算并支持句末停顿拆分，兜底也能按自然边界切开超长气泡且完整保留引用与撤回标记；普通 `[[FOLLOWUP]]` 续发预算放宽至 60 秒且脱离生成耗时计时，后台同步回流保留续发，生图状态直通全局日志，自动检查更新不再刷屏日志。
+- **群聊更懂你在跟谁说话，旁听不乱接茬。** 导演直接判断未带 `@` 追问的受话成员、保护上一位发言人并豁免冷却，旁听接话成员具备清晰的 `user_talking_to` 视角；补全历史跨角色引用来源、近期 Reaction、沉默间隔、`my_last_spoke_ago` 与忙碌成员在席感知。
+- **群聊双向图文记忆、多人生图与优雅打断。** AI 与用户群聊图片写入 `photo_desc`（SQLite v19）告别跨轮失明，支持状态联动与群域记事；导演按语义直驱多人生图（`@所有人` 可各自出图）；吐泡中途插话优雅放行临近气泡并顺滑承接，开放严格单步防刷屏群聊 `[[FOLLOWUP]]`。
+- **Prompt Cache 命中率与响应速度双提升。** 长群聊采用 36 KB / ~26 KB 步进量化窗口裁剪（SQLite v20），私聊历史视觉块保持稳定不再中途重写；支持 `prompt_cache_key` 与流式统计（400 自动降级兼容中转站），在 **全局日志** 直观查看每轮 `缓存命中 X/Y (Z%)` 并大幅精简 Depth-0 冗余上下文。
 
-完整变更见 [Alpha 0.1.6 发行说明](docs/releases/v1.0.8.md)。
+完整变更见 [Alpha 0.1.7 发行说明](docs/releases/v1.0.9.md)。
 
 ---
 
 ## 安装与上手
 
-Luna 支持 **Android 7.0（API 24）及以上**。在 [Alpha 0.1.6 发行页](https://github.com/younai666/luna/releases/tag/v1.0.8) 选择适配设备的官方签名 APK。
+Luna 支持 **Android 7.0（API 24）及以上**。在 [Alpha 0.1.7 发行页](https://github.com/younai666/luna/releases/tag/v1.0.9) 选择适配设备的官方签名 APK。
 
 | 安装包 | 适用设备 |
 | --- | --- |
-| [Luna-1.0.8-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-arm64-v8a.apk) | 绝大多数现代安卓手机和平板 *（推荐）* |
-| [Luna-1.0.8-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-armeabi-v7a.apk) | 较老的 32 位 ARM 安卓机型 |
-| [Luna-1.0.8-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-x86_64.apk) | x86_64 安卓模拟器 |
+| [Luna-1.0.9-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-arm64-v8a.apk) | 绝大多数现代安卓手机和平板 *（推荐）* |
+| [Luna-1.0.9-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-armeabi-v7a.apk) | 较老的 32 位 ARM 安卓机型 |
+| [Luna-1.0.9-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-x86_64.apk) | x86_64 安卓模拟器 |
 
 1. **安装或升级。** 保留已安装的官方 Luna，直接打开新 APK 覆盖安装，即可沿用本地数据。
 2. **接入你的模型。** 进入角色会话，点右上角的角色设置，打开 **模型 → 文本模型**，填写服务商 API 地址与密钥，再选择模型。需要聊天生图时，同页也可以配置 **生图模型**。

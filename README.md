@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/Release-Alpha%200.1.6-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.6"></a>
+  <a href="https://github.com/younai666/luna/releases/latest"><img src="https://img.shields.io/badge/Release-Alpha%200.1.7-2563EB?style=flat-square&logo=android&logoColor=white" alt="luna Alpha 0.1.7"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B-10B981?style=flat-square" alt="Android 7.0+">
   <img src="https://img.shields.io/badge/Stack-Flutter%20%2B%20Rust%20%2B%20GLSL-111827?style=flat-square" alt="Flutter + Rust + GLSL">
   <img src="https://img.shields.io/badge/Privacy-Local--First%20%C2%B7%20BYOK-EC4899?style=flat-square" alt="Local-First BYOK">
@@ -29,20 +29,20 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/younai666/luna/releases/tag/v1.0.8"><strong>Download luna Alpha 0.1.6</strong></a> ·
+  <a href="https://github.com/younai666/luna/releases/tag/v1.0.9"><strong>Download luna Alpha 0.1.7</strong></a> ·
   <a href="#qq-group">QQ Group</a> ·
   <a href="#why-luna-feels-different">Features</a> ·
-  <a href="#whats-new-in-alpha-016">What's New</a> ·
+  <a href="#whats-new-in-alpha-017">What's New</a> ·
   <a href="#install-on-android">Install</a> ·
   <a href="docs/PRIVACY.md">Privacy</a> ·
   <a href="README_CN.md"><strong>简体中文</strong></a>
 </p>
 
 <p align="center">
-  <strong>Signed Android APKs</strong> ·
-  <a href="https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-arm64-v8a.apk">ARM64 (recommended)</a> ·
-  <a href="https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-armeabi-v7a.apk">ARMv7</a> ·
-  <a href="https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-x86_64.apk">x86_64</a>
+  <strong>Signed Android APKs (v1.0.9)</strong> ·
+  <a href="https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-arm64-v8a.apk">ARM64 (recommended)</a> ·
+  <a href="https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-armeabi-v7a.apk">ARMv7</a> ·
+  <a href="https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-x86_64.apk">x86_64</a>
 </p>
 
 <br>
@@ -116,27 +116,26 @@ Under the hood, connect **OpenAI-compatible**, **Anthropic**, or **Gemini** endp
 
 ---
 
-## What's New in Alpha 0.1.6
+## What's New in Alpha 0.1.7
 
-- **Interrupt a private reply mid-conversation.** Send another message while a multi-bubble reply is arriving. Luna keeps the bubbles you received and may let the one about to land finish. The character then responds to the new message.
-- **More natural timing.** Short first bubbles can hesitate before landing. Independent short replies can follow each other more closely in lively groups. Authored line breaks and media keep their place.
-- **Better group stickers.** An explicit request can let several characters send real stickers. Recognized Chinese sticker labels become stickers when a match is available and are cleaned from the chat otherwise.
-- **Quieter memory and more continuity.** New notes read as complete sentences. Requests addressed to specific characters stay with them. Long groups carry a short recap of older turns while the full chat remains available to scroll.
-- **Fewer timeouts on a shared API key.** Group model calls can run up to three at a time per endpoint and key. A reply's request timeout starts when its turn in the queue arrives.
+- **Cleaner private bubble splitting & followups.** Auxiliary segmentation runs in non-thinking mode and splits cleanly on sentence endings as well as local fallback boundaries without dropping quote or recall slots. Ordinary `[[FOLLOWUP]]` continuations get a 60 s latency-decoupled budget, survive detached background sync, and deliver agreed photos immediately in-turn while surfacing background image generation status (`imageReady` / `imageFailed`) in Global Logs and silencing automatic "already up to date" log noise.
+- **Group social metacognition & bystander awareness.** The director resolves unmentioned `addressed_to` targets, protects the last AI speaker from being pruned, waives cooldowns for addressed members, and passes bystander `user_talking_to` POV hints so characters never confuse who you meant. Full historical `[回复 ...]` attributions, Depth-0 recent reactions, time gaps, `my_last_spoke_ago`, and compact `away_members` stay seamlessly in sync.
+- **Bidirectional group photos, multi-speaker selfies & graceful interruption.** Group messages persist concise `photo_desc` summaries across turns (SQLite v19), route `[[STATE]]` and group-scoped `[[REMEMBER]]`, replace brittle keyword tables with director-driven multi-speaker image permissions (e.g. `@所有人` selfies), drain imminent bubbles cleanly when you interject mid-wave, and support single-step loop-free group `[[FOLLOWUP]]`.
+- **Higher Prompt Cache hit rates & slimmer requests.** Long group chats use a 36 KB / ~26 KB hysteresis cut window (SQLite v20) and private chats keep sent vision blocks immutable across turns. OpenAI-compatible calls attach auto-downgraded `prompt_cache_key` and streaming `usage` tracking, Global Logs display per-turn `缓存命中 X/Y (Z%)`, Anthropic & multimodal turns isolate dynamic tail blocks, and static guidance lives in cached `system` prompts.
 
-See the full [Alpha 0.1.6 release notes](docs/releases/v1.0.8.md).
+See the full [Alpha 0.1.7 release notes](docs/releases/v1.0.9.md).
 
 ---
 
 ## Install on Android
 
-Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your device from the [Alpha 0.1.6 release](https://github.com/younai666/luna/releases/tag/v1.0.8).
+Luna requires **Android 7.0 (API 24) or later**. Choose a signed APK for your device from the [Alpha 0.1.7 release](https://github.com/younai666/luna/releases/tag/v1.0.9).
 
 | APK | Best for |
 | --- | --- |
-| [Luna-1.0.8-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-arm64-v8a.apk) | Most modern Android phones and tablets *(recommended)* |
-| [Luna-1.0.8-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-armeabi-v7a.apk) | Older 32-bit ARM Android devices |
-| [Luna-1.0.8-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.8/Luna-1.0.8-x86_64.apk) | x86_64 Android emulators |
+| [Luna-1.0.9-arm64-v8a.apk](https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-arm64-v8a.apk) | Most modern Android phones and tablets *(recommended)* |
+| [Luna-1.0.9-armeabi-v7a.apk](https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-armeabi-v7a.apk) | Older 32-bit ARM Android devices |
+| [Luna-1.0.9-x86_64.apk](https://github.com/younai666/luna/releases/download/v1.0.9/Luna-1.0.9-x86_64.apk) | x86_64 Android emulators |
 
 1. **Install or upgrade.** Open the new APK over your existing official Luna installation to keep your local data.
 2. **Connect your model.** Open a character's chat and tap its settings button. Choose **模型 → 文本模型** *(Models → Text model)*, enter the provider URL and API key, and select a model. Set up **生图模型** *(Image model)* in the same menu for image generation.
