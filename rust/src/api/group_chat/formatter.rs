@@ -6,7 +6,8 @@ use serde_json::json;
 use super::storage::{bounded, SocialContext};
 use super::{director, GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
 use crate::api::chat_completion::{
-    sanitize_assistant_history_content, ChatImageInput, ChatTurnInput, WEB_SEARCH_GUIDANCE,
+    sanitize_assistant_history_content, strip_recalled_placeholders, ChatImageInput,
+    ChatTurnInput, Fence, WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
     append_user_identity, character_card_sections, strip_thinking_blocks, CharacterCardDto,
@@ -72,7 +73,7 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
          你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
          历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
          像在群里随手打字，每条只说一个意思，用短句和口语；补句或转折时直接换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
-         需要点名时写 @ 加群成员昵称（叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点），顺口提到或打趣群友时直接用完整群昵称。有 after 时顺手接那位群友刚说的话，可追问、补梗或打趣。用 [[QREF:编号]] 精准引用任一人的气泡。自然接梗，可偶尔抢话、附和或反差回怼，别复读前一人的内容。\n\
+         需要点名时写 @ 加群成员昵称（直接写 @昵称，别套方括号；叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点），顺口提到或打趣群友时直接用完整群昵称。有 after 时顺手接那位群友刚说的话，可追问、补梗或打趣。用 [[QREF:编号]] 精准引用任一人的气泡。自然接梗，可偶尔抢话、附和或反差回怼，别复读前一人的内容。\n\
          可以用 [[REACT:单个Unicode表情]] 轻轻回应，也可在前面加 [[QREF:编号]] 给那条消息贴表情。recall_allowed 为 true 且真说错或嘴快时，依次写原短句、单独一行 [[RECALL:typo]]、自然的改口。\n\
          sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]（参考 sticker_labels），可放在短句前后，也可只发表情；sticker_requested 为 true 时对方正想收一张现成表情包，选一张回图。表情描述是画面资料。\n\
          提到自己换了地点、正在做的新事情或情绪转折时，在末尾另起一行静默附 [[STATE:地点|正在做的事|当下心情]]。遇到值得长期记住的新约定、人物偏好或事实时，在末尾另起一行静默附 [[REMEMBER:topic|fact]]。\n\
@@ -97,7 +98,15 @@ pub(super) fn body(message: &GroupMessageDto) -> String {
         return "［已撤回一条消息］".into();
     }
     let content = if message.sender_card_id.is_some() {
-        sanitize_assistant_history_content(&message.content)
+        let mut sanitized = sanitize_assistant_history_content(&message.content);
+        loop {
+            let (next, matched) = strip_inline_quote_prefix(&sanitized);
+            if matched.is_none() {
+                break;
+            }
+            sanitized = next;
+        }
+        sanitized
     } else {
         message.content.clone()
     };
@@ -228,6 +237,7 @@ fn history_turns(
     rows: &[(&GroupMessageDto, String)],
     lookup: &HashMap<&str, &GroupMessageDto>,
     user_name: Option<&str>,
+    group: Option<&GroupDetailsDto>,
 ) -> Vec<ChatTurnInput> {
     let mut turns: Vec<ChatTurnInput> = Vec::new();
     if rows.first().is_some_and(|(row, _)| row.sender_card_id.is_some()) {
@@ -236,7 +246,13 @@ fn history_turns(
     }
     for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
-        let quote_prefix = (!message.recalled)
+        let cleaned_text = match (message.sender_card_id.as_deref(), group) {
+            (Some(sender), Some(group)) if !message.recalled => {
+                Cow::Owned(super::social::unwrap_bracketed_mentions(text, sender, group))
+            }
+            _ => Cow::Borrowed(text.as_str()),
+        };
+        let quote_prefix = (!own && !message.recalled)
             .then_some(message.reply_to_message_id.as_deref())
             .flatten()
             .and_then(|id| lookup.get(id))
@@ -251,9 +267,9 @@ fn history_turns(
             })
             .unwrap_or_default();
         let with_quote = if quote_prefix.is_empty() {
-            Cow::Borrowed(text.as_str())
+            cleaned_text
         } else {
-            Cow::Owned(format!("{quote_prefix}{text}"))
+            Cow::Owned(format!("{quote_prefix}{cleaned_text}"))
         };
         let role = if own { "assistant" } else { "user" };
         let text = if own {
@@ -277,7 +293,7 @@ pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnI
         .iter()
         .map(|row| (row.message_id.as_str(), row))
         .collect();
-    history_turns(card, &visible_history(messages), &lookup, None)
+    history_turns(card, &visible_history(messages), &lookup, None, None)
 }
 
 fn is_human(message: &GroupMessageDto) -> bool {
@@ -390,6 +406,7 @@ pub(super) fn format_with_proactive(
         &history,
         &lookup,
         Some(group.effective_user_name.as_str()),
+        Some(group),
     );
     if turns.last().is_none_or(|last| last.role != "user") {
         // Keep the previous assistant message, but place a user trigger after it.
@@ -623,6 +640,162 @@ pub(super) fn format_with_proactive(
     }
 }
 
+fn matching_close(open: char) -> Option<char> {
+    match open {
+        '[' => Some(']'),
+        '【' => Some('】'),
+        '［' => Some('］'),
+        _ => None,
+    }
+}
+
+fn find_inline_quote_end(after_colon: &str, close: char) -> Option<(usize, usize)> {
+    let ws = after_colon.len() - after_colon.trim_start_matches([' ', '\t']).len();
+    let body = &after_colon[ws..];
+    let close_quote = match body.chars().next() {
+        Some('"') => Some('"'),
+        Some('“') => Some('”'),
+        Some('\'') => Some('\''),
+        Some('‘') => Some('’'),
+        _ => None,
+    };
+    if let Some(q) = close_quote {
+        let mut search_from = body.chars().next().unwrap().len_utf8();
+        while let Some(rel) = body[search_from..].find(q) {
+            let end_q = search_from + rel;
+            let after_q = body[end_q + q.len_utf8()..].trim_start_matches([' ', '\t']);
+            if let Some(tail) = after_q.strip_prefix(close) {
+                let close_offset = after_colon.len() - tail.len();
+                return Some((end_q + q.len_utf8(), close_offset));
+            }
+            search_from = end_q + q.len_utf8();
+        }
+    }
+    let line_end = body.find(['\r', '\n']).unwrap_or(body.len());
+    let close_rel = body[..line_end].find(close)?;
+    Some((close_rel, ws + close_rel + close.len_utf8()))
+}
+
+fn strip_quote_wrappers(raw: &str) -> &str {
+    let s = raw.trim();
+    for (open, close) in [('"', '"'), ('“', '”'), ('”', '”'), ('\'', '\''), ('‘', '’')] {
+        if let Some(inner) = s.strip_prefix(open).and_then(|rest| rest.strip_suffix(close)) {
+            return inner.trim();
+        }
+    }
+    s
+}
+
+/// Strips a leaked inline reply prefix such as `[回复 某人: "..."]` or `【回复 某人：“...”】`
+/// from the start of a message, returning `(stripped_text, Some((who, excerpt)))`.
+pub(super) fn strip_inline_quote_prefix(text: &str) -> (String, Option<(String, String)>) {
+    let trimmed = text.trim_start();
+    let Some(open) = trimmed.chars().next() else {
+        return (text.to_owned(), None);
+    };
+    let Some(close) = matching_close(open) else {
+        return (text.to_owned(), None);
+    };
+    let after_open = &trimmed[open.len_utf8()..];
+    let Some(after_reply) = after_open.strip_prefix("回复") else {
+        return (text.to_owned(), None);
+    };
+    if after_reply.is_empty() || !after_reply.chars().next().is_some_and(|c| c == ' ' || c == '\t') {
+        return (text.to_owned(), None);
+    }
+    let after_reply = after_reply.trim_start_matches([' ', '\t']);
+    let line_end = after_reply.find(['\r', '\n']).unwrap_or(after_reply.len());
+    let Some(colon_rel) = after_reply[..line_end].find([':', '：']) else {
+        return (text.to_owned(), None);
+    };
+    let who = after_reply[..colon_rel].trim();
+    if who.is_empty() {
+        return (text.to_owned(), None);
+    }
+    let colon_len = after_reply[colon_rel..].chars().next().unwrap().len_utf8();
+    let after_colon = &after_reply[colon_rel + colon_len..];
+    let Some((excerpt_end_in_body, close_end)) = find_inline_quote_end(after_colon, close) else {
+        return (text.to_owned(), None);
+    };
+    let body_ws = after_colon.len() - after_colon.trim_start_matches([' ', '\t']).len();
+    let excerpt_slice = if close_end >= body_ws {
+        after_colon[body_ws..].get(..excerpt_end_in_body).unwrap_or("")
+    } else {
+        ""
+    };
+    let excerpt = strip_quote_wrappers(excerpt_slice);
+    let remainder = after_colon[close_end..].trim_start();
+    (
+        remainder.to_owned(),
+        Some((who.to_owned(), excerpt.to_owned())),
+    )
+}
+
+pub(super) fn resolve_inline_quote_target(
+    who: &str,
+    excerpt: &str,
+    prompt_quote_ids: &[String],
+    candidates: &[&GroupMessageDto],
+    group: &GroupDetailsDto,
+) -> Option<String> {
+    let norm_who = inline(who).replace(['[', ']', '|'], "");
+    let clean_excerpt = inline(excerpt)
+        .trim_end_matches(['…', '.'])
+        .replace('”', "\"")
+        .trim()
+        .to_owned();
+    if norm_who.is_empty() || clean_excerpt.is_empty() {
+        return None;
+    }
+    let norm_user = inline(&group.effective_user_name).replace(['[', ']', '|'], "");
+    for id in prompt_quote_ids {
+        let Some(msg) = candidates.iter().copied().find(|row| row.message_id == *id) else {
+            continue;
+        };
+        if msg.recalled || msg.is_system_event {
+            continue;
+        }
+        let speaker = quote_speaker_name(msg, Some(group.effective_user_name.as_str()));
+        let speaker_ok = speaker == norm_who
+            || (msg.sender_card_id.is_none()
+                && (norm_who == "你"
+                    || norm_who == norm_user
+                    || norm_who == inline(&msg.sender_name).replace(['[', ']', '|'], "")));
+        if !speaker_ok {
+            continue;
+        }
+        let msg_text = inline(&body(msg)).replace('”', "\"");
+        let bounded_msg = bounded(&msg_text, 28);
+        if msg_text.starts_with(&clean_excerpt)
+            || msg_text.contains(&clean_excerpt)
+            || (!bounded_msg.is_empty() && clean_excerpt.starts_with(&bounded_msg))
+        {
+            return Some(msg.message_id.clone());
+        }
+    }
+    None
+}
+
+fn is_system_event_prefix(line: &str) -> bool {
+    let Some(open) = line.chars().next() else {
+        return false;
+    };
+    let Some(close) = matching_close(open) else {
+        return false;
+    };
+    let after_open = &line[open.len_utf8()..];
+    let Some(close_rel) = after_open.find(close) else {
+        return false;
+    };
+    let inner = after_open[..close_rel].trim_start();
+    if !inner.starts_with("群动态") {
+        return false;
+    }
+    after_open[close_rel + close.len_utf8()..]
+        .trim_start()
+        .starts_with([':', '：'])
+}
+
 pub(super) fn clean_reply(raw: &str, card: &CharacterCardDto, group: &GroupDetailsDto) -> String {
     let clean = strip_thinking_blocks(raw);
     let own = group
@@ -640,19 +813,36 @@ pub(super) fn clean_reply(raw: &str, card: &CharacterCardDto, group: &GroupDetai
         .chain([group.effective_user_name.as_str()])
         .filter(|name| !name.is_empty())
         .collect();
+    let mut fence = Fence::default();
     clean
         .lines()
         .filter_map(|line| {
+            let was_inside = fence.inside();
+            let is_fence = fence.consume(line);
             let trimmed = line.trim_start();
-            if let Some(text) = own.iter().find_map(|name| strip_label(trimmed, name)) {
-                Some(text.trim_start())
+            if !was_inside && !is_fence && is_system_event_prefix(trimmed) {
+                return None;
+            }
+            let selected = if let Some(text) = own.iter().find_map(|name| strip_label(trimmed, name))
+            {
+                text.trim_start()
             } else if others
                 .iter()
                 .any(|name| strip_label(trimmed, name).is_some())
             {
+                return None;
+            } else {
+                line
+            };
+            if was_inside || is_fence {
+                return Some(selected.to_owned());
+            }
+            let was_non_empty = !selected.trim().is_empty();
+            let stripped = strip_recalled_placeholders(selected);
+            if was_non_empty && stripped.trim().is_empty() {
                 None
             } else {
-                Some(line)
+                Some(stripped.into_owned())
             }
         })
         .collect::<Vec<_>>()
@@ -660,24 +850,50 @@ pub(super) fn clean_reply(raw: &str, card: &CharacterCardDto, group: &GroupDetai
 }
 
 fn strip_label<'a>(line: &'a str, name: &str) -> Option<&'a str> {
-    let after = if let Some(after) = line.strip_prefix('[') {
-        after.strip_prefix(name)?.strip_prefix(']')?
-    } else if let Some(after) = line.strip_prefix('【') {
-        after.strip_prefix(name)?.strip_prefix('】')?
+    let norm = inline(name).replace(['[', ']', '|'], "");
+    if norm.is_empty() {
+        return None;
+    }
+    let after = if let Some(open) = line.chars().next().filter(|ch| matching_close(*ch).is_some()) {
+        let close = matching_close(open)?;
+        let after_open = &line[open.len_utf8()..];
+        let close_rel = after_open.find(close)?;
+        let inner = &after_open[..close_rel];
+        let matched = inline(inner).replace(['[', ']', '|'], "") == norm
+            || inner.rsplit_once(['|', '｜']).is_some_and(|(_, speaker)| {
+                inline(speaker).replace(['[', ']', '|'], "") == norm
+            });
+        if !matched {
+            return None;
+        }
+        &after_open[close_rel + close.len_utf8()..]
     } else {
-        line.strip_prefix(name)?
+        line.strip_prefix(name).or_else(|| line.strip_prefix(&norm))?
     };
     after.trim_start().strip_prefix([':', '：'])
 }
 
 pub(super) fn clean_own_label(text: &str, names: [&String; 3]) -> String {
+    let mut fence = Fence::default();
     text.lines()
-        .map(|line| {
-            names
+        .filter_map(|line| {
+            let was_inside = fence.inside();
+            let is_fence = fence.consume(line);
+            let selected = names
                 .iter()
                 .filter(|name| !name.is_empty())
                 .find_map(|name| strip_label(line.trim_start(), name))
-                .map_or(line, str::trim_start)
+                .map_or(line, str::trim_start);
+            if was_inside || is_fence {
+                return Some(selected.to_owned());
+            }
+            let was_non_empty = !selected.trim().is_empty();
+            let stripped = strip_recalled_placeholders(selected);
+            if was_non_empty && stripped.trim().is_empty() {
+                None
+            } else {
+                Some(stripped.into_owned())
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

@@ -1,15 +1,15 @@
 use std::ops::Range;
 
 #[derive(Default)]
-pub(in super::super) struct Fence(Option<(char, usize)>);
+pub(crate) struct Fence(Option<(char, usize)>);
 
 impl Fence {
-    pub(in super::super) fn inside(&self) -> bool {
+    pub(crate) fn inside(&self) -> bool {
         self.0.is_some()
     }
 
     /// True for every line of a fenced block, including both delimiters.
-    pub(in super::super) fn consume(&mut self, line: &str) -> bool {
+    pub(crate) fn consume(&mut self, line: &str) -> bool {
         let line = line.trim();
         if let Some((marker, width)) = self.0 {
             let tail = line.trim_start_matches(marker);

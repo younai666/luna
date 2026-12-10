@@ -498,3 +498,57 @@ fn local_time_echoes_do_not_enter_other_directive_payloads() {
     assert_eq!(parsed.image_gen_request.unwrap().prompt, "morning sky");
     assert_eq!(parsed.post_image.text, "天气不错。");
 }
+
+#[test]
+fn w1_strips_described_media_placeholders_respecting_code_and_inline_bare_words() {
+    use crate::api::chat_completion::assistant_display_text;
+
+    let long_desc = "在暖黄色灯光下拍到的桌角咖啡杯、摊开的旧笔记本和窗外雨夜街景，细节多到远超六十四字节限制";
+    let raw = format!(
+        "[图片: {long_desc}]\n看这句 [照片：猫猫打盹] 结尾\n［动图: 原地转圈］\n这个 [图片] 对话里的词要留着\n[图片]\n用 `[图片: 示例]` 和 `[已撤回一条消息]` 解释\n```md\n[图片: 代码块里保留]\n[已撤回一条消息]\n```\n正文 ［已撤回一条消息］ 收尾"
+    );
+    let cleaned = assistant_display_text(raw);
+    assert!(!cleaned.contains("远超六十四字节"));
+    assert!(!cleaned.contains("猫猫打盹"));
+    assert!(!cleaned.contains("原地转圈"));
+    assert!(cleaned.contains("看这句 结尾"));
+    assert!(cleaned.contains("这个 [图片] 对话里的词要留着"));
+    assert!(!cleaned.lines().any(|line| line.trim() == "[图片]"));
+    assert!(cleaned.contains("用 `[图片: 示例]` 和 `[已撤回一条消息]` 解释"));
+    assert!(cleaned.contains("```md\n[图片: 代码块里保留]\n[已撤回一条消息]\n```"));
+    assert!(cleaned.contains("正文 收尾"));
+}
+
+#[test]
+fn w1_strips_bare_missing_open_bracket_directives_without_false_positives() {
+    let raw = concat!(
+        "STATE:客厅|喝茶|惬意]]正片开始\n",
+        "STATE：卧室｜看书｜安静\n",
+        "FOLLOWUP:5]继续讲\n",
+        "FOLLOWUP:sustain\n",
+        "FOLLOWUP\n",
+        "SILENT]]\n",
+        "SILENT\n",
+        "CHECKIN]]补充\n",
+        "CHECKIN\n",
+        "State: California is sunny today.\n",
+        "Followup on the meeting tomorrow.\n",
+        "Followup: send the invoice\n",
+        "Silent night, holy night.\n",
+        "Checkin at 8pm tonight."
+    );
+    let parsed = extract_silent_directives(raw);
+    assert_eq!(
+        parsed.visible.text,
+        concat!(
+            "正片开始\n",
+            "继续讲\n",
+            "补充\n",
+            "State: California is sunny today.\n",
+            "Followup on the meeting tomorrow.\n",
+            "Followup: send the invoice\n",
+            "Silent night, holy night.\n",
+            "Checkin at 8pm tonight."
+        )
+    );
+}

@@ -729,15 +729,31 @@ async fn draft(
                 message_id: Some(target.message_id.clone()),
             })
         });
+    let quote_candidates: Vec<&GroupMessageDto> =
+        window.messages.iter().chain(scene.old).collect();
     let message = parsed
         .proactive_piece(media.is_some(), &prompt.quote_ids, |text| {
             social::mention_ranges(text, &card.id, group)
         })
-        .and_then(|piece| {
-            let mut text = formatter::clean_own_label(
+        .and_then(|mut piece| {
+            let own_cleaned = formatter::clean_own_label(
                 &piece.content,
                 [&candidate.nickname, &card.name, &card.remark_name],
             );
+            let (quote_cleaned, inline_quote) =
+                formatter::strip_inline_quote_prefix(&own_cleaned);
+            if piece.reply_to.is_none() {
+                if let Some((who, excerpt)) = inline_quote {
+                    piece.reply_to = formatter::resolve_inline_quote_target(
+                        &who,
+                        &excerpt,
+                        &prompt.quote_ids,
+                        &quote_candidates,
+                        group,
+                    );
+                }
+            }
+            let mut text = social::unwrap_bracketed_mentions(&quote_cleaned, &card.id, group);
             if !scene.mention_user {
                 strip_user_pings(&mut text, &card.id, group);
             }

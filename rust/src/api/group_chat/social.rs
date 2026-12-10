@@ -127,6 +127,91 @@ fn ascii_identifier(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'
 }
 
+fn matching_mention_close(open: char) -> Option<char> {
+    match open {
+        '[' => Some(']'),
+        '【' => Some('】'),
+        '［' => Some('］'),
+        _ => None,
+    }
+}
+
+fn is_mention_trailing_punct(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '，' | '。' | '！' | '？' | '：' | '；' | '、' | '“' | '”' | '‘' | '’' | '（' | '）'
+                | '【' | '】' | '［' | '］' | '《' | '》' | '〈' | '〉' | '—' | '…' | '·' | '～'
+                | '「' | '」' | '『' | '』'
+        )
+}
+
+/// Unwraps paired brackets tightly wrapping a valid `@mention` (e.g. `[@林溪]`, `[[@林溪]]`,
+/// `【@林溪】`), restoring a bare `@mention` without touching ordinary prose brackets.
+pub(super) fn unwrap_bracketed_mentions(content: &str, actor: &str, group: &GroupDetailsDto) -> String {
+    let matches = mention_matches(content, actor, group);
+    if matches.is_empty() {
+        return content.to_owned();
+    }
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    for item in matches {
+        let before = &content[cursor..item.bytes.start];
+        let after = &content[item.bytes.end..];
+        let mut wrapped = None;
+        for depth in [2usize, 1usize] {
+            let mut opens = before.chars().rev();
+            let mut left_len = 0usize;
+            let mut expected_closes = Vec::with_capacity(depth);
+            for _ in 0..depth {
+                if let Some(ch) = opens.next().filter(|c| matching_mention_close(*c).is_some()) {
+                    left_len += ch.len_utf8();
+                    expected_closes.push(matching_mention_close(ch).unwrap());
+                } else {
+                    expected_closes.clear();
+                    break;
+                }
+            }
+            if expected_closes.len() != depth {
+                continue;
+            }
+            let mut right_len = 0usize;
+            let mut closes = after.chars();
+            let matched = expected_closes.iter().all(|&expected| {
+                if closes.next() == Some(expected) {
+                    right_len += expected.len_utf8();
+                    true
+                } else {
+                    false
+                }
+            });
+            if matched {
+                wrapped = Some((item.bytes.start - left_len, item.bytes.end + right_len));
+                break;
+            }
+        }
+        let Some((left_start, right_end)) = wrapped else {
+            continue;
+        };
+        if out.is_empty() {
+            out.reserve(content.len());
+        }
+        out.push_str(&content[cursor..left_start]);
+        out.push_str(&content[item.bytes.clone()]);
+        if let Some(next) = content[right_end..].chars().next() {
+            if !next.is_whitespace() && !is_mention_trailing_punct(next) {
+                out.push(' ');
+            }
+        }
+        cursor = right_end;
+    }
+    if cursor == 0 {
+        return content.to_owned();
+    }
+    out.push_str(&content[cursor..]);
+    out
+}
+
 pub(super) fn mentioned_cards(tags: &[GroupMentionDto]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     tags.iter().filter_map(|tag| tag.card_id.as_ref()).filter(|id| seen.insert(*id)).cloned().collect()

@@ -263,6 +263,18 @@ pub(super) const INLINE_FAKE_MEDIA_PHRASES: &[&str] = &[
     "已发送图片",
 ];
 
+pub(super) fn match_described_media_placeholder(after_open: &str, close: char) -> Option<usize> {
+    let trimmed = after_open.trim_start_matches([' ', '\t']);
+    let label = ["图片", "照片", "动图"]
+        .iter()
+        .find(|&&tag| trimmed.starts_with(tag))?;
+    let after_label = trimmed[label.len()..].trim_start_matches([' ', '\t']);
+    let after_colon = after_label.strip_prefix([':', '：'])?;
+    let end = after_colon.find(close)?;
+    let prefix_len = after_open.len() - after_colon.len();
+    Some(prefix_len + end + close.len_utf8())
+}
+
 pub(super) fn is_fake_media_placeholder_token(inner: &str) -> bool {
     let trimmed = inner.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {

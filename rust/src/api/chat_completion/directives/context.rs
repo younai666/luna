@@ -403,13 +403,17 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
         Quote,
         Pace,
         Reaction,
+        State,
+        Followup,
+        Silent,
+        Checkin,
     }
     fn bare_kind(line: &str) -> Option<BareMarker> {
         let line = line.trim().trim_start_matches('`');
         let &first = line.as_bytes().first()?;
         if !matches!(
             first.to_ascii_uppercase(),
-            b'Q' | b'U' | b'P' | b'R' | b'L' | b'C'
+            b'Q' | b'U' | b'P' | b'R' | b'L' | b'C' | b'S' | b'F'
         ) {
             return None;
         }
@@ -419,6 +423,8 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
         let label = &line[..end];
         let suffix = line[end..].trim_start_matches([' ', '\t']);
         let payload = suffix.strip_prefix([':', '：']);
+        let before_close = suffix.split(CLOSE).next().unwrap_or(suffix).trim_end_matches('`');
+        let exact_standalone = suffix.trim_end_matches('`').is_empty();
         if is_ai_quote_label(label)
             && (payload.is_some()
                 || suffix.is_empty()
@@ -434,6 +440,24 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             && (payload.is_some() || suffix.starts_with(CLOSE))
         {
             Some(BareMarker::Reaction)
+        } else if label.eq_ignore_ascii_case("STATE")
+            && payload.is_some_and(|p| p.contains(['|', '｜']) || p.contains(CLOSE))
+        {
+            Some(BareMarker::State)
+        } else if label.eq_ignore_ascii_case("FOLLOWUP")
+            && (suffix.starts_with(CLOSE)
+                || (payload.is_some() && parse_followup_value(before_close).is_some())
+                || (label == "FOLLOWUP" && exact_standalone))
+        {
+            Some(BareMarker::Followup)
+        } else if label.eq_ignore_ascii_case("SILENT")
+            && (suffix.starts_with(CLOSE) || (label == "SILENT" && exact_standalone))
+        {
+            Some(BareMarker::Silent)
+        } else if label.eq_ignore_ascii_case("CHECKIN")
+            && (suffix.starts_with(CLOSE) || (label == "CHECKIN" && exact_standalone))
+        {
+            Some(BareMarker::Checkin)
         } else if (payload.is_some()
             && REQUEST_CONTEXT_TAGS
                 .iter()

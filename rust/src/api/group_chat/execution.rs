@@ -1167,13 +1167,30 @@ async fn prepare_current(
         let image_allowed = matches!(image, Some(formatter::ImagePermission::Allowed | formatter::ImagePermission::Requested))
             && images::ImagePolicy::from_turn(&context.user, plan.image_speakers.as_deref())
                 .allowed_for(card, plan.image_attempts.as_deref().unwrap_or_default());
+        let quote_candidates: Vec<&GroupMessageDto> =
+            window.messages.iter().chain(context.quote.as_ref()).collect();
         let mut pieces = parsed.pieces(candidate.is_some(), image_allowed, &prompt.quote_ids, recall_allowed);
         pieces.retain_mut(|piece| {
             if piece.is_text() {
-                piece.content = formatter::clean_own_label(
+                let own_cleaned = formatter::clean_own_label(
                     &piece.content,
                     [nickname, &persona.name, &persona.remark_name],
                 );
+                let (quote_cleaned, inline_quote) =
+                    formatter::strip_inline_quote_prefix(&own_cleaned);
+                if piece.reply_to.is_none() {
+                    if let Some((who, excerpt)) = inline_quote {
+                        piece.reply_to = formatter::resolve_inline_quote_target(
+                            &who,
+                            &excerpt,
+                            &prompt.quote_ids,
+                            &quote_candidates,
+                            &context.details,
+                        );
+                    }
+                }
+                piece.content =
+                    social::unwrap_bracketed_mentions(&quote_cleaned, card, &context.details);
             }
             !piece.is_text() || !piece.content.is_empty()
         });

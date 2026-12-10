@@ -31,7 +31,8 @@ mod search_grounding;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 pub(crate) mod segmentation;
 mod group;
-pub(crate) use directives::{format_elapsed, CHAT_SEPARATOR_GAP};
+pub(crate) use directives::{format_elapsed, strip_recalled_placeholders, CHAT_SEPARATOR_GAP};
+pub(crate) use segmentation::Fence;
 pub(crate) use group::{
     group_directive_draft, group_reaction_emoji, pace_group_bubbles, GroupPieceKind, GroupProvider,
 };

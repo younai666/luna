@@ -26,6 +26,7 @@ mod syntax;
 mod sticker;
 mod time;
 
+pub(crate) use cleaning::strip_recalled_placeholders;
 pub(super) use context::strip_request_context;
 pub(super) use syntax::{matching_brackets, trim_horizontal_start, CLOSE, OPEN};
 pub(super) use time::{

@@ -2,12 +2,107 @@ use crate::api::chat_completion::recall;
 use crate::api::chat_completion::segmentation::{preserves_layout, Fence, ReplyBody};
 use std::borrow::Cow;
 
-use super::media::{is_fake_media_placeholder_token, INLINE_FAKE_MEDIA_PHRASES};
+use super::media::{
+    is_fake_media_placeholder_token, match_described_media_placeholder, INLINE_FAKE_MEDIA_PHRASES,
+};
 use super::syntax::{copy_quote_anchors, QuoteAnchor};
 use super::syntax::{
     memory_header, memory_payload, trim_horizontal_start, CLOSE, FORGET_TAG, MEM_SEARCH_TAG, OPEN,
     REMEMBER_TAG,
 };
+
+fn match_recalled_placeholder(after_open: &str, close: char) -> Option<usize> {
+    let trimmed = after_open.trim_start_matches([' ', '\t']);
+    let rest = trimmed.strip_prefix("已撤回一条消息")?.trim_start_matches([' ', '\t']);
+    rest.starts_with(close)
+        .then_some(after_open.len() - rest.len() + close.len_utf8())
+}
+
+fn find_closing_backticks(s: &str, count: usize) -> Option<usize> {
+    let mut i = 0usize;
+    while let Some(rel) = s[i..].find('`') {
+        let start = i + rel;
+        let run = s[start..].bytes().take_while(|&b| b == b'`').count();
+        if run == count {
+            return Some(start + run);
+        }
+        i = start + run;
+    }
+    None
+}
+
+fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
+    if !src.contains(OPEN) {
+        return Cow::Borrowed(src);
+    }
+    let mut out = String::new();
+    let mut copied = 0usize;
+    let mut cursor = 0usize;
+    while cursor < src.len() {
+        let rest = &src[cursor..];
+        let Some(rel) = rest.find(|ch| ch == '`' || OPEN.contains(&ch)) else {
+            break;
+        };
+        let pos = cursor + rel;
+        let at = &src[pos..];
+        if at.starts_with('`') {
+            let ticks = at.bytes().take_while(|&b| b == b'`').count();
+            if let Some(close_end) = find_closing_backticks(&at[ticks..], ticks) {
+                cursor = pos + ticks + close_end;
+            } else {
+                cursor = pos + ticks;
+            }
+            continue;
+        }
+        let open_ch = at.chars().next().expect("non-empty open match");
+        let open_len = open_ch.len_utf8();
+        let close_ch = match open_ch {
+            '[' => ']',
+            '【' => '】',
+            '［' => '］',
+            _ => unreachable!(),
+        };
+        let after_open = &at[open_len..];
+        let matched = match_recalled_placeholder(after_open, close_ch).or_else(|| {
+            if !strip_media {
+                return None;
+            }
+            INLINE_FAKE_MEDIA_PHRASES
+                .iter()
+                .find_map(|phrase| {
+                    let tail = after_open.strip_prefix(phrase)?;
+                    tail.starts_with(close_ch)
+                        .then_some(phrase.len() + close_ch.len_utf8())
+                })
+                .or_else(|| match_described_media_placeholder(after_open, close_ch))
+        });
+        if let Some(inner_and_close_len) = matched {
+            if out.is_empty() {
+                out.reserve(src.len());
+            }
+            out.push_str(&src[copied..pos]);
+            let mut after_token = pos + open_len + inner_and_close_len;
+            let prev_space = out.ends_with([' ', '\t']);
+            let next_space = src[after_token..].starts_with([' ', '\t']);
+            if (prev_space || out.is_empty()) && next_space {
+                after_token += 1;
+            }
+            copied = after_token;
+            cursor = after_token;
+        } else {
+            cursor = pos + open_len;
+        }
+    }
+    if copied == 0 {
+        return Cow::Borrowed(src);
+    }
+    out.push_str(&src[copied..]);
+    Cow::Owned(out)
+}
+
+pub(crate) fn strip_recalled_placeholders(line: &str) -> Cow<'_, str> {
+    strip_bracketed_placeholders(line, false)
+}
 
 pub(super) fn strip_bare_memory_commands<'a>(
     text: &'a str,
@@ -120,7 +215,6 @@ pub(super) fn scrub_leaked_directives(
 ) -> (ReplyBody, Option<usize>) {
     let mut out = String::with_capacity(text.len());
     let preserve_layout = preserves_layout(text);
-    let mut scratch = String::new();
     let mut clean_quotes = Vec::new();
     let mut quotes = quotes.iter().peekable();
     let mut pending = None;
@@ -148,77 +242,51 @@ pub(super) fn scrub_leaked_directives(
             continue;
         }
         let quote = pending.take().flatten();
-        if super::sticker::bare_command(trimmed)
-            || super::syntax::bare_web_search_command(trimmed)
-            || super::syntax::bare_media_command(trimmed)
+        let inside_fence = fence.inside();
+        if !inside_fence
+            && (super::sticker::bare_command(trimmed)
+                || super::syntax::bare_web_search_command(trimmed)
+                || super::syntax::bare_media_command(trimmed))
         {
             continue;
         }
-        // Drop lines that are purely a fake image placeholder (e.g. `[用户发送了一张图片]`).
-        let unwrapped = trimmed
-            .trim_matches('`')
-            .trim_start_matches(['[', '【', '(', '（'])
-            .trim_end_matches([']', '】', ')', '）']);
-        if trimmed != unwrapped && is_fake_media_placeholder_token(unwrapped) {
-            continue;
+        // Drop standalone lines that are purely a fake image placeholder (e.g. `[图片]` / `[用户发送了一张图片]`),
+        // skipping code blocks and inline backticks.
+        if !inside_fence && !trimmed.starts_with('`') {
+            let unwrapped = trimmed
+                .trim_start_matches(['[', '【', '［', '(', '（'])
+                .trim_end_matches([']', '】', '］', ')', '）']);
+            if trimmed != unwrapped && is_fake_media_placeholder_token(unwrapped) {
+                continue;
+            }
         }
         // Drop standalone leaked JSON image payloads if brackets were completely stripped/omitted.
-        if trimmed
-            .strip_prefix('{')
-            .map(str::trim_start)
-            .unwrap_or_default()
-            .as_bytes()
-            .get(..8)
-            .is_some_and(|head| head.eq_ignore_ascii_case(b"\"prompt\""))
+        if !inside_fence
+            && trimmed
+                .strip_prefix('{')
+                .map(str::trim_start)
+                .unwrap_or_default()
+                .as_bytes()
+                .get(..8)
+                .is_some_and(|head| head.eq_ignore_ascii_case(b"\"prompt\""))
             && (contains_ascii_ignore_case(trimmed, b"\"img2img\"") || trimmed.ends_with('}'))
         {
             continue;
         }
 
-        // Remove any inline fake media placeholders like `[用户发送了一张图片]`.
-        let bare_cleaned = recall::strip_bare_commands(raw_line);
-        let line_str: &str = if bare_cleaned.contains(['[', '【']) {
-            scratch.clear();
-            let src = bare_cleaned.as_ref();
-            let mut cursor = 0usize;
-            let mut changed = false;
-            while let Some(rel) = src[cursor..].find(['[', '【']) {
-                let start = cursor + rel;
-                let rest = &src[start..];
-                let (open_len, close) = if rest.starts_with('[') {
-                    (1, ']')
-                } else {
-                    ('【'.len_utf8(), '】')
-                };
-                let after_open = &rest[open_len..];
-                let matched = INLINE_FAKE_MEDIA_PHRASES.iter().find_map(|phrase| {
-                    let tail = after_open.strip_prefix(phrase)?;
-                    tail.starts_with(close)
-                        .then_some(open_len + phrase.len() + close.len_utf8())
-                });
-                if let Some(token_len) = matched {
-                    if !changed {
-                        scratch.reserve(src.len());
-                        changed = true;
-                    }
-                    scratch.push_str(&src[cursor..start]);
-                    cursor = start + token_len;
-                } else {
-                    if changed {
-                        scratch.push_str(&src[cursor..start + open_len]);
-                    }
-                    cursor = start + open_len;
-                }
-            }
-            if changed {
-                scratch.push_str(&src[cursor..]);
-                scratch.as_str()
-            } else {
-                src
-            }
+        // Remove inline placeholders (`[图片: 描述]`, `[用户发送了一张图片]`, `[已撤回一条消息]`)
+        // outside code blocks and inline backticks.
+        let bare_cleaned = if inside_fence {
+            Cow::Borrowed(raw_line)
         } else {
-            bare_cleaned.as_ref()
+            recall::strip_bare_commands(raw_line)
         };
+        let stripped = if inside_fence {
+            bare_cleaned
+        } else {
+            strip_bracketed_placeholders(bare_cleaned.as_ref(), true)
+        };
+        let line_str: &str = stripped.as_ref();
 
         let trimmed_line = line_str.trim();
         if trimmed_line.is_empty() {

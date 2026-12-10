@@ -2122,11 +2122,12 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
             self_followup: false,
         },
     );
-    // Assistant turns preserve no [date hh:mm | name] prefix, while rendering deterministic quote summary.
+    // Assistant turns preserve no [date hh:mm | name] prefix or own [回复 ...] leak,
+    // while keeping [回复 ...] prefixes on non-own ("user" role) turns.
     let wire: Vec<_> = prompt.turns.iter().map(|t| (t.role.as_str(), t.content.as_str())).collect();
     assert_eq!(wire[1].0, "assistant");
     assert!(!wire[1].1.contains("| 晚晚]"));
-    assert!(wire[1].1.starts_with(r#"[回复 我: "今晚谁来带路"] 我来吧"#));
+    assert_eq!(wire[1].1, "我来吧");
     assert!(!wire[1].1.contains("2026-12-08"));
     assert!(wire[2].1.contains(r#"群友1]: [回复 晚晚: "我来吧"] 顺便带上伞"#));
     assert!(wire[2].1.contains(r#"我]: [回复 群友1: "顺便带上伞"] 我刚才是不是漏看那句"#));
@@ -2558,4 +2559,158 @@ fn group_context_dedups_static_rules_members_and_caps_quote_targets_at_5x28() {
         },
     );
     assert!(prompt_custom_nick.tail.contains(r#""user_nickname":"阿茶""#));
+}
+
+#[test]
+fn w1_unwraps_bracketed_mentions_and_purifies_persisted_history() {
+    let (mut card, mut group, mut speaker) = prompt_fixture();
+    card.id = "card_a".into();
+    card.name = "晚晚".into();
+    group.effective_user_name = "阿茶".into();
+    group.members = vec![
+        GroupMemberDto {
+            card_id: "card_a".into(),
+            nickname: "晚晚".into(),
+            joined_at_ms: 0,
+            role_summary: String::new(),
+            last_spoke_at_ms: None,
+        },
+        GroupMemberDto {
+            card_id: "card_b".into(),
+            nickname: "Claude".into(),
+            joined_at_ms: 0,
+            role_summary: String::new(),
+            last_spoke_at_ms: None,
+        },
+    ];
+
+    assert_eq!(
+        social::unwrap_bracketed_mentions("[@Claude]在吗", "card_a", &group),
+        "@Claude 在吗"
+    );
+    assert_eq!(
+        social::unwrap_bracketed_mentions(
+            "[[@Claude]]，【@阿茶】晚上好 [笑死] [关于 @Claude]",
+            "card_a",
+            &group
+        ),
+        "@Claude，@阿茶 晚上好 [笑死] [关于 @Claude]"
+    );
+
+    let history_rows = vec![
+        message("m1", None, "我", "今晚谁值班"),
+        message("m2", Some("card_b"), "Claude", "[[@晚晚]]来接一下 [@阿茶]一起看 [笑死]"),
+    ];
+    speaker.card_id = "card_a".into();
+    speaker.after_card_id = None;
+    let prompt = formatter::format(
+        &card,
+        &group,
+        &history_rows,
+        formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("m1"),
+            local_offset_minutes: 540,
+            is_system_event: false,
+            quoted: None,
+            now: 1_796_663_120_000,
+            live: None,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: false,
+            photos: vec![],
+            bubbles: 1,
+            memory: Default::default(),
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(prompt.system.contains("直接写 @昵称，别套方括号"));
+    assert!(prompt.turns.iter().any(|t| t.content.contains("@晚晚 来接一下 @阿茶 一起看 [笑死]")));
+    assert!(!prompt.turns.iter().any(|t| t.content.contains("[[@晚晚]]") || t.content.contains("[@阿茶]")));
+}
+
+#[test]
+fn w1_strips_inline_quote_prefixes_backfills_reply_to_and_cleans_body() {
+    let (_, mut group, _) = prompt_fixture();
+    group.effective_user_name = "阿茶".into();
+    let msg_ai = message("msg_ai_1", Some("card_b"), "Claude", "[回复 阿茶: \"早点睡\"] 夜猫子上线了");
+    let msg_user = message("msg_user_2", None, "我", "今晚一起打游戏吗？");
+    // formatter::body strips leaked inline quote prefixes on stored AI messages.
+    assert_eq!(formatter::body(&msg_ai), "夜猫子上线了");
+
+    let (stripped, quote) = formatter::strip_inline_quote_prefix(r#"【回复 阿茶：“今晚一起打游戏”】算我一个"#);
+    assert_eq!(stripped, "算我一个");
+    let (who, excerpt) = quote.unwrap();
+    assert_eq!(who, "阿茶");
+    assert_eq!(excerpt, "今晚一起打游戏");
+
+    let resolved = formatter::resolve_inline_quote_target(
+        &who,
+        &excerpt,
+        &["msg_user_2".into(), "msg_ai_1".into()],
+        &[&msg_ai, &msg_user],
+        &group,
+    );
+    assert_eq!(resolved.as_deref(), Some("msg_user_2"));
+
+    // Normal bracketed text with no 回复 speaker: is left untouched.
+    let (plain, no_quote) = formatter::strip_inline_quote_prefix("[回复率还行] 真的吗");
+    assert_eq!(plain, "[回复率还行] 真的吗");
+    assert!(no_quote.is_none());
+}
+
+#[test]
+fn w1_strips_timestamped_speaker_system_events_and_recalled_placeholders() {
+    let (mut card, mut group, _) = prompt_fixture();
+    card.id = "card_a".into();
+    card.name = "晚[晚]|".into();
+    group.effective_user_name = "阿茶".into();
+    group.members = vec![
+        GroupMemberDto {
+            card_id: "card_a".into(),
+            nickname: "晚[晚]|".into(),
+            joined_at_ms: 0,
+            role_summary: String::new(),
+            last_spoke_at_ms: None,
+        },
+        GroupMemberDto {
+            card_id: "card_b".into(),
+            nickname: "群友B".into(),
+            joined_at_ms: 0,
+            role_summary: String::new(),
+            last_spoke_at_ms: None,
+        },
+    ];
+
+    let raw = concat!(
+        "[群动态 | 2026-12-10 20:20]: 阿茶 拍了拍 你\n",
+        "【群动态】：群友B 加入了群聊\n",
+        "[2026-12-10 20:20 | 群友B]: 这句替别人说的话要删\n",
+        "【2026-12-10 20:20｜晚晚】：这句是我的话\n",
+        "［已撤回一条消息］\n",
+        "前面 [已撤回一条消息] 后面\n",
+        "保留 `[已撤回一条消息]` 反引号\n",
+        "```text\n",
+        "[已撤回一条消息]\n",
+        "```"
+    );
+    let cleaned = formatter::clean_reply(raw, &card, &group);
+    assert_eq!(
+        cleaned,
+        "这句是我的话\n前面 后面\n保留 `[已撤回一条消息]` 反引号\n```text\n[已撤回一条消息]\n```"
+    );
+
+    let own_cleaned = formatter::clean_own_label(
+        "[2026-12-10 20:20 | 晚晚]: 你好\n【已撤回一条消息】\n继续说",
+        [&card.name, &String::new(), &String::new()],
+    );
+    assert_eq!(own_cleaned, "你好\n继续说");
 }
