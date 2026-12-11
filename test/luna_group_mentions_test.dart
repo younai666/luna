@@ -167,7 +167,10 @@ void main() {
             : LunaColors.defaultBackground;
         expect(tint.withValues(alpha: 1), paletteColor);
         expect(tint.a, inExclusiveRange(0, 1));
-        expect(tester.widget<Text>(find.text('👍 2')).style?.color, ink);
+        expect(
+          tester.widget<Text>(find.text('👍 2')).style?.color,
+          LunaBackdropStyle.glassForegroundOf(tester.element(badge)),
+        );
       }
     },
   );

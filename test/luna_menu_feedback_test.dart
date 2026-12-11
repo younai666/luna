@@ -379,10 +379,9 @@ void main() {
     final second = find.text('暂时无法读取这张图片');
     await tester.tap(find.text('show'));
     await tester.pumpAndSettle();
-    final capsule = find.ancestor(
-      of: first,
-      matching: find.byType(LiquidGlassBackdrop),
-    );
+    final capsule = find
+        .ancestor(of: first, matching: find.byType(DecoratedBox))
+        .first;
     expect(
       tester.getCenter(first).dx,
       closeTo(tester.getCenter(capsule).dx, .1),

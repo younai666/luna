@@ -360,7 +360,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             LunaSettingsRow(
               rowKey: SettingsScreen.appearanceEntryKey,
               icon: (color) => LunaGlyph.appearance(size: 20.0, color: color),
-              title: '外观',
+              title: '主题',
               onTap: () => _pushScreen(const AppearanceScreen()),
             ),
           ),

@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/theme/luna_monet.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
@@ -19,6 +22,11 @@ Future<Color?> showLunaColorPalette(
   final anchorBox = anchorContext.findRenderObject()! as RenderBox;
   final anchor = anchorBox.localToGlobal(Offset.zero) & anchorBox.size;
   final reduceMotion = MediaQuery.disableAnimationsOf(anchorContext);
+  final LunaResolvedTheme? anchorResolved = LunaThemeScope.maybeOf(
+    anchorContext,
+  );
+  final prism.ThemeData anchorPrismTheme = prism.Theme.of(anchorContext);
+  final ThemeData anchorMaterialTheme = Theme.of(anchorContext);
   return showGeneralDialog<Color>(
     context: anchorContext,
     barrierDismissible: true,
@@ -76,12 +84,28 @@ Future<Color?> showLunaColorPalette(
                       end: 1.0,
                     ).chain(CurveTween(curve: LunaGlassMotion.ease)),
                   ),
-                  child: _LunaColorPalette(
-                    initialColor: initialColor,
-                    backdrop: backdrop,
-                    editsBackdrop: editsBackdrop,
-                    onPreview: onPreview,
-                  ),
+                  child: anchorResolved == null
+                      ? _LunaColorPalette(
+                          initialColor: initialColor,
+                          backdrop: backdrop,
+                          editsBackdrop: editsBackdrop,
+                          onPreview: onPreview,
+                        )
+                      : LunaThemeScope(
+                          resolved: anchorResolved,
+                          child: prism.Theme(
+                            data: anchorPrismTheme,
+                            child: Theme(
+                              data: anchorMaterialTheme,
+                              child: _LunaColorPalette(
+                                initialColor: initialColor,
+                                backdrop: backdrop,
+                                editsBackdrop: editsBackdrop,
+                                onPreview: onPreview,
+                              ),
+                            ),
+                          ),
+                        ),
                 ),
               ),
             ),
@@ -144,8 +168,12 @@ class _LunaColorPaletteState extends State<_LunaColorPalette> {
   @override
   Widget build(BuildContext context) {
     final color = _selection.toColor();
-    return LunaBackdropStyle(
-      solidColor: widget.editsBackdrop ? color : widget.backdrop,
+    final Color? effectiveBackdrop = widget.editsBackdrop
+        ? color
+        : widget.backdrop;
+    final LunaResolvedTheme? baseResolved = LunaThemeScope.maybeOf(context);
+    final Widget body = LunaBackdropStyle(
+      solidColor: effectiveBackdrop,
       child: Builder(
         builder: (context) {
           final foreground = LunaBackdropStyle.glassForegroundOf(context);
@@ -185,6 +213,24 @@ class _LunaColorPaletteState extends State<_LunaColorPalette> {
             ),
           );
         },
+      ),
+    );
+    if (baseResolved == null || effectiveBackdrop == null) return body;
+    final Brightness targetBrightness = LunaColors.isLight(effectiveBackdrop)
+        ? Brightness.light
+        : Brightness.dark;
+    if (targetBrightness == baseResolved.brightness) return body;
+    final LunaResolvedTheme adapted = LunaThemeResolver.resolve(
+      LunaRustBridge.appearanceConfig.value,
+      platformBrightness: MediaQuery.platformBrightnessOf(context),
+      systemAccent: LunaMonetService.systemAccent.value,
+      brightnessOverride: targetBrightness,
+    );
+    return LunaThemeScope(
+      resolved: adapted,
+      child: prism.Theme(
+        data: adapted.prismTheme,
+        child: Theme(data: adapted.materialTheme, child: body),
       ),
     );
   }

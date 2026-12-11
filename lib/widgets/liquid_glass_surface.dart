@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 
 /// Shared loader/cache for Luna's Impeller optical shaders (`liquid_glass.frag`
 /// and `soft_scroll_edge.frag`) so all controls reuse compiled GPU programs.
@@ -72,25 +73,41 @@ class LiquidGlassShaderCache {
 }
 
 /// Owns the per-widget shader instance while sharing the compiled program.
+/// In `standard` (Material You) surface mode, skips shader allocation entirely
+/// to guarantee zero shader overhead.
 mixin LiquidGlassShaderState<T extends StatefulWidget> on State<T> {
   ui.FragmentShader? _glassShader;
+  bool _shaderEnabled = false;
+  bool _shaderLoading = false;
 
   @protected
-  ui.FragmentShader? get glassShader => _glassShader;
+  ui.FragmentShader? get glassShader => _shaderEnabled ? _glassShader : null;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool enabled =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    if (enabled == _shaderEnabled) return;
+    _shaderEnabled = enabled;
+    if (!enabled) {
+      _glassShader?.dispose();
+      _glassShader = null;
+      return;
+    }
     final cached = LiquidGlassShaderCache.cached;
     if (cached != null) {
       _glassShader = cached.fragmentShader();
-    } else {
-      LiquidGlassShaderCache.load().then((program) {
-        if (mounted && program != null) {
-          setState(() => _glassShader = program.fragmentShader());
-        }
-      });
+      return;
     }
+    if (_shaderLoading) return;
+    _shaderLoading = true;
+    LiquidGlassShaderCache.load().then((program) {
+      _shaderLoading = false;
+      if (mounted && _shaderEnabled && program != null) {
+        setState(() => _glassShader = program.fragmentShader());
+      }
+    });
   }
 
   @override
@@ -329,12 +346,19 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
 
   @override
   RenderLiquidGlassBackdrop createRenderObject(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final ({Color fill, Color border})? tonal = isStandard
+        ? _resolveTonalColors(context)
+        : null;
     return RenderLiquidGlassBackdrop(
-      shader: shader,
+      shader: isStandard ? null : shader,
       dpr: dpr,
       geometryBuilder: geometryBuilder,
       repaint: repaint,
       tone: LunaBackdropStyle.glassToneOf(context),
+      tonalFill: tonal?.fill,
+      tonalBorder: tonal?.border,
       ancestorRepaints: _ancestorRepaintsOf(context),
       fastPredicates: LiquidGlassTransformScope.fastPredicatesOf(context),
     );
@@ -345,14 +369,34 @@ class LiquidGlassBackdrop extends SingleChildRenderObjectWidget {
     BuildContext context,
     covariant RenderLiquidGlassBackdrop renderObject,
   ) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final ({Color fill, Color border})? tonal = isStandard
+        ? _resolveTonalColors(context)
+        : null;
     renderObject
-      ..shader = shader
+      ..shader = isStandard ? null : shader
       ..dpr = dpr
       ..geometryBuilder = geometryBuilder
       ..repaint = repaint
       ..tone = LunaBackdropStyle.glassToneOf(context)
+      ..tonalFill = tonal?.fill
+      ..tonalBorder = tonal?.border
       ..ancestorRepaints = _ancestorRepaintsOf(context)
       ..fastPredicates = LiquidGlassTransformScope.fastPredicatesOf(context);
+  }
+
+  static ({Color fill, Color border}) _resolveTonalColors(
+    BuildContext context,
+  ) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+    final Color base = prism.SurfaceLevel.floatingOf(scheme).colorOf(scheme);
+    final bool dark = scheme.brightness == Brightness.dark;
+    return (
+      fill: overWallpaper ? base.withValues(alpha: dark ? 0.86 : 0.90) : base,
+      border: scheme.outlineVariant.withValues(alpha: dark ? 0.34 : 0.26),
+    );
   }
 }
 
@@ -365,6 +409,8 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     required LiquidGlassGeometryBuilder geometryBuilder,
     required Listenable? repaint,
     LunaGlassTone tone = LunaGlassTone.ambient,
+    Color? tonalFill,
+    Color? tonalBorder,
     List<Listenable> ancestorRepaints = const <Listenable>[],
     List<bool Function()> fastPredicates = const <bool Function()>[],
   }) {
@@ -373,6 +419,8 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
     _geometryBuilder = geometryBuilder;
     _repaint = repaint;
     _tone = tone;
+    _tonalFill = tonalFill;
+    _tonalBorder = tonalBorder;
     _ancestorRepaints = ancestorRepaints;
     _fastPredicates = fastPredicates;
   }
@@ -418,6 +466,20 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
   set tone(LunaGlassTone value) {
     if (_tone == value) return;
     _tone = value;
+    markNeedsPaint();
+  }
+
+  Color? _tonalFill;
+  set tonalFill(Color? value) {
+    if (_tonalFill == value) return;
+    _tonalFill = value;
+    markNeedsPaint();
+  }
+
+  Color? _tonalBorder;
+  set tonalBorder(Color? value) {
+    if (_tonalBorder == value) return;
+    _tonalBorder = value;
     markNeedsPaint();
   }
 
@@ -744,6 +806,24 @@ class RenderLiquidGlassBackdrop extends RenderProxyBox {
         rect.shift(offset).deflate(0.8),
         Radius.circular(r),
       );
+      final Color? tonalFill = _tonalFill;
+      if (tonalFill != null) {
+        final Color resolvedFill = g.overlayStyle == LiquidGlassOverlayStyle.clear
+            ? LunaColors.pureBlack.withValues(alpha: .56)
+            : tonalFill;
+        canvas.drawRRect(rrect, Paint()..color = resolvedFill);
+        final Color? tonalBorder = _tonalBorder;
+        if (tonalBorder != null) {
+          canvas.drawRRect(
+            rrect,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 0.75
+              ..color = tonalBorder,
+          );
+        }
+        return;
+      }
       final fill = switch ((_tone, g.overlayStyle)) {
         (LunaGlassTone.light, _) => _lightFallbackFillPaint,
         (_, LiquidGlassOverlayStyle.clear) => _clearOverlayFallbackFillPaint,
@@ -971,6 +1051,60 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+      final Color base = prism.SurfaceLevel.floatingOf(scheme).colorOf(scheme);
+      final Color fill = overWallpaper
+          ? base.withValues(
+              alpha: scheme.brightness == Brightness.dark ? 0.84 : 0.90,
+            )
+          : base;
+      final BorderSide side = overWallpaper
+          ? BorderSide(
+              color: scheme.outlineVariant.withValues(
+                alpha: scheme.brightness == Brightness.dark ? 0.34 : 0.28,
+              ),
+              width: 0.65,
+            )
+          : BorderSide.none;
+      return Semantics(
+        button: true,
+        label: widget.semanticsLabel,
+        child: SizedBox(
+          width: widget.size,
+          height: widget.size,
+          child: DecoratedBox(
+            decoration: ShapeDecoration(
+              shape: const CircleBorder(),
+              shadows: <BoxShadow>[
+                BoxShadow(
+                  color: scheme.shadow.withValues(
+                    alpha: scheme.brightness == Brightness.dark ? 0.24 : 0.08,
+                  ),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: prism.PressSurface(
+              fill: fill,
+              shape: const CircleBorder(),
+              side: side,
+              clipsChild: true,
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                widget.onTap();
+              },
+              child: Center(child: widget.child),
+            ),
+          ),
+        ),
+      );
+    }
+
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     // Small internal padding allows viscoelastic squash/stretch inside the
     // glass shader without changing the button's external layout footprint.
@@ -1179,8 +1313,71 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
 
   @override
   Widget build(BuildContext context) {
-    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final bool isInteractive = widget.interactive || widget.onTap != null;
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+      final prism.SurfaceLevel nextLevel =
+          widget.overlayStyle == LiquidGlassOverlayStyle.frosted
+          ? prism.SurfaceLevel.floatingOf(scheme)
+          : context.raisedSurfaceLevel;
+      final Color base = nextLevel.colorOf(scheme);
+      final Color fill = switch (widget.overlayStyle) {
+        LiquidGlassOverlayStyle.clear => scheme.scrim.withValues(alpha: 0.56),
+        LiquidGlassOverlayStyle.frosted => base.withValues(
+          alpha: scheme.brightness == Brightness.dark ? 0.90 : 0.94,
+        ),
+        LiquidGlassOverlayStyle.none =>
+          overWallpaper
+              ? base.withValues(
+                  alpha: scheme.brightness == Brightness.dark ? 0.84 : 0.88,
+                )
+              : base,
+      };
+      final BorderSide side =
+          overWallpaper || widget.overlayStyle == LiquidGlassOverlayStyle.frosted
+          ? BorderSide(
+              color: scheme.outlineVariant.withValues(
+                alpha: scheme.brightness == Brightness.dark ? 0.30 : 0.22,
+              ),
+              width: 0.65,
+            )
+          : BorderSide.none;
+      final RoundedSuperellipseBorder shape = prism.AppShape.all(
+        widget.borderRadius,
+      );
+      final EdgeInsets resolvedPadding = widget.padding.resolve(
+        Directionality.of(context),
+      );
+      Widget content = prism.PressSurface(
+        fill: fill,
+        shape: shape,
+        side: side,
+        padding: resolvedPadding,
+        inert: !isInteractive,
+        showsHover: isInteractive,
+        clipsChild: true,
+        onPressed: widget.onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                widget.onTap!();
+              },
+        child: prism.SurfaceScope(level: nextLevel, child: widget.child),
+      );
+      if (widget.semanticsLabel != null) {
+        content = Semantics(
+          button: widget.onTap != null,
+          label: widget.semanticsLabel,
+          child: content,
+        );
+      }
+      return content;
+    }
+
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
     Widget content = LiquidGlassBackdrop(
       shader: glassShader,
       dpr: dpr,

@@ -628,7 +628,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (BuildContext context, AppearanceConfigDto appearance, _) {
-        final Color accent = Color(appearance.accentColor);
+        final Color accent = LunaThemeScope.of(context).accentColor;
         return PopScope<Object?>(
           canPop: !isModelPickerOpen,
           onPopInvokedWithResult: (bool didPop, Object? _) {

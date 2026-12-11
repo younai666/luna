@@ -7,7 +7,7 @@ import 'package:luna/main.dart';
 import 'package:luna/luna_home_page.dart';
 import 'package:luna/screens/startup_agreement.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
-import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 
 const _vault = MethodChannel('com.luna.luna/vault');
@@ -227,15 +227,17 @@ void main() {
     (tester) async {
       final appearance = LunaRustBridge.appearanceConfig;
       final previous = appearance.value;
-      appearance.value = const AppearanceConfigDto(
+      appearance.value = lunaDefaultAppearance.copyWith(
         presetId: 'custom_colors',
         accentColor: 0xFF5BB8FF,
         chatBgColor: LunaColors.warmIvoryArgb,
         chatBgImagePath: '',
         settingsBgColor: LunaColors.defaultBackgroundArgb,
         settingsBgImagePath: '',
-        userBubbleColor: LunaColors.defaultUserBubbleArgb,
-        aiBubbleColor: LunaColors.defaultAiBubbleArgb,
+        customColorMask:
+            LunaCustomColorBit.accent |
+            LunaCustomColorBit.chatBg |
+            LunaCustomColorBit.homeBg,
       );
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 470);

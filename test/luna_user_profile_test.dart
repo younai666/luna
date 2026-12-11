@@ -3,8 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_user_profile.dart';
-import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
@@ -42,15 +42,11 @@ void main() {
       addTearDown(LunaRustBridge.useMockMemoryApi(api));
       final appearance = LunaRustBridge.appearanceConfig;
       final original = appearance.value;
-      appearance.value = AppearanceConfigDto(
-        presetId: original.presetId,
-        accentColor: original.accentColor,
-        chatBgColor: original.chatBgColor,
+      appearance.value = original.copyWith(
         chatBgImagePath: '',
         settingsBgColor: background,
         settingsBgImagePath: '',
-        userBubbleColor: original.userBubbleColor,
-        aiBubbleColor: original.aiBubbleColor,
+        customColorMask: LunaCustomColorBit.homeBg,
       );
       addTearDown(() => appearance.value = original);
       await LunaUserProfile.load();

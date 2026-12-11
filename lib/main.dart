@@ -3,11 +3,13 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:luna/screens/startup_agreement.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_appearance.dart';
+import 'package:luna/theme/luna_monet.dart';
+import 'package:luna/theme/luna_prism_localizations.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_page_route.dart';
@@ -19,14 +21,10 @@ import 'luna_home_page.dart';
 final _appNavigator = GlobalKey<NavigatorState>();
 Timer? _pendingUpdateCheck;
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   configureLunaSystemUi();
-  // Pre-warm both Impeller optical shaders in parallel with widget tree build.
-  runLunaDetached(
-    LiquidGlassShaderCache.preloadAll(),
-    LunaEvent.backgroundFailed,
-  );
+  await LunaMonetService.refreshSystemAccent();
   runApp(
     const LunaApp(
       onEnter: _scheduleLunaUpdateCheck,
@@ -40,12 +38,51 @@ void main() {
         '${ui.ImageFilter.isShaderFilterSupported}',
       );
     }
-    runLunaDetached(LunaRustBridge.ensureInitialized(), LunaEvent.engineFailed);
+    runLunaDetached(_initEngineAndTheme(), LunaEvent.engineFailed);
     Timer(const Duration(seconds: 1), () {
       LunaDiagnostics.record(LunaEvent.launch);
       runLunaDetached(LunaDiagnostics.initialize(), LunaEvent.storageFailed);
     });
   });
+}
+
+Future<void> _initEngineAndTheme() async {
+  await LunaRustBridge.ensureInitialized();
+  final AppearanceConfigDto cfg = LunaRustBridge.appearanceConfig.value;
+  if (cfg.parsedSurfaceStyle == LunaSurfaceStyle.liquidGlass) {
+    unawaited(LiquidGlassShaderCache.preloadAll());
+  }
+  await _backfillWallpaperSeeds(cfg);
+}
+
+Future<void> _backfillWallpaperSeeds(AppearanceConfigDto cfg) async {
+  int nextHomeSeed = cfg.homeWallpaperSeed;
+  int nextChatSeed = cfg.chatWallpaperSeed;
+  bool changed = false;
+  if (cfg.settingsBgImagePath.isNotEmpty && nextHomeSeed == 0) {
+    nextHomeSeed = await LunaMonetService.extractWallpaperSeed(
+      cfg.settingsBgImagePath,
+    );
+    changed = nextHomeSeed != 0;
+  }
+  if (cfg.chatBgImagePath.isNotEmpty && nextChatSeed == 0) {
+    nextChatSeed = await LunaMonetService.extractWallpaperSeed(
+      cfg.chatBgImagePath,
+    );
+    changed = changed || nextChatSeed != 0;
+  }
+  if (!changed) return;
+  final AppearanceConfigDto latest = LunaRustBridge.appearanceConfig.value;
+  if (latest.settingsBgImagePath != cfg.settingsBgImagePath ||
+      latest.chatBgImagePath != cfg.chatBgImagePath) {
+    return;
+  }
+  await LunaRustBridge.updateAppearance(
+    latest.copyWith(
+      homeWallpaperSeed: nextHomeSeed != 0 ? nextHomeSeed : null,
+      chatWallpaperSeed: nextChatSeed != 0 ? nextChatSeed : null,
+    ),
+  );
 }
 
 void _scheduleLunaUpdateCheck() {
@@ -65,7 +102,7 @@ void _scheduleLunaUpdateCheck() {
   });
 }
 
-class LunaApp extends StatelessWidget {
+class LunaApp extends StatefulWidget {
   const LunaApp({super.key, this.onEnter, this.onResume, this.chatCompletion});
 
   final VoidCallback? onEnter;
@@ -74,25 +111,66 @@ class LunaApp extends StatelessWidget {
   final LunaChatCompletion? chatCompletion;
 
   @override
+  State<LunaApp> createState() => _LunaAppState();
+}
+
+class _LunaAppState extends State<LunaApp> with WidgetsBindingObserver {
+  late final Listenable _themeListenable = Listenable.merge(<Listenable>[
+    LunaRustBridge.appearanceConfig,
+    LunaMonetService.systemAccent,
+  ]);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(LunaMonetService.refreshSystemAccent());
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<AppearanceConfigDto>(
-      valueListenable: LunaRustBridge.appearanceConfig,
-      builder: (BuildContext context, AppearanceConfigDto appearance, _) {
+    final Brightness platformBrightness = MediaQuery.platformBrightnessOf(
+      context,
+    );
+    return AnimatedBuilder(
+      animation: _themeListenable,
+      builder: (BuildContext context, _) {
+        final AppearanceConfigDto appearance =
+            LunaRustBridge.appearanceConfig.value;
+        final LunaResolvedTheme resolved = LunaThemeResolver.resolve(
+          appearance,
+          platformBrightness: platformBrightness,
+          systemAccent: LunaMonetService.systemAccent.value,
+        );
         return MaterialApp(
           title: 'Luna',
           navigatorKey: _appNavigator,
           debugShowCheckedModeBanner: false,
-          theme: buildLunaTheme(accentColor: Color(appearance.accentColor)),
-          builder: (_, child) => AnnotatedRegion<SystemUiOverlayStyle>(
-            value: lunaDarkUiOverlayStyle,
-            child: child!,
-          ),
+          theme: resolved.materialTheme,
+          darkTheme: resolved.materialTheme,
+          themeMode: resolved.themeMode,
+          localizationsDelegates: lunaLocalizationsDelegates,
+          supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en')],
+          builder: (BuildContext context, Widget? child) =>
+              LunaPrismHost(resolved: resolved, child: child!),
           home: LunaStartupAgreement(
-            onEnter: onEnter,
+            onEnter: widget.onEnter,
             child: LunaRootRouteParallaxHost(
               child: LunaHomePage(
-                chatCompletion: chatCompletion,
-                onResume: onResume,
+                chatCompletion: widget.chatCompletion,
+                onResume: widget.onResume,
               ),
             ),
           ),

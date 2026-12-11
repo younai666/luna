@@ -387,11 +387,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         ? LunaChatFeed.userBubbleKey(message.id)
         : LunaChatFeed.aiBubbleKey(message.id);
 
-    final AppearanceConfigDto appearance =
-        LunaRustBridge.appearanceConfig.value;
+    final LunaResolvedTheme resolved = LunaThemeScope.of(context);
     final Color bubbleColor = message.isUser
-        ? Color(appearance.userBubbleColor)
-        : Color(appearance.aiBubbleColor);
+        ? resolved.userBubbleColor
+        : resolved.aiBubbleColor;
     final foreground = LunaColors.onFill(bubbleColor);
     final textStyle = _bubbleTextStyle.copyWith(color: foreground);
     final borderColor = LunaColors.bubbleBorder(
@@ -433,7 +432,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                     message.text,
                     ranges,
                     LunaColors.accentOnFill(
-                      Color(appearance.accentColor),
+                      resolved.accentColor,
                       bubbleColor,
                     ),
                   ),

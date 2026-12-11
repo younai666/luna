@@ -6,6 +6,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/models/luna_chat_models.dart' show LunaTopPillStatus;
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
@@ -29,7 +30,7 @@ class LunaTopStatusLiquidPill extends StatefulWidget {
     required this.accentColor,
     this.status,
     this.typingText,
-    this.height = 44.0,
+    this.height = 46.0,
     this.minWidth = 96.0,
     this.maxWidth = 236.0,
     this.heartEasterEggChance = 0.18,
@@ -412,6 +413,133 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
             ? safeName
             : widget._typingLabel;
 
+        final bool isStandard =
+            LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+        final Widget pillContent = ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              if (nameOpacity > 0.01)
+                Transform.scale(
+                  scale: nameScale,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                    child: Text(
+                      safeName,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: _nameTextStyle.copyWith(
+                        color: foreground.withValues(
+                          alpha: foreground.a * nameAlpha,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (statusOpacity > 0.01)
+                Transform.scale(
+                  scale: statusScale,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Flexible(
+                          child: AnimatedSwitcher(
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 220),
+                            child: FittedBox(
+                              key: ValueKey(_displayedTypingLabel),
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                _displayedTypingLabel,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: _statusTextStyle.copyWith(
+                                  color: foreground.withValues(
+                                    alpha: foreground.a * statusAlpha,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5.0),
+                        LunaTypingIndicator(
+                          active: activeStatus == LunaTopPillStatus.typing,
+                          opacity: statusAlpha,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+
+        final Widget pillSurface;
+        if (isStandard) {
+          final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+          final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+          final bool isDark = scheme.brightness == Brightness.dark;
+          final Color base = prism.SurfaceLevel.floatingOf(
+            scheme,
+          ).colorOf(scheme);
+          final Color fill = overWallpaper
+              ? base.withValues(alpha: isDark ? 0.84 : 0.90)
+              : base;
+          pillSurface = DecoratedBox(
+            decoration: ShapeDecoration(
+              color: fill,
+              shape: StadiumBorder(
+                side: overWallpaper
+                    ? BorderSide(
+                        color: scheme.outlineVariant.withValues(
+                          alpha: isDark ? 0.34 : 0.28,
+                        ),
+                        width: 0.65,
+                      )
+                    : BorderSide.none,
+              ),
+              shadows: <BoxShadow>[
+                BoxShadow(
+                  color: scheme.shadow.withValues(alpha: isDark ? 0.24 : 0.08),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: pillContent,
+          );
+        } else {
+          pillSurface = LiquidGlassBackdrop(
+            shader: glassShader,
+            dpr: dpr,
+            repaint: _paintListenable,
+            geometryBuilder: (Size boxSize) => LiquidGlassGeometry(
+              barRect: Rect.fromLTWH(
+                0.5,
+                0.5,
+                math.max(2.0, boxSize.width - 1.0),
+                math.max(2.0, boxSize.height - 1.0),
+              ),
+              barRadius: radius,
+              touchLocal: _tapTouchLocal,
+              press: liquidPress,
+              ripple: liquidRipple,
+              timeRadians: morph * math.pi + tapImp * math.pi * 1.1,
+              rimIntensity: 0.72 + 0.14 * liquidRipple,
+              frostStrength: speedNorm > 0.15 ? 0.0 : 0.36,
+              rimAngleRad: -0.18 + morph * 0.36 + tapRipple * 0.25,
+            ),
+            child: pillContent,
+          );
+        }
+
         return Semantics(
           liveRegion: true,
           button: true,
@@ -431,101 +559,7 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
               child: SizedBox(
                 width: width,
                 height: widget.height,
-                child: LiquidGlassBackdrop(
-                  shader: glassShader,
-                  dpr: dpr,
-                  repaint: _paintListenable,
-                  geometryBuilder: (Size boxSize) => LiquidGlassGeometry(
-                    barRect: Rect.fromLTWH(
-                      0.5,
-                      0.5,
-                      math.max(2.0, boxSize.width - 1.0),
-                      math.max(2.0, boxSize.height - 1.0),
-                    ),
-                    barRadius: radius,
-                    touchLocal: _tapTouchLocal,
-                    press: liquidPress,
-                    ripple: liquidRipple,
-                    timeRadians: morph * math.pi + tapImp * math.pi * 1.1,
-                    rimIntensity: 0.72 + 0.14 * liquidRipple,
-                    frostStrength: speedNorm > 0.15 ? 0.0 : 0.36,
-                    rimAngleRad: -0.18 + morph * 0.36 + tapRipple * 0.25,
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(radius),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: <Widget>[
-                        if (nameOpacity > 0.01)
-                          Transform.scale(
-                            scale: nameScale,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16.0,
-                              ),
-                              child: Text(
-                                safeName,
-                                maxLines: 1,
-                                softWrap: false,
-                                overflow: TextOverflow.ellipsis,
-                                style: _nameTextStyle.copyWith(
-                                  color: foreground.withValues(
-                                    alpha: foreground.a * nameAlpha,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (statusOpacity > 0.01)
-                          Transform.scale(
-                            scale: statusScale,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16.0,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: <Widget>[
-                                  Flexible(
-                                    child: AnimatedSwitcher(
-                                      duration:
-                                          MediaQuery.disableAnimationsOf(
-                                            context,
-                                          )
-                                          ? Duration.zero
-                                          : const Duration(milliseconds: 220),
-                                      child: FittedBox(
-                                        key: ValueKey(_displayedTypingLabel),
-                                        fit: BoxFit.scaleDown,
-                                        child: Text(
-                                          _displayedTypingLabel,
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          style: _statusTextStyle.copyWith(
-                                            color: foreground.withValues(
-                                              alpha: foreground.a * statusAlpha,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 5.0),
-                                  LunaTypingIndicator(
-                                    active:
-                                        activeStatus ==
-                                        LunaTopPillStatus.typing,
-                                    opacity: statusAlpha,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+                child: pillSurface,
               ),
             ),
           ),

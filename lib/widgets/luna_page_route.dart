@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 
@@ -256,9 +256,7 @@ class LunaRootRouteParallaxHost extends StatelessWidget {
         final double screenW = MediaQuery.sizeOf(context).width;
         final double shiftX = -s * screenW * 0.24;
         final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);
-        final Color bg = Color(
-          LunaRustBridge.appearanceConfig.value.settingsBgColor,
-        );
+        final Color bg = LunaThemeScope.of(context).homeBackgroundColor;
         return ColoredBox(
           color: bg,
           child: Stack(

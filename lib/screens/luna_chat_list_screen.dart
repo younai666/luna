@@ -499,7 +499,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                 final bool isLight =
                     LunaBackdropStyle.glassToneOf(context) ==
                     LunaGlassTone.light;
-                final Color accent = Color(appearance.accentColor);
+                final Color accent = LunaThemeScope.of(context).accentColor;
                 final double dockMargin =
                     LunaFloatingNavigationDock.bottomMarginOf(context);
 
@@ -580,7 +580,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                             rotateIconOnOpen: true,
                             semanticsLabel: '添加角色与更多操作',
                             iconBuilder: (_, color) =>
-                                LunaGlyph.plus(size: 19.0, color: color),
+                                LunaGlyph.plus(size: 21.0, color: color),
                             actionsBuilder: _buildPlusMenuActions,
                             onSelected: (action) => action(),
                           ),

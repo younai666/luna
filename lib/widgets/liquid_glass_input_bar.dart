@@ -11,6 +11,7 @@ import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -425,7 +426,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
           ? Brightness.dark
           : Brightness.light,
       textInputAction: TextInputAction.newline,
-      cursorColor: Color(LunaRustBridge.appearanceConfig.value.accentColor),
+      cursorColor: LunaThemeScope.of(context).accentColor,
       cursorWidth: 2.0,
       cursorRadius: const Radius.circular(1.2),
       style: TextStyle(
@@ -523,6 +524,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                           child: Transform.scale(
                             scale: 1 - .15 * progress,
                             child: LunaGlyph.plus(
+                              size: 21.5,
+                              fill: 0.25,
                               color: widget.moreOpen
                                   ? LunaColors.onFill(accent)
                                   : foreground,
@@ -862,7 +865,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (context, appearance, textField) {
-        final accent = Color(appearance.accentColor);
+        final accent = LunaThemeScope.of(context).accentColor;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: <Widget>[
@@ -991,16 +994,27 @@ class LunaSendButtonFace extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final LunaResolvedTheme? resolved = LunaThemeScope.maybeOf(context);
+    final bool isStandard =
+        resolved == null || resolved.surfaceStyle == LunaSurfaceStyle.standard;
     final surface =
         LunaBackdropStyle.solidColorOf(context) ??
         Theme.of(context).colorScheme.surface;
     final fill = Color.alphaBlend(accent, surface);
-    final borderColor = foreground.withValues(alpha: .24);
-    final glyph = LunaColors.onFill(fill);
+    final Color? borderColor = isStandard
+        ? null
+        : foreground.withValues(alpha: .24);
+    final prism.ColorScheme? prismScheme = resolved != null
+        ? prism.Theme.of(context).colorScheme
+        : null;
+    final Color glyph =
+        prismScheme != null && fill.toARGB32() == prismScheme.primary.toARGB32()
+        ? prismScheme.onPrimary
+        : LunaColors.onFill(fill);
 
     return AnimatedBuilder(
       animation: launchAnimation,
-      child: LunaGlyph.upArrow(color: glyph),
+      child: LunaGlyph.upArrow(size: 21.0, fill: 0.65, color: glyph),
       builder: (context, arrow) {
         final double t = launchAnimation.value;
         final double pulse = math.sin(t * math.pi * 2.0) * math.exp(-t * 3.8);
@@ -1033,7 +1047,9 @@ class LunaSendButtonFace extends StatelessWidget {
               decoration: BoxDecoration(
                 color: fill,
                 shape: BoxShape.circle,
-                border: Border.all(color: borderColor, width: 0.6),
+                border: borderColor == null
+                    ? null
+                    : Border.all(color: borderColor, width: 0.6),
               ),
               child: Center(
                 child: FadeTransition(

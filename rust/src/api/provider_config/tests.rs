@@ -1094,14 +1094,57 @@ fn persisted_state_never_writes_api_key_to_disk() {
         chat_bg_color: 0xFF070C12,
         chat_bg_image_path: String::new(),
         settings_bg_color: 0xFF070C12,
-        settings_bg_image_path: String::new(),
+        settings_bg_image_path: "wallpapers/home.jpg".to_string(),
         user_bubble_color: 0xFF143552,
         ai_bubble_color: 0xFF1E242D,
+        surface_style: "liquid_glass".to_string(),
+        theme_mode: "dark".to_string(),
+        pure_black: true,
+        color_style: "tinted".to_string(),
+        monet_enabled: true,
+        home_wallpaper_seed: 0x00446688,
+        chat_wallpaper_seed: 0x00112233, // Cleared when chat_bg_image_path is empty
+        custom_color_mask: 0xFF,         // Masked to valid 5-bit custom color flags
     })
     .unwrap();
     assert_eq!(saved_appearance.preset_id, APPEARANCE_COLOR_CONFIG_ID);
     assert_eq!(saved_appearance.accent_color, 0xFF5BB8FF);
+    assert_eq!(saved_appearance.surface_style, "liquid_glass");
+    assert_eq!(saved_appearance.theme_mode, "dark");
+    assert!(saved_appearance.pure_black);
+    assert_eq!(saved_appearance.color_style, "tinted");
+    assert!(saved_appearance.monet_enabled);
+    assert_eq!(saved_appearance.home_wallpaper_seed, 0xFF446688);
+    assert_eq!(saved_appearance.chat_wallpaper_seed, 0);
+    assert_eq!(saved_appearance.custom_color_mask, 0x1F);
     assert_eq!(load_appearance_config().user_bubble_color, 0xFF143552);
 
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn appearance_new_theme_fields_default_cleanly_on_legacy_json() {
+    let legacy: PersistedState = serde_json::from_str(
+        r#"{
+            "appearance": {
+                "preset_id": "custom_colors",
+                "accent_color": 4294538152,
+                "chat_bg_color": 4294241245,
+                "chat_bg_image_path": "",
+                "settings_bg_color": 4294241245,
+                "settings_bg_image_path": "",
+                "user_bubble_color": 4283906187,
+                "ai_bubble_color": 4281084976
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.appearance.surface_style, "standard");
+    assert_eq!(legacy.appearance.theme_mode, "system");
+    assert!(!legacy.appearance.pure_black);
+    assert_eq!(legacy.appearance.color_style, "vivid");
+    assert!(legacy.appearance.monet_enabled);
+    assert_eq!(legacy.appearance.home_wallpaper_seed, 0);
+    assert_eq!(legacy.appearance.chat_wallpaper_seed, 0);
+    assert_eq!(legacy.appearance.custom_color_mask, 0);
 }

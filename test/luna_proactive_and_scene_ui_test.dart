@@ -52,15 +52,13 @@ void main() {
       LunaColors.warmIvoryArgb,
       LunaColors.defaultBackgroundArgb,
     ]) {
-      LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
-        presetId: lunaDefaultAppearance.presetId,
-        accentColor: lunaDefaultAppearance.accentColor,
+      LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance.copyWith(
         chatBgColor: bgColor,
         chatBgImagePath: '',
         settingsBgColor: bgColor,
         settingsBgImagePath: '',
-        userBubbleColor: lunaDefaultAppearance.userBubbleColor,
-        aiBubbleColor: lunaDefaultAppearance.aiBubbleColor,
+        customColorMask:
+            LunaCustomColorBit.chatBg | LunaCustomColorBit.homeBg,
       );
 
       await tester.pumpWidget(

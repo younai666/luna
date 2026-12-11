@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 
 @immutable
 class LunaDockDestination {
@@ -15,11 +16,13 @@ class LunaDockDestination {
     required this.key,
     required this.label,
     required this.icon,
+    this.progressIcon,
   });
 
   final Key key;
   final String label;
   final Widget Function(Color color, bool selected) icon;
+  final Widget Function(Color color, double fill)? progressIcon;
 }
 
 /// Floating Liquid Glass capsule navigation dock modeled after FlClash /
@@ -354,13 +357,26 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme prismScheme = prism.Theme.of(context).colorScheme;
+    final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final double bottomMargin = LunaFloatingNavigationDock.bottomMarginOf(
       context,
     );
     final LunaGlassTone tone = LunaBackdropStyle.glassToneOf(context);
-    final bool isLight = tone == LunaGlassTone.light;
-    final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final bool isLight = isStandard
+        ? prismScheme.brightness == Brightness.light
+        : tone == LunaGlassTone.light;
+    final Color foreground = isStandard
+        ? prismScheme.onSurface
+        : LunaBackdropStyle.glassForegroundOf(context);
+    final Color standardFill = prism.SurfaceLevel.floatingOf(prismScheme)
+        .colorOf(prismScheme)
+        .withValues(
+          alpha: overWallpaper ? (isLight ? 0.90 : 0.86) : 1.0,
+        );
     final double maxDockWidth =
         _count * LunaFloatingNavigationDock._maxItemExtent +
         LunaFloatingNavigationDock._barPadding * 4.0;
@@ -427,11 +443,11 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                   ),
                   child: ClipPath(
                     clipper: const ShapeBorderClipper(shape: StadiumBorder()),
-                    child: LiquidGlassBackdrop(
-                      shader: glassShader,
+                    child: _wrapBarSurface(
+                      isStandard: isStandard,
+                      standardFill: standardFill,
+                      prismScheme: prismScheme,
                       dpr: dpr,
-                      geometryBuilder: _resolveBarGeometry,
-                      repaint: _glassMotion,
                       child: Listener(
                         behavior: HitTestBehavior.opaque,
                         onPointerDown: _handlePointerDown,
@@ -451,8 +467,6 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                               return Stack(
                                 clipBehavior: Clip.none,
                                 children: <Widget>[
-                                  // Pure crystal GPU refractive Liquid Glass lens pill
-                                  // (zero milky white plastic fill)
                                   Positioned.fill(
                                     child: IgnorePointer(
                                       child: _CrystalLiquidLens(
@@ -462,6 +476,9 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                                         jelly: _jelly,
                                         count: _count,
                                         isLight: isLight,
+                                        standardFill: isStandard
+                                            ? prismScheme.primaryContainer
+                                            : null,
                                       ),
                                     ),
                                   ),
@@ -483,6 +500,9 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                                             lift: _lift,
                                             isLight: isLight,
                                             foreground: foreground,
+                                            activeForeground: isStandard
+                                                ? prismScheme.onPrimaryContainer
+                                                : null,
                                             accent: widget.accentColor,
                                             onActivate: () {
                                               if (i != widget.selectedIndex) {
@@ -510,6 +530,37 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
       ),
     );
   }
+  Widget _wrapBarSurface({
+    required bool isStandard,
+    required Color standardFill,
+    required prism.ColorScheme prismScheme,
+    required double dpr,
+    required Widget child,
+  }) {
+    if (isStandard) {
+      return DecoratedBox(
+        decoration: ShapeDecoration(
+          color: standardFill,
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: prismScheme.outlineVariant.withValues(
+                alpha: prismScheme.brightness == Brightness.dark ? 0.34 : 0.26,
+              ),
+              width: 0.7,
+            ),
+          ),
+        ),
+        child: child,
+      );
+    }
+    return LiquidGlassBackdrop(
+      shader: glassShader,
+      dpr: dpr,
+      geometryBuilder: _resolveBarGeometry,
+      repaint: _glassMotion,
+      child: child,
+    );
+  }
 }
 
 /// Pure crystal sliding lens rendered cleanly inside the dock's outer
@@ -526,6 +577,7 @@ class _CrystalLiquidLens extends StatelessWidget {
     required this.jelly,
     required this.count,
     required this.isLight,
+    this.standardFill,
   });
 
   final Listenable repaint;
@@ -534,6 +586,7 @@ class _CrystalLiquidLens extends StatelessWidget {
   final LunaSpringValue jelly;
   final int count;
   final bool isLight;
+  final Color? standardFill;
 
   Rect _computeLensRect(Size size) {
     if (count <= 0 || size.isEmpty) return Rect.zero;
@@ -568,6 +621,7 @@ class _CrystalLiquidLens extends StatelessWidget {
         rectResolver: _computeLensRect,
         lift: lift,
         isLight: isLight,
+        standardFill: standardFill,
       ),
     );
   }
@@ -581,11 +635,13 @@ class _CrystalLensRimPainter extends CustomPainter {
     required this.rectResolver,
     required this.lift,
     required this.isLight,
+    this.standardFill,
   }) : super(repaint: repaint);
 
   final Rect Function(Size size) rectResolver;
   final LunaSpringValue lift;
   final bool isLight;
+  final Color? standardFill;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -594,6 +650,15 @@ class _CrystalLensRimPainter extends CustomPainter {
     final double l = lift.value.clamp(0.0, 1.0);
     final double radius = rect.height * 0.5;
     final RRect pill = RRect.fromRectAndRadius(rect, Radius.circular(radius));
+
+    final Color? tonal = standardFill;
+    if (tonal != null) {
+      canvas.drawRRect(
+        pill,
+        Paint()..color = tonal.withValues(alpha: 0.92 + 0.08 * l),
+      );
+      return;
+    }
 
     if (isLight) {
       // Centered soft floating shadow under the crystal lens on light glass.
@@ -644,7 +709,8 @@ class _CrystalLensRimPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CrystalLensRimPainter oldDelegate) =>
-      oldDelegate.isLight != isLight;
+      oldDelegate.isLight != isLight ||
+      oldDelegate.standardFill != standardFill;
 }
 
 class _DockDestinationItem extends StatelessWidget {
@@ -656,6 +722,7 @@ class _DockDestinationItem extends StatelessWidget {
     required this.lift,
     required this.isLight,
     required this.foreground,
+    this.activeForeground,
     required this.accent,
     required this.onActivate,
   });
@@ -667,16 +734,15 @@ class _DockDestinationItem extends StatelessWidget {
   final LunaSpringValue lift;
   final bool isLight;
   final Color foreground;
+  final Color? activeForeground;
   final Color accent;
   final VoidCallback onActivate;
 
   @override
   Widget build(BuildContext context) {
     final Color idleColor = foreground.withValues(alpha: isLight ? 0.58 : 0.62);
-    // Keep high legibility on both light and dark backdrops; use foreground
-    // blended subtly with accent when accent alone lacks contrast.
-    final Color activeColor =
-        isLight && LunaColors.isLight(accent) ? foreground : foreground;
+    // Keep high legibility on both light and dark backdrops.
+    final Color activeColor = activeForeground ?? foreground;
 
     return Semantics(
       key: destination.key,
@@ -699,7 +765,8 @@ class _DockDestinationItem extends StatelessWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: <Widget>[
-                destination.icon(color, proximity > 0.5),
+                destination.progressIcon?.call(color, proximity) ??
+                    destination.icon(color, proximity > 0.5),
                 const SizedBox(height: 2.0),
                 Text(
                   destination.label,

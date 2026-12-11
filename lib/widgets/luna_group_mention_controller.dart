@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/models/luna_group_mentions.dart';
-import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/theme/luna_theme.dart';
 
 typedef LunaMentionQuery = ({int start, int end, String text});
@@ -192,7 +191,7 @@ class LunaGroupMentionController extends TextEditingController {
     }
     final accent = LunaColors.accentOnGlass(
       context,
-      Color(LunaRustBridge.appearanceConfig.value.accentColor),
+      LunaThemeScope.of(context).accentColor,
     );
     final composing = withComposing && _composing(value)
         ? value.composing

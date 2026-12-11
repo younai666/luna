@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_persona_name`, `default_preset_id`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
+// These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_color_style`, `default_monet_enabled`, `default_persona_name`, `default_preset_id`, `default_surface_style`, `default_theme_mode`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
@@ -333,7 +333,7 @@ class AppSettingsDto {
           autoSaveDraft == other.autoSaveDraft;
 }
 
-/// Persisted accent, background and bubble colors, plus wallpaper paths.
+/// Persisted accent, background and bubble colors, wallpaper paths, and Material You theme settings.
 class AppearanceConfigDto {
   final String presetId;
   final int accentColor;
@@ -343,6 +343,14 @@ class AppearanceConfigDto {
   final String settingsBgImagePath;
   final int userBubbleColor;
   final int aiBubbleColor;
+  final String surfaceStyle;
+  final String themeMode;
+  final bool pureBlack;
+  final String colorStyle;
+  final bool monetEnabled;
+  final int homeWallpaperSeed;
+  final int chatWallpaperSeed;
+  final int customColorMask;
 
   const AppearanceConfigDto({
     required this.presetId,
@@ -353,6 +361,14 @@ class AppearanceConfigDto {
     required this.settingsBgImagePath,
     required this.userBubbleColor,
     required this.aiBubbleColor,
+    required this.surfaceStyle,
+    required this.themeMode,
+    required this.pureBlack,
+    required this.colorStyle,
+    required this.monetEnabled,
+    required this.homeWallpaperSeed,
+    required this.chatWallpaperSeed,
+    required this.customColorMask,
   });
 
   static Future<AppearanceConfigDto> default_() =>
@@ -367,7 +383,15 @@ class AppearanceConfigDto {
       settingsBgColor.hashCode ^
       settingsBgImagePath.hashCode ^
       userBubbleColor.hashCode ^
-      aiBubbleColor.hashCode;
+      aiBubbleColor.hashCode ^
+      surfaceStyle.hashCode ^
+      themeMode.hashCode ^
+      pureBlack.hashCode ^
+      colorStyle.hashCode ^
+      monetEnabled.hashCode ^
+      homeWallpaperSeed.hashCode ^
+      chatWallpaperSeed.hashCode ^
+      customColorMask.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -381,7 +405,15 @@ class AppearanceConfigDto {
           settingsBgColor == other.settingsBgColor &&
           settingsBgImagePath == other.settingsBgImagePath &&
           userBubbleColor == other.userBubbleColor &&
-          aiBubbleColor == other.aiBubbleColor;
+          aiBubbleColor == other.aiBubbleColor &&
+          surfaceStyle == other.surfaceStyle &&
+          themeMode == other.themeMode &&
+          pureBlack == other.pureBlack &&
+          colorStyle == other.colorStyle &&
+          monetEnabled == other.monetEnabled &&
+          homeWallpaperSeed == other.homeWallpaperSeed &&
+          chatWallpaperSeed == other.chatWallpaperSeed &&
+          customColorMask == other.customColorMask;
 }
 
 /// Structured AI roleplay character card (inspired by AAswordman/Operit CharacterCard,

@@ -1,6 +1,43 @@
 use super::http::truncate_chars;
 use super::storage::{state_mutex, update_state};
-use super::{default_preset_id, AppSettingsDto, AppearanceConfigDto, APPEARANCE_COLOR_CONFIG_ID};
+use super::{
+    default_color_style, default_preset_id, default_surface_style, default_theme_mode,
+    AppSettingsDto, AppearanceConfigDto, APPEARANCE_COLOR_CONFIG_ID,
+};
+
+const VALID_CUSTOM_COLOR_MASK: u32 = 0x1F;
+
+fn normalize_surface_style(value: &str) -> String {
+    match value.trim() {
+        "liquid_glass" => "liquid_glass".to_string(),
+        _ => default_surface_style(),
+    }
+}
+
+fn normalize_theme_mode(value: &str) -> String {
+    match value.trim() {
+        "light" => "light".to_string(),
+        "dark" => "dark".to_string(),
+        _ => default_theme_mode(),
+    }
+}
+
+fn normalize_color_style(value: &str) -> String {
+    match value.trim() {
+        "tinted" => "tinted".to_string(),
+        "soft" => "soft".to_string(),
+        "monochrome" => "monochrome".to_string(),
+        _ => default_color_style(),
+    }
+}
+
+fn normalize_seed(seed: u32) -> u32 {
+    if seed == 0 {
+        0
+    } else {
+        seed | 0xFF000000
+    }
+}
 
 pub(super) fn load_app_settings() -> AppSettingsDto {
     state_mutex()
@@ -28,15 +65,33 @@ pub(super) fn load_appearance_config() -> AppearanceConfigDto {
 pub(super) fn save_appearance_config(
     config: AppearanceConfigDto,
 ) -> Result<AppearanceConfigDto, String> {
+    let chat_bg_image_path = truncate_chars(config.chat_bg_image_path.trim(), 512);
+    let settings_bg_image_path = truncate_chars(config.settings_bg_image_path.trim(), 512);
     let sanitized = AppearanceConfigDto {
         preset_id: default_preset_id(),
         accent_color: config.accent_color | 0xFF000000,
         chat_bg_color: config.chat_bg_color | 0xFF000000,
-        chat_bg_image_path: truncate_chars(config.chat_bg_image_path.trim(), 512),
+        chat_bg_image_path: chat_bg_image_path.clone(),
         settings_bg_color: config.settings_bg_color | 0xFF000000,
-        settings_bg_image_path: truncate_chars(config.settings_bg_image_path.trim(), 512),
+        settings_bg_image_path: settings_bg_image_path.clone(),
         user_bubble_color: config.user_bubble_color | 0xFF000000,
         ai_bubble_color: config.ai_bubble_color | 0xFF000000,
+        surface_style: normalize_surface_style(&config.surface_style),
+        theme_mode: normalize_theme_mode(&config.theme_mode),
+        pure_black: config.pure_black,
+        color_style: normalize_color_style(&config.color_style),
+        monet_enabled: config.monet_enabled,
+        home_wallpaper_seed: if settings_bg_image_path.is_empty() {
+            0
+        } else {
+            normalize_seed(config.home_wallpaper_seed)
+        },
+        chat_wallpaper_seed: if chat_bg_image_path.is_empty() {
+            0
+        } else {
+            normalize_seed(config.chat_wallpaper_seed)
+        },
+        custom_color_mask: config.custom_color_mask & VALID_CUSTOM_COLOR_MASK,
     };
     update_state(|guard| {
         guard.appearance = sanitized.clone();
@@ -45,6 +100,21 @@ pub(super) fn save_appearance_config(
 }
 
 pub(super) fn migrate_appearance_swatches(appearance: &mut AppearanceConfigDto) {
+    appearance.surface_style = normalize_surface_style(&appearance.surface_style);
+    appearance.theme_mode = normalize_theme_mode(&appearance.theme_mode);
+    appearance.color_style = normalize_color_style(&appearance.color_style);
+    appearance.home_wallpaper_seed = if appearance.settings_bg_image_path.trim().is_empty() {
+        0
+    } else {
+        normalize_seed(appearance.home_wallpaper_seed)
+    };
+    appearance.chat_wallpaper_seed = if appearance.chat_bg_image_path.trim().is_empty() {
+        0
+    } else {
+        normalize_seed(appearance.chat_wallpaper_seed)
+    };
+    appearance.custom_color_mask &= VALID_CUSTOM_COLOR_MASK;
+
     // Only legacy configurations used aliases for particular swatches. New
     // custom colors may exactly equal one of the retired ARGB values.
     if appearance.preset_id == APPEARANCE_COLOR_CONFIG_ID {

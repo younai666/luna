@@ -113,7 +113,7 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final accent = LunaColors.accentOnGlass(
       context,
-      Color(LunaRustBridge.appearanceConfig.value.accentColor),
+      LunaThemeScope.of(context).accentColor,
     );
     final closing = widget.members == null;
     return AnimatedBuilder(

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_action_capsule.dart';
@@ -10,6 +12,15 @@ import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
 void main() {
+  setUp(() {
+    LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance.copyWith(
+      surfaceStyle: 'liquid_glass',
+    );
+  });
+
+  tearDown(() {
+    LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance;
+  });
   testWidgets('editable menu grows from paste to copy, paste and select all', (
     tester,
   ) async {

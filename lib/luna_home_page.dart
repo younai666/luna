@@ -18,6 +18,8 @@ import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/stickers.dart';
+import 'package:luna/theme/luna_monet.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
@@ -131,13 +133,14 @@ class _LunaHomePageState extends State<LunaHomePage>
           return;
         }
         final appearance = LunaRustBridge.appearanceConfig.value;
+        final resolved = LunaThemeScope.of(context);
         final chat = _engine.openCardId != null || _groups.hasOpenGroup;
         await LunaSharedStickers.showDestination(
           context,
           id: id,
-          canvas: Color(
-            chat ? appearance.chatBgColor : appearance.settingsBgColor,
-          ),
+          canvas: chat
+              ? resolved.chatBackgroundColor
+              : resolved.homeBackgroundColor,
           wallpaper: chat
               ? appearance.chatBgImagePath
               : appearance.settingsBgImagePath,
@@ -416,25 +419,32 @@ class _LunaHomePageState extends State<LunaHomePage>
         label: 'Luna',
         icon: (color, selected) =>
             LunaGlyph.chatTab(size: 22.5, color: color, filled: selected),
+        progressIcon: (color, fill) =>
+            LunaGlyph.chatTab(size: 22.5, color: color, fill: fill),
       ),
       LunaDockDestination(
         key: LunaHomePage.tabMomentsKey,
         label: '朋友圈',
         icon: (color, selected) =>
             LunaGlyph.momentsTab(size: 22.5, color: color, filled: selected),
+        progressIcon: (color, fill) =>
+            LunaGlyph.momentsTab(size: 22.5, color: color, fill: fill),
       ),
       LunaDockDestination(
         key: LunaHomePage.tabMeKey,
         label: '我',
         icon: (color, selected) =>
             LunaGlyph.meTab(size: 22.5, color: color, filled: selected),
+        progressIcon: (color, fill) =>
+            LunaGlyph.meTab(size: 22.5, color: color, fill: fill),
       ),
     ];
 
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (context, appearance, _) {
-        final Color homeBackdropColor = Color(appearance.settingsBgColor);
+        final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+        final Color homeBackdropColor = resolved.homeBackgroundColor;
 
         final List<Widget> tabPages = <Widget>[
           ListenableBuilder(
@@ -508,15 +518,44 @@ class _LunaHomePageState extends State<LunaHomePage>
                 bottom: 0.0,
                 child: LunaWallpaperAvailability(
                   path: appearance.settingsBgImagePath,
-                  builder: (_, existingPath) => LunaBackdropStyle(
-                    solidColor: existingPath == null ? homeBackdropColor : null,
-                    child: LunaFloatingNavigationDock(
-                      destinations: destinations,
-                      selectedIndex: _selectedTab,
-                      accentColor: Color(appearance.accentColor),
-                      onSelected: _selectTab,
-                    ),
-                  ),
+                  builder: (BuildContext context, String? existingPath) {
+                    final Brightness canvasBrightness = existingPath != null
+                        ? resolved.brightness
+                        : (LunaColors.isLight(homeBackdropColor)
+                              ? Brightness.light
+                              : Brightness.dark);
+                    final LunaResolvedTheme dockResolved =
+                        canvasBrightness == resolved.brightness
+                        ? resolved
+                        : LunaThemeResolver.resolve(
+                            appearance,
+                            platformBrightness:
+                                MediaQuery.platformBrightnessOf(context),
+                            systemAccent: LunaMonetService.systemAccent.value,
+                            brightnessOverride: canvasBrightness,
+                          );
+                    final Widget dock = LunaBackdropStyle(
+                      solidColor: existingPath == null
+                          ? homeBackdropColor
+                          : null,
+                      child: LunaFloatingNavigationDock(
+                        destinations: destinations,
+                        selectedIndex: _selectedTab,
+                        accentColor: dockResolved.accentColor,
+                        onSelected: _selectTab,
+                      ),
+                    );
+                    return LunaThemeScope(
+                      resolved: dockResolved,
+                      child: prism.Theme(
+                        data: dockResolved.prismTheme,
+                        child: Theme(
+                          data: dockResolved.materialTheme,
+                          child: dock,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ],

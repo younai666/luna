@@ -7,8 +7,13 @@ import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val THEME_CHANNEL = "com.luna.luna/theme"
+    }
+
     private val tasks = LunaChannelTasks(this)
     private val media = LunaMediaBridge(this, tasks)
     private val vault = LunaVaultBridge(this, tasks, media)
@@ -42,6 +47,21 @@ class MainActivity : FlutterActivity() {
         media.configure(flutterEngine)
         vault.configure(flutterEngine)
         background.configure(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, THEME_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getSystemAccentColor" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            result.success(
+                                resources.getColor(android.R.color.system_accent1_500, theme)
+                            )
+                        } else {
+                            result.success(null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onStart() {

@@ -22,8 +22,8 @@ import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/proactive.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
-import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
@@ -697,15 +697,12 @@ void main() {
       (const Color(LunaColors.warmIvoryArgb), const Color(0xFF84E3B0)),
       (LunaColors.pureBlack, const Color(0xFF609DFB)),
     ]) {
-      LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
-        presetId: saved.presetId,
+      LunaRustBridge.appearanceConfig.value = saved.copyWith(
         accentColor: accent.toARGB32(),
-        chatBgColor: saved.chatBgColor,
-        chatBgImagePath: saved.chatBgImagePath,
         settingsBgColor: canvas.toARGB32(),
         settingsBgImagePath: '',
-        userBubbleColor: saved.userBubbleColor,
-        aiBubbleColor: saved.aiBubbleColor,
+        customColorMask:
+            LunaCustomColorBit.accent | LunaCustomColorBit.homeBg,
       );
       await tester.pumpWidget(
         MaterialApp(

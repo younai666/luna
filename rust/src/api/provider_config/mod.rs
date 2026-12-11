@@ -466,8 +466,11 @@ pub struct PersonaLibraryDto {
 }
 
 const APPEARANCE_COLOR_CONFIG_ID: &str = "custom_colors";
+const DEFAULT_SURFACE_STYLE: &str = "standard";
+const DEFAULT_THEME_MODE: &str = "system";
+const DEFAULT_COLOR_STYLE: &str = "vivid";
 
-/// Persisted accent, background and bubble colors, plus wallpaper paths.
+/// Persisted accent, background and bubble colors, wallpaper paths, and Material You theme settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceConfigDto {
     #[serde(default = "default_preset_id")]
@@ -486,6 +489,22 @@ pub struct AppearanceConfigDto {
     pub user_bubble_color: u32,
     #[serde(default = "default_ai_bubble_color")]
     pub ai_bubble_color: u32,
+    #[serde(default = "default_surface_style")]
+    pub surface_style: String,
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    #[serde(default)]
+    pub pure_black: bool,
+    #[serde(default = "default_color_style")]
+    pub color_style: String,
+    #[serde(default = "default_monet_enabled")]
+    pub monet_enabled: bool,
+    #[serde(default)]
+    pub home_wallpaper_seed: u32,
+    #[serde(default)]
+    pub chat_wallpaper_seed: u32,
+    #[serde(default)]
+    pub custom_color_mask: u32,
 }
 
 fn default_preset_id() -> String {
@@ -508,6 +527,22 @@ fn default_ai_bubble_color() -> u32 {
     0xFF2C2C30
 }
 
+fn default_surface_style() -> String {
+    DEFAULT_SURFACE_STYLE.to_string()
+}
+
+fn default_theme_mode() -> String {
+    DEFAULT_THEME_MODE.to_string()
+}
+
+fn default_color_style() -> String {
+    DEFAULT_COLOR_STYLE.to_string()
+}
+
+fn default_monet_enabled() -> bool {
+    true
+}
+
 impl Default for AppearanceConfigDto {
     fn default() -> Self {
         Self {
@@ -519,6 +554,14 @@ impl Default for AppearanceConfigDto {
             settings_bg_image_path: String::new(),
             user_bubble_color: default_user_bubble_color(),
             ai_bubble_color: default_ai_bubble_color(),
+            surface_style: default_surface_style(),
+            theme_mode: default_theme_mode(),
+            pure_black: false,
+            color_style: default_color_style(),
+            monet_enabled: default_monet_enabled(),
+            home_wallpaper_seed: 0,
+            chat_wallpaper_seed: 0,
+            custom_color_mask: 0,
         }
     }
 }

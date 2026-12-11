@@ -14,7 +14,6 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/models/luna_group_mentions.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
-import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/services/luna_diagnostics.dart';
@@ -760,11 +759,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   Widget build(BuildContext context) {
     final List<LunaChatMessage> messages = widget.messages;
     final _FeedLayoutMeta meta = _layoutMetaFor(messages);
-    final AppearanceConfigDto appearance =
-        LunaRustBridge.appearanceConfig.value;
+    final LunaResolvedTheme resolved = LunaThemeScope.of(context);
     final Color canvas =
         LunaBackdropStyle.solidColorOf(context) ??
-        Color(appearance.chatBgColor);
+        resolved.chatBackgroundColor;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
     final Duration groupMotion = reduceMotion ? Duration.zero : _groupMotion;
     final Widget rows = _buildRows(

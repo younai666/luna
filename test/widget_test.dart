@@ -178,15 +178,13 @@ void main() {
       const chatColor = LunaColors.defaultBackgroundArgb;
       final path = File('assets/icon/luna_icon.webp').absolute.path;
       void setHomeWallpaper(String imagePath) {
-        appearance.value = AppearanceConfigDto(
-          presetId: previous.presetId,
-          accentColor: previous.accentColor,
+        appearance.value = previous.copyWith(
           chatBgColor: chatColor,
           chatBgImagePath: '',
           settingsBgColor: homeColor,
           settingsBgImagePath: imagePath,
-          userBubbleColor: previous.userBubbleColor,
-          aiBubbleColor: previous.aiBubbleColor,
+          customColorMask:
+              LunaCustomColorBit.chatBg | LunaCustomColorBit.homeBg,
         );
       }
 
@@ -237,6 +235,12 @@ void main() {
         tester,
         () => wallpaperOn(AppearanceScreen.screenKey).evaluate().isNotEmpty,
       );
+      await tester.scrollUntilVisible(
+        find.text('主页背景'),
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('主页背景'), findsOneWidget);
 
       await tester.tap(find.byKey(AppearanceScreen.backButtonKey));
@@ -300,7 +304,7 @@ void main() {
           );
       expect(topPill.displayName, 'Luna');
       expect(topPill.isTyping, isFalse);
-      expect(topPill.height, 44.0);
+      expect(topPill.height, 46.0);
       expect(
         find.descendant(
           of: find.byKey(LunaChatScreen.topCenterCapsuleKey),
@@ -314,6 +318,8 @@ void main() {
       final Rect centerCapsuleRect = tester.getRect(
         find.byKey(LunaChatScreen.topCenterCapsuleKey),
       );
+      expect(centerCapsuleRect.top, leftBtnRect.top);
+      expect(centerCapsuleRect.bottom, leftBtnRect.bottom);
       final Rect rightBtnRect = tester.getRect(
         find.byKey(LunaChatScreen.settingsButtonKey),
       );
@@ -707,12 +713,15 @@ void main() {
       expect(_findUserBubbles(), findsOneWidget);
       expect(_findAiBubbles(), findsNothing);
 
+      final LunaResolvedTheme chatTheme = LunaThemeScope.of(
+        tester.element(_findUserBubbles()),
+      );
       final Container userContainer = tester.widget<Container>(
         _findUserBubbles(),
       );
       final BoxDecoration userDecoration =
           userContainer.decoration! as BoxDecoration;
-      expect(userDecoration.color, const Color(0xFF57388B));
+      expect(userDecoration.color, chatTheme.userBubbleColor);
       expect(userDecoration.boxShadow, isNull);
       expect(userDecoration.borderRadius, BorderRadius.circular(22.0));
 
@@ -726,7 +735,7 @@ void main() {
       final Text userText = tester.widget<Text>(
         find.descendant(of: _findUserBubbles(), matching: find.text('你好 Luna')),
       );
-      expect(userText.style?.color, LunaColors.pureWhite);
+      expect(userText.style?.color, LunaColors.onFill(chatTheme.userBubbleColor));
 
       // The user bubble is immediate while the merge window is open.
       await tester.pump(const Duration(milliseconds: 250));
@@ -741,11 +750,14 @@ void main() {
       final Container aiContainer = tester.widget<Container>(_findAiBubbles());
       final BoxDecoration aiDecoration =
           aiContainer.decoration! as BoxDecoration;
-      expect(aiDecoration.color, const Color(0xFF2C2C30));
+      expect(aiDecoration.color, chatTheme.aiBubbleColor);
       expect(aiDecoration.boxShadow, isNull);
       expect(aiDecoration.borderRadius, BorderRadius.circular(22.0));
       final Border aiBorder = aiDecoration.border! as Border;
-      expect(aiBorder.top.color, LunaColors.aiBubbleBorder);
+      expect(
+        aiBorder.top.color,
+        LunaColors.bubbleBorder(chatTheme.aiBubbleColor, isUser: false),
+      );
       expect(aiBorder.top.width, closeTo(0.6, 0.01));
 
       final Align aiAlign = tester.widget<Align>(
@@ -757,7 +769,7 @@ void main() {
         find.descendant(of: _findAiBubbles(), matching: find.byType(Text)),
       );
       expect(aiText.data, '在的呀，今天想聊点什么？');
-      expect(aiText.style?.color, LunaColors.pureWhite);
+      expect(aiText.style?.color, LunaColors.onFill(chatTheme.aiBubbleColor));
       expect(aiText.textWidthBasis, TextWidthBasis.longestLine);
     },
   );
@@ -1348,17 +1360,16 @@ void main() {
     );
     BoxDecoration badgeDecoration() =>
         tester.widget<DecoratedBox>(badge).decoration as BoxDecoration;
-    expect(badgeDecoration().color, Color(lunaDefaultAppearance.accentColor));
+    expect(
+      badgeDecoration().color,
+      LunaThemeScope.of(tester.element(panel)).accentColor,
+    );
 
-    LunaRustBridge.appearanceConfig.value = AppearanceConfigDto(
-      presetId: lunaDefaultAppearance.presetId,
+    LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance.copyWith(
       accentColor: 0xFF071936,
-      chatBgColor: lunaDefaultAppearance.chatBgColor,
       chatBgImagePath: '',
-      settingsBgColor: lunaDefaultAppearance.settingsBgColor,
       settingsBgImagePath: '',
-      userBubbleColor: lunaDefaultAppearance.userBubbleColor,
-      aiBubbleColor: lunaDefaultAppearance.aiBubbleColor,
+      customColorMask: LunaCustomColorBit.accent,
     );
     await tester.pump();
 
@@ -1398,7 +1409,7 @@ void main() {
       expect(find.text('记忆集'), findsOneWidget);
       expect(find.text('沉浸模式'), findsNothing);
       expect(find.text('当前人设'), findsNothing);
-      expect(find.text('外观'), findsOneWidget);
+      expect(find.text('主题'), findsOneWidget);
       final transferCard = find.ancestor(
         of: find.byKey(SettingsScreen.aboutRowKey),
         matching: find.byType(LiquidGlassCard),
@@ -1438,18 +1449,35 @@ void main() {
       await tester.tap(find.bySemanticsLabel('返回'));
       await tester.pumpAndSettle();
 
-      // Open Appearance screen and change the independent accent.
+      // Open Theme screen and change the independent accent.
       await tester.tap(find.byKey(SettingsScreen.appearanceEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(AppearanceScreen.screenKey), findsOneWidget);
       expect(find.text('全局配色'), findsNothing);
+      final appearanceScroll = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('强调色'),
+        240,
+        scrollable: appearanceScroll,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('强调色'), findsOneWidget);
-      expect(find.text('聊天背景'), findsOneWidget);
-      expect(find.text('主页背景'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('accent_${0xFF5BB8FF}')));
+      final accentChip = find.byKey(const ValueKey('accent_${0xFF5BB8FF}'));
+      await tester.ensureVisible(accentChip);
+      await tester.pumpAndSettle();
+      await tester.tap(accentChip);
       await tester.pumpAndSettle();
       expect(LunaRustBridge.appearanceConfig.value.accentColor, 0xFF5BB8FF);
+
+      await tester.scrollUntilVisible(
+        find.text('主页背景'),
+        240,
+        scrollable: appearanceScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('聊天背景'), findsOneWidget);
+      expect(find.text('主页背景'), findsOneWidget);
 
       await tester.tap(find.byKey(AppearanceScreen.backButtonKey));
       await tester.pumpAndSettle();

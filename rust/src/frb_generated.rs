@@ -5515,6 +5515,14 @@ impl SseDecode for crate::api::provider_config::AppearanceConfigDto {
         let mut var_settingsBgImagePath = <String>::sse_decode(deserializer);
         let mut var_userBubbleColor = <u32>::sse_decode(deserializer);
         let mut var_aiBubbleColor = <u32>::sse_decode(deserializer);
+        let mut var_surfaceStyle = <String>::sse_decode(deserializer);
+        let mut var_themeMode = <String>::sse_decode(deserializer);
+        let mut var_pureBlack = <bool>::sse_decode(deserializer);
+        let mut var_colorStyle = <String>::sse_decode(deserializer);
+        let mut var_monetEnabled = <bool>::sse_decode(deserializer);
+        let mut var_homeWallpaperSeed = <u32>::sse_decode(deserializer);
+        let mut var_chatWallpaperSeed = <u32>::sse_decode(deserializer);
+        let mut var_customColorMask = <u32>::sse_decode(deserializer);
         return crate::api::provider_config::AppearanceConfigDto {
             preset_id: var_presetId,
             accent_color: var_accentColor,
@@ -5524,6 +5532,14 @@ impl SseDecode for crate::api::provider_config::AppearanceConfigDto {
             settings_bg_image_path: var_settingsBgImagePath,
             user_bubble_color: var_userBubbleColor,
             ai_bubble_color: var_aiBubbleColor,
+            surface_style: var_surfaceStyle,
+            theme_mode: var_themeMode,
+            pure_black: var_pureBlack,
+            color_style: var_colorStyle,
+            monet_enabled: var_monetEnabled,
+            home_wallpaper_seed: var_homeWallpaperSeed,
+            chat_wallpaper_seed: var_chatWallpaperSeed,
+            custom_color_mask: var_customColorMask,
         };
     }
 }
@@ -9318,6 +9334,14 @@ impl flutter_rust_bridge::IntoDart for crate::api::provider_config::AppearanceCo
             self.settings_bg_image_path.into_into_dart().into_dart(),
             self.user_bubble_color.into_into_dart().into_dart(),
             self.ai_bubble_color.into_into_dart().into_dart(),
+            self.surface_style.into_into_dart().into_dart(),
+            self.theme_mode.into_into_dart().into_dart(),
+            self.pure_black.into_into_dart().into_dart(),
+            self.color_style.into_into_dart().into_dart(),
+            self.monet_enabled.into_into_dart().into_dart(),
+            self.home_wallpaper_seed.into_into_dart().into_dart(),
+            self.chat_wallpaper_seed.into_into_dart().into_dart(),
+            self.custom_color_mask.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11734,6 +11758,14 @@ impl SseEncode for crate::api::provider_config::AppearanceConfigDto {
         <String>::sse_encode(self.settings_bg_image_path, serializer);
         <u32>::sse_encode(self.user_bubble_color, serializer);
         <u32>::sse_encode(self.ai_bubble_color, serializer);
+        <String>::sse_encode(self.surface_style, serializer);
+        <String>::sse_encode(self.theme_mode, serializer);
+        <bool>::sse_encode(self.pure_black, serializer);
+        <String>::sse_encode(self.color_style, serializer);
+        <bool>::sse_encode(self.monet_enabled, serializer);
+        <u32>::sse_encode(self.home_wallpaper_seed, serializer);
+        <u32>::sse_encode(self.chat_wallpaper_seed, serializer);
+        <u32>::sse_encode(self.custom_color_mask, serializer);
     }
 }
 

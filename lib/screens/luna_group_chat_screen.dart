@@ -410,9 +410,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
               final safe = MediaQuery.viewPaddingOf(context);
               final ime = MediaQuery.viewInsetsOf(context).bottom;
               final ink = LunaBackdropStyle.glassForegroundOf(context);
-              final accent = Color(
-                LunaRustBridge.appearanceConfig.value.accentColor,
-              );
+              final accent = LunaThemeScope.of(context).accentColor;
               final messages = _groups.messagesFor(_id);
               final members = {
                 for (final member in details.members) member.cardId: member,
@@ -691,7 +689,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                     Positioned(
                       left: 72 + safe.left,
                       right: 72 + safe.right,
-                      top: safe.top + 11,
+                      top: safe.top + 10,
                       child: Center(
                         child: LayoutBuilder(
                           builder: (_, pill) {
@@ -702,7 +700,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                               isTyping: typingText != null,
                               typingText: typingText,
                               accentColor: accent,
-                              height: 44.0,
+                              height: 46.0,
                               minWidth: math.min(96.0, maxWidth),
                               maxWidth: maxWidth,
                             );

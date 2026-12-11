@@ -5895,8 +5895,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AppearanceConfigDto dco_decode_appearance_config_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return AppearanceConfigDto(
       presetId: dco_decode_String(arr[0]),
       accentColor: dco_decode_u_32(arr[1]),
@@ -5906,6 +5906,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       settingsBgImagePath: dco_decode_String(arr[5]),
       userBubbleColor: dco_decode_u_32(arr[6]),
       aiBubbleColor: dco_decode_u_32(arr[7]),
+      surfaceStyle: dco_decode_String(arr[8]),
+      themeMode: dco_decode_String(arr[9]),
+      pureBlack: dco_decode_bool(arr[10]),
+      colorStyle: dco_decode_String(arr[11]),
+      monetEnabled: dco_decode_bool(arr[12]),
+      homeWallpaperSeed: dco_decode_u_32(arr[13]),
+      chatWallpaperSeed: dco_decode_u_32(arr[14]),
+      customColorMask: dco_decode_u_32(arr[15]),
     );
   }
 
@@ -8292,6 +8300,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_settingsBgImagePath = sse_decode_String(deserializer);
     var var_userBubbleColor = sse_decode_u_32(deserializer);
     var var_aiBubbleColor = sse_decode_u_32(deserializer);
+    var var_surfaceStyle = sse_decode_String(deserializer);
+    var var_themeMode = sse_decode_String(deserializer);
+    var var_pureBlack = sse_decode_bool(deserializer);
+    var var_colorStyle = sse_decode_String(deserializer);
+    var var_monetEnabled = sse_decode_bool(deserializer);
+    var var_homeWallpaperSeed = sse_decode_u_32(deserializer);
+    var var_chatWallpaperSeed = sse_decode_u_32(deserializer);
+    var var_customColorMask = sse_decode_u_32(deserializer);
     return AppearanceConfigDto(
       presetId: var_presetId,
       accentColor: var_accentColor,
@@ -8301,6 +8317,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       settingsBgImagePath: var_settingsBgImagePath,
       userBubbleColor: var_userBubbleColor,
       aiBubbleColor: var_aiBubbleColor,
+      surfaceStyle: var_surfaceStyle,
+      themeMode: var_themeMode,
+      pureBlack: var_pureBlack,
+      colorStyle: var_colorStyle,
+      monetEnabled: var_monetEnabled,
+      homeWallpaperSeed: var_homeWallpaperSeed,
+      chatWallpaperSeed: var_chatWallpaperSeed,
+      customColorMask: var_customColorMask,
     );
   }
 
@@ -11531,6 +11555,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.settingsBgImagePath, serializer);
     sse_encode_u_32(self.userBubbleColor, serializer);
     sse_encode_u_32(self.aiBubbleColor, serializer);
+    sse_encode_String(self.surfaceStyle, serializer);
+    sse_encode_String(self.themeMode, serializer);
+    sse_encode_bool(self.pureBlack, serializer);
+    sse_encode_String(self.colorStyle, serializer);
+    sse_encode_bool(self.monetEnabled, serializer);
+    sse_encode_u_32(self.homeWallpaperSeed, serializer);
+    sse_encode_u_32(self.chatWallpaperSeed, serializer);
+    sse_encode_u_32(self.customColorMask, serializer);
   }
 
   @protected

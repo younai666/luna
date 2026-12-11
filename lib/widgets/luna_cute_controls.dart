@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_monet.dart';
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
@@ -170,29 +172,79 @@ class LunaPageBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final draft = preview;
-    if (draft != null) return _buildBackdrop(draft, child);
+    if (draft != null) return _buildBackdrop(context, draft, child);
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
-      builder: (_, config, body) => _buildBackdrop(config, body!),
+      builder: (context, config, body) =>
+          _buildBackdrop(context, config, body!),
       child: child,
     );
   }
 
-  Widget _buildBackdrop(AppearanceConfigDto config, Widget body) {
-    final baseColor = Color(
-      isChat ? config.chatBgColor : config.settingsBgColor,
+  Widget _buildBackdrop(
+    BuildContext context,
+    AppearanceConfigDto config,
+    Widget body,
+  ) {
+    final Brightness platformBrightness = MediaQuery.platformBrightnessOf(
+      context,
     );
+    final Color? systemAccent = LunaMonetService.systemAccent.value;
+    final LunaResolvedTheme? scoped = LunaThemeScope.maybeOf(context);
+    final LunaResolvedTheme baseResolved = preview != null
+        ? LunaThemeResolver.resolve(
+            config,
+            platformBrightness: platformBrightness,
+            systemAccent: systemAccent,
+            preferChatWallpaper: isChat,
+          )
+        : (scoped ??
+              LunaThemeResolver.resolve(
+                config,
+                platformBrightness: platformBrightness,
+                systemAccent: systemAccent,
+                preferChatWallpaper: isChat,
+              ));
+    final Color baseColor = isChat
+        ? baseResolved.chatBackgroundColor
+        : baseResolved.homeBackgroundColor;
     final imagePath = isChat
         ? config.chatBgImagePath
         : config.settingsBgImagePath;
     return LunaWallpaperAvailability(
       path: imagePath,
-      builder: (context, existingPath) => _buildBackground(
-        context,
-        body,
-        baseColor: baseColor,
-        imagePath: existingPath,
-      ),
+      builder: (context, existingPath) {
+        final Widget content = _buildBackground(
+          context,
+          body,
+          baseColor: baseColor,
+          imagePath: existingPath,
+        );
+        if (scoped == null && preview == null) return content;
+        final Brightness canvasBrightness = existingPath != null
+            ? baseResolved.brightness
+            : (LunaColors.isLight(baseColor)
+                  ? Brightness.light
+                  : Brightness.dark);
+        final LunaResolvedTheme effectiveResolved =
+            canvasBrightness == baseResolved.brightness &&
+                (!isChat || config.chatWallpaperSeed == 0)
+            ? baseResolved
+            : LunaThemeResolver.resolve(
+                config,
+                platformBrightness: platformBrightness,
+                systemAccent: systemAccent,
+                preferChatWallpaper: isChat,
+                brightnessOverride: canvasBrightness,
+              );
+        return LunaThemeScope(
+          resolved: effectiveResolved,
+          child: prism.Theme(
+            data: effectiveResolved.prismTheme,
+            child: Theme(data: effectiveResolved.materialTheme, child: content),
+          ),
+        );
+      },
     );
   }
 
@@ -289,6 +341,34 @@ class _LunaToastSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final Color fill = emphasized
+          ? scheme.errorContainer
+          : prism.SurfaceLevel.floatingOf(scheme).colorOf(scheme);
+      return DecoratedBox(
+        decoration: ShapeDecoration(
+          color: fill,
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: (emphasized ? scheme.error : scheme.outlineVariant)
+                  .withValues(alpha: 0.35),
+              width: 0.7,
+            ),
+          ),
+          shadows: <BoxShadow>[
+            BoxShadow(
+              color: scheme.shadow.withValues(
+                alpha: scheme.brightness == Brightness.dark ? 0.32 : 0.10,
+              ),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: child,
+      );
+    }
     return ClipPath(
       clipper: const ShapeBorderClipper(shape: StadiumBorder()),
       child: LiquidGlassBackdrop(
@@ -604,11 +684,12 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
         final titleAlignment = widget.alignTitleStart && widget.onBack == null
             ? Alignment.centerLeft
             : Alignment.center;
+        final LunaResolvedTheme resolved = LunaThemeScope.of(context);
         final Color veilBase =
             LunaBackdropStyle.solidColorOf(context) ??
             (cfg.settingsBgImagePath.isEmpty &&
-                    !LunaColors.isLight(Color(cfg.settingsBgColor))
-                ? Color(cfg.settingsBgColor)
+                    !LunaColors.isLight(resolved.homeBackgroundColor)
+                ? resolved.homeBackgroundColor
                 : LunaColors.pureBlack);
 
         return Stack(
@@ -667,7 +748,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                           semanticsLabel: '返回',
                           onTap: widget.onBack!,
                           child: LunaGlyph.backArrow(
-                            size: 20.0,
+                            size: 21.0,
                             color: glassForeground,
                           ),
                         ),
@@ -892,11 +973,33 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
     final duration = LunaGlassMotion.shortDuration(context);
 
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+        LunaThemeScope.maybeOf(context) != null;
+    final prism.ColorScheme? scheme = isStandard
+        ? prism.Theme.of(context).colorScheme
+        : null;
+    final Color trackColor = scheme != null
+        ? context.raisedSurfaceLevel.colorOf(scheme)
+        : foreground.withAlpha(0x15);
+    final Color pillFill = scheme != null
+        ? scheme.primaryContainer
+        : widget.accent.withAlpha(0x3D);
+    final Color pillOutline = scheme != null
+        ? Colors.transparent
+        : widget.accent.withAlpha(0x66);
+    final Color activeText = scheme != null
+        ? scheme.onPrimaryContainer
+        : foreground;
+    final Color inactiveText = scheme != null
+        ? scheme.onSurfaceVariant
+        : foreground.withAlpha(0xC2);
+
     return Container(
       height: widget.height,
       padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
-        color: foreground.withAlpha(0x15),
+        color: trackColor,
         borderRadius: BorderRadius.circular(radius),
       ),
       child: Stack(
@@ -911,7 +1014,8 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
                   painter: _LunaSegmentHighlight(
                     _posController,
                     count,
-                    widget.accent,
+                    pillFill,
+                    pillOutline,
                   ),
                 ),
               ),
@@ -935,9 +1039,7 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: selected
-                              ? foreground
-                              : foreground.withAlpha(0xC2),
+                          color: selected ? activeText : inactiveText,
                           fontSize: widget.fontSize,
                           fontWeight: selected
                               ? FontWeight.w700
@@ -958,17 +1060,22 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
 }
 
 class _LunaSegmentHighlight extends CustomPainter {
-  _LunaSegmentHighlight(this.position, this.count, this.accent)
-    : _fill = (Paint()..color = accent.withAlpha(0x3D)),
+  _LunaSegmentHighlight(
+    this.position,
+    this.count,
+    this.fillColor,
+    this.outlineColor,
+  ) : _fill = (Paint()..color = fillColor),
       _outline = (Paint()
-        ..color = accent.withAlpha(0x66)
+        ..color = outlineColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = .65),
       super(repaint: position);
 
   final AnimationController position;
   final int count;
-  final Color accent;
+  final Color fillColor;
+  final Color outlineColor;
   final Paint _fill;
   final Paint _outline;
 
@@ -984,14 +1091,17 @@ class _LunaSegmentHighlight extends CustomPainter {
       Radius.circular(size.height * .5),
     );
     canvas.drawRRect(pill, _fill);
-    canvas.drawRRect(pill.deflate(.35), _outline);
+    if (outlineColor.a > 0) {
+      canvas.drawRRect(pill.deflate(.35), _outline);
+    }
   }
 
   @override
   bool shouldRepaint(_LunaSegmentHighlight oldDelegate) =>
       position != oldDelegate.position ||
       count != oldDelegate.count ||
-      accent != oldDelegate.accent;
+      fillColor != oldDelegate.fillColor ||
+      outlineColor != oldDelegate.outlineColor;
 }
 
 /// Delicate symmetrically centered horizontal hairline divider inside grouped
@@ -1004,12 +1114,24 @@ class LunaGlassCardDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+        LunaThemeScope.maybeOf(context) != null;
+    final Color dividerColor = isStandard
+        ? prism.Theme.of(context).colorScheme.outlineVariant.withValues(
+            alpha:
+                prism.Theme.of(context).colorScheme.brightness ==
+                    Brightness.dark
+                ? 0.34
+                : 0.45,
+          )
+        : LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x30);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18.0),
       child: Divider(
         height: 1.0,
         thickness: 0.7,
-        color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x30),
+        color: dividerColor,
       ),
     );
   }

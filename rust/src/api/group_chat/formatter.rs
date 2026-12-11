@@ -342,6 +342,7 @@ fn search_text(message: &GroupMessageDto, group: &GroupDetailsDto) -> String {
     text.to_owned()
 }
 
+#[flutter_rust_bridge::frb(ignore)]
 #[derive(serde::Serialize)]
 pub(super) struct AwayMember {
     pub name: String,

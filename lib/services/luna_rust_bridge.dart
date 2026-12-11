@@ -91,9 +91,13 @@ class LunaRustBridge {
     RustLib.initMock(api: api);
     _initialized = true;
     _memoryStorageReady = true;
+    _LunaProfileBridge._appearanceWrites = Future<void>.value();
+    _LunaProfileBridge._appearanceRevision = 0;
     return () {
       _memoryStorageReady = false;
       _initialized = false;
+      _LunaProfileBridge._appearanceWrites = Future<void>.value();
+      _LunaProfileBridge._appearanceRevision = 0;
       RustLib.dispose();
     };
   }

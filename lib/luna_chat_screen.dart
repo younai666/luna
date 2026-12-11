@@ -403,7 +403,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                         closeComposer();
                         Navigator.of(context).pop();
                       },
-                      child: LunaGlyph.backArrow(size: 20.0, color: glassInk),
+                      child: LunaGlyph.backArrow(size: 21.0, color: glassInk),
                     ),
                   ),
 
@@ -411,7 +411,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                   Positioned(
                     left: 0.0,
                     right: 0.0,
-                    top: topButtonTop + 1.0,
+                    top: topButtonTop,
                     child: Center(
                       child: _ConversationDisplayName(
                         cardId: widget.cardId,
@@ -445,7 +445,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                                           accentColor: Color(
                                             appearance.accentColor,
                                           ),
-                                          height: 44.0,
+                                          height: _topButtonSize,
                                           minWidth: 96.0,
                                           maxWidth: maxPillW,
                                         ),
@@ -470,7 +470,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                       semanticsLabel: '角色设置',
                       onTap: _openRoleSettings,
                       child: LunaGlyph.settingsGear(
-                        size: 20.0,
+                        size: 22.0,
                         color: glassInk,
                       ),
                     ),
