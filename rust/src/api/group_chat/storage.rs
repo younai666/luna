@@ -7,7 +7,7 @@ use super::*;
 use crate::api::provider_config::{all_character_cards_snapshot, clean_nickname, display_name_for_card, user_nickname};
 use crate::background_inbox::unique_id;
 use crate::living_timeline::resolve_local_clock;
-use crate::memory::{group_dialogue_context, group_recent_threads, now_ms, terms, DbResult, GroupDialogueContext, RecallQuery};
+use crate::memory::{group_dialogue_context, group_recent_threads, now_ms, terms, DbResult, ExpressionHabit, GroupDialogueContext, RecallQuery};
 
 const MESSAGE: &str = "position,message_id,sender_card_id,sender_name,content,mentions_json,
     reactions_json,sticker_id,sticker_desc,sticker_media_json,photo_count,reply_to_message_id,
@@ -26,6 +26,8 @@ pub(super) struct SocialContext {
     lore: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     relations: Vec<MemberImpression>,
+    #[serde(skip)]
+    pub(super) expressions: Vec<ExpressionHabit>,
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -38,7 +40,10 @@ struct MemberImpression {
 impl SocialContext {
     #[flutter_rust_bridge::frb(ignore)]
     pub(super) fn is_empty(&self) -> bool {
-        self.recall.is_empty() && self.lore.is_empty() && self.relations.is_empty()
+        self.recall.is_empty()
+            && self.lore.is_empty()
+            && self.relations.is_empty()
+            && self.expressions.is_empty()
     }
 }
 
@@ -62,7 +67,21 @@ pub(super) fn social_context(
     let relations = relations.query_map(params![group, card], |row| {
         Ok(MemberImpression { member: row.get(0)?, impression: row.get(1)? })
     })?.collect::<Result<_, _>>()?;
-    Ok(SocialContext { recall, lore, relations })
+    Ok(SocialContext {
+        recall,
+        lore,
+        relations,
+        expressions: Vec::new(),
+    })
+}
+
+pub(super) fn director_relations(db: &Connection, group: &str) -> DbResult<Vec<(String, String, String)>> {
+    let mut statement = db.prepare_cached(
+        "SELECT from_card_id,to_card_id,impression FROM group_member_relations
+         WHERE group_id=?1 ORDER BY updated_at_ms DESC,from_card_id,to_card_id",
+    )?;
+    let rows = statement.query_map([group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 pub(super) fn create(
@@ -372,6 +391,7 @@ pub(super) fn clear(db: &Connection, group: &str, delete: bool) -> DbResult<()> 
         db.execute("DELETE FROM chat_group_members WHERE group_id=?1", [group])?;
         db.execute("DELETE FROM group_lore WHERE group_id=?1", [group])?;
         db.execute("DELETE FROM group_member_relations WHERE group_id=?1", [group])?;
+        db.execute("DELETE FROM learned_expressions WHERE scope_type='group' AND scope_id=?1", [group])?;
     } else {
         require_group(db, group)?;
         db.execute(

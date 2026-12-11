@@ -17,7 +17,7 @@ pub(in crate::memory) const ROW_FIELDS: &str =
     m.normalized,m.terms,m.importance,m.emotion,m.pinned,m.archived,m.retired,m.expires_on,
     m.created_at_ms,m.updated_at_ms,m.strength,m.strength_on,m.evidence_count,
     m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first,
-    m.source_scope,m.is_private,m.group_summary,m.self_contained";
+    m.source_scope,m.is_private,m.group_summary,m.self_contained,m.tags";
 
 #[derive(Debug)]
 pub(in crate::memory) struct Memory {
@@ -29,6 +29,7 @@ pub(in crate::memory) struct Memory {
     pub content: String,
     pub normalized: String,
     pub terms: String,
+    pub tags: String,
     pub importance: u8,
     pub emotion: u8,
     pub pinned: bool,
@@ -82,6 +83,7 @@ impl Memory {
             is_private: row.get(25)?,
             group_summary: row.get(26)?,
             self_contained: row.get(27)?,
+            tags: row.get(28)?,
         })
     }
 
@@ -112,7 +114,8 @@ impl Memory {
     }
 
     pub fn portrait_eligible(&self, activity: &Activity) -> bool {
-        !self.retired
+        self.kind != 2
+            && !self.retired
             && !self.archived
             && self.expires_on.is_none()
             && (self.pinned
@@ -131,6 +134,9 @@ impl Memory {
     }
 
     pub fn wire_text(&self) -> String {
+        if self.kind == 2 {
+            return format!("你近期自述：{}", self.content);
+        }
         if let Some(role) = &self.role_quote {
             let user = self.user_words();
             if self.role_first {
@@ -615,6 +621,7 @@ impl Store {
             tx.execute("UPDATE role_memory SET impression='',manual_impression=0,cleared_at_ms=?2 WHERE card_id=?1", params![card,at])?;
             revisions(tx, card, at)
         })?;
+        self.clear_expression_cooldown(crate::memory::ExpressionScope::Dm, card);
         self.discard_legacy(card)
     }
 
@@ -634,6 +641,7 @@ impl Store {
                 ON CONFLICT(card_id) DO UPDATE SET deleted=1,impression='',manual_impression=0,epoch=epoch+1,revision=revision+1", [card])?;
             Ok(())
         })?;
+        self.clear_expression_cooldown(crate::memory::ExpressionScope::Dm, card);
         self.discard_legacy(card)
     }
 }
@@ -683,5 +691,9 @@ fn delete_contents(conn: &Connection, card: &str) -> DbResult<()> {
     for table in ["memories", "recent_states", "memory_activity_days"] {
         conn.execute(&format!("DELETE FROM {table} WHERE card_id=?1"), [card])?;
     }
+    conn.execute(
+        "DELETE FROM learned_expressions WHERE scope_type='dm' AND scope_id=?1",
+        [card],
+    )?;
     Ok(())
 }

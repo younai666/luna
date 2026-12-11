@@ -1153,11 +1153,17 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
     batch(
         &store,
         &plan,
-        json!([{"kind":"fact","user":"u7.1","text":"我一直喜欢去赤崖岩礁采集星纹石。","topic":"采石地点","importance":4,"emotion":3,"tags":["矿物"]}]),
+        json!([{"kind":"fact","user":"u7.1","text":"我一直喜欢去赤崖岩礁采集星纹石。","topic":"采石地点","importance":4,"emotion":3,"tags":["矿物","标本"]}]),
         json!([]),
     );
-    assert!(store
+    assert!(!store
         .context(CARD, Some(CHAT), 0, TODAY, "矿物")
+        .unwrap()
+        .observations
+        .iter()
+        .any(|v| v.contains("星纹石")));
+    assert!(store
+        .context(CARD, Some(CHAT), 0, TODAY, "找矿物和标本")
         .unwrap()
         .observations
         .iter()
@@ -2668,4 +2674,286 @@ fn v18_upgrade_adds_photo_desc_idempotently_and_group_remember_isolates_from_dm(
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn expressions_count_across_batches_isolate_scopes_filter_profanity_and_cool_down_10_turns() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+
+    // Batch 1 in DM conv1: filters profanity/venting and caps to 2 items.
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "最近加班好多，周末终于能喝杯咖啡啦。", TODAY),
+        1_000,
+    );
+    let plan1 = incremental(&store, CHAT, TODAY);
+    let raw1 = json!({
+        "entries": [],
+        "threads": [],
+        "expressions": [
+            {"situation": "对方吐槽加班时", "style": "卧槽太惨了"},
+            {"situation": "聊到咖啡时", "style": "句尾爱带个「呀」"},
+            {"situation": "平时道别时", "style": "说「早点歇着」"},
+            {"situation": "随便聊天时", "style": "第三条应被截断"}
+        ]
+    })
+    .to_string();
+    let obs1 = plan1.input().validate(&raw1).unwrap();
+    assert_eq!(obs1.expressions.len(), 2);
+    assert_eq!(obs1.expressions[0].style, "句尾爱带个「呀」");
+    assert_eq!(obs1.expressions[1].style, "说「早点歇着」");
+    store.commit_observation(&plan1, obs1, 1_500, None).unwrap();
+
+    // Same expression appearing only once (seen_count = 1) must NOT activate yet.
+    let first_draw = store
+        .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
+        .unwrap()
+        .learned_expressions;
+    assert!(first_draw.is_empty());
+
+    // Repeating within the exact same batch key must not double-count;
+    // a different DM conversation (chat_2) increments seen_count to 2 and activates.
+    append(
+        &store,
+        "chat_2",
+        CARD,
+        exchange(1, "今天也去买了杯冰美式咖啡。", TODAY),
+        2_000,
+    );
+    let plan2 = incremental(&store, "chat_2", TODAY);
+    let raw2 = json!({
+        "entries": [],
+        "threads": [],
+        "expressions": [
+            {"situation": "聊到喝咖啡时", "style": "句尾爱带个「呀」"}
+        ]
+    })
+    .to_string();
+    let obs2 = plan2.input().validate(&raw2).unwrap();
+    store.commit_observation(&plan2, obs2, 2_500, None).unwrap();
+
+    // Group scope must stay strictly isolated from DM scope.
+    store.read_with(|db| {
+        let group_hits = store.select_expressions(db, super::ExpressionScope::Group, "group_a", "喝咖啡")?;
+        assert!(group_hits.is_empty());
+        Ok(())
+    }).unwrap();
+
+    // Turn 1: activated expression is drawn in DM!
+    let turn1 = store
+        .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
+        .unwrap()
+        .learned_expressions;
+    assert_eq!(turn1.len(), 1);
+    assert_eq!(turn1[0].style, "句尾爱带个「呀」");
+
+    // Next 10 turns (turns 2..=11): cooled down, must NOT be drawn.
+    for t in 2..=11 {
+        let cooled = store
+            .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
+            .unwrap()
+            .learned_expressions;
+        assert!(cooled.is_empty(), "turn {t} should still be cooled down");
+    }
+
+    // Turn 12: 10-turn cooldown elapsed, eligible again!
+    let turn12 = store
+        .context(CARD, Some(CHAT), 0, TODAY, "喝咖啡")
+        .unwrap()
+        .learned_expressions;
+    assert_eq!(turn12.len(), 1);
+    assert_eq!(turn12[0].style, "句尾爱带个「呀」");
+}
+
+#[test]
+fn generic_terms_are_filtered_and_pure_tag_recall_requires_two_words_or_one_entity() {
+    for generic in [
+        "回家", "吃饭", "睡觉", "今天", "昨天", "明天", "开心", "难过", "累了", "觉得", "感觉", "真的",
+    ] {
+        assert!(super::terms::terms(generic).is_empty(), "{generic} should be filtered");
+    }
+
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "周末在露台用 Switch 打游戏和折腾盆栽。", TODAY),
+        1_000,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    let raw = json!({
+        "entries": [{
+            "kind": "fact",
+            "user": "u1.1",
+            "text": "周末在露台用它打游戏和折腾盆栽。",
+            "topic": "周末兴趣",
+            "importance": 4,
+            "entities": ["Switch"],
+            "tags": ["开心", "回家", "磨豆机", "滤纸", "喷壶", "营养土", "陶土盆", "手摇磨", "多余第七词"]
+        }],
+        "threads": []
+    })
+    .to_string();
+    let observed = plan.input().validate(&raw).unwrap();
+    assert_eq!(observed.notes.len(), 1);
+    let tags: Vec<&str> = observed.notes[0].tags.split_ascii_whitespace().collect();
+    assert_eq!(tags, ["磨豆机", "滤纸", "喷壶", "营养土", "陶土盆", "手摇磨"]);
+    store.commit_observation(&plan, observed, 1_500, None).unwrap();
+
+    // Generic filler query or single common tag must NOT pull up the memory.
+    assert!(store.context(CARD, Some(CHAT), 0, TODAY, "今天回家吃饭开心").unwrap().observations.is_empty());
+    assert!(store.context(CARD, Some(CHAT), 0, TODAY, "买了个磨豆机").unwrap().observations.is_empty());
+
+    // 2 common scene tags DO pull up the memory.
+    let two_tags = store.context(CARD, Some(CHAT), 0, TODAY, "买磨豆机和滤纸").unwrap().observations;
+    assert_eq!(two_tags.len(), 1);
+    assert!(two_tags[0].contains("露台"));
+
+    // 1 high-distinction entity DOES pull up the memory.
+    let one_entity = store.context(CARD, Some(CHAT), 0, TODAY, "想借 Switch 玩").unwrap().observations;
+    assert_eq!(one_entity.len(), 1);
+    assert!(one_entity[0].contains("露台"));
+}
+
+#[test]
+fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        [
+            exchange(1, "最近有什么新鲜事呀。", TODAY),
+            transcript(2, "我昨天刚去巷口书店买了一本旧胶片画册。", "听起来好有意思。", TODAY),
+        ]
+        .concat(),
+        1_000,
+    );
+    // Add an assistant line directly via transcript helper (role = a2.1).
+    let fixture2 = Fixture::new();
+    let store2 = fixture2.open();
+    append(
+        &store2,
+        CHAT,
+        CARD,
+        [
+            transcript(1, "今天忙吗。", "我刚把阳台的薄荷换了个陶盆，这两天准备再晒晒太阳。", TODAY),
+            transcript(2, "我明天要去医院复查。", "好，复查完告诉我。", TODAY),
+        ]
+        .concat(),
+        2_000,
+    );
+    let plan = incremental(&store2, CHAT, TODAY);
+    let raw = json!({
+        "entries": [
+            // Invalid: user-subject hijack on self_event must be rejected.
+            {"kind": "self_event", "role": "a2.1", "text": "用户把薄荷换了陶盆。", "topic": "植物", "importance": 4},
+            // Invalid: anchoring user line instead of assistant line must be rejected.
+            {"kind": "self_event", "role": "u3.1", "text": "明天要去医院复查。", "topic": "复查", "importance": 4},
+            // Valid self_event anchored to assistant a2.1.
+            {"kind": "self_event", "role": "a2.1", "text": "把阳台的薄荷换了个陶盆，这两天准备晒晒太阳。", "topic": "阳台薄荷", "importance": 4, "tags": ["薄荷", "陶盆"]}
+        ],
+        "threads": []
+    })
+    .to_string();
+    let observed = plan.input().validate(&raw).unwrap();
+    assert_eq!(observed.notes.len(), 1);
+    assert_eq!(observed.notes[0].subject, "__self__");
+    assert!(observed.notes[0].user_id.is_empty());
+    assert!(observed.notes[0].role_id.is_some());
+    assert_eq!(observed.notes[0].expires_on.as_deref(), Some("2026-12-14")); // TODAY(12-04) + 10 days (7..=14)
+    assert!(observed.notes[0].is_private);
+    store2.commit_observation(&plan, observed, 2_500, None).unwrap();
+
+    // Must never leak into portrait candidates, proactive memories, or group recall.
+    assert!(store2.portrait(CARD, TODAY, true, true).unwrap().is_none());
+    let proactive = store2.role_context_for_proactive(CARD, TODAY, 5_000, 4).unwrap();
+    assert!(proactive.memories.is_empty());
+    assert!(store2.reserve_event_checkin(CARD, "2026-12-16", 5_000).unwrap().is_none());
+    store2.read_with(|db| {
+        let group = super::group_dialogue_context(
+            db,
+            CARD,
+            "any_group",
+            TODAY,
+            &super::RecallQuery::new(false, [("薄荷 陶盆", None)]),
+        )?;
+        assert!(group.observations.is_empty());
+        Ok(())
+    }).unwrap();
+
+    // Must be recalled in DM continuity as character self-report, never as user fact.
+    let recalled = store2
+        .context(CARD, Some(CHAT), 0, TODAY, "你阳台薄荷和陶盆怎么样了")
+        .unwrap();
+    assert_eq!(recalled.observations.len(), 1);
+    assert!(recalled.observations[0].starts_with("你近期自述："));
+    assert!(!recalled.observations[0].contains("用户说"));
+    drop(store);
+}
+
+#[test]
+fn v20_to_v21_migration_preserves_memories_and_enables_self_event_and_expressions() {
+    let fixture = Fixture::new();
+    let db = rusqlite::Connection::open(fixture.0.join("memory.sqlite3")).unwrap();
+    db.execute_batch(include_str!("store/history.sql")).unwrap();
+    // Simulate a real v20 database without `tags` and with old `CHECK(kind IN (0,1))`.
+    let old_records = include_str!("store/records.sql")
+        .replace("CHECK(kind IN (0,1,2))", "CHECK(kind IN (0,1))")
+        .replace("    tags TEXT NOT NULL DEFAULT '',\n", "")
+        .replace("    tags TEXT NOT NULL DEFAULT '',\r\n", "");
+    db.execute_batch(&old_records).unwrap();
+    db.execute_batch(include_str!("store/schema_v6.sql")).unwrap();
+    db.execute_batch(include_str!("store/history_visibility.sql")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE memories ADD COLUMN event_on TEXT;
+         ALTER TABLE portrait_sources ADD COLUMN faded_at_reflection INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE character_live_states ADD COLUMN context_json TEXT;",
+    ).unwrap();
+    db.execute_batch(include_str!("store/stickers.sql")).unwrap();
+    db.execute_batch(include_str!("store/groups.sql")).unwrap();
+    db.execute_batch(include_str!("store/group_memory.sql")).unwrap();
+    db.execute_batch(include_str!("store/group_social.sql")).unwrap();
+    db.execute_batch(include_str!("store/group_proactive.sql")).unwrap();
+    db.execute_batch(include_str!("store/sticker_history.sql")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE memories ADD COLUMN self_contained INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE chat_groups ADD COLUMN retained_position INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE chat_groups ADD COLUMN recent_threads TEXT NOT NULL DEFAULT '[]';
+         INSERT INTO role_memory(card_id,migrated) VALUES('moon',1);
+         INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,importance,
+             pinned,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+         VALUES('moon','legacy_1',0,0,'焙茶','我喜欢焙茶。','我喜欢焙茶','焙茶',4,1,1,1,1,'2026-12-04','2026-12-04');
+         INSERT INTO portrait_sources(card_id,note_id) VALUES('moon','legacy_1');
+         PRAGMA user_version=20;",
+    ).unwrap();
+    drop(db);
+
+    let store = fixture.open();
+    store.read_with(|db| {
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        assert_eq!(version, super::SCHEMA_VERSION);
+        let fk_issues: i64 = db.prepare("PRAGMA foreign_key_check")?.query_map([], |_| Ok(())).unwrap().count() as i64;
+        assert_eq!(fk_issues, 0);
+        let fts_hits: i64 = db.query_row("SELECT count(*) FROM memory_fts WHERE memory_fts MATCH '焙茶'", [], |r| r.get(0))?;
+        assert_eq!(fts_hits, 1);
+        db.execute(
+            "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,tags,importance,
+                created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,expires_on,is_private,self_contained)
+             VALUES('moon','se_1',2,0,'薄荷','__self__','给薄荷换盆','给薄荷换盆','薄荷','薄荷 陶盆',4,2,2,2,'2026-12-05','2026-12-05','2026-12-15',1,1)",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO learned_expressions(scope_type,scope_id,normalized,situation,style,seen_count,last_batch_key,updated_at_ms)
+             VALUES('dm','moon','呀','闲聊','句尾加呀',2,'b1',1)",
+            [],
+        )?;
+        Ok(())
+    }).unwrap();
 }

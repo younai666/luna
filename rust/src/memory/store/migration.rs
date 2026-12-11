@@ -25,7 +25,8 @@ const GROUP_PROACTIVE_VERSION: i64 = GROUP_SOCIAL_VERSION + 1;
 const STICKER_HISTORY_VERSION: i64 = GROUP_PROACTIVE_VERSION + 1;
 const MEMORY_CONTEXT_VERSION: i64 = STICKER_HISTORY_VERSION + 1;
 const GROUP_PHOTO_DESC_VERSION: i64 = MEMORY_CONTEXT_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = GROUP_PHOTO_DESC_VERSION + 1;
+const GROUP_HISTORY_CUT_VERSION: i64 = GROUP_PHOTO_DESC_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = GROUP_HISTORY_CUT_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -37,8 +38,22 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     }
     if version == 0 {
         conn.pragma_update(None, "journal_mode", "WAL")?;
+    } else {
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = (|| -> DbResult<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        upgrade_in_tx(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if version > 0 {
+        let _ = conn.pragma_update(None, "foreign_keys", "ON");
+    }
+    result
+}
+
+fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version == SCHEMA_VERSION {
         return Ok(());
@@ -155,7 +170,7 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     {
         tx.execute("ALTER TABLE group_messages ADD COLUMN photo_desc TEXT", [])?;
     }
-    if version < SCHEMA_VERSION
+    if version < GROUP_HISTORY_CUT_VERSION
         && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_groups') WHERE name='history_cut_position')",
             [],
@@ -167,8 +182,129 @@ pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
             [],
         )?;
     }
+    if version < SCHEMA_VERSION {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS learned_expressions (
+                scope_type TEXT NOT NULL CHECK(scope_type IN ('dm', 'group')),
+                scope_id TEXT NOT NULL,
+                normalized TEXT NOT NULL,
+                situation TEXT NOT NULL,
+                style TEXT NOT NULL,
+                seen_count INTEGER NOT NULL DEFAULT 1,
+                last_batch_key TEXT NOT NULL DEFAULT '',
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(scope_type, scope_id, normalized)
+            ) WITHOUT ROWID;",
+        )?;
+        let memories_sql: String = tx.query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='memories'",
+            [],
+            |row| row.get(0),
+        )?;
+        let has_tags = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories') WHERE name='tags')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let allows_self_event =
+            memories_sql.contains("0,1,2") || memories_sql.contains("0, 1, 2");
+        if !has_tags || !allows_self_event {
+            let tag_expr = if has_tags { "tags" } else { "''" };
+            tx.execute_batch(&format!(
+                "CREATE TABLE memories_v21 (
+                    row_id INTEGER PRIMARY KEY,
+                    card_id TEXT NOT NULL REFERENCES role_memory(card_id) ON DELETE CASCADE,
+                    note_id TEXT NOT NULL,
+                    kind INTEGER NOT NULL CHECK(kind IN (0,1,2)),
+                    origin INTEGER NOT NULL CHECK(origin IN (0,1,2,3)),
+                    topic TEXT NOT NULL,
+                    subject TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    normalized TEXT NOT NULL,
+                    terms TEXT NOT NULL,
+                    tags TEXT NOT NULL DEFAULT '',
+                    importance INTEGER NOT NULL CHECK(importance BETWEEN 1 AND 5),
+                    emotion INTEGER NOT NULL DEFAULT 0 CHECK(emotion BETWEEN 0 AND 5),
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    retired INTEGER NOT NULL DEFAULT 0,
+                    expires_on TEXT,
+                    followed_up_at_ms INTEGER,
+                    checkin_lease_ms INTEGER,
+                    checkin_delivery TEXT,
+                    created_at_ms INTEGER NOT NULL,
+                    updated_at_ms INTEGER NOT NULL,
+                    source_at_ms INTEGER NOT NULL,
+                    strength REAL NOT NULL DEFAULT 1,
+                    strength_on TEXT NOT NULL,
+                    evidence_count INTEGER NOT NULL DEFAULT 1,
+                    evidence_on TEXT NOT NULL,
+                    accessed_at INTEGER NOT NULL DEFAULT 0,
+                    pending INTEGER NOT NULL DEFAULT 0,
+                    role_quote TEXT,
+                    role_first INTEGER NOT NULL DEFAULT 0,
+                    event_on TEXT,
+                    source_scope TEXT NOT NULL DEFAULT 'dm'
+                        CHECK (source_scope = 'dm' OR source_scope GLOB 'group:?*'),
+                    is_private INTEGER NOT NULL DEFAULT 0 CHECK (is_private IN (0,1)),
+                    group_summary TEXT,
+                    self_contained INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(card_id, note_id)
+                );
+                INSERT INTO memories_v21(
+                    row_id,card_id,note_id,kind,origin,topic,subject,content,normalized,terms,tags,
+                    importance,emotion,pinned,archived,retired,expires_on,followed_up_at_ms,
+                    checkin_lease_ms,checkin_delivery,created_at_ms,updated_at_ms,source_at_ms,
+                    strength,strength_on,evidence_count,evidence_on,accessed_at,pending,
+                    role_quote,role_first,event_on,source_scope,is_private,group_summary,self_contained
+                )
+                SELECT
+                    row_id,card_id,note_id,kind,origin,topic,subject,content,normalized,terms,{tag_expr},
+                    importance,emotion,pinned,archived,retired,expires_on,followed_up_at_ms,
+                    checkin_lease_ms,checkin_delivery,created_at_ms,updated_at_ms,source_at_ms,
+                    strength,strength_on,evidence_count,evidence_on,accessed_at,pending,
+                    role_quote,role_first,event_on,source_scope,is_private,group_summary,self_contained
+                FROM memories;
+                DROP VIEW IF EXISTS hidden_memory_sources;
+                DROP VIEW IF EXISTS hidden_group_memory_sources;
+                DROP TABLE memories;
+                ALTER TABLE memories_v21 RENAME TO memories;
+                CREATE VIEW hidden_memory_sources AS
+                    SELECT conversation_id,message_id FROM forgotten_chat_sources
+                    UNION ALL
+                    SELECT e.conversation_id,e.message_id FROM memory_evidence e JOIN memories m USING(card_id,note_id)
+                    WHERE m.source_scope='dm' AND (m.archived=1 OR m.retired=1);
+                CREATE VIEW hidden_group_memory_sources AS
+                    SELECT e.card_id,e.conversation_id AS group_id,e.message_id
+                    FROM memory_evidence e JOIN memories m USING(card_id,note_id)
+                    WHERE m.source_scope='group:'||e.conversation_id AND (m.archived=1 OR m.retired=1);
+                CREATE INDEX memories_live_key ON memories(card_id, kind, normalized) WHERE retired=0;
+                CREATE INDEX memories_by_topic ON memories(card_id, topic, subject) WHERE retired=0;
+                CREATE INDEX memories_by_card ON memories(card_id, retired, pinned DESC, updated_at_ms DESC);
+                CREATE INDEX memories_explicit ON memories(card_id, updated_at_ms DESC) WHERE origin=2 AND retired=0 AND archived=0;
+                CREATE INDEX memories_checkin ON memories(card_id,expires_on)
+                    WHERE expires_on IS NOT NULL AND followed_up_at_ms IS NULL AND retired=0 AND archived=0;
+                CREATE INDEX memories_checkin_delivery ON memories(card_id,checkin_delivery) WHERE checkin_delivery IS NOT NULL;
+                CREATE INDEX memories_event_day ON memories(card_id,coalesce(event_on,expires_on))
+                    WHERE expires_on IS NOT NULL AND retired=0 AND archived=0;
+                CREATE INDEX explicit_source_time ON memories(card_id,source_at_ms) WHERE origin=2;
+                CREATE INDEX memories_group_daily ON memories(card_id,source_at_ms DESC)
+                    WHERE source_scope='dm' AND group_summary IS NOT NULL AND is_private=0
+                    AND kind=0 AND emotion<4 AND retired=0 AND archived=0;
+                CREATE TRIGGER memory_insert AFTER INSERT ON memories BEGIN
+                    INSERT INTO memory_fts(rowid, terms) VALUES (new.row_id, new.terms);
+                END;
+                CREATE TRIGGER memory_delete AFTER DELETE ON memories BEGIN
+                    INSERT INTO memory_fts(memory_fts, rowid, terms) VALUES ('delete', old.row_id, old.terms);
+                END;
+                CREATE TRIGGER memory_update_terms AFTER UPDATE OF terms ON memories BEGIN
+                    INSERT INTO memory_fts(memory_fts, rowid, terms) VALUES ('delete', old.row_id, old.terms);
+                    INSERT INTO memory_fts(rowid, terms) VALUES (new.row_id, new.terms);
+                END;"
+            ))?;
+        }
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    tx.commit()?;
     Ok(())
 }
 

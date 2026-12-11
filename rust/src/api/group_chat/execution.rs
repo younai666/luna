@@ -12,12 +12,13 @@ use crate::api::chat_completion::{
 };
 use crate::api::provider_config::{all_character_cards_snapshot, is_image_provider_ready_internal};
 use crate::background_inbox::unique_id;
-use crate::living_timeline::{is_late_night, read_live, resolve_local_clock, Availability, CharacterCondition, LiveCharacterState, LocalClock};
+use crate::living_timeline::{is_late_night, read_live, resolve_local_clock, CharacterCondition, LiveCharacterState, LocalClock};
 use crate::memory::{now_ms, DbResult, RecallQuery};
 use crate::request_tasks;
 
 const REPLY_DEADLINE: Duration = Duration::from_secs(65);
 const SUPERSEDED: &str = "群聊回合已更新";
+const PEER_CUE: &str = "刚才那位群友提到你了，直接接住话头。";
 
 #[flutter_rust_bridge::frb(ignore)]
 struct Activity {
@@ -71,6 +72,9 @@ pub(super) fn clear(store: &Store, group: &str, delete: bool) -> Result<(), Stri
     draft.clear();
     activity.draining.lock().expect("group draining").clear();
     activity.changes.send_replace(());
+    if delete {
+        store.clear_expression_cooldown(crate::memory::ExpressionScope::Group, group);
+    }
     proactive::wake_changed(store, group);
     crate::stickers::clear_group_media(store.data_dir(), group).map_err(|e| e.to_string())
 }
@@ -237,7 +241,7 @@ fn live_today(
 
 fn condition_for(live: Option<&LiveCharacterState>, clock: &LocalClock, at: i64) -> (CharacterCondition, bool) {
     let condition = live.map_or_else(|| director::clock_condition(clock.minute_of_day), |live| live.condition_at(at));
-    let awake = condition.availability != Availability::Busy && live.map_or_else(
+    let awake = live.map_or_else(
         || !is_late_night(clock.minute_of_day),
         |state| {
             let activity = state.activity.to_lowercase();
@@ -259,7 +263,8 @@ pub(super) fn prioritize_mention(
                 return Ok(false);
             }
             let live = live_today(tx, card, clock)?;
-            Ok(GroupProvider::configured(card).is_some() && condition_for(live.as_ref(), clock, at).1)
+            let (condition, awake) = condition_for(live.as_ref(), clock, at);
+            Ok(GroupProvider::configured(card).is_some() && director::is_online(condition, awake))
         })
     })
 }
@@ -273,30 +278,33 @@ fn promote_mention(
     if !active.completed.iter().any(|(card, status)| card == actor && *status == GroupReplyStatus::Sent) {
         return Ok(None);
     }
-    let Some(mut plan) = active.plan.take() else { return Ok(None); };
+    let Some(mut plan) = active.plan.take().filter(|plan| !plan.self_followup) else { return Ok(None); };
     let next = plan.speakers.iter().position(|speaker| !completed(&speaker.card_id)).unwrap_or(plan.speakers.len());
+    if active.mention_hops != 0
+        && plan.speakers.get(next).is_none_or(|speaker| speaker.after_card_id.as_deref() != Some(actor))
+    {
+        return Ok(None);
+    }
     let prior = storage::replies(db, group, turn, actor)?;
-    let group_details = storage::details(db, group)?;
-    let rows = || prior.iter().filter(|row| !row.recalled);
-    let mentioned = rows().flat_map(|row| row.mentioned_card_ids.iter().map(String::as_str))
-        .chain(rows().flat_map(|row| social::casual_mentions(&row.content, actor, &group_details)));
-    let Some(anchor) = storage::message(db, group, &plan.user_message_id)? else { return Ok(None); };
-    let clock = resolve_local_clock(at, anchor.local_offset_minutes);
+    let context = context(db, group, &active, at, plan.merged_user_message_ids.as_deref().unwrap_or_default())?;
+    let mentioned = prior.iter().filter(|row| !row.recalled)
+        .flat_map(|row| social::peer_targets(row, actor, &context.details));
+    let anchor = &context.user;
+    let clock = &context.clock;
     let current_targets = &anchor.mentioned_card_ids;
-    let quote_card = if let Some(id) = &anchor.reply_to_message_id {
-        storage::message(db, group, id)?.and_then(|quote| quote.sender_card_id)
-    } else { None };
+    let quote_card = context.quote.as_ref().and_then(|quote| quote.sender_card_id.as_deref());
     let explicit = !current_targets.is_empty() || quote_card.is_some();
     // Explicit human pings for this wave retain priority over a peer nudge.
-    if !anchor.is_system_event && explicit && plan.speakers.get(next).is_some_and(|step| {
-        current_targets.contains(&step.card_id) || quote_card.as_deref() == Some(&step.card_id)
+    if !anchor.is_system_event && plan.speakers.get(next).is_some_and(|step| {
+        current_targets.contains(&step.card_id) || quote_card == Some(&step.card_id)
+            || plan.addressed_card_ids.as_deref().is_some_and(|ids| ids.contains(&step.card_id))
     }) { return Ok(None); }
 
     let restrained = is_late_night(clock.minute_of_day)
         || storage::recent_count(db, group, at - director::DENSITY_WINDOW_MS)? >= 12;
     let max_speakers = if anchor.is_system_event || explicit || anchor.is_mention_all {
         plan.speakers.len()
-    } else if director::visual(&anchor) || director::hot_text(&anchor.content) && !director::quiet_text(&anchor.content) {
+    } else if plan.hot || director::visual(anchor) || director::hot_text(&anchor.content) && !director::quiet_text(&anchor.content) {
         if restrained { 3 } else { 4 }
     } else if restrained || director::quiet_text(&anchor.content) {
         1
@@ -305,28 +313,37 @@ fn promote_mention(
     let mut checked = BTreeSet::new();
     let mut pick = None;
     for target in mentioned {
-        if target == actor || !checked.insert(target) || completed(target)
-            || !storage::is_member(db, group, target)? || !available(target, &clock)? {
+        if target == actor || !checked.insert(target) || completed(target) {
             continue;
-        }
-        if let Some(reaction) = plan.reactions.iter().find(|reaction| reaction.card_id == target) {
-            if let Some(id) = &reaction.message_id {
-                if storage::turn_reply(db, group, turn, id)?.is_some_and(|row| {
-                    row.reactions.iter().any(|reaction| reaction.card_id == target)
-                }) {
-                    continue;
-                }
-            }
         }
         let position = plan.speakers.iter().position(|speaker| speaker.card_id == target);
         if position == Some(next) && plan.speakers[next].after_card_id.as_deref() == Some(actor)
-            && plan.late_lurker.as_deref() != Some(target) {
+            && plan.late_lurker.as_deref() != Some(target)
+        {
             return Ok(Some(plan.speakers[next].clone()));
         }
-        if active.mention_hops < 2 && (position.is_some() || plan.speakers.len() < max_speakers) {
-            pick = Some((target, position));
-            break;
+        if active.mention_hops != 0 {
+            continue;
         }
+        let Some(member) = context.details.members.iter().find(|member| member.card_id == target) else { continue; };
+        if position.is_none() && (plan.speakers.len() >= max_speakers
+            || member.last_spoke_at_ms.is_some_and(|last| at.saturating_sub(last) < 20_000))
+            || current_targets.contains(&member.card_id) || quote_card == Some(target)
+            || plan.addressed_card_ids.as_deref().is_some_and(|ids| ids.contains(&member.card_id))
+            || !available(target, clock)?
+        {
+            continue;
+        }
+        if let Some(reaction) = plan.reactions.iter().find(|reaction| reaction.card_id == target) {
+            let id = reaction.message_id.as_deref().unwrap_or(&anchor.message_id);
+            if storage::message(db, group, id)?.is_some_and(|row| {
+                row.reactions.iter().any(|reaction| reaction.card_id == target)
+            }) {
+                continue;
+            }
+        }
+        pick = Some((target, position));
+        break;
     }
     let Some((target, position)) = pick else { return Ok(None); };
     let mut speaker = position.map(|position| plan.speakers.remove(position)).unwrap_or(GroupSpeakerPlanDto {
@@ -334,9 +351,9 @@ fn promote_mention(
         not_before_ms: at, brief: true, intent: String::new(),
     });
     speaker.after_card_id = Some(actor.into());
-    speaker.not_before_ms = at + 950;
+    speaker.not_before_ms = at + 800 + (director::hash((turn, target)) % 700) as i64;
     speaker.wave = GroupReplyWave::First;
-    speaker.intent = "刚才那位群友提到你了，顺口接住具体话头，照你的口吻回应或打趣。".into();
+    speaker.intent.insert_str(0, PEER_CUE);
     plan.speakers.insert(next, speaker.clone());
     plan.reactions.retain(|reaction| reaction.card_id != target);
     if plan.late_lurker.as_deref() == Some(target) {
@@ -516,6 +533,7 @@ async fn prepare_plan(
             }
             let context = context(&tx, group, &active, at, &earlier)?;
             let history = storage::page(&tx, group, None, 12)?;
+            let relations = storage::director_relations(&tx, group)?;
             let weights = social::activity_weights(&tx, group, at)?;
             let eligible = context
                 .details
@@ -530,10 +548,10 @@ async fn prepare_plan(
                 .collect::<DbResult<Vec<_>>>()?;
             let density = storage::recent_count(&tx, group, at - director::DENSITY_WINDOW_MS)?
                 .saturating_sub(1);
-            Ok(Ok((context, history, eligible, density)))
+            Ok(Ok((context, history, relations, eligible, density)))
         })
         .map_err(|e| e.to_string())?;
-    let (context, history, eligible, density) = match result {
+    let (context, history, relations, eligible, density) = match result {
         Ok(data) => data,
         Err(saved) => return Ok(saved),
     };
@@ -543,6 +561,7 @@ async fn prepare_plan(
             user: &context.user,
             quote: context.quote.as_ref(),
             history: &history,
+            relations: &relations,
             now: at,
             minute: context.clock.minute_of_day,
             density,
@@ -867,6 +886,35 @@ impl Drop for DraftClaim<'_> {
     }
 }
 
+fn group_recall_query(
+    text: &str,
+    context: &Context,
+    after: &[GroupMessageDto],
+    history: &[GroupMessageDto],
+    at: i64,
+) -> RecallQuery {
+    let fragment = |row: &GroupMessageDto| {
+        let text = crate::stickers::without_captions(&row.content);
+        storage::bounded(&[text.as_ref(), row.photo_desc.as_deref().unwrap_or_default()].join(" "), 260)
+    };
+    let peer = after.iter().map(fragment).collect::<Vec<_>>().join("\n");
+    let quote = context.quote.as_ref().filter(|quoted| !after.iter().any(|row| row.message_id == quoted.message_id));
+    let nearby = history.iter().rev().filter(|row| {
+        row.position < context.user.position && !row.recalled && !row.is_system_event
+            && !context.merged_ids.contains(&row.message_id)
+            && quote.is_none_or(|quote| quote.message_id != row.message_id)
+            && context.user.sent_at_ms.saturating_sub(row.sent_at_ms)
+                < crate::api::chat_completion::CHAT_SEPARATOR_GAP.num_milliseconds()
+    });
+    let current = [text, context.user.photo_desc.as_deref().unwrap_or_default()].join(" ");
+    let fragments = std::iter::once(current)
+        .chain((!peer.trim().is_empty()).then_some(peer))
+        .chain(quote.into_iter().chain(nearby).map(fragment).filter(|text| !text.is_empty()))
+        .take(crate::memory::RECENT_QUERY_MESSAGES).collect::<Vec<_>>();
+    RecallQuery::new(false, fragments.iter().map(|text| (text.as_str(), None)))
+        .with_current_text(text, chrono::FixedOffset::east_opt(context.user.local_offset_minutes * 60), at)
+}
+
 async fn prepare_current(
     store: &Store,
     group: &str,
@@ -924,7 +972,7 @@ async fn prepare_current(
         }
     }
     let at = now_ms();
-    let Some((context, window, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
+    let Some((context, window, after, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
         let tx = db.unchecked_transaction()?;
         if !storage::active(&tx, group)?.is_some_and(|active| active.id == turn)
             || !storage::is_member(&tx, group, card)?
@@ -937,10 +985,15 @@ async fn prepare_current(
         else {
             return Ok(None);
         };
-        if let Some(after) = slot.plan.after_card_id.as_ref() {
-            if storage::replies(&tx, group, turn, after)?.is_empty() {
-                slot.plan.after_card_id = None;
-                slot.plan.intent = "从自己的角度自然接当前群聊，分寸简短。".into();
+        let mut after = match &slot.plan.after_card_id {
+            Some(card) => storage::replies(&tx, group, turn, card)?,
+            None => Vec::new(),
+        };
+        after.retain(|row| !row.recalled);
+        if after.is_empty() {
+            slot.plan.after_card_id = None;
+            if let Some(intent) = slot.plan.intent.strip_prefix(PEER_CUE) {
+                slot.plan.intent = if intent.is_empty() { director::BRIEF_SPEAKER_INTENT } else { intent }.into();
             }
         }
         let merged = slot
@@ -963,7 +1016,7 @@ async fn prepare_current(
             }
             let member_live = live_today(&tx, &member.card_id, &context.clock)?;
             let (member_cond, member_awake) = condition_for(member_live.as_ref(), &context.clock, at);
-            if member_cond.availability == Availability::Busy || !member_awake {
+            if !director::is_online(member_cond, member_awake) {
                 let status = if !member_awake { "睡眠中" } else { "忙碌" };
                 away_members.push(format!("{}({status})", member.nickname));
             }
@@ -976,7 +1029,7 @@ async fn prepare_current(
             && slot.active.plan.as_ref().expect("planned slot").speakers[0].card_id == card
             && crate::proactive_engine::secure_random_u64().is_multiple_of(45)
             && !storage::recent_recall(&tx, group, at - 60 * 60_000)?;
-        Ok(Some((context, window, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)))
+        Ok(Some((context, window, after, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)))
     })?
     else {
         return finish_empty(
@@ -1050,14 +1103,20 @@ async fn prepare_current(
         let group = group.to_owned();
         let card = card.to_owned();
         let today = context.clock.local_date.clone();
-        let text = crate::stickers::without_captions(&context.user.content);
-        let query = RecallQuery::new(false, [(text.as_ref(), None)])
-            .with_current_text(&text, None, at);
+        let text = crate::stickers::without_captions(&context.user.content).into_owned();
+        let query = group_recall_query(&text, &context, &after, &window.messages, at);
         let deadline = Instant::now() + MEMORY_READ_BUDGET;
         let mut read = tokio::task::spawn_blocking(move || {
             store.read_with_deadline(deadline, |db| {
                 let tx = db.unchecked_transaction()?;
-                storage::social_context(&tx, &group, &card, &today, &query)
+                let mut memory = storage::social_context(&tx, &group, &card, &today, &query)?;
+                memory.expressions = store.select_expressions(
+                    &tx,
+                    crate::memory::ExpressionScope::Group,
+                    &group,
+                    &text,
+                )?;
+                Ok(memory)
             })
         });
         match tokio::time::timeout_at(deadline.into(), &mut read).await {
@@ -1088,6 +1147,7 @@ async fn prepare_current(
             local_offset_minutes: context.user.local_offset_minutes,
             is_system_event: context.user.is_system_event,
             quoted: context.quote.as_ref(),
+            after: &after,
             now: at,
             live: live.as_ref(),
             condition,
@@ -1197,6 +1257,31 @@ async fn prepare_current(
         pace_group_bubbles(&mut pieces, |text| {
             social::mention_ranges(text, card, &context.details)
         });
+        if !plan.self_followup
+            && !context.user.is_system_event
+            && !pieces.iter().any(|piece| piece.recalled)
+        {
+            if let Ok(roll) = ring::rand::generate::<[u8; 1]>(&ring::rand::SystemRandom::new()) {
+                let mut blocked: Vec<&str> = context
+                    .details
+                    .members
+                    .iter()
+                    .map(|member| member.nickname.as_str())
+                    .collect();
+                blocked.extend([
+                    persona.name.as_str(),
+                    persona.remark_name.as_str(),
+                    context.details.effective_user_name.as_str(),
+                ]);
+                crate::api::chat_completion::maybe_apply_group_typo(
+                    group,
+                    &context.user.content,
+                    &blocked,
+                    &mut pieces,
+                    roll.expose()[0],
+                );
+            }
+        }
         let pending_reaction = reaction.and_then(|(emoji, target)| {
             let id = target.as_ref().into_iter().chain(pieces.iter().filter_map(|piece| piece.reply_to.as_ref()))
                 .find(|target| window.messages.iter().chain(context.quote.as_ref()).any(|row| row.message_id == **target && row.sender_card_id.as_deref() != Some(card)))
@@ -1517,8 +1602,8 @@ fn commit_due(
         if let Some(row) = &new_row {
             result.observer_reactions = observe_reply(db, group, &mut slot.active, row, |card, clock| {
                 let live = live_today(db, card, clock)?;
-                Ok(condition_for(live.as_ref(), clock, row.sent_at_ms).1
-                    && GroupProvider::configured(card).is_some())
+                let (condition, awake) = condition_for(live.as_ref(), clock, row.sent_at_ms);
+                Ok(director::is_online(condition, awake) && GroupProvider::configured(card).is_some())
             })?;
         }
         result.messages.extend(new_row.clone());
@@ -1579,8 +1664,12 @@ fn observe_reply(
     }
     let at = row.sent_at_ms;
     let clock = resolve_local_clock(at, row.local_offset_minutes);
-    let mut members = storage::details(db, group)?.members;
-    members.retain(|member| !speaks(&member.card_id) && plan.reactions.iter().all(|reaction| reaction.card_id != member.card_id));
+    let details = storage::details(db, group)?;
+    let addressed: BTreeSet<_> = social::peer_targets(row, actor, &details).collect();
+    let mut members = details.members.iter().filter(|member| {
+        !speaks(&member.card_id) && !addressed.contains(member.card_id.as_str())
+            && plan.reactions.iter().all(|reaction| reaction.card_id != member.card_id)
+    }).collect::<Vec<_>>();
     members.sort_by_key(|member| {
         // Vary who reacts without putting the same roster order on every turn.
         director::hash((&active.id, &member.card_id))
@@ -1590,7 +1679,7 @@ fn observe_reply(
     for member in members {
         if online(&member.card_id, &clock)? {
             observers.push(GroupReactionDto {
-                card_id: member.card_id,
+                card_id: member.card_id.clone(),
                 emoji: emoji.into(),
                 message_id: Some(row.message_id.clone()),
             });
@@ -1931,7 +2020,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_pings_promote_an_awake_member_and_respect_two_hops() {
+    fn peer_pings_promote_once_within_budget_and_skip_cooled_members() {
         let temp = Temp::new();
         let store = Store::at(&temp.0).unwrap();
         let group = "group_test";
@@ -1955,7 +2044,10 @@ mod tests {
                 let mut active = storage::active(db, group)?.unwrap();
                 complete(db, group, &mut active, card, GroupReplyStatus::Sent)
             };
-            storage::insert(db, group, turn, message("first", Some("card_0"), "晚晚", "青梅，你把杯子藏哪了？"))?;
+            let mut first = message("first", Some("card_0"), "晚晚", "@松果 看这里。青梅，你把杯子藏哪了？");
+            first.mentioned_card_ids = vec!["card_3".into()];
+            storage::insert(db, group, turn, first)?;
+            db.execute("UPDATE chat_group_members SET last_spoke_at_ms=?1 WHERE card_id='card_3'", [noon - 10_000])?;
             let mut active = storage::active(db, group)?.unwrap();
             complete(db, group, &mut active, "card_0", GroupReplyStatus::Sent)?;
             assert!(promote_mention(db, group, turn, "card_0", noon, |_, _| Ok(false))?.is_none());
@@ -1965,13 +2057,68 @@ mod tests {
             assert!(read_slot(db, group, turn, "card_2", false)?.is_ok());
             assert_eq!(promote_mention(db, group, turn, "card_0", noon, |_, _| Ok(true))?.unwrap(), first);
             person(db, "card_2", "card_3")?;
-            let second = promote_mention(db, group, turn, "card_2", noon, |_, _| Ok(true))?.unwrap();
-            assert_eq!(second.card_id, "card_3");
-            person(db, "card_3", "card_1")?;
-            assert!(promote_mention(db, group, turn, "card_3", noon, |_, _| Ok(true))?.is_none());
+            assert!(promote_mention(db, group, turn, "card_2", noon + 30_000, |_, _| Ok(true))?.is_none());
             let active = storage::active(db, group)?.unwrap();
-            assert_eq!(active.mention_hops, 2);
-            assert_eq!(active.plan.unwrap().speakers.len(), 4);
+            assert_eq!(active.mention_hops, 1);
+            assert_eq!(active.plan.unwrap().speakers.len(), 3);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn short_group_followup_recalls_recent_topic_explicit_quote_and_peer_anchor() {
+        let temp = Temp::new();
+        let store = Store::at(&temp.0).unwrap();
+        let group = "group_test";
+        let at = 1_796_698_800_000;
+        store.write_with(|db| {
+            seed(db)?;
+            let mut quoted = message("quoted", Some("card_1"), "群友1", "黄铜罗盘");
+            quoted.sent_at_ms = at - 3_600_000;
+            let mut stale = message("stale", None, "我", "橡木抽屉");
+            stale.sent_at_ms = at - 3_600_000;
+            let mut nearby = message("nearby", None, "我", "青瓷茶壶");
+            nearby.sent_at_ms = at - 5_000;
+            for row in [quoted, stale, nearby] {
+                storage::insert(db, group, "old", row)?;
+            }
+            let mut hidden = message("recalled", Some("card_1"), "群友1", "银色怀表");
+            hidden.sent_at_ms = at - 4_000;
+            hidden.recalled = true;
+            storage::insert(db, group, "old", hidden)?;
+            let mut ask = input("follow", "后来呢？");
+            ask.reply_to_message_id = Some("quoted".into());
+            let (active, _) = storage::begin(db, group, ask, Ok, at)?;
+            let context = context(db, group, &active, at, &[])?;
+            let mut peer = message("peer", Some("card_1"), "群友1", "琉璃灯罩");
+            peer.sent_at_ms = at + 1;
+            let peer = storage::insert(db, group, &active.id, peer)?;
+            let history = storage::page(db, group, None, 20)?;
+            let today = &context.clock.local_date;
+            db.execute("INSERT INTO role_memory(card_id) VALUES('card_0')", [])?;
+            for (id, topic) in [("quote", "黄铜罗盘"), ("recent", "青瓷茶壶"), ("peer", "琉璃灯罩"),
+                ("stale", "橡木抽屉"), ("recalled", "银色怀表")]
+            {
+                db.execute(
+                    "INSERT INTO memories(card_id,note_id,source_scope,content,normalized,terms,topic,
+                     kind,origin,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+                     VALUES('card_0',?1,'group:group_test',?2,?2,?3,?4,0,0,5,?5,?5,?5,?6,?6)",
+                    rusqlite::params![id, topic, crate::memory::terms::index(&[topic]), id, at - 86_400_000, today],
+                )?;
+            }
+            let text = &context.user.content;
+            let observations = |query: &RecallQuery| -> DbResult<Vec<String>> {
+                Ok(crate::memory::group_dialogue_context(db, "card_0", group, today, query)?.observations)
+            };
+            assert!(observations(&RecallQuery::new(false, [(text.as_str(), None)]).with_current_text(text, None, at))?.is_empty());
+            let without_peer = observations(&group_recall_query(text, &context, &[], &history, at + 2))?;
+            assert!(without_peer.iter().any(|item| item.contains("黄铜罗盘")));
+            assert!(without_peer.iter().any(|item| item.contains("青瓷茶壶")));
+            assert!(!without_peer.iter().any(|item| item.contains("琉璃灯罩")));
+            let with_peer = observations(&group_recall_query(text, &context, &[peer], &history, at + 2))?;
+            assert!(with_peer.first().is_some_and(|item| item.contains("琉璃灯罩")));
+            assert!(with_peer.iter().any(|item| item.contains("黄铜罗盘")));
+            assert!(!with_peer.iter().any(|item| item.contains("橡木抽屉") || item.contains("银色怀表")));
             Ok(())
         }).unwrap();
     }

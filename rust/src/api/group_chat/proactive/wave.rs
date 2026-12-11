@@ -667,6 +667,7 @@ async fn draft(
             local_offset_minutes: scene.offset,
             is_system_event: false,
             quoted: scene.old,
+            after: previous.map_or(&[], std::slice::from_ref),
             now: scene.at,
             live: Some(&candidate.live),
             condition: candidate.live.condition_at(scene.at),

@@ -264,6 +264,15 @@ pub(super) fn casual_mentions<'a>(
     targets
 }
 
+pub(super) fn peer_targets<'a>(
+    row: &'a super::GroupMessageDto,
+    actor: &str,
+    group: &'a GroupDetailsDto,
+) -> impl Iterator<Item = &'a str> {
+    row.mentioned_card_ids.iter().map(String::as_str)
+        .chain(casual_mentions(&row.content, actor, group))
+}
+
 pub(crate) fn persona_hash(card: &CharacterCardDto) -> String {
     let parts = [
         &card.name, &card.remark_name, &card.description, &card.character_setting,

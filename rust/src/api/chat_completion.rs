@@ -30,9 +30,12 @@ mod search_grounding;
 // Internal delivery types are outside the public Flutter bridge.
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 pub(crate) mod segmentation;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+mod typo;
 mod group;
 pub(crate) use directives::{format_elapsed, strip_recalled_placeholders, CHAT_SEPARATOR_GAP};
 pub(crate) use segmentation::Fence;
+pub(in crate::api) use typo::maybe_apply_group as maybe_apply_group_typo;
 pub(crate) use group::{
     group_directive_draft, group_reaction_emoji, pace_group_bubbles, GroupPieceKind, GroupProvider,
 };
@@ -617,6 +620,27 @@ async fn complete_chat(
         current_note
     };
 
+    let casual_pace = followup.is_none()
+        && !memory_command
+        && !history_recall
+        && lookup.is_none()
+        && !has_images
+        && system_prompt_override
+            .as_deref()
+            .is_none_or(|extra| extra.trim().is_empty())
+        && crate::api::group_chat::is_casual_short_reply_eligible(query)
+        && interaction_roll.is_some_and(|roll| roll < 42);
+    let current_note = if casual_pace {
+        Some(update_runtime_context(current_note.as_deref(), |context| {
+            context.insert(
+                "casual_pace_hint".into(),
+                "这轮就是普通闲聊，随便短回一两句就行，口语化一点、别太有条理。".into(),
+            );
+        }))
+    } else {
+        current_note
+    };
+
     let current_note = if followup.is_none() {
         apply_dm_reaction_context(current_note, &interaction_context)
     } else {
@@ -805,10 +829,11 @@ async fn complete_chat(
             }
             if remember_request
                 && !parsed.remember.is_empty() {
+                    let remember_card = card_id.clone();
                     let user_text: String = query.chars().take(500).collect();
                     let source_day = source_time.map_or(today, |time| time.date_naive().to_string());
                     let committed = tokio::task::spawn_blocking(move || {
-                        Store::current()?.remember(&card_id, parsed.remember, &user_text, &source_day, source_at, request_id)
+                        Store::current()?.remember(&remember_card, parsed.remember, &user_text, &source_day, source_at, request_id)
                     }).await;
                     memory_unavailable |= !matches!(committed, Ok(Ok(())));
                 }
@@ -827,6 +852,23 @@ async fn complete_chat(
                     segmentation::MAX_OUTPUT_TOKENS,
                 ).await
             }).await;
+            let mut delivery = plan.finish(&reply_targets);
+            if followup.is_none()
+                && !memory_command
+                && !history_recall
+                && !searched
+                && delivery.recall_directive.is_none()
+            {
+                if let Some(roll) = interaction_roll {
+                    let user_nick = super::provider_config::user_nickname();
+                    let blocked = [
+                        timeline_card.name.as_str(),
+                        timeline_card.remark_name.as_str(),
+                        user_nick.as_str(),
+                    ];
+                    typo::maybe_apply_dm(&card_id, query, &blocked, &mut delivery, roll);
+                }
+            }
             let segmentation::Delivery {
                 segments,
                 post_image_segments,
@@ -834,7 +876,7 @@ async fn complete_chat(
                 segment_quotes,
                 reply_to_message_id,
                 recall_directive,
-            } = plan.finish(&reply_targets);
+            } = delivery;
             let checkin_delivery = if let Some(event) = &mut checkin {
                 let bubbles: Vec<_> = segments.iter().chain(&post_image_segments).cloned().collect();
                 match event.prepare_delivery(&bubbles, parsed.checkin) {
@@ -1256,6 +1298,15 @@ fn runtime_context_note(
     }
     if !memory.background_is_empty() {
         context.insert("background".into(), serde_json::json!(memory));
+    }
+    if !memory.learned_expressions.is_empty() {
+        context.insert(
+            "learned_expressions".into(),
+            serde_json::json!({
+                "hint": "平时顺手积累的说话习惯，这轮顺嘴才自然带一句，不顺嘴直接忽略。",
+                "items": memory.learned_expressions,
+            }),
+        );
     }
     if !quotes.is_empty() {
         context.insert("quote_targets".into(), serde_json::json!(quotes));

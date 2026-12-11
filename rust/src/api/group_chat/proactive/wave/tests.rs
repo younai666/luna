@@ -250,7 +250,7 @@ fn cached_private_plan_controls_timing_but_its_text_stays_out_of_the_group_promp
         };
         let current = |image| formatter::Current {
             speaker: &speaker, search_user_id: None, local_offset_minutes: 0, is_system_event: false,
-            quoted: None, now, live: Some(&live), condition: live.condition_at(now),
+            quoted: None, after: &[], now, live: Some(&live), condition: live.condition_at(now),
             sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: Some(image),
             recall_allowed: false, photos: Vec::new(), bubbles: 1, memory: Default::default(), recent_threads: &window.recent_threads,
             addressed_card_ids: &[], merged_user_message_ids: &[], away_members: &[],

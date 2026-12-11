@@ -482,17 +482,15 @@ class _LunaGroupDispatch {
                 (length, message) => length + message.content.runes.length,
               ) <=
               24;
-      final attention = prepared.attention;
+      final peer = speaker.afterCardId != null;
+      final readFrom = peer ? starting : userSentAt;
       final ready =
-          userSentAt +
+          readFrom +
           replyReadingMs(
-            attention: attention,
-            characters: characters,
-            photos: attachments,
+            attention: prepared.attention,
+            characters: peer ? 0 : characters,
+            photos: peer ? 0 : attachments,
           ).toInt();
-      final staggered = compact || turn.lastLandedAt == null
-          ? 0
-          : turn.lastLandedAt! + _staggerMs(attention);
       await _deliverPrepared(
         turn,
         turnId: plan.turnId,
@@ -501,8 +499,10 @@ class _LunaGroupDispatch {
         photos: photos,
         next: next,
         compact: compact,
+        peer: peer,
+        brief: speaker.brief,
         readyMs: ready,
-        notBeforeMs: max(staggered, speaker.notBeforeMs.toInt()),
+        notBeforeMs: speaker.notBeforeMs.toInt(),
         allowFollowup: true,
       );
     } catch (_) {
@@ -546,12 +546,7 @@ class _LunaGroupDispatch {
 
       final followupTurnId = '${plan.turnId}:followup';
       if (prepared.messages.isEmpty) {
-        await _deliver(
-          turn,
-          followupTurnId,
-          card,
-          prepared.nextMessageIndex,
-        );
+        await _deliver(turn, followupTurnId, card, prepared.nextMessageIndex);
         return;
       }
       await _deliverPrepared(
@@ -583,6 +578,8 @@ class _LunaGroupDispatch {
     required List<ChatImageInput> photos,
     GroupSpeakerPlanDto? next,
     required bool compact,
+    bool peer = false,
+    bool brief = false,
     required int readyMs,
     required int notBeforeMs,
     required bool allowFollowup,
@@ -610,6 +607,12 @@ class _LunaGroupDispatch {
     for (final (i, planned) in timings.indexed) {
       final index = startIndex + i;
       final row = messages[index];
+      final gap = _landingGapMs(
+        prepared.attention,
+        row.content.runes.length,
+        peer: peer,
+        brief: brief,
+      );
       final timing = imageDelay == 0
           ? planned
           : _shiftTiming(planned, imageDelay);
@@ -626,6 +629,7 @@ class _LunaGroupDispatch {
           turnId,
           card,
           index,
+          gapMs: gap,
           image: photo == null
               ? null
               : (messageId: row.messageId, photo: photo),
@@ -659,6 +663,7 @@ class _LunaGroupDispatch {
         card,
         index,
         compact: compact,
+        gapMs: gap,
         graceful: graceful,
       )) {
         return;
@@ -790,18 +795,21 @@ class _LunaGroupDispatch {
           );
   }
 
-  int _staggerMs(ReplyAttention attention) {
-    final normal =
-        sqrt(-2 * log(1 - _random.nextDouble())) *
-        cos(2 * pi * _random.nextDouble());
-    final pace = switch (attention) {
-      ReplyAttention.engaged => .87,
-      ReplyAttention.regular => 1.0,
-      ReplyAttention.busy => 1.32,
-      ReplyAttention.drowsy => 1.45,
-      ReplyAttention.reflective => 1.12,
+  int _landingGapMs(
+    ReplyAttention attention,
+    int characters, {
+    required bool peer,
+    required bool brief,
+  }) {
+    final base = peer ? 1200 : (brief ? 1450 : 1650);
+    final energy = switch (attention) {
+      ReplyAttention.engaged => 0,
+      ReplyAttention.regular => 130,
+      ReplyAttention.reflective => 250,
+      ReplyAttention.busy => 400,
+      ReplyAttention.drowsy => 600,
     };
-    return (2100 * pace * exp(normal * .32)).round().clamp(1200, 5500);
+    return base + energy + min(characters, 40) * 18 + _random.nextInt(401);
   }
 
   LunaTypingRhythm _typingFor(_GroupTurn turn, String card) =>
@@ -818,6 +826,7 @@ class _LunaGroupDispatch {
     String card,
     int index, {
     bool compact = false,
+    int gapMs = 0,
     bool graceful = false,
     ({String messageId, LunaPickedPhoto photo})? image,
   }) async {
@@ -833,7 +842,7 @@ class _LunaGroupDispatch {
         final last = turn.lastLandedAt!;
         final gap = compact && turn.lastLandedCompact
             ? 450 + _random.nextInt(401)
-            : 1200;
+            : gapMs;
         await _waitUntil(turn, last + gap);
       }
       if (_chats._disposed || (!current(turn) && !graceful)) return false;

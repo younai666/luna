@@ -48,6 +48,8 @@ pub(crate) struct DialogueContext {
     pub earlier_user_words: Vec<String>,
     #[serde(skip)]
     pub dialogue_quotes: Option<DialogueQuotes>,
+    #[serde(skip)]
+    pub learned_expressions: Vec<super::ExpressionHabit>,
 }
 
 impl DialogueContext {
@@ -61,6 +63,7 @@ impl DialogueContext {
 
 pub(crate) struct RecallQuery {
     keywords: Keywords,
+    raw_text: String,
     explicit: bool,
     recent: bool,
     history: Option<HistoryIntent>,
@@ -93,6 +96,7 @@ impl RecallQuery {
         }
         Self {
             keywords: Keywords::new(queries),
+            raw_text: text.to_owned(),
             explicit,
             history: HistoryIntent::parse(text),
             recent: asks_about_recent_memory(text),
@@ -107,6 +111,7 @@ impl RecallQuery {
         offset: Option<FixedOffset>,
         before_ms: i64,
     ) -> Self {
+        self.raw_text = text.to_owned();
         self.history = HistoryIntent::parse(text);
         self.recent = asks_about_recent_memory(text);
         self.local_offset = offset.or(self.local_offset);
@@ -179,6 +184,11 @@ impl Store {
         let activity = Activity::read(&tx, card, today)?;
         let mut output = DialogueContext {
             impression: clean(&impression(&tx, card, today, &activity)?, IMPRESSION_LIMIT),
+            learned_expressions: if !query.explicit {
+                self.select_expressions(&tx, super::ExpressionScope::Dm, card, &query.raw_text)?
+            } else {
+                Vec::new()
+            },
             ..DialogueContext::default()
         };
         let conversation = conversation.unwrap_or("");
@@ -326,7 +336,7 @@ impl Store {
         }
         if output.observations.len() == prior && query.recent {
             let mut recent = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
-                WHERE card_id=?1 AND origin=2 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                WHERE card_id=?1 AND (origin=2 OR kind=2) AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
                 AND {UNWITHDRAWN_GROUP_NOTE}
                 ORDER BY updated_at_ms DESC LIMIT ?3"))?;
             for row in recent.query_map(
@@ -408,10 +418,77 @@ fn direct(
             note.terms.split_ascii_whitespace(),
             query.explicit,
         );
+        if matched.relevance > 0.0 && !pure_tag_allowed(conn, scope.card, &note, query)? {
+            continue;
+        }
         hits.extend(rank_hit(note, matched, activity, query));
     }
     sort_hits(&mut hits);
     Ok(hits)
+}
+
+fn pure_tag_allowed(
+    conn: &Connection,
+    card: &str,
+    note: &Memory,
+    query: &RecallQuery,
+) -> DbResult<bool> {
+    let core_text = format!(
+        "{} {} {} {}",
+        note.topic,
+        note.subject,
+        note.content,
+        note.role_quote.as_deref().unwrap_or("")
+    );
+    if query.keywords.grade(&core_text, query.explicit).relevance > 0.0 {
+        return Ok(true);
+    }
+    let query_terms: BTreeSet<&str> = query.keywords.query_terms().into_iter().collect();
+    if query_terms.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT entity FROM memory_entities WHERE card_id=?1 AND note_id=?2",
+    )?;
+    for entity in stmt.query_map(params![card, note.id], |row| row.get::<_, String>(0))? {
+        let entity = entity?;
+        if !super::terms::terms(&entity)
+            .iter()
+            .all(|t| !query_terms.contains(t.as_str()))
+            || normalize(&query.raw_text).contains(&entity)
+        {
+            return Ok(true);
+        }
+    }
+    if !note.tags.is_empty() {
+        let mut matched_tags = 0usize;
+        for tag in note.tags.split_ascii_whitespace() {
+            let tag_terms = super::terms::terms(tag);
+            let hits = tag_terms.iter().any(|t| query_terms.contains(t.as_str()));
+            if !hits {
+                continue;
+            }
+            let high_distinction = (tag.is_ascii() && tag.len() >= 4)
+                || (tag.chars().count() >= 4 && normalize(&query.raw_text).contains(&normalize(tag)));
+            if high_distinction {
+                return Ok(true);
+            }
+            matched_tags += 1;
+            if matched_tags >= 2 {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    let matched_terms = note
+        .terms
+        .split_ascii_whitespace()
+        .filter(|term| query_terms.contains(term))
+        .collect::<BTreeSet<_>>();
+    Ok(matched_terms.len() >= 2
+        || matched_terms
+            .iter()
+            .any(|term| term.is_ascii() && term.len() >= 4))
 }
 
 fn rank_hit(note: Memory, matched: Match, activity: &Activity, query: &RecallQuery) -> Option<Hit> {
@@ -453,8 +530,9 @@ fn associated(
     activity: &Activity,
     seen: &BTreeSet<String>,
 ) -> DbResult<Option<Memory>> {
+    let kind_filter = if seed.kind == 2 { "" } else { "AND m.kind IN (0,1)" };
     let mut related = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
-        AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 AND (m.expires_on IS NULL OR m.expires_on>=?4)
+        AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 {kind_filter} AND (m.expires_on IS NULL OR m.expires_on>=?4)
         AND {UNWITHDRAWN_GROUP_NOTE}
         AND (m.topic=?3 OR m.note_id IN (
             SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)

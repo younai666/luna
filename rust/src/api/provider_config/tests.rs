@@ -158,9 +158,11 @@ async fn assert_group_api_commit_order() {
     assert_eq!(update_chat_group(group.clone(), "群聊 A".into(), "周五出发".into()).unwrap().group.name, "群聊 A");
     assert_eq!(list_chat_groups().unwrap().len(), 1);
 
+    let utc_hour = (crate::memory::now_ms().div_euclid(3_600_000).rem_euclid(24)) as i32;
+    let daytime_offset = (12 - utc_hour) * 60;
     let input = |id: &str, content: &str, mentions: Vec<String>| GroupUserMessageInput {
         message_id: id.into(), sender_name: "我".into(), content: content.into(), mentioned_card_ids: mentions,
-        is_mention_all: false, sticker: None, photo_count: 0, reply_to_message_id: None, local_offset_minutes: 540,
+        is_mention_all: false, sticker: None, photo_count: 0, reply_to_message_id: None, local_offset_minutes: daytime_offset,
     };
     let first = plan_group_turn(group.clone(), input("hello", "救命这也太离谱了！", vec![])).await.unwrap();
     assert_eq!(load_active_group_plan(group.clone()).unwrap().as_ref(), Some(&first));
@@ -188,7 +190,7 @@ async fn assert_group_api_commit_order() {
     assert_eq!(next.speakers.len(), 1);
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), old).await.unwrap().unwrap().unwrap().status, GroupReplyStatus::Superseded);
     let wires = tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
-    assert_eq!(wires[0]["max_tokens"], 160);
+    assert_eq!(wires[0]["max_tokens"], 384);
     assert_eq!(wires[0]["reasoning_effort"], "none");
     assert_eq!(wires[0]["enable_thinking"], false);
     assert_eq!(wires[1]["reasoning_effort"], "low");
@@ -358,10 +360,12 @@ fn persona_writer_starts_from_scratch_without_a_draft() {
     ] {
         assert!(fresh.contains(section));
     }
-    assert!(!fresh.contains("上一版人设"));
+    assert!(fresh.contains("全文必须用第二人称“你”描述角色，并用“用户”指代对方"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("底稿为空时，必须全程用第二人称“你”直接描述角色"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("并用“用户”指代对方"));
     request.previous_persona = Some("闻溪的上一版以职业开篇。".into());
     let alternative = persona_writer_user_prompt(&request);
-    assert!(alternative.starts_with("从零构思一份完整的核心人设，换一个切入点"));
+    assert!(alternative.starts_with("从零构思一份完整的核心人设，全文必须用第二人称“你”描述角色、并用“用户”指代对方，换一个切入点"));
     assert!(alternative.contains("上一版人设\n闻溪的上一版以职业开篇。"));
     assert!(!alternative.contains("核心人设底稿"));
 }

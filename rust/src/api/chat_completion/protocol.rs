@@ -200,7 +200,7 @@ impl ChatModel<'_> {
 
     pub(super) async fn complete_group_director(&self, system: &str, input: &str) -> Option<String> {
         debug_assert_eq!(self.effort, ReasoningEffort::Off);
-        self.complete_json_once(system, input, 160).await
+        self.complete_json_once(system, input, 384).await
     }
 
     pub(super) async fn complete_group_chat(

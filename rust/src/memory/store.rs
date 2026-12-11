@@ -25,6 +25,7 @@ use crate::api::provider_config::storage_dir_clone;
 use crate::request_tasks;
 
 use super::calendar::day;
+use super::expressions::{select as select_expressions, ExpressionCooldowns, ExpressionHabit, ExpressionScope};
 use super::lifecycle::{Event, State};
 
 pub(super) use history::{background, history, recent_states, visible_threads};
@@ -41,6 +42,7 @@ pub(crate) struct Store {
     path: Arc<PathBuf>,
     idle: Arc<Mutex<Vec<Connection>>>,
     associations: Arc<Mutex<RecentAssociations>>,
+    expressions: Arc<Mutex<ExpressionCooldowns>>,
 }
 
 pub(super) struct Lease<'a> {
@@ -74,6 +76,23 @@ impl Drop for Lease<'_> {
 }
 
 impl Store {
+    pub(crate) fn select_expressions(
+        &self,
+        conn: &Connection,
+        scope: ExpressionScope,
+        scope_id: &str,
+        query_text: &str,
+    ) -> DbResult<Vec<ExpressionHabit>> {
+        select_expressions(conn, &self.expressions, scope, scope_id, query_text)
+    }
+
+    pub(crate) fn clear_expression_cooldown(&self, scope: ExpressionScope, scope_id: &str) {
+        self.expressions
+            .lock()
+            .expect("expression cooldowns")
+            .clear_scope(scope, scope_id);
+    }
+
     pub(super) fn allow_association(&self, card: &str, epoch: i64, topic: &str) -> bool {
         let mut recent = self.associations.lock().expect("association cooldown");
         let now = Instant::now();
@@ -122,6 +141,7 @@ impl Store {
             path: Arc::new(path),
             idle: Arc::new(Mutex::new(vec![connection])),
             associations: Default::default(),
+            expressions: Default::default(),
         })
     }
 

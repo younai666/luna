@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::api::character_memory::MemoryMaintenanceDto;
 use crate::memory::input::{grounded, has, meta};
 use crate::memory::lifecycle::{spacing, Event};
-use crate::memory::observer::{Mode, Note, Observed, Plan, Topic};
+use crate::memory::observer::{Kind, Mode, Note, Observed, Plan, Topic};
 use crate::memory::portrait::{Plan as PortraitPlan, Reflection, REFLECTION_THRESHOLD};
 use crate::memory::terms::{normalize, terms};
 
@@ -109,10 +109,10 @@ impl Store {
             let mut query = tx.prepare_cached(&format!("WITH relevant AS MATERIALIZED (
                 SELECT m.row_id,rank AS relevance FROM memory_fts JOIN memories m ON memory_fts.rowid=m.row_id
                 WHERE memory_fts MATCH ?3 AND m.card_id=?1 AND m.retired=0 AND m.archived=0
-                AND m.source_scope='dm'
+                AND m.source_scope='dm' AND m.kind IN (0,1)
                 AND (expires_on IS NULL OR expires_on>=?2) ORDER BY rank LIMIT 32),
                 recent AS (SELECT row_id FROM memories WHERE card_id=?1 AND retired=0 AND archived=0
-                    AND source_scope='dm'
+                    AND source_scope='dm' AND kind IN (0,1)
                     AND (expires_on IS NULL OR expires_on>=?2) ORDER BY pinned DESC,updated_at_ms DESC LIMIT 32)
                 SELECT {ROW_FIELDS} FROM memories m LEFT JOIN relevant r ON m.row_id=r.row_id
                 WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM relevant)
@@ -198,6 +198,17 @@ impl Store {
                         [&plan.card], |row| row.get(0))?;
                     reflection_due = !manual && portrait_candidates(tx, &plan.card, &clock, false)?.0 >= REFLECTION_THRESHOLD;
                 }
+            }
+            if !result.expressions.is_empty() {
+                let batch_key = format!("{}:{}", plan.conversation, plan.observed);
+                crate::memory::expressions::persist(
+                    tx,
+                    crate::memory::ExpressionScope::Dm,
+                    &plan.card,
+                    &batch_key,
+                    &result.expressions,
+                    at,
+                )?;
             }
             tx.execute("DELETE FROM recent_states WHERE card_id=?1 AND expires_at_ms<=?2", params![plan.card,at])?;
             old.observed = old.observed.max(plan.end);
@@ -304,7 +315,7 @@ fn portrait_candidates(
     reconsider: bool,
 ) -> DbResult<(u32, Vec<Memory>)> {
     let mut query = conn.prepare_cached(&format!("SELECT {ROW_FIELDS},EXISTS(SELECT 1 FROM portrait_sources p WHERE p.card_id=m.card_id AND p.note_id=m.note_id) AS was_source FROM memories m
-        WHERE card_id=?1 AND archived=0 AND retired=0 AND expires_on IS NULL
+        WHERE card_id=?1 AND archived=0 AND retired=0 AND expires_on IS NULL AND m.kind IN (0,1)
         AND (pinned=1 OR importance>=4 OR evidence_count>=2 OR (importance>=3 AND emotion>=4))
         ORDER BY pinned DESC,pending DESC,importance+emotion+min(evidence_count-1,3) DESC,updated_at_ms DESC
         LIMIT 80"))?;
@@ -412,9 +423,14 @@ fn persist(
             AND e.conversation_id=?5 AND e.message_id=?6)))
         ORDER BY pinned DESC,updated_at_ms DESC LIMIT 1"
     ))?;
+    let anchor_id = if note.kind == Kind::SelfEvent {
+        note.role_id.as_deref().unwrap_or("")
+    } else {
+        &note.user_id
+    };
     let mut existing = find
         .query_row(
-            params![plan.card, note.kind as u8, key, note.topic, plan.conversation, note.user_id],
+            params![plan.card, note.kind as u8, key, note.topic, plan.conversation, anchor_id],
             Memory::read,
         )
         .optional()?;
@@ -433,13 +449,17 @@ fn persist(
             .filter(|old| same_claim(&old.content, &note.text));
     }
     if let Some(old) = existing {
-        let inserted = link(conn, plan, &old.id, &note.user_id)?;
+        let mut inserted = if !note.user_id.is_empty() {
+            link(conn, plan, &old.id, &note.user_id)?
+        } else {
+            false
+        };
         for evidence in [&note.role_id, &note.context_id].into_iter().flatten() {
-            link(conn, plan, &old.id, evidence)?;
+            inserted |= link(conn, plan, &old.id, evidence)?;
         }
         let is_private = old.is_private || note.is_private;
         let emotion = if note.emotion >= 4 { old.emotion.max(note.emotion) } else { old.emotion };
-        let group_summary = if !is_private && emotion < 4 {
+        let group_summary = if !is_private && emotion < 4 && note.kind != Kind::SelfEvent {
             old.group_summary.as_ref().or_else(|| {
                 (old.normalized == key).then_some(note.group_summary.as_ref()).flatten()
             })
@@ -470,10 +490,19 @@ fn persist(
             .into_iter()
             .collect::<Vec<_>>()
             .join(" ");
+        let tags = old
+            .tags
+            .split_ascii_whitespace()
+            .chain(note.tags.split_ascii_whitespace())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ");
         conn.execute(
             "UPDATE memories SET strength=?3,strength_on=?4,evidence_count=?5,evidence_on=?6,
             importance=max(importance,?7),emotion=max(emotion,?8),pending=1,updated_at_ms=?9,
-            terms=?11,source_at_ms=max(source_at_ms,?10) WHERE card_id=?1 AND note_id=?2",
+            terms=?11,tags=?12,source_at_ms=max(source_at_ms,?10) WHERE card_id=?1 AND note_id=?2",
             params![
                 plan.card,
                 old.id,
@@ -485,7 +514,8 @@ fn persist(
                 note.emotion,
                 at,
                 note.at,
-                terms
+                terms,
+                tags
             ],
         )?;
         return Ok(true);
@@ -507,13 +537,15 @@ fn persist(
     }
     let group_summary = note.group_summary.filter(|_| !is_private);
     let id = id()?;
-    conn.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,
+    conn.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,tags,
         importance,emotion,expires_on,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,
         pending,role_quote,role_first,event_on,is_private,group_summary,self_contained)
-        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?12,?14,?14,1,?15,?16,?17,?18,?19,?20)",
-        params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.importance,note.emotion,
+        VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?13,?15,?15,1,?16,?17,?18,?19,?20,?21)",
+        params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.tags,note.importance,note.emotion,
             note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on,is_private,group_summary,note.self_contained])?;
-    link(conn, plan, &id, &note.user_id)?;
+    if !note.user_id.is_empty() {
+        link(conn, plan, &id, &note.user_id)?;
+    }
     for evidence in [&note.role_id, &note.context_id].into_iter().flatten() {
         link(conn, plan, &id, evidence)?;
     }

@@ -68,7 +68,7 @@ fn select<'a>(
             turn_id: id,
             user,
             quote,
-            history: &[],
+            history: &[], relations: &[],
             now: user.sent_at_ms,
             minute,
             density,
@@ -157,6 +157,133 @@ async fn ten_person_daily_and_hot_turns_are_ranked_and_capped() {
         .speakers
         .iter()
         .all(|speaker| speaker.card_id != plan.reactions[0].card_id));
+}
+
+#[tokio::test]
+async fn director_angles_keep_distinct_intents_and_ground_after_in_recent_context() {
+    let (card, group, _) = prompt_fixture();
+    let members = &group.members[..4];
+    let mut user = message("now", None, "我", "这也太离谱了，笑死！！");
+    user.position = 8;
+    let mut history: Vec<_> = (1..=7).map(|i| {
+        let mut row = message(&format!("old{i}"), (i > 1).then_some("card_1"), "群友1", "路牌下面还有半张地图");
+        row.position = i;
+        row
+    }).collect();
+    history.push(user.clone());
+    let relations = [("card_0".into(), "card_1".into(), "一直互相拆台".into())];
+    let plan = director::Preselection::new(
+        director::TurnContext {
+            turn_id: "angle-test", user: &user, quote: history.first(), history: &history,
+            relations: &relations, now: user.sent_at_ms, minute: 800, density: 5,
+            event: None, sticker_requested: false,
+        },
+        members.iter().map(|member| director::Eligible {
+            member, awake: true, configured: true, condition: CharacterCondition::default(),
+            social_weight: 0, can_image: false,
+        }),
+    ).schedule(director::DEADLINE, async |_, raw| {
+        let payload: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let candidates = payload["candidates"].as_array().unwrap();
+        let first = payload["relations"][0]["to"].as_u64().unwrap();
+        let second = payload["relations"][0]["from"].as_u64().unwrap();
+        let third = candidates.iter().filter_map(|candidate| candidate["n"].as_u64())
+            .find(|&id| id != first && id != second);
+        assert_eq!(payload["history"].as_array().unwrap().len(), 6);
+        assert_eq!(payload["history"][0]["text"], "路牌下面还有半张地图");
+        assert_eq!(payload["relations"][0]["impression"], "一直互相拆台");
+        assert!(payload.get("quoted").is_some());
+        let mut speakers = vec![serde_json::json!({"n": first, "angle": "吐槽"}),
+            serde_json::json!({"n": second, "after": first, "intent": "追问地图"})];
+        if let Some(third) = third {
+            speakers.push(serde_json::json!({"n": third, "angle": "不要让这条超过十二个字的说明进入回复"}));
+        }
+        Some(serde_json::json!({"mode": "respond", "speakers": speakers}).to_string())
+    }).await;
+    assert_eq!(plan.speakers[0].intent, "吐槽");
+    let speaker = &plan.speakers[1];
+    assert_eq!(speaker.intent, "追问地图");
+    assert_eq!(speaker.after_card_id.as_deref(), Some("card_1"));
+    assert!(plan.speakers.iter().any(|slot| slot.card_id == "card_2" || slot.card_id == "card_3"));
+    assert!(plan.speakers.iter().all(|slot| !slot.intent.contains("十二个字")));
+    let after = [message("landed", Some("card_1"), "群友1", "路牌下面还有半张地图，背面有一串坐标")];
+    let format = |after| formatter::format(&card, &group, &history, formatter::Current {
+        speaker, after, quoted: None, search_user_id: Some("now"), local_offset_minutes: 540,
+        is_system_event: false, now: user.sent_at_ms, live: None, condition: CharacterCondition::default(),
+        sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: None,
+        recall_allowed: false, photos: vec![], bubbles: 1, memory: Default::default(),
+        recent_threads: &[], addressed_card_ids: &[], merged_user_message_ids: &[], away_members: &[],
+        interrupted_mid_wave: false, self_followup: false,
+    });
+    let plain = format(&[]);
+    let prompt = format(&after);
+    assert_eq!(prompt.system, plain.system);
+    assert_eq!(prompt.turns.iter().map(|row| &row.content).collect::<Vec<_>>(),
+        plain.turns.iter().map(|row| &row.content).collect::<Vec<_>>());
+    assert!(prompt.tail.contains(r#""intent":"追问地图""#));
+    assert!(prompt.tail.contains(&after[0].content));
+    assert!(!prompt.tail.contains("一直互相拆台"));
+}
+
+#[tokio::test]
+async fn asleep_distracted_member_cannot_speak_react_or_lurk() {
+    let members = members();
+    let mut user = message("everyone", None, "我", "大家都来聊聊");
+    user.is_mention_all = true;
+    let selection = director::Preselection::new(
+        director::TurnContext {
+            turn_id: "sleep", user: &user, quote: None, history: &[], relations: &[],
+            now: user.sent_at_ms, minute: 90, density: 1, event: None, sticker_requested: false,
+        },
+        members.iter().take(2).enumerate().map(|(i, member)| director::Eligible {
+            member, awake: i == 1, configured: true, condition: director::clock_condition(90),
+            social_weight: 0, can_image: false,
+        }),
+    );
+    let plan = selection.schedule(director::DEADLINE, async |_, raw| {
+        let payload: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let candidates = payload["candidates"].as_array().unwrap();
+        assert_eq!(candidates[1]["name"], "群友0");
+        assert_eq!(candidates[1]["online"], false);
+        Some(r#"{"mode":"respond","speakers":[{"n":2}],"late_lurker":2,"reactions":[{"n":2,"emoji":"👍"}]}"#.into())
+    }).await;
+    assert_eq!(plan.speakers.len(), 1);
+    assert_eq!(plan.speakers[0].card_id, "card_1");
+    assert!(plan.reactions.is_empty() && plan.late_lurker.is_none());
+}
+
+#[tokio::test]
+async fn director_recognizes_distinctive_expertise_and_recent_activity_and_can_stay_quiet() {
+    let mut members = members();
+    members[0].role_summary = "研究篆刻与拓片".into();
+    let mut recent = message("peer", Some("card_2"), "群友2", "我在修篆刻刀，这把专门刻石头");
+    let user = message("ask", None, "我", "篆刻刀好玩吗");
+    recent.sent_at_ms = user.sent_at_ms - 1_000;
+    let history = [recent];
+    let selection = director::Preselection::new(
+        director::TurnContext {
+            turn_id: "expertise", user: &user, quote: None, history: &history, relations: &[],
+            now: user.sent_at_ms, minute: 800, density: 2, event: None, sticker_requested: false,
+        },
+        members.iter().take(3).map(|member| director::Eligible {
+            member, awake: true, configured: true, condition: CharacterCondition::default(),
+            social_weight: 0, can_image: false,
+        }),
+    );
+    let payload: serde_json::Value = serde_json::from_str(&selection.director_input()).unwrap();
+    assert_eq!(payload["candidates"].as_array().unwrap().iter()
+        .find(|candidate| candidate["name"] == "群友0").unwrap()["related"], true);
+    assert_eq!(payload["candidates"].as_array().unwrap().iter()
+        .find(|candidate| candidate["name"] == "群友1").unwrap()["related"], false);
+    assert_eq!(payload["candidates"].as_array().unwrap().iter()
+        .find(|candidate| candidate["name"] == "群友2").unwrap()["related"], true);
+    let reactor = payload["candidates"].as_array().unwrap().iter()
+        .find(|candidate| candidate["name"] == "群友0").unwrap()["n"].as_u64().unwrap();
+    let plan = selection.schedule(director::DEADLINE, async |_, _| {
+        Some(serde_json::json!({"mode":"react_only","reactions":[{"n":reactor,"emoji":"👀","target":1}]}).to_string())
+    }).await;
+    assert_eq!(plan.mode, GroupTurnMode::ReactOnly);
+    assert_eq!(plan.reactions[0].message_id.as_deref(), Some("peer"));
 }
 
 #[tokio::test]
@@ -460,7 +587,7 @@ fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
     event.is_system_event = true;
     let rows = [user.clone(), peer, event.clone()];
     let prompt = formatter::format(&card, &group, &rows, formatter::Current {
-        speaker: &speaker, search_user_id: Some("event"), local_offset_minutes: event.local_offset_minutes, is_system_event: true, quoted: None, live: None,
+        speaker: &speaker, search_user_id: Some("event"), local_offset_minutes: event.local_offset_minutes, is_system_event: true, quoted: None, after: &[], live: None,
         now: event.sent_at_ms, condition: CharacterCondition::default(),
         sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: None, recall_allowed: false, photos: vec![], bubbles: 1,
         memory: Default::default(), recent_threads: &[],
@@ -487,7 +614,7 @@ async fn foreground_events_schedule_one_small_awake_wave() {
         trigger.is_system_event = true;
         trigger.mentioned_card_ids = vec!["card_1".into()];
         let selection = director::Preselection::new(director::TurnContext {
-            turn_id: "event-turn", user: &trigger, quote: None, history: &[],
+            turn_id: "event-turn", user: &trigger, quote: None, history: &[], relations: &[],
             now: trigger.sent_at_ms, minute: 14*60, density: 0, event: Some(event),
             sticker_requested: false,
         }, members.iter().enumerate().map(|(index, member)| director::Eligible {
@@ -678,7 +805,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
                 search_user_id: Some(&user.message_id),
                 local_offset_minutes: user.local_offset_minutes,
                 is_system_event: false,
-                quoted: None,
+                quoted: None, after: &[],
                 now,
                 live: None,
                 condition: director::clock_condition(if sticker_allowed { 12 } else { 800 }),
@@ -783,7 +910,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
             search_user_id: None,
             local_offset_minutes: user.local_offset_minutes,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now: user.sent_at_ms,
             live: None,
             condition: CharacterCondition::default(),
@@ -844,7 +971,7 @@ fn retained_group_window_preserves_wire_prefix_and_does_not_change_pagination() 
             search_user_id: Some(latest),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now: 1_796_663_400_000,
             live: None,
             condition: CharacterCondition::default(),
@@ -910,7 +1037,7 @@ fn oversized_group_window_uses_a_shared_human_start_and_scopes_prompt_evidence()
             search_user_id: Some("row_12"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: Some(&rows[5]),
+            quoted: Some(&rows[5]), after: &[],
             now: 1_796_663_400_000,
             live: None,
             condition: CharacterCondition::default(),
@@ -1013,7 +1140,7 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
     user.is_mention_all = true;
     let selection = director::Preselection::new(
         director::TurnContext {
-            turn_id: "image-multi", user: &user, quote: None, history: &[],
+            turn_id: "image-multi", user: &user, quote: None, history: &[], relations: &[],
             now: user.sent_at_ms, minute: 720, density: 0, event: None,
             sticker_requested: false,
         },
@@ -1064,7 +1191,7 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
             search_user_id: None,
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now: user.sent_at_ms,
             live: None,
             condition: CharacterCondition::default(),
@@ -1094,7 +1221,7 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
     // A lone image-capable member outside the top 6 still enters the director shortlist.
     let lone_selection = director::Preselection::new(
         director::TurnContext {
-            turn_id: "lone-image", user: &user, quote: None, history: &[],
+            turn_id: "lone-image", user: &user, quote: None, history: &[], relations: &[],
             now: user.sent_at_ms, minute: 720, density: 0, event: None,
             sticker_requested: false,
         },
@@ -1134,7 +1261,7 @@ async fn everyone_sticker_request_budgets_up_to_three_speakers() {
                 turn_id: "sticker-turn",
                 user: &user,
                 quote: None,
-                history: &[],
+                history: &[], relations: &[],
                 now: user.sent_at_ms,
                 minute: 720,
                 density: 0,
@@ -1171,7 +1298,7 @@ fn brief_speaker_intent_tracks_sticker_allowance_in_the_request_tail() {
             search_user_id: None,
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now: 1_796_663_400_000,
             live: None,
             condition: CharacterCondition::default(),
@@ -1379,6 +1506,8 @@ fn spectator_classifier_requires_a_clear_cue_and_respects_the_users_mood() {
     assert_eq!(director::observer_emoji("", "", &row), Some("👀"));
     row.photo_count = 0;
     row.content = "这个消息太离谱了".into();
+    assert_eq!(director::observer_emoji("", "", &row), Some("👀"));
+    row.content = "我刚下楼".into();
     assert_eq!(director::observer_emoji("", "", &row), None);
     row.sticker_id = Some("sticker".into());
     assert_eq!(director::observer_emoji("", "", &row), Some("👍"));
@@ -1895,6 +2024,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
             user: &user,
             quote: None,
             history: &history,
+            relations: &[],
             now,
             minute: 90, // deep night (restrained)
             density: 15, // dense chat (restrained + cooldown penalty)
@@ -1952,7 +2082,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
             search_user_id: Some("user_q"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now,
             live: None,
             condition: CharacterCondition::default(),
@@ -1986,7 +2116,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
             search_user_id: Some("user_q"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now,
             live: None,
             condition: CharacterCondition::default(),
@@ -2017,6 +2147,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
             user: &user,
             quote: None,
             history: &history,
+            relations: &[],
             now,
             minute: 720,
             density: 0,
@@ -2102,7 +2233,7 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
             search_user_id: Some("u1"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now,
             live: None,
             condition: CharacterCondition::default(),
@@ -2150,7 +2281,7 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
             search_user_id: Some("u1"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now,
             live: None,
             condition: CharacterCondition::default(),
@@ -2265,7 +2396,7 @@ fn group_interrupted_mid_wave_and_self_followup_depth0_and_followup_stripping() 
                 search_user_id: Some("u1"),
                 local_offset_minutes: 540,
                 is_system_event: false,
-                quoted: None,
+                quoted: None, after: &[],
                 now: rows[0].sent_at_ms,
                 live: None,
                 condition: CharacterCondition::default(),
@@ -2387,7 +2518,7 @@ fn group_hysteresis_cut_keeps_wire_prefix_identical_for_many_turns_after_36kb_ov
                         search_user_id: Some(turn_id),
                         local_offset_minutes: 540,
                         is_system_event: false,
-                        quoted: None,
+                        quoted: None, after: &[],
                         now: 1_796_663_400_000,
                         live: None,
                         condition: CharacterCondition::default(),
@@ -2484,7 +2615,7 @@ fn group_context_dedups_static_rules_members_and_caps_quote_targets_at_5x28() {
             search_user_id: Some("msg_7"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: Some(&rows[0]),
+            quoted: Some(&rows[0]), after: &[],
             now: 1_796_663_400_000,
             live: None,
             condition: CharacterCondition::default(),
@@ -2538,7 +2669,7 @@ fn group_context_dedups_static_rules_members_and_caps_quote_targets_at_5x28() {
             search_user_id: Some("msg_7"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: Some(&rows[0]),
+            quoted: Some(&rows[0]), after: &[],
             now: 1_796_663_400_000,
             live: None,
             condition: CharacterCondition::default(),
@@ -2612,7 +2743,7 @@ fn w1_unwraps_bracketed_mentions_and_purifies_persisted_history() {
             search_user_id: Some("m1"),
             local_offset_minutes: 540,
             is_system_event: false,
-            quoted: None,
+            quoted: None, after: &[],
             now: 1_796_663_120_000,
             live: None,
             condition: CharacterCondition::default(),
@@ -2713,4 +2844,50 @@ fn w1_strips_timestamped_speaker_system_events_and_recalled_placeholders() {
         [&card.name, &String::new(), &String::new()],
     );
     assert_eq!(own_cleaned, "你好\n继续说");
+}
+
+#[test]
+fn group_prompt_removes_model_typo_and_keeps_dynamic_hints_in_luna_context_only() {
+    let (card, group, speaker) = prompt_fixture();
+    let user = message("user", None, "你", "周末去公园散步吧");
+    let rows = [user.clone()];
+    let mut mem = storage::SocialContext::default();
+    mem.expressions = vec![crate::memory::ExpressionHabit {
+        situation: "约出门时".into(),
+        style: "会顺口说「走起」".into(),
+    }];
+    let prompt = formatter::format(
+        &card,
+        &group,
+        &rows,
+        formatter::Current {
+            speaker: &speaker,
+            search_user_id: Some("user"),
+            local_offset_minutes: user.local_offset_minutes,
+            is_system_event: false,
+            quoted: None, after: &[],
+            live: None,
+            now: user.sent_at_ms,
+            condition: CharacterCondition::default(),
+            sticker_allowed: false,
+            sticker_labels: &[],
+            sticker_requested: false,
+            image: None,
+            recall_allowed: true,
+            photos: vec![],
+            bubbles: 1,
+            memory: mem,
+            recent_threads: &[],
+            addressed_card_ids: &[],
+            merged_user_message_ids: &[],
+            away_members: &[],
+            interrupted_mid_wave: false,
+            self_followup: false,
+        },
+    );
+    assert!(!prompt.system.contains("RECALL:typo"));
+    assert!(prompt.system.contains("RECALL:slip"));
+    assert!(!prompt.system.contains("走起"));
+    assert!(prompt.tail.contains("learned_expressions"));
+    assert!(prompt.tail.contains("走起"));
 }

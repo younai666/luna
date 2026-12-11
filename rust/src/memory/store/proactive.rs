@@ -126,7 +126,7 @@ impl Store {
                 WHERE card_id=?1 AND expires_on IS NOT NULL AND coalesce(event_on,expires_on)<date(?2,'-3 days') AND followed_up_at_ms IS NULL
                 AND retired=0 AND archived=0", params![card,today,now])?;
             let mut query = tx.prepare_cached("SELECT m.row_id,m.content,coalesce(m.event_on,m.expires_on),m.importance,m.pinned FROM memories m
-                WHERE m.card_id=?1 AND retired=0 AND archived=0 AND followed_up_at_ms IS NULL
+                WHERE m.card_id=?1 AND m.kind IN (0,1) AND retired=0 AND archived=0 AND followed_up_at_ms IS NULL
                 AND expires_on IS NOT NULL AND coalesce(event_on,expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
                 AND (checkin_lease_ms IS NULL OR checkin_lease_ms<=?3)
                 AND NOT EXISTS (SELECT 1 FROM memories twin WHERE twin.card_id=m.card_id
@@ -177,7 +177,7 @@ impl Store {
                 .find(|group| group.iter().any(|w| lower.contains(w)))
             {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT row_id,content FROM memories WHERE card_id=?1
+                    "SELECT row_id,content FROM memories WHERE card_id=?1 AND kind IN (0,1)
                     AND retired=0 AND archived=0
                     AND expires_on IS NOT NULL AND coalesce(event_on,expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
                     ORDER BY importance DESC,coalesce(event_on,expires_on) DESC,row_id DESC",
@@ -221,7 +221,7 @@ impl Store {
         out.impression = super::records::impression(&tx, card_id, today, &activity)?;
         {
             let mut stmt = tx.prepare_cached(&format!(
-                "SELECT {},coalesce(event_on,expires_on) AS event_date FROM memories m WHERE card_id=?1 AND retired=0 AND archived=0
+                "SELECT {},coalesce(event_on,expires_on) AS event_date FROM memories m WHERE card_id=?1 AND m.kind IN (0,1) AND retired=0 AND archived=0
                  AND (expires_on IS NULL OR expires_on>=?2)
                  ORDER BY CASE WHEN coalesce(event_on,expires_on)=?2 THEN 0 ELSE 1 END,pinned DESC,
                  importance+emotion DESC,updated_at_ms DESC", super::ROW_FIELDS))?;

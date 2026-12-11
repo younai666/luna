@@ -167,7 +167,7 @@ pub(super) fn meta(text: &str) -> bool {
     }) || text.contains('\0')
 }
 
-pub(super) fn question(text: &str) -> bool {
+pub(crate) fn question(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     let body = lower.trim_start_matches(['“', '"', '「', ' ']);
     text.contains(['?', '？', '¿'])
@@ -517,7 +517,7 @@ pub(super) fn fact_statements<'a>(
         .take(10)
 }
 
-fn memory_noise(text: &str) -> bool {
+pub(super) fn memory_noise(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     starts(
         &lower,
