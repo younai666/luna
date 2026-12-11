@@ -2,6 +2,40 @@ use crate::api::chat_completion::recall;
 use crate::api::chat_completion::segmentation::{preserves_layout, Fence, ReplyBody};
 use std::borrow::Cow;
 
+const STATUS_LABELS: &[&str] = &[
+    "睡觉中", "睡眠中", "已入睡", "补觉中", "忙碌", "忙碌中", "正忙", "离线", "免打扰", "挂机中",
+];
+
+pub(crate) fn status_tag_len(text: &str) -> Option<usize> {
+    let close = match text.chars().next()? {
+        '[' => ']',
+        '【' => '】',
+        '［' => '］',
+        '(' => ')',
+        '（' => '）',
+        _ => return None,
+    };
+    let body = &text[close.len_utf8()..];
+    let trimmed = body.trim_start_matches([' ', '\t', '　']);
+    STATUS_LABELS.iter().find_map(|label| {
+        let after = trimmed.strip_prefix(label)?.trim_start_matches([' ', '\t', '　']);
+        after.strip_prefix(close).map(|tail| text.len() - tail.len())
+    })
+}
+
+pub(crate) fn is_chat_timestamp(text: &str) -> bool {
+    match text.as_bytes() {
+        [h1, h2, b':', m1, m2] => [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
+            && chrono::NaiveTime::parse_from_str(text, "%H:%M").is_ok(),
+        [year @ .., b' ', h1, h2, b':', m1, m2] if year.len() == 10 => {
+            [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
+                && year.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
+                && chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").is_ok()
+        }
+        _ => false,
+    }
+}
+
 use super::media::{
     is_fake_media_placeholder_token, match_described_media_placeholder, INLINE_FAKE_MEDIA_PHRASES,
 };
@@ -32,7 +66,8 @@ fn find_closing_backticks(s: &str, count: usize) -> Option<usize> {
 }
 
 fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
-    if !src.contains(OPEN) {
+    let openers: &[char] = if strip_media { &['[', '【', '［', '(', '（'] } else { &OPEN };
+    if !src.contains(openers) {
         return Cow::Borrowed(src);
     }
     let mut out = String::new();
@@ -40,7 +75,7 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
     let mut cursor = 0usize;
     while cursor < src.len() {
         let rest = &src[cursor..];
-        let Some(rel) = rest.find(|ch| ch == '`' || OPEN.contains(&ch)) else {
+        let Some(rel) = rest.find(|ch| ch == '`' || openers.contains(&ch)) else {
             break;
         };
         let pos = cursor + rel;
@@ -56,26 +91,30 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
         }
         let open_ch = at.chars().next().expect("non-empty open match");
         let open_len = open_ch.len_utf8();
-        let close_ch = match open_ch {
-            '[' => ']',
-            '【' => '】',
-            '［' => '］',
-            _ => unreachable!(),
-        };
         let after_open = &at[open_len..];
-        let matched = match_recalled_placeholder(after_open, close_ch).or_else(|| {
-            if !strip_media {
-                return None;
-            }
-            INLINE_FAKE_MEDIA_PHRASES
-                .iter()
-                .find_map(|phrase| {
-                    let tail = after_open.strip_prefix(phrase)?;
-                    tail.starts_with(close_ch)
-                        .then_some(phrase.len() + close_ch.len_utf8())
+        let matched = strip_media.then(|| status_tag_len(at)).flatten()
+            .map(|len| len - open_len)
+            .or_else(|| {
+                let close_ch = match open_ch {
+                    '[' => ']',
+                    '【' => '】',
+                    '［' => '］',
+                    _ => return None,
+                };
+                match_recalled_placeholder(after_open, close_ch).or_else(|| {
+                    if !strip_media {
+                        return None;
+                    }
+                    INLINE_FAKE_MEDIA_PHRASES
+                        .iter()
+                        .find_map(|phrase| {
+                            let tail = after_open.strip_prefix(phrase)?;
+                            tail.starts_with(close_ch)
+                                .then_some(phrase.len() + close_ch.len_utf8())
+                        })
+                        .or_else(|| match_described_media_placeholder(after_open, close_ch))
                 })
-                .or_else(|| match_described_media_placeholder(after_open, close_ch))
-        });
+            });
         if let Some(inner_and_close_len) = matched {
             if out.is_empty() {
                 out.reserve(src.len());
@@ -199,6 +238,57 @@ pub(super) fn first_close_outside_memory(line: &str) -> Option<usize> {
         }
     }
     None
+}
+
+fn timeline_echo(line: &str) -> bool {
+    if let Some(state) = line.strip_prefix("当下状态").and_then(|s| s.strip_prefix(['：', ':'])) {
+        return state.split(['｜', '|']).skip(1).any(|field| {
+            field.trim_start().strip_prefix("忙闲").is_some_and(|s| s.starts_with(['：', ':']))
+        });
+    }
+    if let Some(time) = line.strip_prefix("当前时间").and_then(|s| s.strip_prefix(['：', ':'])) {
+        let time = time.trim_start();
+        return time.get(..16).is_some_and(is_chat_timestamp)
+            && (time[16..].starts_with("（周") || time[16..].starts_with("(周")
+                || time[16..].split(['｜', '|']).skip(1).any(|field| {
+                    field.trim_start().strip_prefix("距上次对话").is_some_and(|s| s.starts_with(['：', ':']))
+                }));
+    }
+    line.strip_prefix("天气参考").and_then(|s| s.strip_prefix(['：', ':']))
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn runtime_json_echo(line: &str) -> bool {
+    if !line.starts_with('{') || !line.ends_with('}') {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(line).is_ok_and(|object| {
+        ["bubble_budget", "quote_targets", "away_members", "my_last_spoke_ago"]
+            .iter().any(|key| object.contains_key(*key))
+    })
+}
+
+pub(super) fn strip_background_echoes(raw: &str) -> Cow<'_, str> {
+    let mut fence = Fence::default();
+    let mut copied = 0;
+    let mut end = 0;
+    let mut clean = String::new();
+    for line in raw.split_inclusive('\n') {
+        let start = end;
+        end += line.len();
+        let is_code = fence.consume(line);
+        let trimmed = line.trim();
+        if !is_code && (timeline_echo(trimmed) || runtime_json_echo(trimmed)) {
+            clean.push_str(&raw[copied..start]);
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        Cow::Borrowed(raw)
+    } else {
+        clean.push_str(&raw[copied..]);
+        Cow::Owned(clean)
+    }
 }
 
 fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {

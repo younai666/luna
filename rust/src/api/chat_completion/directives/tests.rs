@@ -520,6 +520,52 @@ fn w1_strips_described_media_placeholders_respecting_code_and_inline_bare_words(
 }
 
 #[test]
+fn schedule_echoes_are_removed_from_delivery_and_history_without_touching_prose_or_code() {
+    let clean = concat!(
+        "我去睡眠中心，普通的【睡眠中心】和（正忙着写信）都留着。\n",
+        "标签示例：`【睡觉中】`、`(正忙)`、`STATE:卧室`。\n",
+        "当下状态：我挺好的。\n",
+        "当前时间：我们约在明天中午。\n",
+        "也可以看天气参考：今天下雨。\n",
+        "State: California is sunny today.\n",
+        "{\"sample\":\"bubble_budget quote_targets away_members my_last_spoke_ago\"}\n",
+        "```text\n",
+        "【睡觉中】(正忙)\n",
+        "STATE：卧室\n",
+        "天气参考：今晚有雨\n",
+        "{\"away_members\":[]}\n",
+        "```"
+    );
+    let raw = format!(
+        "【睡觉中】[忙碌中]［已入睡］(睡眠中)（补觉中）[正忙]（离线）【免打扰】(挂机中)\n\
+         当下状态：家 · 看书（平静）｜忙闲：有空｜精力：平常\n\
+         当前时间：2026-12-11 23:10（周五）\n\
+         当前时间：2026-12-11 23:10｜距上次对话：1小时\n\
+         天气参考：今晚有雨\n\
+         STATE:\nSTATE：私人地点\n\
+         {{\"bubble_budget\":2,\"text\":\"[[REMEMBER:topic|fact]]\"}}\n\
+         {{\"quote_targets\":[]}}\n{{\"away_members\":[]}}\n{{\"my_last_spoke_ago\":\"刚刚\"}}\n{clean}"
+    );
+    let parsed = crate::api::chat_completion::parse_model_reply(&raw);
+    assert_eq!(parsed.visible.text, clean);
+    assert!(parsed.state.is_none());
+    assert!(parsed.remember.is_empty());
+    assert_eq!(sanitize_assistant_history_content(&raw), clean);
+    assert_eq!(sanitize_assistant_history_content(clean), clean);
+    assert_eq!(sanitize_assistant_history_content("你来了【睡觉中】，进来吧（离线）。"), "你来了，进来吧。");
+}
+
+#[test]
+fn schedule_echo_cleanup_keeps_real_state_mutations_and_quote_offsets() {
+    let raw = "[忙碌中]\n{\"away_members\":[]}\n[[QREF:2]]【正忙】是这句。\nSTATE:残缺\n[[STATE:家|看书|安静]]";
+    let parsed = extract_silent_directives(raw);
+    assert_eq!(parsed.visible.text, "是这句。");
+    assert_eq!(parsed.visible.quotes, [(0, 2)]);
+    assert!(parsed.state.is_some());
+    assert_eq!(sanitize_assistant_history_content(raw), "是这句。");
+}
+
+#[test]
 fn w1_strips_bare_missing_open_bracket_directives_without_false_positives() {
     let raw = concat!(
         "STATE:客厅|喝茶|惬意]]正片开始\n",
@@ -527,10 +573,13 @@ fn w1_strips_bare_missing_open_bracket_directives_without_false_positives() {
         "FOLLOWUP:5]继续讲\n",
         "FOLLOWUP:sustain\n",
         "FOLLOWUP\n",
+        "FOLLOWUP:\n",
         "SILENT]]\n",
         "SILENT\n",
+        "SILENT：\n",
         "CHECKIN]]补充\n",
         "CHECKIN\n",
+        "CHECKIN:\n",
         "State: California is sunny today.\n",
         "Followup on the meeting tomorrow.\n",
         "Followup: send the invoice\n",

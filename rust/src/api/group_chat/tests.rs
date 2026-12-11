@@ -2223,7 +2223,10 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
     u1.sent_at_ms = now;
 
     let rows = [u0, ai_reply_user, ai_reply_ai, u1];
-    let away = vec!["群友3(忙碌)".to_owned(), "群友4(睡眠中)".to_owned()];
+    let away = [
+        formatter::AwayMember { name: "群友3".into(), status: "忙碌" },
+        formatter::AwayMember { name: "群友4".into(), status: "睡眠中" },
+    ];
     let prompt = formatter::format(
         &card,
         &group,
@@ -2267,7 +2270,7 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
     assert!(prompt.tail.contains(r#""recent_reactions":[{"by":"群友2","emoji":"👍","excerpt":"顺便带上伞","to":"群友1"}]"#));
     assert!(prompt.tail.contains(r#""time_gap":{"#));
     assert!(prompt.tail.contains(r#""my_last_spoke_ago":"2小时前""#));
-    assert!(prompt.tail.contains(r#""away_members":["群友3(忙碌)","群友4(睡眠中)"]"#));
+    assert!(prompt.tail.contains(r#""away_members":[{"name":"群友3","status":"忙碌"},{"name":"群友4","status":"睡眠中"}]"#));
 
     // Unspoken member reports "未发过言".
     let mut silent_card = card.clone();
@@ -2844,6 +2847,39 @@ fn w1_strips_timestamped_speaker_system_events_and_recalled_placeholders() {
         [&card.name, &String::new(), &String::new()],
     );
     assert_eq!(own_cleaned, "你好\n继续说");
+}
+
+#[test]
+fn group_schedule_headers_are_cleaned_in_delivery_and_assistant_history_only() {
+    let (card, group, _) = prompt_fixture();
+    let safe = concat!(
+        "[24:10]: 不可能的时刻\n",
+        "[2026-02-30 23:10]: 不可能的日期\n",
+        "[23:10] 没有冒号，不当作发言头\n",
+        "[晚晚（睡眠中心）]：不是状态标签\n",
+        "[回复率还行] 不该删\n",
+        "【回复率：不错】 不该删\n",
+        "`[晚晚(睡眠中)]: 示例`\n",
+        "~~~text\n[晚晚(睡眠中)]: 代码里的标签\n[23:10]: 代码里的时间\n~~~"
+    );
+    let raw = format!(
+        "[晚晚(睡眠中)]: 刚来\n【2026-12-11 23:10｜晚晚（忙碌）】：在呢\n\
+         [2026-12-11 23:10]: [回复晚晚: \"刚来\"] 听见了\n\
+          ［23:10］：还在\n【睡觉中】[23:11]: [回复 晚晚: \"刚来\"] 我也听到了\n{safe}"
+    );
+    let delivery = formatter::clean_reply(&raw, &card, &group);
+    let expected = format!("刚来\n在呢\n听见了\n还在\n我也听到了\n{safe}");
+    assert!(delivery.contains("[回复晚晚: \"刚来\"] 听见了"));
+    assert_eq!(formatter::body(&message("ai", Some(&card.id), "晚晚", &raw)), expected);
+    assert_eq!(formatter::body(&message("user", None, "晚晚", &raw)), raw);
+    let (cleaned, target) = formatter::strip_inline_quote_prefix(r#"【回复晚晚：“刚来”】听见了"#);
+    assert_eq!(cleaned, "听见了");
+    let (who, excerpt) = target.unwrap();
+    let source = message("quoted", Some(&card.id), "晚晚", "刚来");
+    assert_eq!(formatter::resolve_inline_quote_target(
+        &who, &excerpt, &["quoted".into()], &[&source], &group,
+    ).as_deref(), Some("quoted"));
+    assert_eq!(formatter::clean_reply(&format!("[群友1(睡觉中)]: 假冒发言\n{safe}"), &card, &group), safe);
 }
 
 #[test]

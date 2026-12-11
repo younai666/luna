@@ -6,8 +6,8 @@ use serde_json::json;
 use super::storage::{bounded, SocialContext};
 use super::{director, GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
 use crate::api::chat_completion::{
-    sanitize_assistant_history_content, strip_recalled_placeholders, ChatImageInput,
-    ChatTurnInput, Fence, WEB_SEARCH_GUIDANCE,
+    is_chat_timestamp, sanitize_assistant_history_content, status_tag_len, strip_recalled_placeholders,
+    ChatImageInput, ChatTurnInput, Fence, WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
     append_user_identity, character_card_sections, strip_thinking_blocks, CharacterCardDto,
@@ -72,6 +72,7 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
         "{persona}\n<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
          你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
          历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
+         live、condition、away_members 与 live_timeline 只作沉默背景；不要把括号状态标签或时间线字段写进正文，忙着或刚被叫醒也用自己的口吻自然回应。\n\
          像在群里随手打字，每条只说一个意思，用短句和口语；补句或转折时直接换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
          需要点名时写 @ 加群成员昵称（直接写 @昵称，别套方括号；叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点），顺口提到或打趣群友时直接用完整群昵称。用 [[QREF:编号]] 精准引用任一人的气泡。\n\
          intent 是你这轮的切入点。有 after_messages 就直接接那位群友刚说的具体话头：追问、反驳或补梗，不重述。别用“哈哈确实”“说得太对了”机械捧哏；可以各持己见、歪楼、插一句，没新话也可只贴表情。\n\
@@ -99,15 +100,13 @@ pub(super) fn body(message: &GroupMessageDto) -> String {
         return "［已撤回一条消息］".into();
     }
     let content = if message.sender_card_id.is_some() {
-        let mut sanitized = sanitize_assistant_history_content(&message.content);
-        loop {
-            let (next, matched) = strip_inline_quote_prefix(&sanitized);
-            if matched.is_none() {
-                break;
-            }
-            sanitized = next;
+        let headers_cleaned = clean_group_lines(&message.content, &[&message.sender_name], &[], true);
+        let sanitized = sanitize_assistant_history_content(&headers_cleaned);
+        if sanitized == headers_cleaned {
+            sanitized
+        } else {
+            clean_group_lines(&sanitized, &[&message.sender_name], &[], true)
         }
-        sanitized
     } else {
         message.content.clone()
     };
@@ -343,6 +342,12 @@ fn search_text(message: &GroupMessageDto, group: &GroupDetailsDto) -> String {
     text.to_owned()
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct AwayMember {
+    pub name: String,
+    pub status: &'static str,
+}
+
 pub(super) struct Current<'a> {
     pub speaker: &'a GroupSpeakerPlanDto,
     pub search_user_id: Option<&'a str>,
@@ -364,7 +369,7 @@ pub(super) struct Current<'a> {
     pub recent_threads: &'a [String],
     pub addressed_card_ids: &'a [String],
     pub merged_user_message_ids: &'a [String],
-    pub away_members: &'a [String],
+    pub away_members: &'a [AwayMember],
     pub interrupted_mid_wave: bool,
     pub self_followup: bool,
 }
@@ -719,46 +724,34 @@ fn strip_quote_wrappers(raw: &str) -> &str {
 /// Strips a leaked inline reply prefix such as `[回复 某人: "..."]` or `【回复 某人：“...”】`
 /// from the start of a message, returning `(stripped_text, Some((who, excerpt)))`.
 pub(super) fn strip_inline_quote_prefix(text: &str) -> (String, Option<(String, String)>) {
+    match inline_quote_prefix(text) {
+        Some((tail, who, excerpt)) => (tail.to_owned(), Some((who.to_owned(), excerpt.to_owned()))),
+        None => (text.to_owned(), None),
+    }
+}
+
+fn inline_quote_prefix(text: &str) -> Option<(&str, &str, &str)> {
     let trimmed = text.trim_start();
-    let Some(open) = trimmed.chars().next() else {
-        return (text.to_owned(), None);
-    };
-    let Some(close) = matching_close(open) else {
-        return (text.to_owned(), None);
-    };
-    let after_open = &trimmed[open.len_utf8()..];
-    let Some(after_reply) = after_open.strip_prefix("回复") else {
-        return (text.to_owned(), None);
-    };
-    if after_reply.is_empty() || !after_reply.chars().next().is_some_and(|c| c == ' ' || c == '\t') {
-        return (text.to_owned(), None);
-    }
-    let after_reply = after_reply.trim_start_matches([' ', '\t']);
+    let open = trimmed.chars().next()?;
+    let close = matching_close(open)?;
+    let after_reply = trimmed[open.len_utf8()..].strip_prefix("回复")?;
+    let spaced = after_reply.starts_with([' ', '\t']);
     let line_end = after_reply.find(['\r', '\n']).unwrap_or(after_reply.len());
-    let Some(colon_rel) = after_reply[..line_end].find([':', '：']) else {
-        return (text.to_owned(), None);
-    };
-    let who = after_reply[..colon_rel].trim();
-    if who.is_empty() {
-        return (text.to_owned(), None);
+    let line = &after_reply[..line_end];
+    let colon = line.find([':', '：'])?;
+    let who = line[..colon].trim();
+    if who.is_empty() || who.contains(['[', ']', '【', '】', '［', '］']) {
+        return None;
     }
-    let colon_len = after_reply[colon_rel..].chars().next().unwrap().len_utf8();
-    let after_colon = &after_reply[colon_rel + colon_len..];
-    let Some((excerpt_end_in_body, close_end)) = find_inline_quote_end(after_colon, close) else {
-        return (text.to_owned(), None);
-    };
-    let body_ws = after_colon.len() - after_colon.trim_start_matches([' ', '\t']).len();
-    let excerpt_slice = if close_end >= body_ws {
-        after_colon[body_ws..].get(..excerpt_end_in_body).unwrap_or("")
-    } else {
-        ""
-    };
-    let excerpt = strip_quote_wrappers(excerpt_slice);
-    let remainder = after_colon[close_end..].trim_start();
-    (
-        remainder.to_owned(),
-        Some((who.to_owned(), excerpt.to_owned())),
-    )
+    let after_colon = line[colon..].strip_prefix([':', '：'])?;
+    let (excerpt_end, close_end) = find_inline_quote_end(after_colon, close)?;
+    let excerpt = &after_colon.trim_start_matches([' ', '\t'])[..excerpt_end];
+    let unwrapped = strip_quote_wrappers(excerpt);
+    if !spaced && unwrapped == excerpt.trim() {
+        return None;
+    }
+    let remainder = &after_reply[line_end - after_colon.len() + close_end..];
+    Some((remainder.trim_start(), who, unwrapped))
 }
 
 pub(super) fn resolve_inline_quote_target(
@@ -843,33 +836,40 @@ pub(super) fn clean_reply(raw: &str, card: &CharacterCardDto, group: &GroupDetai
         .chain([group.effective_user_name.as_str()])
         .filter(|name| !name.is_empty())
         .collect();
+    clean_group_lines(&clean, &own, &others, false)
+}
+
+fn clean_group_lines(raw: &str, own: &[&str], others: &[&str], strip_quotes: bool) -> String {
     let mut fence = Fence::default();
-    clean
-        .lines()
+    raw.lines()
         .filter_map(|line| {
             let was_inside = fence.inside();
             let is_fence = fence.consume(line);
-            let trimmed = line.trim_start();
-            if !was_inside && !is_fence && is_system_event_prefix(trimmed) {
-                return None;
-            }
-            let selected = if let Some(text) = own.iter().find_map(|name| strip_label(trimmed, name))
-            {
-                text.trim_start()
-            } else if others
-                .iter()
-                .any(|name| strip_label(trimmed, name).is_some())
-            {
-                return None;
-            } else {
-                line
-            };
             if was_inside || is_fence {
+                return Some(line.to_owned());
+            }
+            let mut selected = line;
+            loop {
+                let trimmed = selected.trim_start();
+                if is_system_event_prefix(trimmed) {
+                    return None;
+                }
+                if let Some(tail) = strip_timestamp(trimmed)
+                    .or_else(|| own.iter().find_map(|name| strip_label(trimmed, name)))
+                    .or_else(|| strip_quotes.then(|| inline_quote_prefix(trimmed)).flatten().map(|(tail, _, _)| tail))
+                {
+                    selected = tail.trim_start();
+                } else if others.iter().any(|name| strip_label(trimmed, name).is_some()) {
+                    return None;
+                } else {
+                    break;
+                }
+            }
+            if fence.consume(selected) {
                 return Some(selected.to_owned());
             }
-            let was_non_empty = !selected.trim().is_empty();
             let stripped = strip_recalled_placeholders(selected);
-            if was_non_empty && stripped.trim().is_empty() {
+            if !line.trim().is_empty() && stripped.trim().is_empty() {
                 None
             } else {
                 Some(stripped.into_owned())
@@ -877,6 +877,21 @@ pub(super) fn clean_reply(raw: &str, card: &CharacterCardDto, group: &GroupDetai
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn bracketed_header(line: &str) -> Option<(&str, &str)> {
+    let open = line.chars().next()?;
+    let close = matching_close(open)?;
+    let body = &line[open.len_utf8()..];
+    body.split_once(close)
+}
+
+fn strip_timestamp(line: &str) -> Option<&str> {
+    let (timestamp, after) = bracketed_header(line)?;
+    if !is_chat_timestamp(timestamp.trim()) {
+        return None;
+    }
+    after.trim_start().strip_prefix([':', '：'])
 }
 
 fn strip_label<'a>(line: &'a str, name: &str) -> Option<&'a str> {
@@ -884,19 +899,18 @@ fn strip_label<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     if norm.is_empty() {
         return None;
     }
-    let after = if let Some(open) = line.chars().next().filter(|ch| matching_close(*ch).is_some()) {
-        let close = matching_close(open)?;
-        let after_open = &line[open.len_utf8()..];
-        let close_rel = after_open.find(close)?;
-        let inner = &after_open[..close_rel];
-        let matched = inline(inner).replace(['[', ']', '|'], "") == norm
-            || inner.rsplit_once(['|', '｜']).is_some_and(|(_, speaker)| {
-                inline(speaker).replace(['[', ']', '|'], "") == norm
-            });
-        if !matched {
+    let after = if let Some((inner, after)) = bracketed_header(line) {
+        let speaker = inner.rsplit_once(['|', '｜']).map_or(inner, |(_, speaker)| speaker).trim();
+        let bare_speaker = speaker.rfind(['(', '（']).and_then(|start| {
+            (status_tag_len(&speaker[start..]) == Some(speaker.len() - start))
+                .then_some(speaker[..start].trim_end())
+        });
+        if ![Some(speaker), bare_speaker].into_iter().flatten().any(|speaker| {
+            inline(speaker).replace(['[', ']', '|'], "") == norm
+        }) {
             return None;
         }
-        &after_open[close_rel + close.len_utf8()..]
+        after
     } else {
         line.strip_prefix(name).or_else(|| line.strip_prefix(&norm))?
     };
@@ -904,27 +918,5 @@ fn strip_label<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 }
 
 pub(super) fn clean_own_label(text: &str, names: [&String; 3]) -> String {
-    let mut fence = Fence::default();
-    text.lines()
-        .filter_map(|line| {
-            let was_inside = fence.inside();
-            let is_fence = fence.consume(line);
-            let selected = names
-                .iter()
-                .filter(|name| !name.is_empty())
-                .find_map(|name| strip_label(line.trim_start(), name))
-                .map_or(line, str::trim_start);
-            if was_inside || is_fence {
-                return Some(selected.to_owned());
-            }
-            let was_non_empty = !selected.trim().is_empty();
-            let stripped = strip_recalled_placeholders(selected);
-            if was_non_empty && stripped.trim().is_empty() {
-                None
-            } else {
-                Some(stripped.into_owned())
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    clean_group_lines(text, &names.map(String::as_str), &[], false)
 }

@@ -10,9 +10,9 @@ use crate::api::chat_completion::{
     group_directive_draft, pace_group_bubbles, GroupPieceKind, GroupProvider, MAX_IMAGE_BASE64_CHARS,
     MAX_REQUEST_BASE64_BYTES, MEMORY_READ_BUDGET,
 };
-use crate::api::provider_config::{all_character_cards_snapshot, is_image_provider_ready_internal};
+use crate::api::provider_config::{all_character_cards_snapshot, is_image_provider_ready_internal, CharacterCardDto};
 use crate::background_inbox::unique_id;
-use crate::living_timeline::{is_late_night, read_live, resolve_local_clock, CharacterCondition, LiveCharacterState, LocalClock};
+use crate::living_timeline::{group_wake_live, group_wake_plan, is_late_night, is_sleeping, read_live, resolve_local_clock, CharacterCondition, LiveCharacterState, LocalClock};
 use crate::memory::{now_ms, DbResult, RecallQuery};
 use crate::request_tasks;
 
@@ -243,12 +243,20 @@ fn condition_for(live: Option<&LiveCharacterState>, clock: &LocalClock, at: i64)
     let condition = live.map_or_else(|| director::clock_condition(clock.minute_of_day), |live| live.condition_at(at));
     let awake = live.map_or_else(
         || !is_late_night(clock.minute_of_day),
-        |state| {
-            let activity = state.activity.to_lowercase();
-            !["睡觉", "入睡", "补觉", "睡着", "asleep", "sleeping"].iter().any(|cue| activity.contains(cue))
-        },
+        |state| !is_sleeping(&state.activity),
     );
     (condition, awake)
+}
+
+fn reply_live(
+    db: &rusqlite::Connection, card: &CharacterCardDto, at: i64, offset: i32,
+) -> DbResult<LiveCharacterState> {
+    let plan = group_wake_plan(db, card, at, offset)?;
+    group_wake_live(db, card, &plan, at, offset)
+}
+
+fn away_status(condition: CharacterCondition, awake: bool) -> Option<&'static str> {
+    (!director::is_online(condition, awake)).then_some(if awake { "忙碌" } else { "睡眠中" })
 }
 
 pub(super) fn prioritize_mention(
@@ -1004,11 +1012,8 @@ async fn prepare_current(
             .unwrap_or_default();
         let context = context(&tx, group, &slot.active, at, merged)?;
         let window = storage::prompt_window(&tx, group)?;
-        let live = live_today(&tx, card, &context.clock)?;
-        let condition = live.as_ref().map_or_else(
-            || director::clock_condition(context.clock.minute_of_day),
-            |live| live.condition_at(at),
-        );
+        let live = reply_live(&tx, &persona, at, context.user.local_offset_minutes)?;
+        let condition = live.condition_at(at);
         let mut away_members = Vec::new();
         for member in &context.details.members {
             if member.card_id == card {
@@ -1016,9 +1021,8 @@ async fn prepare_current(
             }
             let member_live = live_today(&tx, &member.card_id, &context.clock)?;
             let (member_cond, member_awake) = condition_for(member_live.as_ref(), &context.clock, at);
-            if !director::is_online(member_cond, member_awake) {
-                let status = if !member_awake { "睡眠中" } else { "忙碌" };
-                away_members.push(format!("{}({status})", member.nickname));
+            if let Some(status) = away_status(member_cond, member_awake) {
+                away_members.push(formatter::AwayMember { name: member.nickname.clone(), status });
             }
         }
         let (used, _) = storage::sticker_context(&tx, group, turn, false)?;
@@ -1149,7 +1153,7 @@ async fn prepare_current(
             quoted: context.quote.as_ref(),
             after: &after,
             now: at,
-            live: live.as_ref(),
+            live: Some(&live),
             condition,
             sticker_allowed,
             sticker_labels: &sticker_labels,
@@ -1872,6 +1876,54 @@ pub(super) fn apply_reply_side_effects(
 mod tests {
     use super::*;
     use crate::api::group_chat::tests::{message, seed, Temp};
+
+    #[test]
+    fn normal_group_reply_keeps_a_dm_replan_private_and_distinguishes_busy_from_sleep() {
+        use crate::living_timeline::{apply_reactive_replan, Availability, PlanSource, ScheduleMutationCue};
+
+        let temp = Temp::new();
+        let store = Store::at(&temp.0).unwrap();
+        let at = 1_797_012_000_000;
+        let clock = resolve_local_clock(at, 0);
+        assert!(!is_late_night(clock.minute_of_day));
+        let card = CharacterCardDto { id: "card_0".into(), ..Default::default() };
+        let cue = ScheduleMutationCue::from_directive("私密地点A|私密活动B|私密余韵C|busy|low|reflective").unwrap();
+        apply_reactive_replan(&store, &card, at, 0, Some(&cue), PlanSource::ChatMutation, None)
+            .unwrap().unwrap();
+        store.read_with(|db| {
+            let dm = live_today(db, &card.id, &clock)?.unwrap();
+            assert_eq!(dm.source, PlanSource::ChatMutation);
+            assert_eq!(dm.location, cue.location);
+            assert_eq!(dm.activity, cue.activity);
+            assert_eq!(dm.mood_at(at), cue.mood);
+            assert!(dm.emotion_strength(at) > 0);
+            let (condition, awake) = condition_for(Some(&dm), &clock, at);
+            assert_eq!(condition.availability, Availability::Busy);
+            assert!(awake);
+            assert_eq!(away_status(condition, awake), Some("忙碌"));
+
+            let group = reply_live(db, &card, at, 0)?;
+            assert!(!group.location.is_empty() && !group.activity.is_empty());
+            assert_ne!(group.location, dm.location);
+            assert_ne!(group.activity, dm.activity);
+            assert!(!group.mood_at(at).contains(&cue.mood));
+            assert_eq!(group.condition_at(at), condition);
+            assert_eq!(group.emotion_strength(at), 0);
+            assert_eq!(read_live(db, &card.id)?, Some(dm.clone()));
+
+            let mut sleep = dm;
+            for activity in ["午睡中", "刚睡着", "熟睡", "night, ASLEEP"] {
+                sleep.activity = activity.into();
+                let (condition, awake) = condition_for(Some(&sleep), &clock, at);
+                assert_eq!(away_status(condition, awake), Some("睡眠中"));
+            }
+            sleep.activity = "working on the sleepiness survey".into();
+            assert!(condition_for(Some(&sleep), &clock, at).1);
+            let (condition, awake) = condition_for(None, &clock, at);
+            assert!(away_status(condition, awake).is_none());
+            Ok(())
+        }).unwrap();
+    }
 
     fn input(id: &str, text: &str) -> GroupUserMessageInput {
         GroupUserMessageInput {

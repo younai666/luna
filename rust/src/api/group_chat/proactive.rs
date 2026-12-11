@@ -418,7 +418,7 @@ fn wake_minute(
                 .iter()
                 .map(|plan| {
                     let slot = &plan[find_slot_index(plan, minute)];
-                    if !group_wake_awake(slot) {
+                    if slot.condition.availability == Availability::Busy || !group_wake_awake(slot) {
                         return 0;
                     }
                     let available = if slot.condition.availability == Availability::Available {

@@ -33,7 +33,7 @@ pub(crate) mod segmentation;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod typo;
 mod group;
-pub(crate) use directives::{format_elapsed, strip_recalled_placeholders, CHAT_SEPARATOR_GAP};
+pub(crate) use directives::{format_elapsed, is_chat_timestamp, status_tag_len, strip_recalled_placeholders, CHAT_SEPARATOR_GAP};
 pub(crate) use segmentation::Fence;
 pub(in crate::api) use typo::maybe_apply_group as maybe_apply_group_typo;
 pub(crate) use group::{
@@ -1267,6 +1267,7 @@ fn stable_chat_system(base: &str, image_ready: bool) -> String {
 <time_and_pace>
 {local_time}
 {timeline}
+live、condition、away_members 与 live_timeline 只作沉默背景；不要把括号状态标签或时间线字段写进正文，忙着或刚被叫醒也用自己的口吻自然回应。
 想先说一句、隔几秒再接，或留下话头、让对方稍等、预告接下来要说或做的下一步时，末尾附 [[FOLLOWUP]]。对方要你持续说或剧情连续推进时，可附 [[FOLLOWUP:sustain]]。short_followup 表示接着自己刚才的话往下说，wrap_up 为真就自然收尾。
 live_timeline 是你此刻的生活状态。正常聊天中你确实换了地方、改了安排或心情明显转折时，在正文后另起一行写 [[STATE:地点|正在做的事|当下心情]]（有明显变化时可在末尾追加 |忙闲|精力|情绪走向 三项，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset），只记自己的变化。若有 turn_override，在沿用角色身份、口吻与边界的前提下遵照该轮补充要求。
 </time_and_pace>

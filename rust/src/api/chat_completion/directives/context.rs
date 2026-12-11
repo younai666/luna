@@ -1,4 +1,4 @@
-use crate::api::chat_completion::{ai_reply_quote, reply_quote};
+use crate::api::chat_completion::{ai_reply_quote, reply_quote, segmentation::Fence};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -425,6 +425,7 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
         let payload = suffix.strip_prefix([':', '：']);
         let before_close = suffix.split(CLOSE).next().unwrap_or(suffix).trim_end_matches('`');
         let exact_standalone = suffix.trim_end_matches('`').is_empty();
+        let empty_payload = payload.is_some_and(|value| value.trim_end_matches('`').trim().is_empty());
         if is_ai_quote_label(label)
             && (payload.is_some()
                 || suffix.is_empty()
@@ -441,21 +442,21 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
         {
             Some(BareMarker::Reaction)
         } else if label.eq_ignore_ascii_case("STATE")
-            && payload.is_some_and(|p| p.contains(['|', '｜']) || p.contains(CLOSE))
+            && payload.is_some_and(|p| label == "STATE" || p.contains(['|', '｜']) || p.contains(CLOSE))
         {
             Some(BareMarker::State)
         } else if label.eq_ignore_ascii_case("FOLLOWUP")
             && (suffix.starts_with(CLOSE)
                 || (payload.is_some() && parse_followup_value(before_close).is_some())
-                || (label == "FOLLOWUP" && exact_standalone))
+                || (label == "FOLLOWUP" && (exact_standalone || empty_payload)))
         {
             Some(BareMarker::Followup)
         } else if label.eq_ignore_ascii_case("SILENT")
-            && (suffix.starts_with(CLOSE) || (label == "SILENT" && exact_standalone))
+            && (suffix.starts_with(CLOSE) || (label == "SILENT" && (exact_standalone || empty_payload)))
         {
             Some(BareMarker::Silent)
         } else if label.eq_ignore_ascii_case("CHECKIN")
-            && (suffix.starts_with(CLOSE) || (label == "CHECKIN" && exact_standalone))
+            && (suffix.starts_with(CLOSE) || (label == "CHECKIN" && (exact_standalone || empty_payload)))
         {
             Some(BareMarker::Checkin)
         } else if (payload.is_some()
@@ -477,39 +478,39 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             None
         }
     }
-    if clean.lines().any(|line| bare_kind(line).is_some()) {
-        let mut remaining = std::mem::take(&mut markers.quotes).into_iter().peekable();
-        let mut stripped = String::new();
-        let mut end = 0;
-        for line in clean.split_inclusive('\n') {
-            let start = end;
-            end += line.len();
-            let retained = match bare_kind(line) {
-                None => line,
-                Some(marker) => {
-                    if !matches!(marker, BareMarker::Context) {
-                        // A missing opening bracket still has an unambiguous end.
-                        line.find(CLOSE).map_or("", |close| {
-                            line[close..]
-                                .trim_start_matches(CLOSE)
-                                .trim_start_matches('`')
-                        })
-                    } else {
-                        ""
-                    }
-                }
-            };
-            let until = end + usize::from(end == clean.len() && !retained.is_empty());
-            copy_quote_anchors(
-                &mut remaining,
-                start + line.len() - retained.len()..until,
-                stripped.len(),
-                &mut markers.quotes,
-            );
-            stripped.push_str(retained);
-        }
-        (Cow::Owned(stripped), markers)
-    } else {
+    let mut fence = Fence::default();
+    let mut remaining = std::mem::take(&mut markers.quotes).into_iter().peekable();
+    let mut stripped = String::new();
+    let mut copied = 0;
+    let mut end = 0;
+    for line in clean.split_inclusive('\n') {
+        let start = end;
+        end += line.len();
+        let inside = fence.inside();
+        let delimiter = fence.consume(line);
+        let Some(marker) = bare_kind(line).filter(|marker| {
+            !matches!(marker, BareMarker::State)
+                || !(inside || delimiter || line.trim_start().starts_with('`'))
+        }) else {
+            continue;
+        };
+        let retained_start = if !matches!(marker, BareMarker::Context) {
+            // A missing opening bracket can still have an unambiguous end.
+            line.find(CLOSE).map_or(end, |close| {
+                end - line[close..].trim_start_matches(CLOSE).trim_start_matches('`').len()
+            })
+        } else {
+            end
+        };
+        copy_quote_anchors(&mut remaining, copied..start, stripped.len(), &mut markers.quotes);
+        stripped.push_str(&clean[copied..start]);
+        copied = retained_start;
+    }
+    copy_quote_anchors(&mut remaining, copied..clean.len() + 1, stripped.len(), &mut markers.quotes);
+    if copied == 0 {
         (clean, markers)
+    } else {
+        stripped.push_str(&clean[copied..]);
+        (Cow::Owned(stripped), markers)
     }
 }

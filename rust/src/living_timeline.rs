@@ -516,13 +516,17 @@ fn group_fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<Time
     slots
 }
 
+pub(crate) fn is_sleeping(activity: &str) -> bool {
+    ["睡觉", "睡眠", "补觉", "午睡", "熟睡", "入睡", "就寝", "睡了", "睡着", "夜深休息"]
+        .iter()
+        .any(|cue| activity.contains(cue))
+        || activity.split(|ch: char| !ch.is_ascii_alphabetic()).any(|word| {
+            ["sleep", "sleeping", "asleep"].iter().any(|cue| word.eq_ignore_ascii_case(cue))
+        })
+}
+
 pub(crate) fn group_wake_awake(slot: &TimelineSlot) -> bool {
-    if slot.condition.availability == Availability::Busy {
-        return false;
-    }
-    let state = format!("{} {}", slot.label, slot.activity).to_lowercase();
-    !["睡觉", "睡眠", "补觉", "午睡", "熟睡", "入睡", "就寝", "睡了", "夜深休息", "sleep", "asleep"]
-        .iter().any(|sleep| state.contains(sleep))
+    !is_sleeping(&slot.label) && !is_sleeping(&slot.activity)
 }
 
 pub(crate) fn group_wake_live(
@@ -536,8 +540,8 @@ pub(crate) fn group_wake_live(
     let slot_index = find_slot_index(&plan.slots, clock.minute_of_day);
     let slot = &plan.slots[slot_index];
     let fallback;
-    let scene = if slot.source == PlanSource::StaticRoutine
-        || slot.source == PlanSource::DailyPlan && slot.group_scene
+    let scene = if slot.group_scene
+        && matches!(slot.source, PlanSource::StaticRoutine | PlanSource::DailyPlan)
     {
         slot
     } else {

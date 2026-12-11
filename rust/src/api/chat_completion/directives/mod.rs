@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use std::cell::LazyCell;
 
 use cleaning::{
-    first_close_outside_memory, scrub_leaked_directives, strip_bare_memory_commands,
-    strip_memory_echoes,
+    first_close_outside_memory, scrub_leaked_directives, strip_background_echoes,
+    strip_bare_memory_commands, strip_memory_echoes,
 };
 use context::strip_context;
 use media::{find_json_object_end, parse_image_directive_json};
@@ -26,7 +26,7 @@ mod syntax;
 mod sticker;
 mod time;
 
-pub(crate) use cleaning::strip_recalled_placeholders;
+pub(crate) use cleaning::{is_chat_timestamp, status_tag_len, strip_recalled_placeholders};
 pub(super) use context::strip_request_context;
 pub(super) use syntax::{matching_brackets, trim_horizontal_start, CLOSE, OPEN};
 pub(super) use time::{
@@ -167,7 +167,8 @@ impl ParsedSilentDirectives {
 
 pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     // Strip echoes before parsing other tags so their payloads cannot inherit the note.
-    let (without_request_context, mut markers) = strip_context(raw, true);
+    let without_background = strip_background_echoes(raw);
+    let (without_request_context, mut markers) = strip_context(&without_background, true);
     let without_bare_memory =
         strip_bare_memory_commands(&without_request_context, &mut markers.quotes);
     let raw = without_bare_memory.as_ref();
