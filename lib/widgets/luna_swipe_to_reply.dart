@@ -87,7 +87,21 @@ class _SwipeToReplyState extends State<_SwipeToReply>
   Widget build(BuildContext context) {
     final distance = math.max(0.0, _distance);
     final progress = (distance / _threshold).clamp(0.0, 1.0);
+    final bool ready = _drag >= _threshold;
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme? scheme = isStandard
+        ? prism.Theme.of(context).colorScheme
+        : null;
     final ink = LunaBackdropStyle.pageForegroundOf(context);
+    final Color badgeFill = isStandard
+        ? (ready
+              ? scheme!.primaryContainer
+              : LunaSurface.floatingFillOf(context))
+        : ink.withAlpha(36);
+    final Color badgeInk = isStandard
+        ? (ready ? scheme!.onPrimaryContainer : scheme!.onSurface)
+        : ink;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       dragStartBehavior: DragStartBehavior.down,
@@ -107,14 +121,25 @@ class _SwipeToReplyState extends State<_SwipeToReply>
                 child: Center(
                   child: Opacity(
                     opacity: progress,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: ink.withAlpha(36),
-                        shape: BoxShape.circle,
-                      ),
-                      child: SizedBox.square(
-                        dimension: 30,
-                        child: LunaGlyph.reply(size: 19, color: ink),
+                    child: Transform.scale(
+                      scale: 0.86 + 0.14 * progress + (ready ? 0.06 : 0.0),
+                      child: AnimatedContainer(
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 140),
+                        curve: Curves.easeOutCubic,
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: badgeFill,
+                          shape: BoxShape.circle,
+                          boxShadow: isStandard
+                              ? LunaSurface.floatingShadowsOf(context)
+                              : null,
+                        ),
+                        child: Center(
+                          child: LunaGlyph.reply(size: 18, color: badgeInk),
+                        ),
                       ),
                     ),
                   ),

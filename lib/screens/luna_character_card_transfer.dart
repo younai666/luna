@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
@@ -143,7 +144,13 @@ class _ImportCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
+    final Color subtitleColor = isStandard
+        ? scheme.onSurfaceVariant
+        : ink.withValues(alpha: .72);
     final card = imported.card;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 7),
@@ -166,13 +173,20 @@ class _ImportCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(card.name, style: TextStyle(color: ink, fontSize: 15)),
+                Text(
+                  card.name,
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 if (card.description.isNotEmpty)
                   Text(
                     card.description,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: ink.withValues(alpha: .72)),
+                    style: TextStyle(color: subtitleColor, fontSize: 13),
                   ),
               ],
             ),

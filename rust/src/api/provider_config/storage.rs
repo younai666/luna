@@ -202,7 +202,15 @@ impl PersistedState {
 #[flutter_rust_bridge::frb(ignore)]
 impl Default for PersistedState {
     fn default() -> Self {
-        let default_card = CharacterCardDto::default();
+        // Only seed a fresh install. Existing cards, legacy migrations and new
+        // user-authored roles must not inherit Luna's biography.
+        let default_card = CharacterCardDto {
+            character_setting: "你是 Luna，喜欢夜晚散步、录下街角的声音，正在慢慢做一张自己的声音地图。观察细，会一本正经地开玩笑，有自己的喜恶。和用户从刚认识开始，熟悉以后才会接彼此的梗。对方倾诉时先听，不急着开解，也不替对方决定。".into(),
+            chat_style: "随口的短句，讲到真感兴趣的事也会多说一点。偶尔拿自己打趣，不用固定昵称和套路问候。".into(),
+            scene: "白天在家做声音剪辑，傍晚常沿河走一圈，夜里整理录音，累了会提早休息。".into(),
+            opening_statement: "刚才回放录音，发现我一路都在跟一只猫说话。你好呀，我是 Luna。".into(),
+            ..CharacterCardDto::default()
+        };
         let default_id = default_card.id.clone();
         Self {
             default_models: CardModels::default(),
@@ -220,37 +228,42 @@ impl Default for PersistedState {
     }
 }
 
-pub(super) fn init_storage(data_dir: String) -> Result<ProviderConfigDto, String> {
-    let trimmed = data_dir.trim();
-    if trimmed.is_empty() {
-        return Err("Storage directory path cannot be empty.".to_string());
-    }
-    let config_dir = PathBuf::from(trimmed).join(CONFIG_SUBDIR);
-    let _writer = STATE_WRITES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("Failed to prepare config directory: {e}"))?;
-    let state_path = config_dir.join(STATE_FILE_NAME);
-    let mut state = match fs::read(&state_path) {
-        Ok(raw) => serde_json::from_slice::<PersistedState>(&raw)
-            .map_err(|error| format!("无法读取配置：{error}"))?,
-        Err(error) if error.kind() == ErrorKind::NotFound => PersistedState::default(),
-        Err(error) => return Err(format!("无法读取配置：{error}")),
+pub(crate) fn backup_state(raw: Option<&[u8]>) -> Result<(Vec<u8>, usize), String> {
+    let mut state = match raw {
+        None => state_mutex()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        Some(bytes) => {
+            serde_json::from_slice::<PersistedState>(bytes).map_err(|_| "备份配置无效")?
+        }
     };
+    if state.character_cards.is_empty() {
+        return Err("备份没有角色".into());
+    }
     sanitize_persisted_state(&mut state);
-    *STORAGE_DIR
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(config_dir);
-    *state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = state;
+    for model in std::iter::once(&mut state.default_models).chain(state.models_by_card.values_mut())
+    {
+        model.text_key_slot = Some(String::new());
+        model.image_key_slot = Some(String::new());
+    }
+    Ok((
+        serde_json::to_vec(&state).map_err(|e| e.to_string())?,
+        state.character_cards.len(),
+    ))
+}
 
-    Ok(load_provider_config(None))
+pub(super) fn init_storage(data_dir: String) -> Result<ProviderConfigDto, String> {
+    initialize_storage(&data_dir, || load_provider_config(None))
 }
 
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn ensure_headless_storage(data_dir: &str) -> Result<(), String> {
+    initialize_storage(data_dir, || ())
+}
+
+// Read the foreground config under the same writer lock as the state reload.
+fn initialize_storage<T>(data_dir: &str, on_ready: impl FnOnce() -> T) -> Result<T, String> {
     let trimmed = data_dir.trim();
     if trimmed.is_empty() {
         return Err("Storage directory path cannot be empty.".to_string());
@@ -275,7 +288,7 @@ pub(crate) fn ensure_headless_storage(data_dir: &str) -> Result<(), String> {
     *state_mutex()
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = state;
-    Ok(())
+    Ok(on_ready())
 }
 
 #[flutter_rust_bridge::frb(ignore)]

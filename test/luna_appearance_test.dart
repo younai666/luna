@@ -947,9 +947,18 @@ void main() {
       await _setup(tester, lunaDefaultAppearance);
       await _pump(
         tester,
-        const Scaffold(
+        Scaffold(
           body: Center(
-            child: LunaSurface(child: SizedBox(width: 120, height: 60)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const LunaSurface(child: SizedBox(width: 120, height: 60)),
+                LunaSurface(
+                  onTap: () {},
+                  child: const SizedBox(width: 120, height: 60),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -960,7 +969,7 @@ void main() {
         surfaceStyle: 'liquid_glass',
       );
       await tester.pumpAndSettle();
-      expect(find.byType(LiquidGlassCard), findsOneWidget);
+      expect(find.byType(LiquidGlassCard), findsNWidgets(2));
     });
 
     testWidgets('momentsTab glyph uses unified sakura smooth glyph renderer', (

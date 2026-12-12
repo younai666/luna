@@ -25,7 +25,7 @@ pub(crate) use image::{image_request_config, is_image_provider_ready_internal};
 pub(crate) use models::{memory_context_threshold, sanitize_model_id, text_request_config};
 #[cfg(test)]
 pub(crate) use storage::STATE_TEST_LOCK;
-pub(crate) use storage::{ensure_headless_storage, storage_dir_clone};
+pub(crate) use storage::{backup_state, ensure_headless_storage, storage_dir_clone};
 #[cfg(test)]
 pub(crate) use vault::reset_foreground_keys_flag_for_test;
 

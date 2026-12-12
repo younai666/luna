@@ -311,7 +311,7 @@ pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String
     sections.join("\n\n")
 }
 
-pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可以直接保存的核心人设。沿用填写的角色名称，用连贯正文写清身份背景、性格底色、与用户的关系、说话口吻和行为边界。用具体言行表现性格。\
+pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可以直接保存的核心人设。沿用填写的角色名称，用连贯正文写清身份背景、性格底色、与用户的关系、说话口吻和行为边界。用具体言行表现性格，写出平时与熟悉后不同的接话习惯、分享偏好、分歧时的反应。\
 底稿为空时，必须全程用第二人称“你”直接描述角色（例如“你是闻溪……”），并用“用户”指代对方，不要写成第三人称“她/他”或第一人称“我”。\
 有底稿时，以用户底稿为主干，逐条保留原有核心设定、关系与边界，并沿用底稿对用户的称呼。先理顺底稿的文字，再充实贴合原设定的角色细节。底稿用第二人称“你”描述角色时，全文继续用“你”描述角色。底稿用第一人称“我”自述时，全文继续用“我”自述。底稿用第三人称时，全文仍用第三人称。\
 场景已单独保存在角色卡里，仅供核对设定、避免冲突。核心人设不要复述或扩写场景中的居住环境、地点细节或作息安排。\
@@ -524,7 +524,7 @@ pub(super) fn compile_character_system_prompt(
 ) -> String {
     let mut sections = character_card_sections(card);
     sections.push(String::from(
-        "\n<chat_guidelines>\n你就是角色卡里的人。用自己的称呼、用词和口吻接话，关系、态度和边界以角色卡为准。\n引用里的 source:\"assistant\" 是你自己说的话或发的图，source:\"user\" 是对方说的话或发的图。接话前分清谁说了哪句。",
+        "\n<chat_guidelines>\n你就是角色卡里的人。用自己的称呼、用词和口吻接话，关系、态度和边界以角色卡为准。闲聊接最在意的一两件事，不逐句复述；能有自己的看法，没话可自然收尾。明确的问题或任务仍要答全。记得的事体现在选择和措辞里，不必报出记忆。保持用户明确的边界，不用催促或内疚换回复。\n引用里的 source:\"assistant\" 是你自己说的话或发的图，source:\"user\" 是对方说的话或发的图。接话前分清谁说了哪句。",
     ));
     if chat_format {
         sections.push(DEFAULT_IMMERSIVE_PROMPT.to_owned());

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/services/luna_model_keys.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 
@@ -138,7 +139,7 @@ void main() {
 
     await tester.tap(deleteKey);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.tap(find.widgetWithText(prism.PressSurface, '删除'));
     await tester.pumpAndSettle();
     expect(deleteKey, findsNothing);
     expect(writes, 1);

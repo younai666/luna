@@ -13,8 +13,8 @@ use super::{changed, touch, valid_day, Activity, DbResult, Memory, Store, ROW_FI
 
 const SYNC_SETTLE_MS: i64 = 1_400;
 const OBSERVE_TURNS: u32 = 5;
-const RETAIN_TURNS: u32 = 8;
-const ARCHIVE_TURNS: u32 = 16;
+// Bound an observer call, not the amount of live conversation the model sees.
+const ARCHIVE_BATCH_TURNS: u32 = 16;
 
 impl Store {
     pub(in crate::memory) fn observer_delay(
@@ -109,7 +109,7 @@ impl Store {
             let mut query = tx.prepare_cached(&format!("WITH relevant AS MATERIALIZED (
                 SELECT m.row_id,rank AS relevance FROM memory_fts JOIN memories m ON memory_fts.rowid=m.row_id
                 WHERE memory_fts MATCH ?3 AND m.card_id=?1 AND m.retired=0 AND m.archived=0
-                AND m.source_scope='dm' AND m.kind IN (0,1)
+                AND m.source_scope='dm'
                 AND (expires_on IS NULL OR expires_on>=?2) ORDER BY rank LIMIT 32),
                 recent AS (SELECT row_id FROM memories WHERE card_id=?1 AND retired=0 AND archived=0
                     AND source_scope='dm' AND kind IN (0,1)
@@ -359,38 +359,39 @@ fn boundary(
     if start >= ready {
         return Ok(None);
     }
-    let position = |offset: u32, reverse: bool| -> rusqlite::Result<Option<u32>> {
-        let order = if reverse { "DESC" } else { "ASC" };
-        conn.prepare_cached(&format!("SELECT position FROM chat_messages WHERE conversation_id=?1
-            AND starts_turn=1 AND position>=?2 AND position<?3 ORDER BY position {order} LIMIT 1 OFFSET ?4"))?
-            .query_row(params![conversation,start,ready,offset], |row| row.get(0)).optional()
+    let position = |offset: u32| -> rusqlite::Result<Option<u32>> {
+        conn.prepare_cached(
+            "SELECT position FROM chat_messages WHERE conversation_id=?1
+            AND starts_turn=1 AND position>=?2 AND position<?3 ORDER BY position LIMIT 1 OFFSET ?4",
+        )?
+        .query_row(params![conversation, start, ready, offset], |row| {
+            row.get(0)
+        })
+        .optional()
     };
     if let Mode::Archive { threshold } = mode {
-        let end = position(ARCHIVE_TURNS, false)?;
-        if let Some(end) = end {
-            if position(RETAIN_TURNS - 1, true)?.is_some_and(|tail| end <= tail) {
-                return Ok(Some(end));
-            }
-        }
+        let end = position(ARCHIVE_BATCH_TURNS)?;
         let mut query = conn.prepare_cached("SELECT position,starts_turn,CASE WHEN recalled=0 THEN
             length(CAST(content AS BLOB))/4+length(content)/4+6+image_count*256 ELSE 0 END
             FROM chat_messages WHERE conversation_id=?1 AND position>=?2 AND position<?3 ORDER BY position DESC")?;
         let mut rows = query.query(params![conversation, start, ready])?;
         let target = u64::from(threshold) * 2 / 3;
-        let (mut retained, mut boundary) = (0, ready);
+        let (mut retained, mut boundary) = (0, None);
         while let Some(row) = rows.next()? {
             retained += row.get::<_, u64>(2)?;
             if retained >= u64::from(threshold) {
-                return Ok(Some(end.map_or(boundary, |end| end.min(boundary))));
+                // Never discard the most recent complete exchange, even when
+                // a single oversized turn accounts for the entire threshold.
+                return Ok(boundary.map(|tail| end.map_or(tail, |cap| cap.min(tail))));
             }
-            if retained <= target && row.get::<_, bool>(1)? {
-                boundary = row.get(0)?;
+            if (retained <= target || boundary.is_none()) && row.get::<_, bool>(1)? {
+                boundary = Some(row.get::<_, u32>(0)?);
             }
         }
         return Ok(None);
     }
-    if position(OBSERVE_TURNS - 1, false)?.is_some() {
-        return Ok(Some(position(OBSERVE_TURNS, false)?.unwrap_or(ready)));
+    if position(OBSERVE_TURNS - 1)?.is_some() {
+        return Ok(Some(position(OBSERVE_TURNS)?.unwrap_or(ready)));
     }
     Ok(matches!(mode, Mode::Incremental { through: Some(_) }).then_some(ready))
 }
@@ -521,19 +522,32 @@ fn persist(
         return Ok(true);
     }
     let mut is_private = note.is_private;
+    let mut review = false;
     if let Some(ref id) = note.replaces {
         let previous_privacy: Option<bool> = conn.query_row(
             "UPDATE memories SET retired=1,pending=0,updated_at_ms=?4
-            WHERE card_id=?1 AND note_id=?2 AND kind=0 AND retired=0 AND origin<>1 AND pinned=0
+            WHERE card_id=?1 AND note_id=?2 AND kind=0 AND retired=0 AND origin<>1 AND pinned=0 AND archived=0
+            AND NOT EXISTS(SELECT 1 FROM note_context WHERE card_id=?1 AND note_id=?2 AND phase='edited')
             AND subject=?3 AND source_at_ms<?5 AND topic=?6 AND source_scope='dm'
             RETURNING is_private",
             params![plan.card, id, note.subject, at, note.at, note.topic],
             |row| row.get(0),
         ).optional()?;
-        let Some(previous_privacy) = previous_privacy else {
-            return Ok(false);
-        };
-        is_private |= previous_privacy;
+        if let Some(private) = previous_privacy {
+            is_private |= private;
+        } else {
+            // Keep the user's protected value in force. The alternative is visible
+            // only in the vault, never to recall or to a group before confirmation.
+            review = conn.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE card_id=?1 AND note_id=?2
+                AND kind=0 AND subject=?3 AND topic=?4 AND source_at_ms<?5 AND source_scope='dm'
+                AND retired=0 AND archived=0 AND (pinned=1 OR origin=1 OR EXISTS(
+                    SELECT 1 FROM note_context WHERE card_id=?1 AND note_id=?2 AND phase='edited')))",
+                params![plan.card,id,note.subject,note.topic,note.at], |row| row.get(0))?;
+            if !review {
+                return Ok(false);
+            }
+            is_private = true;
+        }
     }
     let group_summary = note.group_summary.filter(|_| !is_private);
     let id = id()?;
@@ -543,6 +557,30 @@ fn persist(
         VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?13,?15,?15,1,?16,?17,?18,?19,?20,?21)",
         params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.tags,note.importance,note.emotion,
             note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on,is_private,group_summary,note.self_contained])?;
+    if review {
+        conn.execute(
+            "UPDATE memories SET archived=1,pending=0 WHERE card_id=?1 AND note_id=?2",
+            params![plan.card, id],
+        )?;
+    }
+    let phase = if review {
+        Some("review")
+    } else {
+        note.phase
+            .as_deref()
+            .or(note.replaces.as_ref().map(|_| "update"))
+    };
+    if let Some(phase) = phase {
+        conn.execute(
+            "INSERT INTO note_context(card_id,note_id,phase,previous_id) VALUES(?1,?2,?3,?4)",
+            params![plan.card, id, phase, note.replaces],
+        )?;
+        if phase == "closed" {
+            conn.execute("UPDATE memories SET followed_up_at_ms=?4,checkin_delivery=NULL,checkin_lease_ms=NULL
+                WHERE card_id=?1 AND subject=?2 AND topic=?3 AND source_at_ms<=?5 AND kind=?6 AND source_scope='dm'",
+                params![plan.card,note.subject,note.topic,at,note.at,note.kind as u8])?;
+        }
+    }
     if !note.user_id.is_empty() {
         link(conn, plan, &id, &note.user_id)?;
     }

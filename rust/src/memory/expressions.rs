@@ -221,7 +221,12 @@ pub(in crate::memory) fn select(
         return Ok(Vec::new());
     }
     candidates.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
-    let take = if candidates[0].0 > 0 { 2 } else { 1 };
+    // Do not seed an unrelated mannerism just because it has cooled down.
+    let take = candidates
+        .iter()
+        .take(2)
+        .take_while(|item| item.0 > 0)
+        .count();
     let picked: Vec<_> = candidates.into_iter().take(take).collect();
     let used_keys: Vec<String> = picked.iter().map(|item| item.3.clone()).collect();
     guard.mark_used(scope, scope_id, &used_keys, turn);

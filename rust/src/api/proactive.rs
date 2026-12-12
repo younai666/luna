@@ -19,6 +19,8 @@ use crate::proactive_engine::{
 pub struct ProactiveRoleConfigDto {
     pub card_id: String,
     pub enabled: bool,
+    pub quiet_until_ms: i64,
+    pub quiet_nights: bool,
     pub daily_cap: u32,
     pub unread_backoff_limit: u32,
     pub consecutive_unread: u32,
@@ -119,6 +121,8 @@ fn to_config_dto(state: ProactiveRoleState, local_date: &str) -> ProactiveRoleCo
     ProactiveRoleConfigDto {
         card_id: state.card_id,
         enabled: state.enabled,
+        quiet_until_ms: state.quiet_until_ms,
+        quiet_nights: state.quiet_nights,
         daily_cap: state.daily_cap,
         unread_backoff_limit: state.unread_backoff_limit,
         consecutive_unread: state.consecutive_unread,
@@ -200,6 +204,28 @@ pub fn list_proactive_role_configs(
         out.push(to_config_dto(state, &clock.local_date));
     }
     Ok(out)
+}
+
+pub fn set_role_quiet(
+    card_id: String,
+    until_ms: i64,
+    nights: bool,
+    now_ms: i64,
+    local_offset_minutes: i32,
+) -> Result<ProactiveRoleConfigDto, String> {
+    let store = Store::current().map_err(|e| e.to_string())?;
+    let state = crate::proactive_engine::set_quiet(
+        &store,
+        &card_id,
+        until_ms,
+        nights,
+        now_ms,
+        local_offset_minutes,
+    )?;
+    Ok(to_config_dto(
+        state,
+        &resolve_local_clock(now_ms, local_offset_minutes).local_date,
+    ))
 }
 
 pub fn set_role_proactive_enabled(

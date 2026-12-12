@@ -4,18 +4,30 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/widgets/luna_chat_feed.dart';
+import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_glass_switch.dart';
 import 'package:luna/widgets/luna_liquid_droplet_button.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
-Color _muted(BuildContext context) =>
-    LunaBackdropStyle.glassForegroundOf(context).withAlpha(0xA8);
+Color _muted(BuildContext context) {
+  if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+      LunaThemeScope.maybeOf(context) != null) {
+    return prism.Theme.of(context).colorScheme.onSurfaceVariant;
+  }
+  return LunaBackdropStyle.glassForegroundOf(context).withAlpha(0xA8);
+}
+
 TextStyle _sectionStyle(BuildContext context) => TextStyle(
   color: LunaBackdropStyle.glassForegroundOf(context),
   fontSize: 16,
@@ -221,13 +233,29 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     MemoryEntryDto? entry,
   ]) async {
     final int view = _view;
+    NoteDetailDto? detail;
+    if (entry != null && LunaRustBridge.hasMemoryStorage) {
+      try {
+        detail = await memoryDetail(cardId: vault.cardId, entryId: entry.id);
+      } catch (_) {
+        if (context.mounted) showLunaToast(context, '无法读取记忆来源', isError: true);
+        return;
+      }
+      if (!mounted || !context.mounted || _view != view) return;
+    }
     final draft = await _showEditor(
       context,
       _MemoryEditor(
-        title: entry == null ? '新增记忆' : '编辑记忆',
+        detail: detail,
+        title: entry == null
+            ? '新增记忆'
+            : entry.pendingReview
+            ? '待确认的变更'
+            : '编辑记忆',
         content: entry?.editableContent ?? '',
         pinned: entry?.pinned ?? false,
         canRemove: entry != null,
+        review: entry?.pendingReview ?? false,
       ),
     );
     if (draft == null || !mounted || _view != view) return;
@@ -248,6 +276,26 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
         failure: '无法删除记忆',
       );
       return;
+    }
+    if (entry != null &&
+        detail != null &&
+        draft.content == entry.editableContent) {
+      if (detail.audience.any(
+        (g) => g.allowed != draft.groups.contains(g.groupId),
+      )) {
+        try {
+          await setMemoryAudience(
+            cardId: vault.cardId,
+            entryId: entry.id,
+            projection: detail.projection!,
+            groups: draft.groups,
+          );
+        } catch (_) {
+          if (context.mounted) showLunaToast(context, '群聊授权未保存', isError: true);
+          return;
+        }
+      }
+      if (draft.pinned == entry.pinned) return;
     }
     await _changeVault(
       vault.cardId,
@@ -322,8 +370,9 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     required bool canRefresh,
   }) {
     final String summary = vault?.summary.trim() ?? '';
-    return LiquidGlassCard(
+    return LunaSurface(
       key: CharacterMemoryScreen.summaryCardKey,
+      borderRadius: prism.AppCorner.xl,
       rimIntensity: 0.62,
       frostStrength: 0.40,
       rimAngleRad: -0.40,
@@ -427,19 +476,31 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     MemoryEntryDto entry,
     bool busy,
   ) {
-    return InkWell(
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final Color ink = LunaBackdropStyle.glassForegroundOf(context);
+    return prism.PressSurface(
       key: ValueKey(entry.id),
-      borderRadius: BorderRadius.circular(14),
-      splashColor: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x15),
-      onTap: busy ? null : () => _editEntry(context, vault, entry),
+      fill: const Color(0x00000000),
+      shape: prism.AppShape.all(prism.AppCorner.md),
+      inkColor: ink,
+      inert: busy,
+      showsHover: !busy,
+      onPressed: busy
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              _editEntry(context, vault, entry);
+            },
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 0, 6),
+        padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
         child: Row(
           children: [
             Expanded(child: Text(entry.content, style: _memoryStyle(context))),
             if (entry.activation != MemoryActivation.active)
               IconButton(
-                tooltip: '激活记忆',
+                tooltip: entry.pendingReview ? '确认变更' : '激活记忆',
                 onPressed: busy
                     ? null
                     : () => _setArchived(vault, entry, false),
@@ -451,31 +512,32 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                 onPressed: busy ? null : () => _setArchived(vault, entry, true),
                 icon: LunaGlyph.archive(size: 17, color: _muted(context)),
               ),
-            IconButton(
-              tooltip: entry.pinned ? '取消置顶' : '星标置顶',
-              onPressed: busy
-                  ? null
-                  : () {
-                      HapticFeedback.selectionClick();
-                      unawaited(
-                        _changeVault(
-                          vault.cardId,
-                          () => LunaRustBridge.toggleMemoryPin(
-                            cardId: vault.cardId,
-                            entryId: entry.id,
+            if (!entry.pendingReview)
+              IconButton(
+                tooltip: entry.pinned ? '取消置顶' : '星标置顶',
+                onPressed: busy
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        unawaited(
+                          _changeVault(
+                            vault.cardId,
+                            () => LunaRustBridge.toggleMemoryPin(
+                              cardId: vault.cardId,
+                              entryId: entry.id,
+                            ),
+                            failure: '无法更改星标',
                           ),
-                          failure: '无法更改星标',
-                        ),
-                      );
-                    },
-              icon: LunaGlyph.sparkleStar(
-                size: 17,
-                color: entry.pinned
-                    ? LunaBackdropStyle.glassForegroundOf(context)
-                    : _muted(context),
-                filled: entry.pinned,
+                        );
+                      },
+                icon: LunaGlyph.sparkleStar(
+                  size: 17,
+                  color: entry.pinned
+                      ? (isStandard ? scheme.primary : ink)
+                      : _muted(context),
+                  filled: entry.pinned,
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -486,7 +548,32 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     CharacterMemoryVaultDto vault,
     MemoryEntryDto entry,
     bool archived,
-  ) {
+  ) async {
+    if (!archived && LunaRustBridge.hasMemoryStorage) {
+      try {
+        final detail = await memoryDetail(
+          cardId: vault.cardId,
+          entryId: entry.id,
+        );
+        if (!mounted || _cardId != vault.cardId) return;
+        if (entry.pendingReview && detail.previous == null) {
+          showLunaToast(context, '原记忆已变更，请重新检查', isError: true);
+          return;
+        }
+        if (detail.previous case final old?) {
+          final ok = await showLunaDestructiveConfirmation(
+            context,
+            title: '替换原记忆？',
+            message: '原来：$old\n现在：${entry.content}',
+            confirmLabel: '确认替换',
+          );
+          if (!ok || !mounted) return;
+        }
+      } catch (_) {
+        if (mounted) showLunaToast(context, '请刷新记忆后重试', isError: true);
+        return;
+      }
+    }
     HapticFeedback.selectionClick();
     unawaited(
       _changeVault(
@@ -501,12 +588,12 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
     );
   }
 
-  Widget _buildRecentHeader(BuildContext context) => LiquidGlassCard(
-    interactive: true,
+  Widget _buildRecentHeader(BuildContext context) => LunaSurface(
+    borderRadius: prism.AppCorner.xl,
     onTap: () => setState(() {
       _recentExpanded = !_recentExpanded;
     }),
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
     child: Semantics(
       expanded: _recentExpanded,
       child: Row(
@@ -719,7 +806,12 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
   }
 }
 
-typedef _MemoryEdit = ({String content, bool pinned, bool remove});
+typedef _MemoryEdit = ({
+  String content,
+  bool pinned,
+  bool remove,
+  List<String> groups,
+});
 
 String _impressionCount(String text, int limit) =>
     '${text.trim().runes.length} / $limit 字';
@@ -731,6 +823,8 @@ class _MemoryEditor extends StatefulWidget {
     this.impressionLimit,
     this.pinned = false,
     this.canRemove = false,
+    this.review = false,
+    this.detail,
   });
 
   final String title;
@@ -738,6 +832,8 @@ class _MemoryEditor extends StatefulWidget {
   final int? impressionLimit;
   final bool pinned;
   final bool canRemove;
+  final bool review;
+  final NoteDetailDto? detail;
 
   @override
   State<_MemoryEditor> createState() => _MemoryEditorState();
@@ -746,6 +842,53 @@ class _MemoryEditor extends StatefulWidget {
 class _MemoryEditorState extends State<_MemoryEditor> {
   late final _controller = TextEditingController(text: widget.content);
   late bool _pinned = widget.pinned;
+  late final _groups = {
+    for (final g in widget.detail?.audience ?? const <NoteAudienceDto>[])
+      if (g.allowed) g.groupId,
+  };
+  bool _expanded = false;
+
+  Future<void> _source(String chat, String id) async {
+    try {
+      final rows = await LunaPrivateChatStorage.sourceWindow(chat, id);
+      if (!mounted) return;
+      if (rows.isEmpty) return showLunaToast(context, '原消息已不可用');
+      if (!context.mounted) return;
+      await Navigator.of(context).push<void>(
+        LunaGlassPageRoute<void>(
+          builder: (page) => Scaffold(
+            backgroundColor: LunaThemeScope.of(page).chatBackgroundColor,
+            body: LunaPageBackdrop(
+              isChat: true,
+              adaptiveGlass: true,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  LunaChatFeed(
+                    conversationId: chat,
+                    messages: rows,
+                    sourceMessageId: id,
+                    suppressNextEntranceAnimation: true,
+                  ),
+                  Positioned(
+                    top: MediaQuery.paddingOf(page).top + 10,
+                    left: 16,
+                    right: 16,
+                    child: LunaGlassPageHeader(
+                      title: '记忆来源',
+                      onBack: () => Navigator.pop(page),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) showLunaToast(context, '无法读取原消息', isError: true);
+    }
+  }
 
   @override
   void dispose() {
@@ -758,138 +901,325 @@ class _MemoryEditorState extends State<_MemoryEditor> {
       content: _controller.text.trim(),
       pinned: _pinned,
       remove: remove,
+      groups: _groups.toList(),
     ));
   }
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final Color accent = isStandard
+        ? scheme.primary
+        : Theme.of(context).colorScheme.primary;
+    final Color onAccent = isStandard
+        ? scheme.onPrimary
+        : LunaColors.onFill(accent);
+    final Color fieldFill = isStandard
+        ? (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerHighest
+              : scheme.surfaceContainerHigh)
+        : foreground.withAlpha(0x14);
+    final OutlineInputBorder idleBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+      borderSide: isStandard
+          ? BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+              width: 0.8,
+            )
+          : BorderSide.none,
+    );
+    final OutlineInputBorder focusedBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+      borderSide: BorderSide(color: accent, width: 1.4),
+    );
+    final Color cancelFill = isStandard
+        ? (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerHighest
+              : scheme.surfaceContainerHigh)
+        : const Color(0x00000000);
+    final Color dangerFill = isStandard
+        ? scheme.errorContainer
+        : const Color(0x00000000);
+    final Color dangerInk = isStandard ? scheme.onErrorContainer : foreground;
+
+    final Widget content = SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(widget.title, style: _sectionStyle(context)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _controller,
+            contextMenuBuilder: buildLunaTextMenu,
+            readOnly: widget.review,
+            autofocus: !widget.review,
+            cursorColor: accent,
+            minLines: 2,
+            maxLines: 5,
+            style: _memoryStyle(context),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: fieldFill,
+              contentPadding: const EdgeInsets.all(12),
+              border: idleBorder,
+              enabledBorder: idleBorder,
+              focusedBorder: focusedBorder,
+            ),
+          ),
+          if (widget.impressionLimit case final limit?)
+            Padding(
+              padding: const EdgeInsets.only(top: 7),
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _controller,
+                builder: (context, value, _) => Text(
+                  _impressionCount(value.text, limit),
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    color: value.text.trim().runes.length > limit
+                        ? lunaSettingsErrorColor(context)
+                        : _muted(context),
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            )
+          else if (!widget.review)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Semantics(
+                  toggled: _pinned,
+                  button: true,
+                  child: prism.PressSurface(
+                    fill: _pinned && isStandard
+                        ? scheme.primaryContainer
+                        : const Color(0x00000000),
+                    shape: prism.AppShape.full,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _pinned = !_pinned);
+                    },
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        LunaGlyph.sparkleStar(
+                          size: 16,
+                          color: _pinned
+                              ? (isStandard
+                                    ? scheme.onPrimaryContainer
+                                    : foreground)
+                              : _muted(context),
+                          filled: _pinned,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '星标置顶',
+                          style: TextStyle(
+                            color: _pinned
+                                ? (isStandard
+                                      ? scheme.onPrimaryContainer
+                                      : foreground)
+                                : foreground,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (widget.detail case final detail?) ...[
+            if (detail.previous case final old?)
+              Text('原记忆：$old', style: _memoryStyle(context)),
+            LunaSettingsRow(
+              title: detail.source,
+              icon: (c) => LunaGlyph.receipt(color: c),
+              showChevron: detail.evidence != null,
+              onTap: detail.evidence == null
+                  ? null
+                  : () => setState(() => _expanded = !_expanded),
+            ),
+            if (_expanded && detail.evidence != null)
+              Text('「${detail.evidence}」', style: _memoryStyle(context)),
+            if (_expanded &&
+                detail.conversationId != null &&
+                detail.messageId != null)
+              LunaSettingsRow(
+                title: '查看原消息',
+                icon: (c) => LunaGlyph.bubble(color: c),
+                onTap: () => _source(detail.conversationId!, detail.messageId!),
+              ),
+            if (detail.audience.isNotEmpty)
+              ValueListenableBuilder(
+                valueListenable: _controller,
+                builder: (context, value, _) {
+                  if (value.text.trim() != widget.content) {
+                    return Text('编辑后将撤销群聊授权', style: _memoryStyle(context));
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        '可分享给群聊的摘要：${detail.projection}',
+                        style: _memoryStyle(context),
+                      ),
+                      for (final g in detail.audience)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(g.name, style: _memoryStyle(context)),
+                            ),
+                            LunaGlassSwitch(
+                              value: _groups.contains(g.groupId),
+                              semanticsLabel: '允许分享到${g.name}',
+                              onChanged: (v) => setState(() {
+                                if (v) {
+                                  _groups.add(g.groupId);
+                                } else {
+                                  _groups.remove(g.groupId);
+                                }
+                              }),
+                            ),
+                          ],
+                        ),
+                    ],
+                  );
+                },
+              ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (widget.canRemove)
+                prism.PressSurface(
+                  fill: dangerFill,
+                  shape: prism.AppShape.full,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    _finish(remove: true);
+                  },
+                  child: Text(
+                    '删除',
+                    style: TextStyle(
+                      color: dangerInk,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              prism.PressSurface(
+                fill: cancelFill,
+                shape: prism.AppShape.full,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).pop();
+                },
+                child: Text(
+                  '取消',
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (!widget.review)
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _controller,
+                  builder: (context, value, _) {
+                    final bool canSave = switch (widget.impressionLimit) {
+                      final limit?
+                          when value.text.trim().runes.length <= limit =>
+                        true,
+                      null
+                          when value.text.trim().isNotEmpty &&
+                              value.text.trim().runes.length <= 180 =>
+                        true,
+                      _ => false,
+                    };
+                    return prism.PressSurface(
+                      fill: canSave
+                          ? (isStandard ? accent : foreground.withAlpha(0x24))
+                          : (isStandard
+                                ? scheme.onSurface.withValues(alpha: 0.10)
+                                : foreground.withAlpha(0x10)),
+                      shape: prism.AppShape.full,
+                      inert: !canSave,
+                      showsHover: canSave,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
+                      ),
+                      onPressed: canSave
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              _finish();
+                            }
+                          : null,
+                      child: Text(
+                        '保存',
+                        style: TextStyle(
+                          color: canSave
+                              ? (isStandard ? onAccent : foreground)
+                              : _muted(context).withValues(alpha: 0.55),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       constraints: const BoxConstraints(maxWidth: 460),
-      child: LiquidGlassCard(
-        overlayStyle: LiquidGlassOverlayStyle.frosted,
-        frostStrength: 0.44,
-        rimIntensity: 0.62,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 17, 18, 12),
-          child: TextButtonTheme(
-            data: TextButtonThemeData(
-              style: TextButton.styleFrom(
-                foregroundColor: LunaBackdropStyle.glassForegroundOf(context),
-                disabledForegroundColor: LunaBackdropStyle.glassForegroundOf(
-                  context,
-                ).withAlpha(0x4D),
-                minimumSize: const Size(52, 44),
-                shape: const StadiumBorder(),
+      child: isStandard
+          ? LunaSurface(
+              level: prism.SurfaceLevel.floatingOf(scheme),
+              borderRadius: prism.AppCorner.xxl,
+              borderSide: LunaSurface.floatingBorderSideOf(
+                context,
+                alwaysOnPureBlack: true,
               ),
+              shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
+              child: content,
+            )
+          : LiquidGlassCard(
+              overlayStyle: LiquidGlassOverlayStyle.frosted,
+              frostStrength: 0.44,
+              rimIntensity: 0.62,
+              child: content,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(widget.title, style: _sectionStyle(context)),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _controller,
-                  contextMenuBuilder: buildLunaTextMenu,
-                  autofocus: true,
-                  cursorColor: LunaBackdropStyle.glassForegroundOf(context),
-                  minLines: 2,
-                  maxLines: 5,
-                  style: _memoryStyle(context),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: LunaBackdropStyle.glassForegroundOf(context)
-                        .withAlpha(0x14),
-                    contentPadding: const EdgeInsets.all(12),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-                if (widget.impressionLimit case final limit?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 7),
-                    child: ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _controller,
-                      builder: (context, value, _) => Text(
-                        _impressionCount(value.text, limit),
-                        textAlign: TextAlign.end,
-                        style: TextStyle(
-                          color: value.text.trim().runes.length > limit
-                              ? lunaSettingsErrorColor(context)
-                              : _muted(context),
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Semantics(
-                      toggled: _pinned,
-                      child: TextButton.icon(
-                        onPressed: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _pinned = !_pinned);
-                        },
-                        icon: LunaGlyph.sparkleStar(
-                          size: 16,
-                          color: _pinned
-                              ? LunaBackdropStyle.glassForegroundOf(context)
-                              : _muted(context),
-                          filled: _pinned,
-                        ),
-                        label: const Text('星标置顶'),
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 6,
-                  children: [
-                    if (widget.canRemove)
-                      TextButton(
-                        onPressed: () => _finish(remove: true),
-                        child: const Text('删除'),
-                      ),
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('取消'),
-                    ),
-                    ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _controller,
-                      builder: (context, value, _) => TextButton(
-                        style: TextButton.styleFrom(
-                          backgroundColor: LunaBackdropStyle.glassForegroundOf(
-                            context,
-                          ).withAlpha(0x24),
-                        ),
-                        onPressed: switch (widget.impressionLimit) {
-                          final limit?
-                              when value.text.trim().runes.length <= limit =>
-                            _finish,
-                          null
-                              when value.text.trim().isNotEmpty &&
-                                  value.text.trim().runes.length <= 180 =>
-                            _finish,
-                          _ => null,
-                        },
-                        child: const Text('保存'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

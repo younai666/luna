@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 class LunaDiagnosticsScreen extends StatefulWidget {
   const LunaDiagnosticsScreen({super.key});
@@ -120,34 +122,58 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
     final selected = await showLunaGlassPopup<String>(
       anchor,
       builder: (context) {
+        final bool isStandard =
+            LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+        final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
         final ink = LunaBackdropStyle.glassForegroundOf(context);
+        final Color activeColor = isStandard ? scheme.primary : ink;
+        final Widget list = SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, category) in [
+                '',
+                ...LunaEvent.values.map((event) => event.category).toSet(),
+              ].indexed) ...[
+                if (i > 0) const LunaGlassCardDivider(),
+                LunaSettingsRow(
+                  icon: (_) => category == (_category ?? '')
+                      ? LunaGlyph.check(size: 18, color: activeColor)
+                      : LunaGlyph.tag(size: 18, color: ink),
+                  title: category.isEmpty ? '全部分类' : category,
+                  titleColor: category == (_category ?? '') && isStandard
+                      ? scheme.primary
+                      : null,
+                  showChevron: false,
+                  onTap: () => Navigator.pop(context, category),
+                ),
+              ],
+            ],
+          ),
+        );
         return Dialog(
           backgroundColor: Colors.transparent,
           elevation: 0,
-          child: LiquidGlassCard(
-            borderRadius: 24,
-            overlayStyle: LiquidGlassOverlayStyle.frosted,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final category in [
-                    '',
-                    ...LunaEvent.values.map((event) => event.category).toSet(),
-                  ])
-                    LunaSettingsRow(
-                      icon: (_) => category == (_category ?? '')
-                          ? LunaGlyph.check(size: 18, color: ink)
-                          : LunaGlyph.tag(size: 18, color: ink),
-                      title: category.isEmpty ? '全部分类' : category,
-                      showChevron: false,
-                      onTap: () => Navigator.pop(context, category),
-                    ),
-                ],
-              ),
-            ),
-          ),
+          child: isStandard
+              ? LunaSurface(
+                  level: prism.SurfaceLevel.floatingOf(scheme),
+                  borderRadius: prism.AppCorner.xxl,
+                  borderSide: LunaSurface.floatingBorderSideOf(
+                    context,
+                    alwaysOnPureBlack: true,
+                  ),
+                  shadows: LunaSurface.floatingShadowsOf(
+                    context,
+                    prominent: true,
+                  ),
+                  child: list,
+                )
+              : LiquidGlassCard(
+                  borderRadius: 24,
+                  overlayStyle: LiquidGlassOverlayStyle.frosted,
+                  child: list,
+                ),
         );
       },
     );
@@ -186,20 +212,31 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
               ),
               const SizedBox(width: 8),
               Flexible(
-                child: LiquidGlassCard(
-                  borderRadius: 22,
-                  child: TextButton.icon(
-                    onPressed: () => _chooseCategory(context),
-                    style: TextButton.styleFrom(
-                      foregroundColor: ink,
-                      minimumSize: const Size(0, 44),
-                    ),
-                    icon: LunaGlyph.filter(size: 18, color: ink),
-                    label: Text(
-                      _category ?? '全部分类',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                child: LunaSurface(
+                  borderRadius: prism.AppCorner.full,
+                  onTap: () => _chooseCategory(context),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      LunaGlyph.filter(size: 18, color: ink),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          _category ?? '全部分类',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: ink,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -249,11 +286,17 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
       );
 
   Widget _entry(BuildContext context, LunaLogEntry entry) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final open = _expanded == entry;
-    final muted = ink.withValues(alpha: .68);
-    return LiquidGlassCard(
-      borderRadius: 22,
+    final muted = isStandard
+        ? scheme.onSurfaceVariant
+        : ink.withValues(alpha: .68);
+    final Color warningColor = isStandard ? scheme.error : ink;
+    return LunaSurface(
+      borderRadius: prism.AppCorner.xl,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -261,7 +304,7 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
             expanded: open,
             child: LunaSettingsRow(
               icon: (color) => entry.event.warning
-                  ? LunaGlyph.warning(size: 17, color: color)
+                  ? LunaGlyph.warning(size: 17, color: warningColor)
                   : LunaGlyph.dot(size: 7, color: muted),
               title: entry.event.label,
               trailingText: _time(entry.time),
@@ -275,19 +318,47 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
                     children: [
                       const LunaGlassCardDivider(indent: 18),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
                         child: Text(
                           _details(entry),
                           style: TextStyle(color: ink, height: 1.5),
                         ),
                       ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () => _copyLogs([entry]),
-                          style: TextButton.styleFrom(foregroundColor: ink),
-                          icon: LunaGlyph.copy(size: 16, color: ink),
-                          label: const Text('复制本条'),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 14, 10),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: prism.PressSurface(
+                            fill: isStandard
+                                ? (scheme.brightness == Brightness.dark
+                                      ? scheme.surfaceContainerHighest
+                                      : scheme.surfaceContainerHigh)
+                                : ink.withValues(alpha: 0.10),
+                            shape: prism.AppShape.full,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 8,
+                            ),
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              _copyLogs([entry]);
+                            },
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                LunaGlyph.copy(size: 15, color: ink),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '复制本条',
+                                  style: TextStyle(
+                                    color: ink,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ],

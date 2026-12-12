@@ -1200,6 +1200,16 @@ fn recall_walks_one_confirmed_entity_hop_and_reflection_uses_spaced_life() {
         .context_for_query(CARD, Some(CHAT), 0, &future, &query, None)
         .unwrap();
     assert_eq!(recalled.observations.len(), 1);
+    let cold = store.vault(CARD, "月亮", &future).unwrap();
+    assert!(cold
+        .entries
+        .iter()
+        .all(|note| note.activation == MemoryActivation::Archived));
+    store
+        .write_with(|db| {
+            super::recall::delivered_access(db, CARD, &future, now_ms(), "赤崖岩礁采集")
+        })
+        .unwrap();
     let vault = store.vault(CARD, "月亮", &future).unwrap();
     assert!(vault.entries.iter().any(
         |note| note.content.contains("赤崖岩礁") && note.activation == MemoryActivation::Active
@@ -1269,7 +1279,16 @@ fn incremental_observation_and_archival_keep_the_raw_tail_and_cached_prefix() {
                 }),
         );
         let at = i64::from(turn) * 10_000 + 2_000;
-        let mode = Mode::Archive { threshold: LIMIT };
+        // Short exchanges must not evict each other just because 24 turns passed.
+        if turn == 24 || turn == 40 {
+            assert!(store
+                .observation(CHAT, CARD, TODAY, at, Mode::Archive { threshold: LIMIT })
+                .unwrap()
+                .is_none());
+        }
+        let mode = Mode::Archive {
+            threshold: if turn == 24 || turn == 40 { 440 } else { LIMIT },
+        };
         if let Some(plan) = store.observation(CHAT, CARD, TODAY, at, mode).unwrap() {
             let background = if plan.retained == 0 {
                 json!([{"text":"用户长期收集纸做的蓝月亮。","refs":["u1.1"]}])
@@ -1294,8 +1313,8 @@ fn incremental_observation_and_archival_keep_the_raw_tail_and_cached_prefix() {
                 checkpoint.retained_start,
                 match turn {
                     5 => 0,
-                    24 => 32,
-                    _ => 64,
+                    24 => 18,
+                    _ => 50,
                 }
             );
             assert_eq!(store.count_entries(CARD).unwrap(), 1);
@@ -1590,13 +1609,7 @@ fn explicit_forget_and_removed_background_cannot_be_recreated_by_stale_observati
     }
     append(&store, CHAT, CARD, contents, 240_100);
     let plan = store
-        .observation(
-            CHAT,
-            CARD,
-            TODAY,
-            242_000,
-            Mode::Archive { threshold: LIMIT },
-        )
+        .observation(CHAT, CARD, TODAY, 242_000, Mode::Archive { threshold: 240 })
         .unwrap()
         .unwrap();
     batch(
@@ -2873,8 +2886,12 @@ fn self_event_anchors_assistant_locks_subject_expires_and_stays_isolated() {
 
     // Must never leak into portrait candidates, proactive memories, or group recall.
     assert!(store2.portrait(CARD, TODAY, true, true).unwrap().is_none());
-    let proactive = store2.role_context_for_proactive(CARD, TODAY, 5_000, 4).unwrap();
+    let proactive = store2
+        .role_context_for_proactive(CARD, TODAY, 25_000, 4)
+        .unwrap();
     assert!(proactive.memories.is_empty());
+    assert_eq!(proactive.continuity.self_events.len(), 1);
+    assert!(proactive.continuity.relationship.is_empty());
     assert!(store2.reserve_event_checkin(CARD, "2026-12-16", 5_000).unwrap().is_none());
     store2.read_with(|db| {
         let group = super::group_dialogue_context(
@@ -2956,4 +2973,201 @@ fn v20_to_v21_migration_preserves_memories_and_enables_self_event_and_expression
         )?;
         Ok(())
     }).unwrap();
+}
+
+#[test]
+fn pinned_correction_requires_activation_not_an_edit_or_pin() {
+    use super::RememberNote;
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-12";
+    let save = |text, at| {
+        store
+            .remember(
+                CARD,
+                vec![RememberNote::parse(text).unwrap()],
+                text,
+                today,
+                at,
+                None,
+            )
+            .unwrap()
+    };
+    save("tea|用户喜欢乌龙茶。", 100);
+    let entries = || store.vault(CARD, "Luna", today).unwrap().entries;
+    let old = entries()[0].id.clone();
+    store.pin(CARD, &old, today, 110).unwrap();
+    save("tea|用户喜欢茉莉茶。", 200);
+    save("tea|用户喜欢茉莉茶。", 210);
+    let notes = entries();
+    assert_eq!(notes.len(), 2);
+    let review = notes.iter().find(|n| n.id != old).unwrap();
+    assert_eq!(review.activation, MemoryActivation::Archived);
+    assert!(review.pending_review);
+    assert!(store.pin(CARD, &review.id, today, 230).is_err());
+    assert!(store
+        .save_note(CARD, Some(&review.id), &review.content, 5, true, today, 240)
+        .is_err());
+    assert!(entries()
+        .iter()
+        .any(|n| n.id == old && n.active && n.pinned));
+    store
+        .set_note_archived(CARD, &review.id, false, today, 250)
+        .unwrap();
+    assert!(!entries().iter().any(|n| n.id == old && n.active));
+    assert!(entries()
+        .iter()
+        .any(|n| n.id == review.id && n.activation == MemoryActivation::Active));
+}
+
+#[test]
+fn manual_revision_is_protected_without_changing_source() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-12";
+    let save = |text, at| {
+        store
+            .remember(
+                CARD,
+                vec![super::RememberNote::parse(text).unwrap()],
+                text,
+                today,
+                at,
+                None,
+            )
+            .unwrap()
+    };
+    save("tea|用户喜欢乌龙茶。", 100);
+    let old = store.vault(CARD, "Luna", today).unwrap().entries.remove(0);
+    store
+        .save_note(
+            CARD,
+            Some(&old.id),
+            "用户喜欢冷泡乌龙茶。",
+            4,
+            false,
+            today,
+            110,
+        )
+        .unwrap();
+    save("tea|用户喜欢茉莉茶。", 200);
+    let entries = store.vault(CARD, "Luna", today).unwrap().entries;
+    assert!(entries
+        .iter()
+        .any(|n| n.active && n.id == old.id && !n.pinned));
+    let pending = entries
+        .iter()
+        .find(|n| n.pending_review && n.activation == MemoryActivation::Archived)
+        .unwrap();
+    store
+        .save_note(
+            CARD,
+            Some(&old.id),
+            "用户喜欢热乌龙茶。",
+            4,
+            false,
+            today,
+            210,
+        )
+        .unwrap();
+    assert!(store
+        .set_note_archived(CARD, &pending.id, false, today, 220)
+        .is_err());
+    assert!(!store
+        .vault(CARD, "Luna", today)
+        .unwrap()
+        .entries
+        .iter()
+        .any(|n| n.active && n.pending_review));
+}
+
+#[test]
+fn prior_values_are_private_explicit_and_forgettable() {
+    use super::{ForgetTarget, RememberNote};
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let today = "2026-12-12";
+    for (at, raw) in [
+        (100, "住址|我住在杭州。"),
+        (200, "住址|我住在成都。"),
+        (300, "住址|我住在南京。"),
+    ] {
+        store
+            .remember(
+                CARD,
+                vec![RememberNote::parse(raw).unwrap()],
+                raw,
+                today,
+                at,
+                None,
+            )
+            .unwrap();
+    }
+    let history = |q| {
+        store
+            .context(CARD, None, 0, today, q)
+            .unwrap()
+            .recent_background
+            .join(" ")
+    };
+    assert!(!history("我住在哪里？").contains("杭州"));
+    assert!(!history("以前喜欢的饮料是什么？").contains("杭州"));
+    let raw = history("我以前住在哪些城市？");
+    assert!(
+        raw.contains("杭州") && raw.contains("成都") && raw.contains("当前：我住在南京"),
+        "{raw}"
+    );
+    assert!(store
+        .forget(
+            CARD,
+            &ForgetTarget::from_request("请忘记杭州").unwrap(),
+            today,
+            400,
+            None
+        )
+        .unwrap());
+    assert!(!history("我以前住在哪里？").contains("杭州"));
+}
+
+#[test]
+fn long_chat_keeps_short_raw_exchanges_and_finds_the_first_fact() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let day = "2026-12-12";
+    for n in 0..10 {
+        let messages = (1 + 50 * n..=50 * (n + 1))
+            .flat_map(|turn| {
+                exchange(
+                    turn,
+                    if turn == 1 {
+                        "我的猫叫焦糖布丁。"
+                    } else {
+                        "刚吃完饭。"
+                    },
+                    day,
+                )
+            })
+            .collect();
+        append(&store, CHAT, CARD, messages, now_ms());
+    }
+    assert!(store
+        .observation(
+            CHAT,
+            CARD,
+            day,
+            now_ms() + 2_000,
+            super::observer::Mode::Archive { threshold: 200_000 }
+        )
+        .unwrap()
+        .is_none());
+    let recall = store
+        .context(CARD, Some(CHAT), 1000, day, "你还记得焦糖布丁吗？")
+        .unwrap();
+    assert!(
+        recall
+            .earlier_user_words
+            .iter()
+            .any(|line| line.contains("焦糖布丁")),
+        "{recall:?}"
+    );
 }

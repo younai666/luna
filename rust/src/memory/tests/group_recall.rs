@@ -133,6 +133,29 @@ fn group_recall_only_matches_the_projection_of_live_dm_facts() {
         })
         .unwrap();
 
+    let private = group_recall(&store, "竹笛");
+    assert!(private.observations.is_empty() && private.recent_daily.is_empty());
+    store
+        .write_with(|db| {
+            use crate::api::character_memory::{detail, share};
+            let groups = ["river".to_string()];
+            assert_eq!(
+                detail(db, CARD, "safe")?.message_id.as_deref(),
+                Some("m1-0")
+            );
+            assert!(share(db, CARD, "safe", "过期摘要", &groups).is_err());
+            for id in ["private", "missing", "shared", "heated"] {
+                assert!(share(db, CARD, id, "排除项即使有摘要也不能透传", &groups).is_err());
+            }
+            share(db, CARD, "safe", "用户在学竹笛", &groups)?;
+            share(db, CARD, "daily", "用户常遛小狗", &groups)?;
+            assert!(detail(db, CARD, "safe")?
+                .audience
+                .iter()
+                .any(|g| g.group_id == "river" && g.allowed));
+            Ok(())
+        })
+        .unwrap();
     let matched = group_recall(&store, "竹笛");
     assert_eq!(matched.observations, ["用户在学竹笛"]);
     assert_eq!(matched.recent_daily, ["用户常遛小狗"]);

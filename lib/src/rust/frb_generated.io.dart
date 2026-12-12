@@ -4,11 +4,13 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/app_update.dart';
+import 'api/backup.dart';
 import 'api/character_memory.dart';
 import 'api/chat_completion.dart';
 import 'api/group_chat.dart';
 import 'api/image_generation.dart';
 import 'api/luna_core.dart';
+import 'api/moments.dart';
 import 'api/private_chat.dart';
 import 'api/proactive.dart';
 import 'api/provider_config.dart';
@@ -417,6 +419,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ModelCatalogEntry> dco_decode_list_model_catalog_entry(dynamic raw);
 
   @protected
+  List<MomentCommentDto> dco_decode_list_moment_comment_dto(dynamic raw);
+
+  @protected
+  List<MomentDto> dco_decode_list_moment_dto(dynamic raw);
+
+  @protected
+  List<NoteAudienceDto> dco_decode_list_note_audience_dto(dynamic raw);
+
+  @protected
   List<String?> dco_decode_list_opt_String(dynamic raw);
 
   @protected
@@ -525,6 +536,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ModelCatalogEntry dco_decode_model_catalog_entry(dynamic raw);
+
+  @protected
+  MomentCommentDto dco_decode_moment_comment_dto(dynamic raw);
+
+  @protected
+  MomentDto dco_decode_moment_dto(dynamic raw);
+
+  @protected
+  NoteAudienceDto dco_decode_note_audience_dto(dynamic raw);
+
+  @protected
+  NoteDetailDto dco_decode_note_detail_dto(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -651,6 +674,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<GroupMentionDto>? dco_decode_opt_list_group_mention_dto(dynamic raw);
+
+  @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
   List<ReplyDeliveryTiming>? dco_decode_opt_list_reply_delivery_timing(
@@ -1298,6 +1324,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MomentCommentDto> sse_decode_list_moment_comment_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MomentDto> sse_decode_list_moment_dto(SseDeserializer deserializer);
+
+  @protected
+  List<NoteAudienceDto> sse_decode_list_note_audience_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<String?> sse_decode_list_opt_String(SseDeserializer deserializer);
 
   @protected
@@ -1438,6 +1477,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ModelCatalogEntry sse_decode_model_catalog_entry(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MomentCommentDto sse_decode_moment_comment_dto(SseDeserializer deserializer);
+
+  @protected
+  MomentDto sse_decode_moment_dto(SseDeserializer deserializer);
+
+  @protected
+  NoteAudienceDto sse_decode_note_audience_dto(SseDeserializer deserializer);
+
+  @protected
+  NoteDetailDto sse_decode_note_detail_dto(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -1582,6 +1633,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<GroupMentionDto>? sse_decode_opt_list_group_mention_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
   List<ReplyDeliveryTiming>? sse_decode_opt_list_reply_delivery_timing(
@@ -2425,6 +2479,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_moment_comment_dto(
+    List<MomentCommentDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_moment_dto(
+    List<MomentDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_note_audience_dto(
+    List<NoteAudienceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_opt_String(List<String?> self, SseSerializer serializer);
 
   @protected
@@ -2611,6 +2683,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_moment_comment_dto(
+    MomentCommentDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_moment_dto(MomentDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_note_audience_dto(
+    NoteAudienceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_note_detail_dto(NoteDetailDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
@@ -2778,6 +2868,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_group_mention_dto(
     List<GroupMentionDto>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
     SseSerializer serializer,
   );
 

@@ -6,12 +6,14 @@ import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 /// Per-character image generation model configuration.
 class ImageModelConfigScreen extends StatefulWidget {
@@ -224,122 +226,159 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     final added = await showLunaGlassPopup<String>(
       anchor,
       builder: (context) {
+        final bool isStandard =
+            LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+        final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+        final Color ink = LunaBackdropStyle.glassForegroundOf(context);
+        final Color accent = isStandard
+            ? scheme.primary
+            : Theme.of(context).colorScheme.primary;
+        final Color fieldFill = isStandard
+            ? (scheme.brightness == Brightness.dark
+                  ? scheme.surfaceContainerHighest
+                  : scheme.surfaceContainerHigh)
+            : ink.withAlpha(0x14);
+        final OutlineInputBorder idleBorder = OutlineInputBorder(
+          borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+          borderSide: isStandard
+              ? BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45),
+                  width: 0.8,
+                )
+              : BorderSide.none,
+        );
+        final OutlineInputBorder focusedBorder = OutlineInputBorder(
+          borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+          borderSide: BorderSide(color: accent, width: 1.4),
+        );
+        final Widget content = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              '手动添加生图模型',
+              style: TextStyle(
+                color: ink,
+                fontSize: 17.0,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 12.0),
+            TextField(
+              contextMenuBuilder: buildLunaTextMenu,
+              controller: ctrl,
+              autofocus: true,
+              cursorColor: accent,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (String v) => Navigator.of(context).pop(v.trim()),
+              style: TextStyle(color: ink, fontSize: 14.5),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: fieldFill,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14.0,
+                  vertical: 12.0,
+                ),
+                border: idleBorder,
+                enabledBorder: idleBorder,
+                focusedBorder: focusedBorder,
+                hintText: '模型 ID',
+                hintStyle: TextStyle(
+                  color: isStandard
+                      ? scheme.onSurfaceVariant
+                      : ink.withAlpha(0xA8),
+                  fontSize: 13.5,
+                ),
+              ),
+            ),
+            const SizedBox(height: 16.0),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: prism.PressSurface(
+                    fill: isStandard
+                        ? (scheme.brightness == Brightness.dark
+                              ? scheme.surfaceContainerHighest
+                              : scheme.surfaceContainerHigh)
+                        : ink.withAlpha(0x14),
+                    shape: prism.AppShape.full,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      Navigator.of(context).pop();
+                    },
+                    child: SizedBox(
+                      height: 42.0,
+                      child: Center(
+                        child: Text(
+                          '取消',
+                          style: TextStyle(
+                            color: isStandard
+                                ? scheme.onSurface
+                                : ink.withAlpha(0xAA),
+                            fontSize: 14.0,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10.0),
+                Expanded(
+                  child: prism.PressSurface(
+                    fill: isStandard ? accent : ink.withAlpha(0x28),
+                    shape: prism.AppShape.full,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      Navigator.of(context).pop(ctrl.text.trim());
+                    },
+                    child: SizedBox(
+                      height: 42.0,
+                      child: Center(
+                        child: Text(
+                          '添加',
+                          style: TextStyle(
+                            color: isStandard ? scheme.onPrimary : ink,
+                            fontSize: 14.0,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
         return Center(
           child: Dialog(
             backgroundColor: Colors.transparent,
-            insetPadding: const EdgeInsets.symmetric(horizontal: 28.0),
-            child: LiquidGlassCard(
-              overlayStyle: LiquidGlassOverlayStyle.frosted,
-              borderRadius: 26.0,
-              rimIntensity: 0.62,
-              frostStrength: 0.42,
-              padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    '手动添加生图模型',
-                    style: TextStyle(
-                      color: LunaBackdropStyle.glassForegroundOf(context),
-                      fontSize: 16.0,
-                      fontWeight: FontWeight.w700,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 26.0),
+            child: isStandard
+                ? LunaSurface(
+                    level: prism.SurfaceLevel.floatingOf(scheme),
+                    borderRadius: prism.AppCorner.xxl,
+                    borderSide: LunaSurface.floatingBorderSideOf(
+                      context,
+                      alwaysOnPureBlack: true,
                     ),
+                    shadows: LunaSurface.floatingShadowsOf(
+                      context,
+                      prominent: true,
+                    ),
+                    padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
+                    child: content,
+                  )
+                : LiquidGlassCard(
+                    overlayStyle: LiquidGlassOverlayStyle.frosted,
+                    borderRadius: 26.0,
+                    rimIntensity: 0.62,
+                    frostStrength: 0.42,
+                    padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
+                    child: content,
                   ),
-                  const SizedBox(height: 12.0),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14.0,
-                      vertical: 4.0,
-                    ),
-                    decoration: BoxDecoration(
-                      color: LunaBackdropStyle.glassForegroundOf(context)
-                          .withAlpha(0x14),
-                      borderRadius: BorderRadius.circular(16.0),
-                    ),
-                    child: TextField(
-                      contextMenuBuilder: buildLunaTextMenu,
-                      controller: ctrl,
-                      autofocus: true,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (String v) =>
-                          Navigator.of(context).pop(v.trim()),
-                      style: TextStyle(
-                        color: LunaBackdropStyle.glassForegroundOf(context),
-                        fontSize: 14.5,
-                      ),
-                      decoration: InputDecoration(
-                        border: InputBorder.none,
-                        hintText: '模型 ID',
-                        hintStyle: TextStyle(
-                          color: LunaBackdropStyle.glassForegroundOf(context)
-                              .withAlpha(0xA8),
-                          fontSize: 13.5,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16.0),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => Navigator.of(context).pop(),
-                          child: Container(
-                            height: 40.0,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: LunaBackdropStyle.glassForegroundOf(
-                                context,
-                              ).withAlpha(0x14),
-                              borderRadius: BorderRadius.circular(20.0),
-                            ),
-                            child: Text(
-                              '取消',
-                              style: TextStyle(
-                                color: LunaBackdropStyle.glassForegroundOf(
-                                  context,
-                                ).withAlpha(0xAA),
-                                fontSize: 14.0,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10.0),
-                      Expanded(
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () =>
-                              Navigator.of(context).pop(ctrl.text.trim()),
-                          child: Container(
-                            height: 40.0,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: LunaBackdropStyle.glassForegroundOf(
-                                context,
-                              ).withAlpha(0x28),
-                              borderRadius: BorderRadius.circular(20.0),
-                            ),
-                            child: Text(
-                              '添加',
-                              style: TextStyle(
-                                color: LunaBackdropStyle.glassForegroundOf(
-                                  context,
-                                ),
-                                fontSize: 14.0,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
           ),
         );
       },
@@ -427,12 +466,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           const SizedBox(height: 14),
 
           // Card 1: Image API Protocol + Endpoint
-          LiquidGlassCard(
-            borderRadius: 26.0,
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             rimIntensity: 0.62,
             frostStrength: 0.38,
             rimAngleRad: -0.34,
-            rimSpread: -0.04,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -550,12 +588,11 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
 
           const SizedBox(height: 16.0),
 
-          LiquidGlassCard(
-            borderRadius: 26.0,
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             rimIntensity: 0.60,
             frostStrength: 0.36,
             rimAngleRad: 0.28,
-            rimSpread: 0.04,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[

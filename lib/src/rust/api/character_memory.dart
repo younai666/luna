@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `storage`, `vault`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `detail`, `share`, `storage`, `vault`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<CharacterMemoryVaultDto> loadCharacterMemory({
   required String cardId,
@@ -179,6 +179,26 @@ Future<CharacterMemoryVaultDto> refreshCharacterMemorySummary({
   requestId: requestId,
 );
 
+Future<NoteDetailDto> memoryDetail({
+  required String cardId,
+  required String entryId,
+}) => RustLib.instance.api.crateApiCharacterMemoryMemoryDetail(
+  cardId: cardId,
+  entryId: entryId,
+);
+
+Future<void> setMemoryAudience({
+  required String cardId,
+  required String entryId,
+  required String projection,
+  required List<String> groups,
+}) => RustLib.instance.api.crateApiCharacterMemorySetMemoryAudience(
+  cardId: cardId,
+  entryId: entryId,
+  projection: projection,
+  groups: groups,
+);
+
 class CharacterMemoryVaultDto {
   final String cardId;
   final String cardName;
@@ -286,6 +306,7 @@ class MemoryEntryDto {
   final bool pinned;
   final bool active;
   final MemoryActivation activation;
+  final bool pendingReview;
   final PlatformInt64 createdAtMs;
   final PlatformInt64 updatedAtMs;
 
@@ -297,6 +318,7 @@ class MemoryEntryDto {
     required this.pinned,
     required this.active,
     required this.activation,
+    required this.pendingReview,
     required this.createdAtMs,
     required this.updatedAtMs,
   });
@@ -310,6 +332,7 @@ class MemoryEntryDto {
       pinned.hashCode ^
       active.hashCode ^
       activation.hashCode ^
+      pendingReview.hashCode ^
       createdAtMs.hashCode ^
       updatedAtMs.hashCode;
 
@@ -325,6 +348,7 @@ class MemoryEntryDto {
           pinned == other.pinned &&
           active == other.active &&
           activation == other.activation &&
+          pendingReview == other.pendingReview &&
           createdAtMs == other.createdAtMs &&
           updatedAtMs == other.updatedAtMs;
 }
@@ -459,6 +483,73 @@ class MemoryMaintenanceDto {
           committed == other.committed &&
           hasMore == other.hasMore &&
           reflectionDue == other.reflectionDue;
+}
+
+class NoteAudienceDto {
+  final String groupId;
+  final String name;
+  final bool allowed;
+
+  const NoteAudienceDto({
+    required this.groupId,
+    required this.name,
+    required this.allowed,
+  });
+
+  @override
+  int get hashCode => groupId.hashCode ^ name.hashCode ^ allowed.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NoteAudienceDto &&
+          runtimeType == other.runtimeType &&
+          groupId == other.groupId &&
+          name == other.name &&
+          allowed == other.allowed;
+}
+
+class NoteDetailDto {
+  final String source;
+  final String? evidence;
+  final String? conversationId;
+  final String? messageId;
+  final String? previous;
+  final String? projection;
+  final List<NoteAudienceDto> audience;
+
+  const NoteDetailDto({
+    required this.source,
+    this.evidence,
+    this.conversationId,
+    this.messageId,
+    this.previous,
+    this.projection,
+    required this.audience,
+  });
+
+  @override
+  int get hashCode =>
+      source.hashCode ^
+      evidence.hashCode ^
+      conversationId.hashCode ^
+      messageId.hashCode ^
+      previous.hashCode ^
+      projection.hashCode ^
+      audience.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NoteDetailDto &&
+          runtimeType == other.runtimeType &&
+          source == other.source &&
+          evidence == other.evidence &&
+          conversationId == other.conversationId &&
+          messageId == other.messageId &&
+          previous == other.previous &&
+          projection == other.projection &&
+          audience == other.audience;
 }
 
 class RecentMemoryBackgroundDto {

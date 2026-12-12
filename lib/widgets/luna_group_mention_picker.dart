@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_group_mention_controller.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 class LunaGroupMentionPicker extends StatefulWidget {
   const LunaGroupMentionPicker({
@@ -75,15 +77,23 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
 
   void _motionChanged() {
     final moving = _height.isAnimating;
-    if (moving != _fast) {
-      _fast = moving;
-      if (moving) {
-        LiquidGlassFastMotion.enter();
-      } else {
-        LiquidGlassFastMotion.exit();
+    final bool isLiquid =
+        mounted &&
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    if (isLiquid) {
+      if (moving != _fast) {
+        _fast = moving;
+        if (moving) {
+          LiquidGlassFastMotion.enter();
+        } else {
+          LiquidGlassFastMotion.exit();
+        }
       }
+      LiquidGlassFastMotion.notifyLayoutShift();
+    } else if (_fast) {
+      _fast = false;
+      LiquidGlassFastMotion.exit();
     }
-    LiquidGlassFastMotion.notifyLayoutShift();
     _reportHeight();
   }
 
@@ -110,11 +120,16 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
-    final accent = LunaColors.accentOnGlass(
-      context,
-      LunaThemeScope.of(context).accentColor,
-    );
+    final accent = isStandard
+        ? LunaThemeScope.of(context).accentColor
+        : LunaColors.accentOnGlass(
+            context,
+            LunaThemeScope.of(context).accentColor,
+          );
     final closing = widget.members == null;
     return AnimatedBuilder(
       animation: _height,
@@ -139,9 +154,18 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
             child: Padding(
               padding: const EdgeInsets.only(bottom: _gap),
               child: TextFieldTapRegion(
-                child: LiquidGlassCard(
+                child: LunaSurface(
                   key: LunaGroupMentionPicker.panelKey,
+                  level: prism.SurfaceLevel.floatingOf(scheme),
                   borderRadius: 23,
+                  borderSide: LunaSurface.floatingBorderSideOf(
+                    context,
+                    alwaysOnPureBlack: true,
+                  ),
+                  shadows: LunaSurface.floatingShadowsOf(
+                    context,
+                    prominent: true,
+                  ),
                   overlayStyle: LiquidGlassOverlayStyle.frosted,
                   frostStrength: .62,
                   child: LayoutBuilder(
@@ -151,7 +175,7 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
                         children: [
                           SizedBox(
                             height: height,
-                            child: _row(null, ink, accent),
+                            child: _row(null, ink, accent, isStandard),
                           ),
                           Expanded(
                             child: ListView.builder(
@@ -160,8 +184,12 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
                               physics: const BouncingScrollPhysics(),
                               itemExtent: _rowHeight,
                               itemCount: _retained.length,
-                              itemBuilder: (_, index) =>
-                                  _row(_retained[index], ink, accent),
+                              itemBuilder: (_, index) => _row(
+                                _retained[index],
+                                ink,
+                                accent,
+                                isStandard,
+                              ),
                             ),
                           ),
                         ],
@@ -177,7 +205,12 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
     );
   }
 
-  Widget _row(GroupMemberDto? member, Color ink, Color accent) {
+  Widget _row(
+    GroupMemberDto? member,
+    Color ink,
+    Color accent,
+    bool isStandard,
+  ) {
     final rowKey = member == null
         ? LunaGroupMentionPicker.everyoneKey
         : LunaGroupMentionPicker.memberKey(member.cardId);
@@ -190,6 +223,40 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
       widget.onPick(member);
     }
 
+    final Widget content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 13),
+      child: Row(
+        spacing: 10,
+        children: [
+          if (member == null)
+            SizedBox.square(
+              dimension: 30,
+              child: Center(child: LunaGlyph.everyone(color: accent, size: 23)),
+            )
+          else
+            LunaCharacterAvatar(
+              cardId: member.cardId,
+              displayName: member.nickname,
+              avatarPath: card?.avatarPath ?? '',
+              adaptiveMonogram: true,
+              size: 30,
+            ),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: member == null ? accent : ink,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
     return Semantics(
       key: rowKey,
       label: label,
@@ -197,48 +264,22 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
       button: true,
       excludeSemantics: true,
       onTap: pick,
-      child: LunaElasticPress(
-        pressedScale: .982,
-        child: GestureDetector(
-          onTap: pick,
-          behavior: HitTestBehavior.opaque,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 13),
-            child: Row(
-              spacing: 10,
-              children: [
-                if (member == null)
-                  SizedBox.square(
-                    dimension: 30,
-                    child: Center(
-                      child: LunaGlyph.everyone(color: accent, size: 23),
-                    ),
-                  )
-                else
-                  LunaCharacterAvatar(
-                    cardId: member.cardId,
-                    displayName: member.nickname,
-                    avatarPath: card?.avatarPath ?? '',
-                    adaptiveMonogram: true,
-                    size: 30,
-                  ),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: member == null ? accent : ink,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
+      child: isStandard
+          ? prism.PressSurface(
+              fill: const Color(0x00000000),
+              shape: prism.AppShape.all(14),
+              childFills: true,
+              onPressed: pick,
+              child: content,
+            )
+          : LunaElasticPress(
+              pressedScale: .982,
+              child: GestureDetector(
+                onTap: pick,
+                behavior: HitTestBehavior.opaque,
+                child: content,
+              ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }

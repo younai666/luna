@@ -10,6 +10,7 @@ import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_group_mention_controller.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 TextEditingValue _edit(
   String text, {
@@ -104,7 +105,7 @@ void main() {
       final names = find.text('😂 阿泽、墨墨');
       expect(names, findsOneWidget);
       expect(tester.getBottomLeft(names).dy, lessThan(badgeTop));
-      final roster = tester.widget<LiquidGlassCard>(
+      final roster = tester.widget<LunaSurface>(
         find.byKey(const Key('luna_group_reaction_roster')),
       );
       expect(roster.overlayStyle, LiquidGlassOverlayStyle.frosted);

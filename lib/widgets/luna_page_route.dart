@@ -186,12 +186,17 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
         final double parallaxX = -s * screenW * 0.26;
         final double totalX = enterX + parallaxX;
 
+        final bool isDark =
+            LunaThemeScope.maybeOf(context)?.isDark ??
+            Theme.of(context).brightness == Brightness.dark;
         final bool showIncomingShadow = t > 0.004 && t < 0.996;
         final bool showOutgoingDim = s > 0.004;
-        final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);
+        final double maxDim = isDark ? 0.34 : 0.14;
+        final double dimAlpha = (s * maxDim).clamp(0.0, maxDim);
         final double edgeOpacity = showIncomingShadow
             ? (math.sin(t * math.pi) * 0.85).clamp(0.0, 1.0)
             : 0.0;
+        final double maxEdgeShadow = isDark ? 0.42 : 0.16;
 
         return Stack(
           fit: StackFit.expand,
@@ -215,7 +220,7 @@ class LunaGlassPageRoute<T> extends PageRoute<T> {
                         end: Alignment.centerRight,
                         colors: <Color>[
                           const Color(0x00000000),
-                          Color.fromRGBO(0, 0, 0, 0.58 * edgeOpacity),
+                          Color.fromRGBO(0, 0, 0, maxEdgeShadow * edgeOpacity),
                         ],
                       ),
                     ),
@@ -255,17 +260,20 @@ class LunaRootRouteParallaxHost extends StatelessWidget {
         final double s = secondary.value.clamp(0.0, 1.0);
         final double screenW = MediaQuery.sizeOf(context).width;
         final double shiftX = -s * screenW * 0.24;
-        final double dimAlpha = (s * 0.44).clamp(0.0, 0.44);
-        final Color bg = LunaThemeScope.of(context).homeBackgroundColor;
+        final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+        final double maxDim = resolved.isDark ? 0.34 : 0.14;
+        final double dimAlpha = (s * maxDim).clamp(0.0, maxDim);
+        final Color bg = resolved.homeBackgroundColor;
         return ColoredBox(
           color: bg,
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
               Transform.translate(offset: Offset(shiftX, 0.0), child: content),
-              IgnorePointer(
-                child: ColoredBox(color: Color.fromRGBO(0, 0, 0, dimAlpha)),
-              ),
+              if (s > 0.004)
+                IgnorePointer(
+                  child: ColoredBox(color: Color.fromRGBO(0, 0, 0, dimAlpha)),
+                ),
             ],
           ),
         );

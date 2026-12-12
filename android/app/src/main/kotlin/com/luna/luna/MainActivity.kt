@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val tasks = LunaChannelTasks(this)
+    private val backup = LunaBackupBridge(this, tasks)
     private val media = LunaMediaBridge(this, tasks)
     private val vault = LunaVaultBridge(this, tasks, media)
     private val updates = LunaUpdateBridge(this, tasks)
@@ -27,6 +28,9 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // Flutter paints focus on its controls. The Android view spans the entire screen.
             findViewById<FlutterView>(FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
+        }
+        if (java.io.File(noBackupFilesDir, "luna-restore-failed").delete()) {
+            android.widget.Toast.makeText(this, "恢复未完成，已保留原数据", android.widget.Toast.LENGTH_LONG).show()
         }
         LunaNotificationManager.ensureChannels(applicationContext)
         handleLaunchIntent(intent, isWarmLaunch = false)
@@ -45,6 +49,7 @@ class MainActivity : FlutterActivity() {
         }
         updates.configure(flutterEngine)
         media.configure(flutterEngine)
+        backup.configure(flutterEngine)
         vault.configure(flutterEngine)
         background.configure(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, THEME_CHANNEL)
@@ -129,6 +134,7 @@ class MainActivity : FlutterActivity() {
         when (requestCode) {
             LunaUpdateBridge.REQ_UPDATE_PERMISSION -> updates.onActivityResult()
             LunaBackgroundBridge.REQ_BATTERY_PERMISSION -> background.onBatteryPermissionResult()
+            LunaBackupBridge.OPEN, LunaBackupBridge.CREATE -> backup.onResult(requestCode, resultCode, data)
             else -> media.onActivityResult(requestCode, resultCode, data)
         }
     }

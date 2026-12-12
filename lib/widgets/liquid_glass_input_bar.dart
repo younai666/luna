@@ -16,6 +16,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 export 'package:luna/models/luna_chat_models.dart' show LunaOutgoingMessage;
 
@@ -144,8 +145,14 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     return (_sheenBasePhase + swept) % (math.pi * 2.0);
   }
 
+  bool get _isLiquidGlass =>
+      mounted &&
+      LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+
   void _wakeSheen() {
-    if (!mounted || !_tickersEnabled || !_isAppActive) return;
+    if (!mounted || !_isLiquidGlass || !_tickersEnabled || !_isAppActive) {
+      return;
+    }
     _sheenBasePhase = _currentSheenRadians();
     _sheenController.forward(from: 0.0);
   }
@@ -172,7 +179,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   }
 
   void _triggerRipple() {
-    if (!mounted || !_tickersEnabled || !_isAppActive) return;
+    if (!mounted || !_isLiquidGlass || !_tickersEnabled || !_isAppActive) {
+      return;
+    }
     final ripple = _rippleController ??= AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 520),
@@ -348,6 +357,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   }
 
   void _onBarPointerDown(PointerDownEvent event, Size barSize) {
+    if (!_isLiquidGlass) return;
     _updateBarTouch(event.localPosition, barSize);
     _wakeSheen();
     _pressController.animateTo(
@@ -358,10 +368,12 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   }
 
   void _onBarPointerMove(PointerMoveEvent event, Size barSize) {
+    if (!_isLiquidGlass) return;
     _updateBarTouch(event.localPosition, barSize);
   }
 
   void _onBarPointerEnd() {
+    if (!_isLiquidGlass) return;
     _pressController.animateTo(
       0.0,
       duration: const Duration(milliseconds: 520),
@@ -608,6 +620,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   Widget build(BuildContext context) {
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final double activeBarRadius = _hasPhotos ? _expandedBarRadius : _barRadius;
+    final bool isLiquid =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
 
     final eject = _ejectController ?? kAlwaysDismissedAnimation;
     return AnimatedBuilder(
@@ -639,17 +653,58 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       child: Stack(
         alignment: Alignment.bottomCenter,
         children: <Widget>[
-          // The shader follows the actual composer bounds during height changes.
+          // Dual-material composer backdrop: zero-shader Material You superellipse
+          // tonal capsule in standard mode; refractive Liquid Glass in opt-in mode.
           Positioned.fill(
             child: IgnorePointer(
-              child: LiquidGlassBackdrop(
-                shader: glassShader,
-                dpr: dpr,
-                geometryBuilder: (Size canvasSize) =>
-                    _resolveGlassGeometry(canvasSize, activeBarRadius),
-                repaint: _repaintListenable,
-                child: const SizedBox.expand(),
-              ),
+              child: isLiquid
+                  ? LiquidGlassBackdrop(
+                      shader: glassShader,
+                      dpr: dpr,
+                      geometryBuilder: (Size canvasSize) =>
+                          _resolveGlassGeometry(canvasSize, activeBarRadius),
+                      repaint: _repaintListenable,
+                      child: const SizedBox.expand(),
+                    )
+                  : AnimatedBuilder(
+                      animation: _focusController,
+                      builder: (BuildContext context, _) {
+                        final prism.ColorScheme scheme = prism.Theme.of(
+                          context,
+                        ).colorScheme;
+                        final BorderSide restSide =
+                            LunaSurface.floatingBorderSideOf(
+                              context,
+                              alwaysOnPureBlack: true,
+                            );
+                        final double focusT = Curves.easeOutCubic.transform(
+                          _focusController.value.clamp(0.0, 1.0),
+                        );
+                        final BorderSide activeSide = BorderSide(
+                          color: scheme.primary.withValues(
+                            alpha: scheme.brightness == Brightness.dark
+                                ? 0.42
+                                : 0.34,
+                          ),
+                          width: 1.0,
+                        );
+                        final BorderSide side = focusT <= 0.005
+                            ? restSide
+                            : BorderSide.lerp(restSide, activeSide, focusT);
+                        return DecoratedBox(
+                          decoration: ShapeDecoration(
+                            color: LunaSurface.floatingFillOf(context),
+                            shape: prism.AppShape.all(
+                              activeBarRadius,
+                            ).copyWith(side: side),
+                            shadows: LunaSurface.floatingShadowsOf(
+                              context,
+                              prominent: true,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
             ),
           ),
 
@@ -777,6 +832,9 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   Widget _buildReplyPreview() {
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final source = widget.replySource;
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     return AnimatedSwitcher(
@@ -815,41 +873,83 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 7, 10, 0),
                 child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: foreground.withAlpha(0x12),
-                    border: Border.all(
-                      color: foreground.withAlpha(0x16),
-                      width: 0.6,
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
+                  decoration: isStandard
+                      ? ShapeDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          shape: prism.AppShape.all(16).copyWith(
+                            side: BorderSide(
+                              color: scheme.outlineVariant.withValues(
+                                alpha: 0.36,
+                              ),
+                              width: 0.65,
+                            ),
+                          ),
+                        )
+                      : BoxDecoration(
+                          color: foreground.withAlpha(0x12),
+                          border: Border.all(
+                            color: foreground.withAlpha(0x16),
+                            width: 0.6,
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                        ),
                   child: Padding(
                     padding: const EdgeInsets.only(left: 13),
                     child: Row(
                       children: [
+                        if (isStandard) ...[
+                          Container(
+                            width: 2.5,
+                            height: 18,
+                            decoration: BoxDecoration(
+                              color: LunaThemeScope.of(context).accentColor,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                          const SizedBox(width: 9),
+                        ],
                         Expanded(
                           child: LunaReplyExcerpt(
                             source: source,
                             inComposer: true,
-                            color: foreground,
+                            color: isStandard
+                                ? scheme.onSurfaceVariant
+                                : foreground,
                           ),
                         ),
                         Semantics(
                           label: '取消引用',
                           button: true,
-                          child: GestureDetector(
-                            key: LiquidGlassInputBar.cancelReplyKey,
-                            behavior: HitTestBehavior.opaque,
-                            onTap: widget.onCancelReply,
-                            child: SizedBox(
-                              width: 44,
-                              height: 40,
-                              child: LunaGlyph.close(
-                                size: 16,
-                                color: foreground.withAlpha(0xC0),
-                              ),
-                            ),
-                          ),
+                          child: isStandard
+                              ? prism.PressSurface(
+                                  key: LiquidGlassInputBar.cancelReplyKey,
+                                  fill: const Color(0x00000000),
+                                  shape: prism.AppShape.full,
+                                  onPressed: widget.onCancelReply,
+                                  child: SizedBox(
+                                    width: 44,
+                                    height: 40,
+                                    child: Center(
+                                      child: LunaGlyph.close(
+                                        size: 16,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : GestureDetector(
+                                  key: LiquidGlassInputBar.cancelReplyKey,
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: widget.onCancelReply,
+                                  child: SizedBox(
+                                    width: 44,
+                                    height: 40,
+                                    child: LunaGlyph.close(
+                                      size: 16,
+                                      color: foreground.withAlpha(0xC0),
+                                    ),
+                                  ),
+                                ),
                         ),
                       ],
                     ),
@@ -957,25 +1057,52 @@ class _ComposerButton extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    enabled: onTap != null,
-    label: label,
-    hint: onLongPress == null ? null : '长按打开更多功能',
-    child: LunaElasticPress(
+  Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final Widget body = SizedBox.square(
+      dimension: LunaSendButtonFace.size,
+      child: Center(child: child),
+    );
+    if (isStandard) {
+      final Widget press = prism.PressSurface(
+        fill: const Color(0x00000000),
+        shape: prism.AppShape.full,
+        onPressed: onTap,
+        inert: onTap == null && onLongPress == null,
+        child: body,
+      );
+      return Semantics(
+        button: true,
+        enabled: onTap != null,
+        label: label,
+        hint: onLongPress == null ? null : '长按打开更多功能',
+        child: onLongPress == null
+            ? press
+            : GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onLongPress: onLongPress,
+                child: press,
+              ),
+      );
+    }
+    return Semantics(
+      button: true,
       enabled: onTap != null,
-      pressedScale: .92,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: SizedBox.square(
-          dimension: LunaSendButtonFace.size,
-          child: Center(child: child),
+      label: label,
+      hint: onLongPress == null ? null : '长按打开更多功能',
+      child: LunaElasticPress(
+        enabled: onTap != null,
+        pressedScale: .92,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: body,
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Shared send-button visuals for the composer and the appearance preview.
@@ -1081,9 +1208,19 @@ class _AttachedPhotoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme? prismScheme = isStandard
+        ? prism.Theme.of(context).colorScheme
+        : null;
     final surface =
+        prismScheme?.surfaceContainerHighest ??
         LunaBackdropStyle.solidColorOf(context) ??
         Theme.of(context).colorScheme.surface;
+    final Color dismissFill =
+        prismScheme?.inverseSurface.withValues(alpha: 0.88) ?? surface;
+    final Color dismissInk =
+        prismScheme?.onInverseSurface ?? LunaColors.onFill(surface);
     final fallback = Center(
       child: LunaGlyph.photo(size: 26.0, color: foreground),
     );
@@ -1150,18 +1287,17 @@ class _AttachedPhotoCard extends StatelessWidget {
                       width: 24.0,
                       height: 24.0,
                       decoration: BoxDecoration(
-                        color: surface,
+                        color: dismissFill,
                         shape: BoxShape.circle,
-                        border: Border.all(
-                          color: foreground.withValues(alpha: .24),
-                          width: .5,
-                        ),
+                        border: isStandard
+                            ? null
+                            : Border.all(
+                                color: foreground.withValues(alpha: .24),
+                                width: .5,
+                              ),
                       ),
                       child: Center(
-                        child: LunaGlyph.close(
-                          size: 12,
-                          color: LunaColors.onFill(surface),
-                        ),
+                        child: LunaGlyph.close(size: 12, color: dismissInk),
                       ),
                     ),
                   ),

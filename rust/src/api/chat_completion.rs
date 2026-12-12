@@ -30,6 +30,7 @@ mod search_grounding;
 // Internal delivery types are outside the public Flutter bridge.
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 pub(crate) mod segmentation;
+mod window;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod typo;
 mod group;
@@ -407,6 +408,7 @@ async fn complete_chat(
     let Some((provider, secret)) = text_request_config(Some(&active_card.id), api_key_override) else {
         return err_reply(0, 0, "该会话的角色卡已删除", String::new(), ReasoningEffort::Off);
     };
+    let context_length = provider.context_length as usize;
     let effort = provider.reasoning_effort;
     let model = sanitize_model_id(&provider.primary_model);
 
@@ -448,7 +450,25 @@ async fn complete_chat(
     }
 
     let followup = interaction_context.short_followup;
-    if followup.is_some() && clean_turns.last().is_none_or(|turn| turn.role != "assistant") {
+    let style = format!(
+        "{}\n{}",
+        active_card.chat_style, active_card.advanced_prompt
+    );
+    let careful = [
+        "严谨",
+        "不打错字",
+        "不用错别字",
+        "无错别字",
+        "不发错别字",
+        "不使用错别字",
+    ]
+    .iter()
+    .any(|cue| style.contains(cue));
+    if followup.is_some()
+        && clean_turns
+            .last()
+            .is_none_or(|turn| turn.role != "assistant")
+    {
         return err_reply(0, 0, "续发轮缺少已投递的角色回复", model, effort);
     }
     let interaction_roll = ring::rand::generate::<[u8; 1]>(&ring::rand::SystemRandom::new())
@@ -516,7 +536,7 @@ async fn complete_chat(
     let timeline_card = active_card;
     let timeline_now_ms = source_at.max(selected_at);
     let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
-    let (memory, mut memory_unavailable) = if followup.is_some() || forget_request.is_some() {
+    let (mut memory, mut memory_unavailable) = if forget_request.is_some() {
         (DialogueContext::default(), false)
     } else {
         let memory_messages: Vec<_> = recent_memory_messages(&clean_turns)
@@ -546,6 +566,13 @@ async fn complete_chat(
             }
         }
     };
+    if followup.is_some() {
+        // Carry the relationship and current events across a short continuation,
+        // without creating a second set of topics, quotes, or stylistic cues.
+        memory.learned_expressions.clear();
+        memory.earlier_user_words.clear();
+        memory.dialogue_quotes = None;
+    }
     let reply_targets = ReplyTargets::new(
         if followup.is_some() { &[] } else { &clean_turns },
         interaction_context.single_user_message_id.as_deref(),
@@ -567,16 +594,25 @@ async fn complete_chat(
         }
     } else { None };
     let mut state_attention: Option<ReplyAttention> = None;
-    let live_timeline_note = if followup.is_none() && !memory_command {
-        if let Ok(store) = Store::current() {
-            if let Ok((plan, live)) = crate::living_timeline::ensure_daily_plan_and_live_state(
-                &store,
-                &timeline_card,
-                timeline_now_ms,
-                timeline_offset_minutes,
-            )
-            .await
-            {
+    let mut deferred_plan = None;
+    let live_timeline_note = if !memory_command {
+        let live = Store::current()
+            .map_err(|e| e.to_string())
+            .and_then(|store| {
+                let state = crate::living_timeline::advance_live_state_0token(
+                    &store,
+                    &timeline_card.id,
+                    timeline_now_ms,
+                    timeline_offset_minutes,
+                )?;
+                if state.as_ref().is_none_or(|(p, _)| p.generated_at_ms == 0) && followup.is_none()
+                {
+                    deferred_plan = Some((store, timeline_card.clone()));
+                }
+                Ok(state)
+            });
+        match live {
+            Ok(Some((plan, live))) => {
                 state_attention = Some(live.attention_at(timeline_now_ms));
                 Some(crate::living_timeline::format_live_timeline_tail(
                     timeline_now_ms,
@@ -585,11 +621,21 @@ async fn complete_chat(
                     &plan,
                     &live,
                 ))
-            } else {
+            }
+            Ok(None) => {
+                let clock = crate::living_timeline::resolve_local_clock(
+                    timeline_now_ms,
+                    timeline_offset_minutes,
+                );
+                Some(format!(
+                    "当前时间：{} {}（{}）",
+                    clock.local_date, clock.hhmm, clock.weekday_label
+                ))
+            }
+            Err(_) => {
+                memory_unavailable = true;
                 None
             }
-        } else {
-            None
         }
     } else {
         None
@@ -630,7 +676,14 @@ async fn complete_chat(
             .is_none_or(|extra| extra.trim().is_empty())
         && crate::api::group_chat::is_casual_short_reply_eligible(query)
         && interaction_roll.is_some_and(|roll| roll < 42);
-    let current_note = if casual_pace {
+    let repeated = repeated_habit(&clean_turns);
+    let current_note = if let Some(hint) =
+        repeated.filter(|_| !memory_command && !history_recall && followup.is_none())
+    {
+        Some(update_runtime_context(current_note.as_deref(), |context| {
+            context.insert("conversation_hint".into(), hint.into());
+        }))
+    } else if casual_pace {
         Some(update_runtime_context(current_note.as_deref(), |context| {
             context.insert(
                 "casual_pace_hint".into(),
@@ -704,7 +757,15 @@ async fn complete_chat(
     let search_day = &today;
     let unavailable = &mut memory_unavailable;
     let (result, searched) = if let Some(state) = followup {
-        (chat.complete_followup_with_usage(system, turns, &short_followup_tail(state)).await, false)
+        let tail = short_followup_tail(state, current_note.as_deref());
+        let result = match window::fit(turns, context_length, system, Some(&tail)) {
+            Ok(window) => {
+                chat.complete_followup_with_usage(system, window, &tail)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        (result, false)
     } else {
         complete_routed(
             lookup,
@@ -724,7 +785,9 @@ async fn complete_chat(
                 }
             }),
             move |note: Option<String>| async move {
-                chat.complete_with_usage(system, turns, note.as_deref()).await
+                let window = window::fit(turns, context_length, system, note.as_deref())?;
+                chat.complete_with_usage(system, window, note.as_deref())
+                    .await
             },
             SearchTarget::run,
         )
@@ -857,6 +920,7 @@ async fn complete_chat(
                 && !memory_command
                 && !history_recall
                 && !searched
+                && !careful
                 && delivery.recall_directive.is_none()
             {
                 if let Some(roll) = interaction_roll {
@@ -900,17 +964,6 @@ async fn complete_chat(
                 && image_gen_request.is_none() && sticker.is_none();
             let followup_delay_sec = parsed.followup.map(|command| {
                 command.delay_sec.unwrap_or_else(|| {
-                    if followup.is_some() {
-                        state_attention = match super::proactive::load_live_character_state(
-                            timeline_card.id.clone(), now_ms(), timeline_offset_minutes,
-                        ) {
-                            Ok(live) => live.map(|live| live.attention),
-                            Err(_) => {
-                                memory_unavailable = true;
-                                None
-                            }
-                        };
-                    }
                     let gap = time_context.and_then(|context| {
                         let previous = parse_message_time(context.previous_message_at.as_deref())?;
                         Some(source_time?.signed_duration_since(previous).num_milliseconds())
@@ -936,6 +989,25 @@ async fn complete_chat(
                     memory_unavailable |= !matches!(saved, Ok(Ok(_)));
                 }
             }
+            if let Some((store, card)) =
+                deferred_plan.filter(|_| !request_tasks::cancelled(request_id))
+            {
+                // Start only after the chat and its segmentation have finished. A
+                // concurrent replan or proactive worker may already own this day.
+                tokio::spawn(async move {
+                    if crate::living_timeline::ensure_daily_plan_and_live_state(
+                        &store,
+                        &card,
+                        timeline_now_ms,
+                        timeline_offset_minutes,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        eprintln!("未能保存今日角色日程");
+                    }
+                });
+            }
             ChatReplyResultDto {
                 checkin_delivery,
                 followup_delay_sec,
@@ -953,7 +1025,17 @@ async fn complete_chat(
                 recall_directive,
                 reply_to_message_id,
                 segment_quotes: (!segment_quotes.is_empty()).then_some(segment_quotes),
-                typing_rhythm: ReplyTypingRhythm::Steady,
+                typing_rhythm: if ["慢热", "斟酌", "犹豫"]
+                    .iter()
+                    .any(|cue| style.contains(cue))
+                    && !memory_command
+                    && !history_recall
+                    && interaction_roll.is_some_and(|n| n < 64)
+                {
+                    ReplyTypingRhythm::SinglePause
+                } else {
+                    ReplyTypingRhythm::Steady
+                },
                 memory_unavailable,
                 error_message: String::new(),
                 used_model: model,
@@ -1223,8 +1305,27 @@ fn chat_system_with_stickers(
     system
 }
 
-fn short_followup_tail(state: ShortFollowupDto) -> String {
-    update_runtime_context(None, |context| {
+fn repeated_habit(turns: &[ChatTurnInput]) -> Option<&'static str> {
+    let last: Vec<_> = turns
+        .iter()
+        .rev()
+        .filter(|t| t.role == "assistant")
+        .take(3)
+        .map(|t| t.content.trim())
+        .collect();
+    if last.len() != 3 {
+        return None;
+    }
+    if last.iter().all(|s| s.ends_with(['？', '?'])) {
+        return Some("已连续几轮以问题结尾，这轮不必为了延续话题再追问。");
+    }
+    let opening: String = last[0].chars().take(4).collect();
+    (opening.chars().count() == 4 && last.iter().all(|s| s.starts_with(&opening)))
+        .then_some("最近开头重复，直接接话，不沿用固定句式。")
+}
+
+fn short_followup_tail(state: ShortFollowupDto, note: Option<&str>) -> String {
+    update_runtime_context(note, |context| {
         let mut status = serde_json::json!(state);
         status["direction"] = if state.wrap_up {
             "这是本段最后一轮。把刚才的话说完整，用自己的口气打个趣或留个话头，以正文收尾。"

@@ -111,31 +111,42 @@ class _PhotoPreviewBubble extends StatelessWidget {
   final double height;
   final VoidCallback? onReply;
 
-  static Widget _fallback() => const ColoredBox(
-    color: Color(0xFF141416),
-    child: Center(child: LunaGlyph.photo(size: 28.0)),
+  static Widget _fallback(Color fill, Color iconColor) => ColoredBox(
+    color: fill,
+    child: Center(child: LunaGlyph.photo(size: 28.0, color: iconColor)),
   );
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme? scheme = isStandard
+        ? prism.Theme.of(context).colorScheme
+        : null;
+    final Color fill = scheme?.surfaceContainerHighest ?? const Color(0xFF141416);
+    final Color iconColor =
+        scheme?.onSurfaceVariant ?? LunaColors.pureWhite;
+    final Color borderColor =
+        scheme?.outlineVariant.withValues(alpha: 0.36) ??
+        LunaColors.userBubbleBorder;
     final preview = Container(
       width: width,
       height: height,
       decoration: BoxDecoration(
-        color: const Color(0xFF141416),
+        color: fill,
         borderRadius: BorderRadius.circular(18.0),
-        border: Border.all(color: LunaColors.userBubbleBorder, width: 0.5),
+        border: Border.all(color: borderColor, width: 0.6),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(17.5),
+        borderRadius: BorderRadius.circular(17.4),
         child: photo.path.isEmpty
-            ? _fallback()
+            ? _fallback(fill, iconColor)
             : LunaCoverFileImage(
                 path: photo.path,
                 resizeGif:
                     photo.path.toLowerCase().endsWith('.gif') ||
                     photo.name.toLowerCase().endsWith('.gif'),
-                errorBuilder: (_, _, _) => _fallback(),
+                errorBuilder: (_, _, _) => _fallback(fill, iconColor),
               ),
       ),
     );

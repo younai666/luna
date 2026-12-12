@@ -3,12 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
 class LunaGroupSearchScreen extends StatefulWidget {
@@ -75,23 +76,35 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
       onBack: () => Navigator.of(context).maybePop(),
     ),
     buildChildren: (context) {
+      final bool isStandard =
+          LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
       final ink = LunaBackdropStyle.glassForegroundOf(context);
       return [
-        LiquidGlassCard(
-          borderRadius: 22,
+        LunaSurface(
+          borderRadius: prism.AppCorner.xl,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
           child: TextField(
             key: LunaGroupSearchScreen.inputKey,
             controller: _query,
             textInputAction: TextInputAction.search,
+            cursorColor: isStandard
+                ? scheme.primary
+                : Theme.of(context).colorScheme.primary,
             contextMenuBuilder: buildLunaTextMenu,
             onChanged: (_) => _scheduleSearch(),
             onSubmitted: (_) => _scheduleSearch(immediate: true),
             style: TextStyle(color: ink, fontSize: 16),
             decoration: InputDecoration(
               hintText: '搜索',
-              hintStyle: TextStyle(color: ink.withValues(alpha: .55)),
-              icon: LunaGlyph.search(color: ink),
+              hintStyle: TextStyle(
+                color: isStandard
+                    ? scheme.onSurfaceVariant
+                    : ink.withValues(alpha: .55),
+              ),
+              icon: LunaGlyph.search(
+                color: isStandard ? scheme.onSurfaceVariant : ink,
+              ),
               border: InputBorder.none,
             ),
           ),
@@ -116,9 +129,9 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
           switchOutCurve: LunaGlassMotion.ease,
           child: _results.isEmpty
               ? const SizedBox.shrink()
-              : LiquidGlassCard(
+              : LunaSurface(
                   key: ValueKey(_results),
-                  borderRadius: 22,
+                  borderRadius: prism.AppCorner.xl,
                   child: Column(
                     children: [
                       for (final (index, row) in _results.indexed) ...[
@@ -135,33 +148,44 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
 
   Widget _filter(BuildContext context, String name, String? id) {
     final selected = id == _sender;
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final accent = LunaColors.accentOnGlass(
       context,
       Theme.of(context).colorScheme.primary,
     );
+    final Color fill = isStandard
+        ? (selected
+              ? scheme.primaryContainer
+              : LunaSurface.tonalFillOf(context))
+        : (selected
+              ? accent.withValues(alpha: .15)
+              : ink.withValues(alpha: .06));
+    final Color labelColor = isStandard
+        ? (selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant)
+        : (selected ? accent : ink);
     return Semantics(
       selected: selected,
-      child: LunaElasticPress(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (selected) return;
-            HapticFeedback.selectionClick();
-            setState(() => _sender = id);
-            _scheduleSearch(immediate: true);
-          },
-          child: AnimatedContainer(
-            duration: LunaGlassMotion.shortDuration(context),
-            curve: LunaGlassMotion.ease,
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-            decoration: BoxDecoration(
-              color: selected
-                  ? accent.withValues(alpha: .15)
-                  : ink.withValues(alpha: .06),
-              borderRadius: BorderRadius.circular(99),
-            ),
-            child: Text(name, style: TextStyle(color: selected ? accent : ink)),
+      button: true,
+      child: prism.PressSurface(
+        fill: fill,
+        shape: prism.AppShape.full,
+        selected: selected,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        onPressed: () {
+          if (selected) return;
+          HapticFeedback.selectionClick();
+          setState(() => _sender = id);
+          _scheduleSearch(immediate: true);
+        },
+        child: Text(
+          name,
+          style: TextStyle(
+            color: labelColor,
+            fontSize: 13.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
         ),
       ),
@@ -173,17 +197,19 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
     if (message.isUser) {
       message = message.copyWith(senderName: widget.details.effectiveUserName);
     }
-    return LunaElasticPress(
-      child: InkWell(
-        key: ValueKey('luna_group_search_${row.messageId}'),
-        onTap: () => Navigator.of(context).pop(row.messageId),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: LunaReplyExcerpt(source: message),
-          ),
-        ),
+    return prism.PressSurface(
+      key: ValueKey('luna_group_search_${row.messageId}'),
+      fill: const Color(0x00000000),
+      shape: const RoundedRectangleBorder(),
+      inkColor: LunaBackdropStyle.glassForegroundOf(context),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        Navigator.of(context).pop(row.messageId);
+      },
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: LunaReplyExcerpt(source: message),
       ),
     );
   }

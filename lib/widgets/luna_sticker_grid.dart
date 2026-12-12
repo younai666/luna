@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/src/rust/api/stickers.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 enum LunaStickerAction { moveToFront, delete }
 
@@ -114,7 +116,38 @@ class _AddStickerTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool dark = scheme.brightness == Brightness.dark;
+      return Semantics(
+        label: '添加表情包',
+        button: true,
+        enabled: onTap != null,
+        child: prism.PressSurface(
+          fill: (dark ? scheme.surfaceContainerHighest : scheme.surfaceContainerHigh)
+              .withValues(alpha: dark ? 0.65 : 0.45),
+          shape: prism.AppShape.all(18),
+          inert: onTap == null,
+          onPressed: onTap == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  onTap!();
+                },
+          child: CustomPaint(
+            painter: _DashedTileBorder(
+              scheme.outlineVariant.withValues(alpha: 0.72),
+            ),
+            child: Center(
+              child: LunaGlyph.plus(size: 20, color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ),
+      );
+    }
     return Semantics(
       label: '添加表情包',
       button: true,
@@ -186,10 +219,43 @@ class _StickerTile extends StatelessWidget {
 
   Future<void> _showMenu(BuildContext context) async {
     final box = context.findRenderObject()! as RenderBox;
+    final Rect anchor = box.localToGlobal(Offset.zero) & box.size;
     HapticFeedback.selectionClick();
+    if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
+      LunaStickerAction? picked;
+      await showLunaPrismContextMenu(
+        context: context,
+        globalPosition: anchor.center,
+        avoidGlobalRect: anchor,
+        items: <prism.PopupMenuItem>[
+          prism.PopupMenuItem(
+            label: '移到前面',
+            glyph: LunaGlyphs.upArrow,
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              picked = LunaStickerAction.moveToFront;
+            },
+          ),
+          prism.PopupMenuItem(
+            label: '删除',
+            glyph: LunaGlyphs.trash,
+            danger: true,
+            section: const prism.PopupMenuSection(),
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              picked = LunaStickerAction.delete;
+            },
+          ),
+        ],
+      );
+      if (picked != null && context.mounted) {
+        await runLunaStickerAction(context, picked!, [item.stickerId]);
+      }
+      return;
+    }
     final action = await showLunaFluidContextMenu<LunaStickerAction>(
       context,
-      anchor: box.localToGlobal(Offset.zero) & box.size,
+      anchor: anchor,
       dimBackground: false,
       actions: [
         LunaFluidMenuAction(
@@ -211,14 +277,108 @@ class _StickerTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
-    final accent = Theme.of(context).colorScheme.primary;
+    final accent = LunaThemeScope.of(context).accentColor;
     final surface =
         LunaBackdropStyle.solidColorOf(context) ??
         Theme.of(context).colorScheme.surface;
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
+    final Widget tileBody = Stack(
+      fit: StackFit.expand,
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(6),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.file(
+              File(item.thumbPath),
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) =>
+                  Center(child: LunaGlyph.sticker(color: ink)),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 4,
+          right: 4,
+          child: AnimatedSwitcher(
+            duration: duration,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeOutCubic,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation.drive(CurveTween(curve: const Interval(0, .8))),
+              child: ScaleTransition(
+                scale: animation.drive(Tween(begin: .8, end: 1.0)),
+                child: child,
+              ),
+            ),
+            child: selected == null
+                ? null
+                : AnimatedContainer(
+                    key: const ValueKey('selection'),
+                    duration: duration,
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: selected! ? accent : surface,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: ink.withValues(alpha: .50)),
+                    ),
+                    child: AnimatedOpacity(
+                      duration: duration,
+                      opacity: selected! ? 1 : 0,
+                      child: Center(
+                        child: LunaGlyph.check(
+                          size: 12,
+                          color: LunaColors.onFill(accent),
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ],
+    );
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool dark = scheme.brightness == Brightness.dark;
+      final Widget tile = prism.PressSurface(
+        fill: selected == true
+            ? scheme.primaryContainer.withValues(alpha: 0.55)
+            : (dark
+                  ? scheme.surfaceContainerHighest
+                  : scheme.surfaceContainerHigh),
+        shape: prism.AppShape.all(18),
+        side: selected == true
+            ? BorderSide(color: accent, width: 1.4)
+            : BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.22),
+                width: 0.6,
+              ),
+        selected: selected == true,
+        inert: onTap == null && !showContextMenu,
+        clipsChild: true,
+        onPressed: onTap,
+        child: tileBody,
+      );
+      return Semantics(
+        label: '表情包 $index',
+        button: onTap != null || showContextMenu,
+        selected: selected,
+        child: showContextMenu
+            ? GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onLongPress: () => _showMenu(context),
+                child: tile,
+              )
+            : tile,
+      );
+    }
     return Semantics(
       label: '表情包 $index',
       button: onTap != null || showContextMenu,
@@ -240,67 +400,7 @@ class _StickerTile extends StatelessWidget {
                 color: selected == true ? accent : ink.withValues(alpha: .07),
               ),
             ),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Image.file(
-                      File(item.thumbPath),
-                      fit: BoxFit.contain,
-                      excludeFromSemantics: true,
-                      errorBuilder: (_, _, _) =>
-                          Center(child: LunaGlyph.sticker(color: ink)),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 4,
-                  right: 4,
-                  child: AnimatedSwitcher(
-                    duration: duration,
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeOutCubic,
-                    transitionBuilder: (child, animation) => FadeTransition(
-                      opacity: animation.drive(
-                        CurveTween(curve: const Interval(0, .8)),
-                      ),
-                      child: ScaleTransition(
-                        scale: animation.drive(Tween(begin: .8, end: 1.0)),
-                        child: child,
-                      ),
-                    ),
-                    child: selected == null
-                        ? null
-                        : AnimatedContainer(
-                            key: const ValueKey('selection'),
-                            duration: duration,
-                            width: 22,
-                            height: 22,
-                            decoration: BoxDecoration(
-                              color: selected! ? accent : surface,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: ink.withValues(alpha: .50),
-                              ),
-                            ),
-                            child: AnimatedOpacity(
-                              duration: duration,
-                              opacity: selected! ? 1 : 0,
-                              child: Center(
-                                child: LunaGlyph.check(
-                                  size: 12,
-                                  color: LunaColors.onFill(accent),
-                                ),
-                              ),
-                            ),
-                          ),
-                  ),
-                ),
-              ],
-            ),
+            child: tileBody,
           ),
         ),
       ),

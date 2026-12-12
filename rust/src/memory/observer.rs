@@ -19,9 +19,10 @@ fact 留明天仍有用的身份、亲友信息、稳定偏好、长期习惯、
 importance 从 1 至 5 衡量日后价值，emotion 从 0 至 5 衡量被真实表达的情绪共鸣与关系分量。只提议 importance 至少 3 的条目，明确日期行程和明确要求记下的事实可以例外。高分留给走心倾诉、在乎的约定、关系节点与鲜明长期偏好。单次心情、试探、摩擦、寒暄、表情包吐槽、临时起哄、角色扮演、功能测试和系统或接口报错均跳过。
 脆弱倾诉、私密心事、不愿外传的秘密或吐槽、两人专属亲密约定标 "private":true。只有明确可公开的低情绪日常事实（如偏好、宠物、行程、近况）才附 "group_summary":"去掉私聊细节的简短事实概括"，拿不准就省略。
 明确到日期的近期个人行程应保留为 fact，务必附 event_date（照录来源中锚定的 YYYY-MM-DD）。稳定事实不要加日期。有自然联想时请在 tags 数组写四至六个具象物品、场景或具体活动触发词（如咖啡机、露营炉、加班夜宵、猫咪抓板）供以后联想，严禁泛情绪词与万能高频词（如开心、难过、累了、回家、吃饭、睡觉、今天、昨天、明天、觉得、感觉、真的、生活、日常、工作、聊天），不补写原话没有的经历。
+持续事件沿用同一具体 topic（含人或事名），正文只记这一轮实际进展。可选 phase：明确在进行、等待结果为 open，已结束、和好、取消为 closed；明确的相处边界为 boundary，双方认领的默契为 bond。计划不是结果，推测不当事实；确切别称、共同暗号照录到 entities。不要把关系推成更亲密的阶段。
 eligible=false 只给上下文，不能作为 user 来源；self_event 的 role 需指向本次新增的 role 发言（a 开头）。entities 只填双方原话出现的关键身份词或称呼。无新增就留空。
 expressions 可选，最多 2 项：{"situation":"适用语境","style":"自然的口癖、接话习惯或称呼方式"}；过滤脏话、辱骂与纯情绪宣泄，没有明显规律就留空。
-只有 archive=true 时写 threads，最多 4 段，每段不超 165 字，格式 {"text":"凝练的早期进展","refs":["p1","u2.1","a3.1"]}。可接续之前的摘要，人物与时间以引用处为准。重要约定日期照原资料中的绝对日期写。角色叙述只能当作剧情或会话进展，不能当成用户真实经历。无可保留内容就留空。"#;
+只有 archive=true 时写 threads，最多 4 段，每段不超 165 字，格式 {"text":"保留谁说了什么、未完话题、情绪变化和最终结果，已结束的不再追问","refs":["p1","u2.1","a3.1"]}。可接续之前的摘要，人物与时间以引用处为准。重要约定日期照原资料中的绝对日期写。角色叙述只能当作剧情或会话进展，不能当成用户真实经历。无可保留内容就留空。"#;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -89,6 +90,7 @@ pub(super) struct ModelCall {
 #[derive(Debug)]
 pub(super) struct Note {
     pub kind: Kind,
+    pub phase: Option<String>,
     pub topic: String,
     pub subject: String,
     pub text: String,
@@ -136,6 +138,7 @@ pub(super) struct Input<'a> {
 
 #[derive(Deserialize)]
 struct Proposal {
+    phase: Option<String>,
     kind: Kind,
     user: Option<String>,
     role: Option<String>,
@@ -603,6 +606,11 @@ impl Input<'_> {
             &tags,
         ]);
         Some(Note {
+            phase: entry.phase.filter(|s| match s.as_str() {
+                "open" | "closed" | "boundary" => true,
+                "bond" => entry.kind == Kind::Shared,
+                _ => false,
+            }),
             kind: entry.kind,
             topic,
             subject,
@@ -694,6 +702,9 @@ impl Input<'_> {
             .collect();
         let terms = index(&[&role.text, &text, &entry.topic, &entities.join(" "), &tags]);
         Some(Note {
+            phase: entry
+                .phase
+                .filter(|s| matches!(s.as_str(), "open" | "closed")),
             kind: Kind::SelfEvent,
             topic,
             subject: "__self__".into(),

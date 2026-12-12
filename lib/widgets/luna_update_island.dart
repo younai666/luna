@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_updates.dart';
 import 'package:luna/src/rust/api/app_update.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 bool _updateVisible = false;
 
@@ -49,35 +52,18 @@ Future<void> checkAndShowLunaUpdate(
   LunaDiagnostics.record(LunaEvent.updateFound);
   _updateVisible = true;
   try {
-    final reducedMotion = MediaQuery.disableAnimationsOf(navigator.context);
-    await navigator.push<void>(
-      RawDialogRoute<void>(
-        pageBuilder: (_, _, _) => _UpdateIsland(info: info, release: release),
-        transitionDuration: reducedMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 245),
-        barrierColor: const Color(0x80000000),
-        barrierDismissible: false,
-        transitionBuilder: (context, animation, _, child) {
-          final eased = animation.drive(
-            CurveTween(
-              curve: animation.status == AnimationStatus.reverse
-                  ? Curves.easeInCubic
-                  : Curves.easeOutCubic,
-            ),
-          );
-          return FadeTransition(
-            opacity: eased,
-            child: ScaleTransition(
-              scale: eased.drive(Tween<double>(begin: .96, end: 1)),
-              child: LiquidGlassTransformScope(
-                repaint: animation,
-                isFastTransition: () => !animation.isCompleted,
-                child: child,
-              ),
-            ),
-          );
-        },
+    final BuildContext navContext = navigator.context;
+    if (!navContext.mounted) return;
+    final LunaResolvedTheme resolved = LunaThemeScope.of(navContext);
+    await prism.showFloatingDialog<void>(
+      context: navContext,
+      dismissible: false,
+      child: LunaThemeScope(
+        resolved: resolved,
+        child: prism.Theme(
+          data: resolved.prismTheme,
+          child: _UpdateIsland(info: info, release: release),
+        ),
       ),
     );
   } finally {
@@ -277,174 +263,249 @@ class _UpdateIslandState extends State<_UpdateIsland> {
     }
   }
 
+  Widget _pillButton({
+    required BuildContext context,
+    required String label,
+    required bool primary,
+    required VoidCallback? onPressed,
+  }) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool isLiquid =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    final Color glassInk = LunaBackdropStyle.glassForegroundOf(context);
+    final bool enabled = onPressed != null;
+    final Color fill = primary
+        ? (enabled
+              ? scheme.primary
+              : scheme.primary.withValues(alpha: 0.38))
+        : (isLiquid
+              ? glassInk.withValues(alpha: enabled ? 0.12 : 0.06)
+              : prism.SurfaceLevel.block
+                    .colorOf(scheme)
+                    .withValues(alpha: enabled ? 1.0 : 0.50));
+    final Color ink = primary
+        ? scheme.onPrimary.withValues(alpha: enabled ? 1.0 : 0.65)
+        : (isLiquid ? glassInk : scheme.onSurface).withValues(
+            alpha: enabled ? 1.0 : 0.42,
+          );
+    return prism.PressSurface(
+      fill: fill,
+      shape: prism.AppShape.full,
+      padding: const EdgeInsets.symmetric(vertical: 11.0, horizontal: 14.0),
+      inert: !enabled,
+      onPressed: onPressed == null
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              onPressed();
+            },
+      child: Center(
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: prism.AppTextStyle.subheadline
+              .of(context, emphasized: primary)
+              .copyWith(color: ink),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final progress = (_bytes / widget.release.size).clamp(0.0, 1.0);
-    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool isLiquid =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    final Color foreground = isLiquid
+        ? LunaBackdropStyle.glassForegroundOf(context)
+        : scheme.onSurface;
+    final Color secondary = isLiquid
+        ? foreground.withValues(alpha: 0.68)
+        : scheme.onSurfaceVariant;
+    final String statusText =
+        _detail ??
+        switch (_phase) {
+          _Phase.retrying => '连接中断，正在重试…',
+          _Phase.stopping => '正在暂停…',
+          _Phase.paused => '下载已暂停',
+          _Phase.ready => _installing ? '正在准备安装…' : '更新包已就绪',
+          _ =>
+            '${(progress * 100).floor()}% · ${progress >= 1 ? '正在校验' : '正在下载'}',
+        };
+
     return PopScope(
       canPop: !_busy && !_installing,
-      child: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: 400,
-              maxHeight: screenHeight * .82,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22),
-              child: LiquidGlassCard(
-                borderRadius: 32,
-                rimIntensity: .60,
-                frostStrength: .38,
-                padding: const EdgeInsets.fromLTRB(22, 22, 22, 16),
-                child: Material(
-                  color: Colors.transparent,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'luna新版本更新啦！',
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w600,
-                          color: foreground,
-                        ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 400,
+            maxHeight: screenHeight * .82,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 22),
+            child: LunaSurface(
+              level: prism.SurfaceLevel.floatingOf(scheme),
+              borderRadius: prism.AppCorner.alert,
+              rimIntensity: .60,
+              frostStrength: .38,
+              overlayStyle: LiquidGlassOverlayStyle.frosted,
+              borderSide: LunaSurface.floatingBorderSideOf(
+                context,
+                alwaysOnPureBlack: true,
+              ),
+              shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
+              padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+              child: Material(
+                color: Colors.transparent,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'luna新版本更新啦！',
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w600,
+                        color: foreground,
                       ),
-                      const SizedBox(height: 5),
-                      Text(
-                        'v${widget.info.version} → v${widget.release.version}',
-                        style: TextStyle(
-                          color: foreground.withValues(alpha: 0.62),
-                          fontSize: 13,
-                        ),
-                      ),
-                      const SizedBox(height: 15),
-                      Flexible(
-                        child: SingleChildScrollView(
-                          child: Text(
-                            _notes.isEmpty ? '此版本没有发布说明。' : _notes,
-                            style: TextStyle(
-                              color: foreground.withValues(alpha: 0.76),
-                              height: 1.5,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (!widget.info.canUpgrade) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          '当前安装属于其他渠道。可前往 GitHub 查看发布包。',
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'v${widget.info.version} → v${widget.release.version}',
+                      style: TextStyle(color: secondary, fontSize: 13),
+                    ),
+                    const SizedBox(height: 15),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Text(
+                          _notes.isEmpty ? '此版本没有发布说明。' : _notes,
                           style: TextStyle(
-                            color: foreground.withValues(alpha: 0.56),
-                            fontSize: 12,
+                            color: foreground.withValues(alpha: 0.78),
+                            height: 1.5,
+                            fontSize: 14,
                           ),
                         ),
-                      ],
-                      const SizedBox(height: 14),
-                      AnimatedSize(
-                        duration: reduceMotion
-                            ? Duration.zero
-                            : const Duration(milliseconds: 180),
-                        alignment: Alignment.topCenter,
-                        curve: Curves.easeOutCubic,
-                        child: _phase == _Phase.offer
-                            ? Row(
-                                children: [
-                                  Expanded(
-                                    child: TextButton(
-                                      onPressed: () => Navigator.pop(context),
-                                      child: const Text('暂不更新'),
-                                    ),
+                      ),
+                    ),
+                    if (!widget.info.canUpgrade) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        '当前安装属于其他渠道。可前往 GitHub 查看发布包。',
+                        style: TextStyle(color: secondary, fontSize: 12),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    AnimatedSize(
+                      duration: reduceMotion
+                          ? Duration.zero
+                          : prism.commonDuration,
+                      alignment: Alignment.topCenter,
+                      curve: prism.Easing.standardDecelerate,
+                      child: _phase == _Phase.offer
+                          ? Row(
+                              children: [
+                                Expanded(
+                                  child: _pillButton(
+                                    context: context,
+                                    label: '暂不更新',
+                                    primary: false,
+                                    onPressed: () => Navigator.pop(context),
                                   ),
-                                  Expanded(
-                                    child: FilledButton.tonal(
-                                      onPressed: _begin,
-                                      child: Text(
-                                        widget.info.canUpgrade
-                                            ? '立即更新'
-                                            : '前往 GitHub',
-                                      ),
-                                    ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: _pillButton(
+                                    context: context,
+                                    label: widget.info.canUpgrade
+                                        ? '立即更新'
+                                        : '前往 GitHub',
+                                    primary: true,
+                                    onPressed: _begin,
                                   ),
-                                ],
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    _detail ??
-                                        switch (_phase) {
-                                          _Phase.retrying => '连接中断，正在重试…',
-                                          _Phase.stopping => '正在暂停…',
-                                          _Phase.paused => '下载已暂停',
-                                          _Phase.ready =>
-                                            _installing ? '正在准备安装…' : '更新包已就绪',
-                                          _ =>
-                                            '${(progress * 100).floor()}% · ${progress >= 1 ? '正在校验' : '正在下载'}',
-                                        },
+                                ),
+                              ],
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                prism.FadeBox(
+                                  child: Text(
+                                    statusText,
+                                    key: ValueKey<String>(statusText),
                                     style: TextStyle(
-                                      color: foreground.withValues(alpha: 0.76),
+                                      color: secondary,
                                       fontSize: 12,
                                     ),
                                   ),
-                                  const SizedBox(height: 8),
-                                  TweenAnimationBuilder<double>(
-                                    tween: Tween(end: progress),
-                                    duration: reduceMotion
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 180),
-                                    builder: (_, value, _) =>
-                                        LinearProgressIndicator(
-                                          value: value,
-                                          minHeight: 4,
-                                          borderRadius: BorderRadius.circular(
-                                            2,
-                                          ),
+                                ),
+                                const SizedBox(height: 8),
+                                TweenAnimationBuilder<double>(
+                                  tween: Tween(end: progress),
+                                  duration: reduceMotion
+                                      ? Duration.zero
+                                      : prism.commonDuration,
+                                  curve: prism.Easing.standardDecelerate,
+                                  builder: (_, value, _) =>
+                                      LinearProgressIndicator(
+                                        value: value,
+                                        minHeight: 5,
+                                        color: scheme.primary,
+                                        backgroundColor: prism
+                                            .SurfaceLevel.block
+                                            .colorOf(scheme),
+                                        borderRadius: BorderRadius.circular(
+                                          2.5,
                                         ),
+                                      ),
+                                ),
+                                const SizedBox(height: 10),
+                                if (_phase == _Phase.ready)
+                                  _pillButton(
+                                    context: context,
+                                    label: '安装更新',
+                                    primary: true,
+                                    onPressed: _installing ? null : _install,
+                                  )
+                                else
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: _pillButton(
+                                          context: context,
+                                          label: '暂停',
+                                          primary: false,
+                                          onPressed: _busy && !_pauseRequested
+                                              ? _pause
+                                              : null,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: _pillButton(
+                                          context: context,
+                                          label: '继续',
+                                          primary: true,
+                                          onPressed: !_busy ? _begin : null,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  const SizedBox(height: 6),
-                                  if (_phase == _Phase.ready)
-                                    FilledButton.tonal(
-                                      onPressed: _installing ? null : _install,
-                                      child: const Text('安装更新'),
-                                    )
-                                  else
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: TextButton(
-                                            onPressed: _busy && !_pauseRequested
-                                                ? _pause
-                                                : null,
-                                            child: const Text('暂停'),
-                                          ),
-                                        ),
-                                        Expanded(
-                                          child: TextButton(
-                                            onPressed: !_busy ? _begin : null,
-                                            child: const Text('继续'),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                ],
-                              ),
+                              ],
+                            ),
+                    ),
+                    if (_phase == _Phase.offer && _detail != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _detail!,
+                        style: TextStyle(color: scheme.error, fontSize: 12),
                       ),
-                      if (_phase == _Phase.offer && _detail != null)
-                        Text(
-                          _detail!,
-                          style: TextStyle(
-                            color: foreground.withValues(alpha: 0.76),
-                            fontSize: 12,
-                          ),
-                        ),
                     ],
-                  ),
+                  ],
                 ),
               ),
             ),

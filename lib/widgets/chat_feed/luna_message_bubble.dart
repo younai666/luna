@@ -106,16 +106,31 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   Widget _buildRecalledBubble(
     double maxWidth,
     Color bubbleColor,
-    Color borderColor,
+    Border? border,
+    Color bubbleForeground,
   ) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final bool hasWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final foreground = LunaBackdropStyle.pageForegroundOf(context);
     final name = widget.characterDisplayName.trim();
     const action = '撤回了一条消息';
+    final Color pillFill = isStandard
+        ? (hasWallpaper
+              ? const Color(0x66000000)
+              : scheme.surfaceContainerHigh)
+        : foreground.withAlpha(0x14);
+    final Color pillText = isStandard
+        ? (hasWallpaper
+              ? LunaColors.primaryText.withValues(alpha: 0.88)
+              : scheme.onSurfaceVariant)
+        : foreground.withValues(alpha: 0.63);
     final style = _bubbleTextStyle.copyWith(
-      fontSize: 14.0,
+      fontSize: 13.5,
       height: 1.25,
       letterSpacing: 0.0,
-      color: foreground.withValues(alpha: 0.63),
+      color: pillText,
     );
     final notice = widget.isGroupChat
         ? _groupNotice(
@@ -128,18 +143,30 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
               BorderRadius.circular(99),
               DecoratedBox(
                 key: LunaChatFeed.recalledBubbleKey(widget.message.id),
-                decoration: BoxDecoration(
-                  color: foreground.withAlpha(0x14),
-                  border: Border.all(
-                    color: foreground.withAlpha(0x24),
-                    width: 0.6,
-                  ),
-                  borderRadius: BorderRadius.circular(99.0),
-                ),
+                decoration: isStandard
+                    ? ShapeDecoration(
+                        color: pillFill,
+                        shape: prism.AppShape.full.copyWith(
+                          side: hasWallpaper
+                              ? BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  width: 0.6,
+                                )
+                              : BorderSide.none,
+                        ),
+                      )
+                    : BoxDecoration(
+                        color: pillFill,
+                        border: Border.all(
+                          color: foreground.withAlpha(0x24),
+                          width: 0.6,
+                        ),
+                        borderRadius: BorderRadius.circular(99.0),
+                      ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10.0,
-                    vertical: 4.0,
+                    horizontal: 11.0,
+                    vertical: 4.5,
                   ),
                   child: Semantics(
                     label: '$name$action',
@@ -176,14 +203,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         child: _textBubbleFrame(
           maxWidth: maxWidth,
           color: bubbleColor,
-          border: Border.all(color: borderColor, width: 0.6),
+          border: border,
           radius: outgoing.radius,
           child: Text(
             outgoing.text,
             textWidthBasis: TextWidthBasis.longestLine,
-            style: _bubbleTextStyle.copyWith(
-              color: LunaColors.onFill(bubbleColor),
-            ),
+            style: _bubbleTextStyle.copyWith(color: bubbleForeground),
           ),
         ),
       ),
@@ -241,27 +266,33 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     );
   }
 
-  Widget _groupNotice(String text, {Key? key}) => Padding(
-    key: key,
-    padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-    child: Text(
-      text,
-      textAlign: TextAlign.center,
-      style: _bubbleTextStyle.copyWith(
-        color: LunaBackdropStyle.glassForegroundOf(context)
-            .withValues(alpha: .63),
-        fontSize: 13,
-        height: 1.3,
-        letterSpacing: 0,
+  Widget _groupNotice(String text, {Key? key}) {
+    final bool hasWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+    final Color ink = LunaBackdropStyle.pageForegroundOf(context);
+    return Padding(
+      key: key,
+      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: _bubbleTextStyle.copyWith(
+          color: ink.withValues(alpha: hasWallpaper ? 0.86 : 0.63),
+          fontSize: 13,
+          height: 1.3,
+          letterSpacing: 0,
+          shadows: hasWallpaper
+              ? const <Shadow>[Shadow(color: Color(0xCC000000), blurRadius: 4)]
+              : null,
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _textBubbleFrame({
     Key? key,
     required double maxWidth,
     required Color color,
-    required Border border,
+    required Border? border,
     required BorderRadius? radius,
     required Widget? child,
   }) => Container(
@@ -313,6 +344,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     final generation = widget.highlightGeneration;
     if (generation == null) return child;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final Color accent = LunaThemeScope.of(context).accentColor;
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -329,12 +361,11 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
               builder: (context, strength, _) => DecoratedBox(
                 key: LunaChatFeed.replyHighlightKey(widget.message.id),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEEE4EF)
-                      .withValues(alpha: 0.12 * strength),
+                  color: accent.withValues(alpha: 0.16 * strength),
                   borderRadius: radius,
                   border: Border.all(
-                    color: const Color(0xFFEEE4EF)
-                        .withValues(alpha: 0.51 * strength),
+                    color: accent.withValues(alpha: 0.58 * strength),
+                    width: 1.2,
                   ),
                 ),
               ),
@@ -345,20 +376,50 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     );
   }
 
-  Widget _buildReplyExcerpt(Color foreground) {
+  Widget _buildReplyExcerpt(Color foreground, Color bubbleColor) {
     final onTap = widget.onJumpToReplySource;
-    final fill = foreground == LunaColors.pureWhite
-        ? LunaColors.pureBlack
-        : LunaColors.pureWhite;
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final Color barColor = LunaColors.accentOnFill(
+      LunaThemeScope.of(context).accentColor,
+      bubbleColor,
+    );
+    final fill = LunaColors.isLight(bubbleColor)
+        ? LunaColors.pureWhite
+        : LunaColors.pureBlack;
     final excerpt = DecoratedBox(
       decoration: BoxDecoration(
-        color: fill.withAlpha(0x24),
-        border: Border.all(color: foreground.withAlpha(0x28), width: 0.55),
+        color: fill.withValues(alpha: isStandard ? 0.22 : 0.14),
+        border: Border.all(
+          color: foreground.withValues(alpha: isStandard ? 0.12 : 0.16),
+          width: 0.55,
+        ),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-        child: LunaReplyExcerpt(source: widget.replySource, color: foreground),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isStandard) ...[
+              Container(
+                width: 2.5,
+                height: 15,
+                decoration: BoxDecoration(
+                  color: barColor.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(width: 7),
+            ],
+            Flexible(
+              child: LunaReplyExcerpt(
+                source: widget.replySource,
+                color: foreground,
+              ),
+            ),
+          ],
+        ),
       ),
     );
     if (onTap == null) return excerpt;
@@ -388,18 +449,32 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         : LunaChatFeed.aiBubbleKey(message.id);
 
     final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+    final bool isStandard = !resolved.isLiquidGlass;
+    final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
     final Color bubbleColor = message.isUser
         ? resolved.userBubbleColor
         : resolved.aiBubbleColor;
-    final foreground = LunaColors.onFill(bubbleColor);
+    final Color foreground = isStandard
+        ? (message.isUser
+              ? resolved.userBubbleForeground
+              : resolved.aiBubbleForeground)
+        : LunaColors.onFill(bubbleColor);
     final textStyle = _bubbleTextStyle.copyWith(color: foreground);
-    final borderColor = LunaColors.bubbleBorder(
-      bubbleColor,
-      isUser: message.isUser,
-    );
-    final double borderWidth = message.isUser ? 0.5 : 0.6;
+    final Border? border = isStandard
+        ? ((overWallpaper || (!message.isUser && resolved.pureBlack))
+              ? Border.all(
+                  color: resolved.prismScheme.outlineVariant.withValues(
+                    alpha: resolved.isDark ? 0.42 : 0.30,
+                  ),
+                  width: 0.65,
+                )
+              : null)
+        : Border.all(
+            color: LunaColors.bubbleBorder(bubbleColor, isUser: message.isUser),
+            width: message.isUser ? 0.5 : 0.6,
+          );
     if (message.isRecalled) {
-      return _buildRecalledBubble(maxWidth, bubbleColor, borderColor);
+      return _buildRecalledBubble(maxWidth, bubbleColor, border, foreground);
     }
 
     Widget buildBubbleCapsule({Key? key}) {
@@ -446,7 +521,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       }
       final quote = message.replyToMessageId == null
           ? null
-          : _buildReplyExcerpt(foreground);
+          : _buildReplyExcerpt(foreground, bubbleColor);
 
       final Widget capsule = _GroupTransition<BorderRadius>(
         value: widget.borderRadius,
@@ -469,7 +544,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           key: key,
           maxWidth: maxWidth,
           color: bubbleColor,
-          border: Border.all(color: borderColor, width: borderWidth),
+          border: border,
           radius: radius,
           child: child,
         ),
@@ -629,11 +704,12 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                       tooltip: '重试回复',
                       onPressed: onRetry,
                       iconSize: 18,
-                      color:
-                          LunaBackdropStyle.glassToneOf(context) ==
-                              LunaGlassTone.light
-                          ? const Color(0xFFAA3549)
-                          : Theme.of(context).colorScheme.error,
+                      color: isStandard
+                          ? resolved.prismScheme.error
+                          : (LunaBackdropStyle.glassToneOf(context) ==
+                                    LunaGlassTone.light
+                                ? const Color(0xFFAA3549)
+                                : Theme.of(context).colorScheme.error),
                       icon: Builder(
                         builder: (context) => LunaGlyph.warning(
                           size: IconTheme.of(context).size ?? 24,
@@ -743,45 +819,70 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+        LunaThemeScope.maybeOf(context) != null;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final light = LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+    final Decoration decoration;
+    final Color? textColor;
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool dark = scheme.brightness == Brightness.dark;
+      decoration = ShapeDecoration(
+        color: LunaSurface.floatingFillOf(context),
+        shape: prism.AppShape.full.copyWith(
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: dark ? 0.42 : 0.30),
+            width: 0.75,
+          ),
+        ),
+        shadows: <BoxShadow>[
+          BoxShadow(
+            color: scheme.shadow.withValues(alpha: dark ? 0.34 : 0.10),
+            blurRadius: 8.0,
+            offset: const Offset(0.0, 2.0),
+          ),
+        ],
+      );
+      textColor = scheme.onSurface;
+    } else if (widget.group) {
+      // The feed edge mask isolates the wallpaper from backdrop sampling.
+      decoration = ShapeDecoration(
+        color: light
+            ? LunaColors.pureWhite.withValues(alpha: .66)
+            : Theme.of(context).colorScheme.surface.withValues(alpha: .42),
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: ink.withValues(alpha: light ? .10 : .19),
+            width: .85,
+          ),
+        ),
+      );
+      textColor = ink;
+    } else {
+      decoration = BoxDecoration(
+        color: const Color(0xFF17171A),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0x2AFFFFFF), width: .85),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0xD8000000),
+            blurRadius: 7,
+            spreadRadius: 1.4,
+            offset: Offset(0, 1.5),
+          ),
+        ],
+      );
+      textColor = null;
+    }
     final child = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3.5),
-      decoration: widget.group
-          // The feed edge mask isolates the wallpaper from backdrop sampling.
-          ? ShapeDecoration(
-              color: light
-                  ? LunaColors.pureWhite.withValues(alpha: .66)
-                  : Theme.of(context).colorScheme.surface
-                        .withValues(alpha: .42),
-              shape: StadiumBorder(
-                side: BorderSide(
-                  color: ink.withValues(alpha: light ? .10 : .19),
-                  width: .85,
-                ),
-              ),
-            )
-          : BoxDecoration(
-              color: const Color(0xFF17171A),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0x2AFFFFFF), width: .85),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0xD8000000),
-                  blurRadius: 7,
-                  spreadRadius: 1.4,
-                  offset: Offset(0, 1.5),
-                ),
-              ],
-            ),
+      decoration: decoration,
       child: Text(
         widget.emoji,
         textAlign: TextAlign.center,
-        style: TextStyle(
-          fontSize: 15.0,
-          height: 1.05,
-          color: widget.group ? ink : null,
-        ),
+        style: TextStyle(fontSize: 15.0, height: 1.05, color: textColor),
       ),
     );
     final motion = _motion;
@@ -815,9 +916,7 @@ class _AnimatedReactionBadgeState extends State<_AnimatedReactionBadge>
               child: CustomPaint(
                 painter: _MinimalReactionSparklePainter(
                   progress: sp,
-                  accentColor: Color(
-                    LunaRustBridge.appearanceConfig.value.accentColor,
-                  ),
+                  accentColor: LunaThemeScope.of(context).accentColor,
                 ),
               ),
             ),

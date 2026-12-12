@@ -7,6 +7,7 @@ import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
@@ -14,6 +15,7 @@ import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 export 'package:luna/chat/luna_role_chat_actions.dart';
 
@@ -141,15 +143,21 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
           ),
           buildChildren: (context) {
             final groupActions = widget.groupActions;
+            final bool isStandard =
+                LunaThemeScope.surfaceStyleOf(context) ==
+                LunaSurfaceStyle.standard;
+            final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
             final bool isLight =
                 LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
-            final Color dangerColor = isLight
-                ? const Color(0xFFB33857)
-                : const Color(0xFFE98896);
+            final Color dangerColor = isStandard
+                ? scheme.error
+                : (isLight
+                      ? const Color(0xFFB33857)
+                      : const Color(0xFFE98896));
             return [
               if (card != null) ...[
-                LiquidGlassCard(
-                  borderRadius: 26,
+                LunaSurface(
+                  borderRadius: prism.AppCorner.xl,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -187,14 +195,13 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 18),
-                LiquidGlassCard(
+                const SizedBox(height: 16),
+                LunaSurface(
                   key: RoleSettingsScreen.clearChatButtonKey,
-                  borderRadius: 24,
+                  borderRadius: prism.AppCorner.xl,
                   rimIntensity: 0.56,
                   frostStrength: 0.38,
                   rimAngleRad: -0.52,
-                  interactive: !_clearing,
                   onTap: _clearing ? null : _handleClearChat,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 18,
@@ -222,9 +229,9 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                 if (groupActions != null &&
                     (groupActions.chatRoute != null ||
                         groupActions.remove != null)) ...[
-                  const SizedBox(height: 18),
-                  LiquidGlassCard(
-                    borderRadius: 24,
+                  const SizedBox(height: 16),
+                  LunaSurface(
+                    borderRadius: prism.AppCorner.xl,
                     child: Column(
                       children: [
                         if (groupActions.chatRoute case final open?)
@@ -246,7 +253,9 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                           LunaSettingsRow(
                             icon: (ink) => LunaGlyph.minus(color: ink),
                             title: '移出群聊',
-                            titleColor: LunaColors.warningOnGlass(context),
+                            titleColor: isStandard
+                                ? scheme.error
+                                : LunaColors.warningOnGlass(context),
                             showChevron: false,
                             onTap: _removing ? null : _removeFromGroup,
                           ),
@@ -350,11 +359,20 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
               final card = library.cards[index];
+              final bool isStandard =
+                  LunaThemeScope.surfaceStyleOf(context) ==
+                  LunaSurfaceStyle.standard;
+              final prism.ColorScheme scheme = prism.Theme.of(
+                context,
+              ).colorScheme;
               final ink = LunaBackdropStyle.glassForegroundOf(context);
+              final Color actionInk = isStandard
+                  ? scheme.onSurfaceVariant
+                  : ink.withValues(alpha: .72);
               final String displayName = card.displayName;
-              return LiquidGlassCard(
+              return LunaSurface(
                 key: ValueKey(card.id),
-                borderRadius: 24,
+                borderRadius: prism.AppCorner.xl,
                 child: LunaSettingsRow(
                   leading: LunaCharacterAvatar(
                     cardId: card.id,
@@ -369,14 +387,30 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
                   verticalPadding: 12,
                   actions: [
                     if (!card.isDefault)
-                      IconButton(
-                        tooltip: '删除角色卡',
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _busy ? null : () => _delete(context, card),
-                        icon: LunaGlyph.trash(
-                          size: 17,
-                          color: ink.withValues(alpha: .72),
+                      Tooltip(
+                        message: '删除角色卡',
+                        child: Semantics(
+                          button: true,
+                          label: '删除角色卡',
+                          child: prism.PressSurface(
+                            fill: const Color(0x00000000),
+                            shape: const CircleBorder(),
+                            inkColor: actionInk,
+                            inert: _busy,
+                            showsHover: !_busy,
+                            onPressed: _busy
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    _delete(context, card);
+                                  },
+                            child: Center(
+                              child: LunaGlyph.trash(
+                                size: 17,
+                                color: actionInk,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                   ],
@@ -409,7 +443,11 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
 
   Future<void> _openMemory(String id) async {
     await _open(context, CharacterMemoryScreen(cardId: id));
-    if (mounted) setState(() => _counts.remove(id));
+    if (mounted) {
+      setState(() {
+        _counts.remove(id);
+      });
+    }
   }
 
   @override
@@ -431,9 +469,9 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
             itemBuilder: (context, index) {
               final card = library.cards[index];
               final String displayName = card.displayName;
-              return LiquidGlassCard(
+              return LunaSurface(
                 key: ValueKey(card.id),
-                borderRadius: 24,
+                borderRadius: prism.AppCorner.xl,
                 child: FutureBuilder(
                   future: _counts.putIfAbsent(
                     card.id,

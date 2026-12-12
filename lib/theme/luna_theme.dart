@@ -113,6 +113,8 @@ class LunaResolvedTheme {
     required this.chatBackgroundColor,
     required this.userBubbleColor,
     required this.aiBubbleColor,
+    this.isCustomUserBubble = false,
+    this.isCustomAiBubble = false,
   });
 
   final Brightness brightness;
@@ -131,9 +133,19 @@ class LunaResolvedTheme {
   final Color chatBackgroundColor;
   final Color userBubbleColor;
   final Color aiBubbleColor;
+  final bool isCustomUserBubble;
+  final bool isCustomAiBubble;
 
   bool get isDark => brightness == Brightness.dark;
   bool get isLiquidGlass => surfaceStyle == LunaSurfaceStyle.liquidGlass;
+
+  Color get userBubbleForeground => isCustomUserBubble
+      ? LunaColors.onFill(userBubbleColor)
+      : (isDark ? prismScheme.onSurface : prismScheme.onPrimaryFixed);
+
+  Color get aiBubbleForeground => isCustomAiBubble
+      ? LunaColors.onFill(aiBubbleColor)
+      : prismScheme.onSurface;
 
   SystemUiOverlayStyle get systemUiOverlayStyle =>
       isDark ? lunaDarkUiOverlayStyle : lunaLightUiOverlayStyle;
@@ -161,7 +173,9 @@ class LunaResolvedTheme {
           other.homeBackgroundColor == homeBackgroundColor &&
           other.chatBackgroundColor == chatBackgroundColor &&
           other.userBubbleColor == userBubbleColor &&
-          other.aiBubbleColor == aiBubbleColor;
+          other.aiBubbleColor == aiBubbleColor &&
+          other.isCustomUserBubble == isCustomUserBubble &&
+          other.isCustomAiBubble == isCustomAiBubble;
 
   @override
   int get hashCode => Object.hash(
@@ -179,6 +193,8 @@ class LunaResolvedTheme {
     chatBackgroundColor,
     userBubbleColor,
     aiBubbleColor,
+    isCustomUserBubble,
+    isCustomAiBubble,
   );
 }
 
@@ -222,7 +238,7 @@ class LunaThemeResolver {
         : config.homeWallpaperSeed;
     final int secondaryWallpaperSeed = preferChatWallpaper
         ? config.homeWallpaperSeed
-        : config.chatWallpaperSeed;
+        : 0;
 
     if (primaryWallpaperSeed != 0) {
       return (
@@ -330,12 +346,20 @@ class LunaThemeResolver {
     final Color chatBg = config.isCustomColor(LunaCustomColorBit.chatBg)
         ? Color(config.chatBgColor | 0xFF000000)
         : pageBg;
-    final Color userBubble = config.isCustomColor(LunaCustomColorBit.userBubble)
+    final bool isCustomUserBubble = config.isCustomColor(
+      LunaCustomColorBit.userBubble,
+    );
+    final bool isCustomAiBubble = config.isCustomColor(
+      LunaCustomColorBit.aiBubble,
+    );
+    final Color userBubble = isCustomUserBubble
         ? Color(config.userBubbleColor | 0xFF000000)
         : scheme.primaryContainer;
-    final Color aiBubble = config.isCustomColor(LunaCustomColorBit.aiBubble)
+    final Color aiBubble = isCustomAiBubble
         ? Color(config.aiBubbleColor | 0xFF000000)
-        : prism.SurfaceLevel.card.colorOf(scheme);
+        : (brightness == Brightness.light
+              ? scheme.surfaceContainerLowest
+              : prism.SurfaceLevel.card.colorOf(scheme));
 
     final ColorScheme materialScheme = _toMaterialColorScheme(
       scheme,
@@ -364,6 +388,8 @@ class LunaThemeResolver {
       chatBackgroundColor: chatBg,
       userBubbleColor: userBubble,
       aiBubbleColor: aiBubble,
+      isCustomUserBubble: isCustomUserBubble,
+      isCustomAiBubble: isCustomAiBubble,
     );
   }
 
@@ -486,7 +512,7 @@ class LunaPrismHost extends StatelessWidget {
       resolved: resolved,
       child: prism.Theme(
         data: resolved.prismTheme,
-        child: _LunaThemeCrossFade(
+        child: LunaThemeCrossFade(
           surfaceStyle: resolved.surfaceStyle,
           prismTheme: resolved.prismTheme,
           child: prism.ViewScope(
@@ -516,8 +542,9 @@ class LunaPrismHost extends StatelessWidget {
 /// (`kThemeAnimationDuration`, premultiplied `dstOut` + `plus`) for both
 /// `prism.ThemeData` and `standard` ↔ `liquid_glass` changes, while guarding
 /// against zero-sized layers during cold-start viewport initialization.
-class _LunaThemeCrossFade extends StatefulWidget {
-  const _LunaThemeCrossFade({
+class LunaThemeCrossFade extends StatefulWidget {
+  const LunaThemeCrossFade({
+    super.key,
     required this.surfaceStyle,
     required this.prismTheme,
     required this.child,
@@ -528,10 +555,10 @@ class _LunaThemeCrossFade extends StatefulWidget {
   final Widget child;
 
   @override
-  State<_LunaThemeCrossFade> createState() => _LunaThemeCrossFadeState();
+  State<LunaThemeCrossFade> createState() => _LunaThemeCrossFadeState();
 }
 
-class _LunaThemeCrossFadeState extends State<_LunaThemeCrossFade>
+class _LunaThemeCrossFadeState extends State<LunaThemeCrossFade>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
@@ -542,7 +569,7 @@ class _LunaThemeCrossFadeState extends State<_LunaThemeCrossFade>
   Size? _snapshotSize;
 
   @override
-  void didUpdateWidget(covariant _LunaThemeCrossFade oldWidget) {
+  void didUpdateWidget(covariant LunaThemeCrossFade oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.prismTheme != widget.prismTheme ||
         oldWidget.surfaceStyle != widget.surfaceStyle) {

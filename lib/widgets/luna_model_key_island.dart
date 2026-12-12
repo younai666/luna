@@ -5,12 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
-import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
 class LunaModelKeyIsland extends StatefulWidget {
@@ -63,9 +65,17 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   void initState() {
     super.initState();
     _motion = AnimationController(vsync: this)
-      ..addListener(LiquidGlassFastMotion.notifyLayoutShift)
+      ..addListener(_handleMotionTick)
       ..addStatusListener(_releaseClosedMenu);
     unawaited(_load());
+  }
+
+  void _handleMotionTick() {
+    if (mounted &&
+        LunaThemeScope.surfaceStyleOf(context) ==
+            LunaSurfaceStyle.liquidGlass) {
+      LiquidGlassFastMotion.notifyLayoutShift();
+    }
   }
 
   void _releaseClosedMenu(AnimationStatus status) {
@@ -85,7 +95,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   void dispose() {
     _keyFocus.dispose();
     _motion
-      ..removeListener(LiquidGlassFastMotion.notifyLayoutShift)
+      ..removeListener(_handleMotionTick)
       ..removeStatusListener(_releaseClosedMenu)
       ..dispose();
     super.dispose();
@@ -177,6 +187,11 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   Widget _choice(LunaModelKeySelection keys, int? index) {
     final selected = keys.activeIndex == index;
     final preview = index == null ? '复用文本密钥' : keys.previews[index];
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final Color checkColor = isStandard
+        ? prism.Theme.of(context).colorScheme.primary
+        : LunaBackdropStyle.glassForegroundOf(context);
     return SizedBox(
       height: 48,
       child: Row(
@@ -185,35 +200,32 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
             child: Semantics(
               selected: selected,
               button: true,
-              child: InkWell(
-                onTap: _editable
+              child: prism.PressSurface(
+                fill: const Color(0x00000000),
+                shape: prism.AppShape.all(prism.AppCorner.md),
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                selected: selected,
+                inert: !_editable,
+                onPressed: _editable
                     ? () => _select(index == null ? null : keys.slotIds[index])
                     : null,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          preview,
-                          style: selected ? _labelStyle : _previewStyle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        preview,
+                        style: selected ? _labelStyle : _previewStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      SizedBox.square(
-                        dimension: 16,
-                        child: selected
-                            ? LunaGlyph.check(
-                                size: 16,
-                                color: LunaBackdropStyle.glassForegroundOf(
-                                  context,
-                                ),
-                              )
-                            : null,
-                      ),
-                    ],
-                  ),
+                    ),
+                    SizedBox.square(
+                      dimension: 16,
+                      child: selected
+                          ? LunaGlyph.check(size: 16, color: checkColor)
+                          : null,
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -335,8 +347,8 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
         return LiquidGlassTransformScope(
           repaint: _motion,
           isFastTransition: () => _motion.isAnimating,
-          child: LiquidGlassCard(
-            borderRadius: 26,
+          child: LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             rimIntensity: .65,
             frostStrength: .39,
             rimAngleRad: -.24,
@@ -355,12 +367,7 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
                       trailingText: preview,
                       verticalPadding: 0,
                       chevronProgress: _motion,
-                      onTap: _editable
-                          ? () {
-                              HapticFeedback.selectionClick();
-                              _expand(!_open);
-                            }
-                          : null,
+                      onTap: _editable ? () => _expand(!_open) : null,
                     ),
                   ),
                 ),

@@ -3,9 +3,12 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/services.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
 
 class LunaActionCapsule extends StatefulWidget {
@@ -139,6 +142,112 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
     }
     _positioned = true;
 
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme? scheme = isStandard
+        ? prism.Theme.of(context).colorScheme
+        : null;
+    final Color dividerColor = isStandard
+        ? scheme!.outlineVariant.withValues(alpha: 0.42)
+        : foreground.withValues(alpha: 0.14);
+
+    final Widget actionsRow = SizedBox(
+      width: width,
+      height: height,
+      child: Row(
+        children: [
+          for (final (index, action) in widget.actions.indexed) ...[
+            if (index > 0)
+              Container(width: divider, height: 15, color: dividerColor),
+            Expanded(
+              flex: widths[index],
+              child: isStandard
+                  ? prism.PressSurface(
+                      key: action.key,
+                      fill: const Color(0x00000000),
+                      shape: prism.AppShape.full,
+                      childFills: true,
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        action.onTap();
+                      },
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 7),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(action.label, maxLines: 1, style: style),
+                          ),
+                        ),
+                      ),
+                    )
+                  : LunaElasticPress(
+                      pressedScale: .94,
+                      child: GestureDetector(
+                        key: action.key,
+                        behavior: HitTestBehavior.opaque,
+                        onTap: action.onTap,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 7),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                action.label,
+                                maxLines: 1,
+                                style: style,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    final Widget surface = isStandard
+        ? Material(
+            type: MaterialType.transparency,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                color: LunaSurface.floatingFillOf(context),
+                shape: prism.AppShape.full.copyWith(
+                  side: LunaSurface.floatingBorderSideOf(
+                    context,
+                    alwaysOnPureBlack: true,
+                  ),
+                ),
+                shadows: LunaSurface.floatingShadowsOf(
+                  context,
+                  prominent: true,
+                ),
+              ),
+              child: ClipPath(
+                clipper: const ShapeBorderClipper(shape: prism.AppShape.full),
+                child: actionsRow,
+              ),
+            ),
+          )
+        // The shader samples in screen coordinates, so it must repaint with
+        // the capsule even when the transform reuses its composited child.
+        : LiquidGlassTransformScope(
+            repaint: _motion,
+            child: Material(
+              type: MaterialType.transparency,
+              child: LiquidGlassCard(
+                borderRadius: 20,
+                rimIntensity: .72,
+                frostStrength: 0,
+                rimAngleRad: -.22,
+                overlayStyle: LiquidGlassOverlayStyle.clear,
+                child: actionsRow,
+              ),
+            ),
+          );
+
     return Positioned(
       left: 0,
       top: 0,
@@ -162,66 +271,7 @@ class _LunaActionCapsuleState extends State<LunaActionCapsule>
             child: child,
           );
         },
-        child: FadeTransition(
-          opacity: _opacity,
-          // The shader samples in screen coordinates, so it must repaint with
-          // the capsule even when the transform reuses its composited child.
-          child: LiquidGlassTransformScope(
-            repaint: _motion,
-            child: Material(
-              type: MaterialType.transparency,
-              child: LiquidGlassCard(
-                borderRadius: 20,
-                rimIntensity: .72,
-                frostStrength: 0,
-                rimAngleRad: -.22,
-                overlayStyle: LiquidGlassOverlayStyle.clear,
-                child: SizedBox(
-                  width: width,
-                  height: height,
-                  child: Row(
-                    children: [
-                      for (final (index, action) in widget.actions.indexed) ...[
-                        if (index > 0)
-                          Container(
-                            width: divider,
-                            height: 15,
-                            color: foreground.withValues(alpha: 0.14),
-                          ),
-                        Expanded(
-                          flex: widths[index],
-                          child: LunaElasticPress(
-                            pressedScale: .94,
-                            child: GestureDetector(
-                              key: action.key,
-                              behavior: HitTestBehavior.opaque,
-                              onTap: action.onTap,
-                              child: Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                  ),
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      action.label,
-                                      maxLines: 1,
-                                      style: style,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        child: FadeTransition(opacity: _opacity, child: surface),
       ),
     );
   }

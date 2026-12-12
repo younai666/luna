@@ -9,6 +9,7 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 
 CharacterCardDto _role(String id, String name) => CharacterCardDto(
   id: id,
@@ -53,6 +54,16 @@ class _MemoryApi extends RustLibApi {
   }
 
   @override
+  Future<NoteDetailDto> crateApiCharacterMemoryMemoryDetail({
+    required String cardId,
+    required String entryId,
+  }) async => const NoteDetailDto(
+    source: '私聊 · 2026-12-12',
+    evidence: '只和你说过',
+    audience: [],
+  );
+
+  @override
   Future<CharacterMemoryVaultDto> crateApiCharacterMemoryLoadCharacterMemory({
     required String cardId,
     required String today,
@@ -93,6 +104,7 @@ class _MemoryApi extends RustLibApi {
             entry
           else
             MemoryEntryDto(
+              pendingReview: false,
               id: entry.id,
               content: entry.content,
               editableContent: entry.editableContent,
@@ -225,6 +237,7 @@ void main() {
       api.beforeRefresh = () => api._update(
         entries: const [
           MemoryEntryDto(
+            pendingReview: false,
             id: 'tea-note',
             content: '用户爱喝焙茶。',
             editableContent: '用户爱喝焙茶。',
@@ -310,6 +323,7 @@ void main() {
       entries: [
         ...firstVault.entries,
         const MemoryEntryDto(
+          pendingReview: false,
           id: 'superseded_note',
           content: '已失效的笔记',
           editableContent: '已失效的笔记',
@@ -380,16 +394,16 @@ void main() {
       await tester.pumpAndSettle();
 
       final field = find.byType(TextField);
-      final save = find.widgetWithText(TextButton, '保存');
+      final save = find.widgetWithText(prism.PressSurface, '保存');
       final exact = '${List.filled(556, '月').join()}。末尾🪐';
       await tester.enterText(field, '$exact🪐');
       await tester.pump();
       expect(find.text('561 / 560 字'), findsOneWidget);
-      expect(tester.widget<TextButton>(save).onPressed, isNull);
+      expect(tester.widget<prism.PressSurface>(save).onPressed, isNull);
       await tester.enterText(field, exact);
       await tester.pump();
       expect(find.text('560 / 560 字'), findsOneWidget);
-      expect(tester.widget<TextButton>(save).onPressed, isNotNull);
+      expect(tester.widget<prism.PressSurface>(save).onPressed, isNotNull);
       await tester.tap(save);
       await tester.pumpAndSettle();
       final vault = await LunaRustBridge.loadMemoryVault(cardId: role.id);
@@ -411,6 +425,7 @@ void main() {
           impressionLimit: 560,
           entries: const [
             MemoryEntryDto(
+              pendingReview: false,
               id: 'faded-note',
               content: '她在学竹编。',
               editableContent: '她在学竹编。',
@@ -486,6 +501,7 @@ void main() {
           impressionLimit: 560,
           entries: [
             MemoryEntryDto(
+              pendingReview: false,
               id: 'shared',
               editableContent: raw,
               content: display,
@@ -509,13 +525,17 @@ void main() {
       await tester.pumpAndSettle();
       final field = find.byType(TextField);
       expect(tester.widget<TextField>(field).controller!.text, raw);
-      final save = find.widgetWithText(TextButton, '保存');
+      expect(find.text('「只和你说过」'), findsNothing);
+      await tester.tap(find.text('私聊 · 2026-12-12'));
+      await tester.pumpAndSettle();
+      expect(find.text('「只和你说过」'), findsOneWidget);
+      final save = find.widgetWithText(prism.PressSurface, '保存');
       await tester.enterText(field, '$raw月月');
       await tester.pump();
-      expect(tester.widget<TextButton>(save).onPressed, isNull);
+      expect(tester.widget<prism.PressSurface>(save).onPressed, isNull);
       await tester.enterText(field, '$raw星');
       await tester.pump();
-      expect(tester.widget<TextButton>(save).onPressed, isNotNull);
+      expect(tester.widget<prism.PressSurface>(save).onPressed, isNotNull);
     },
   );
 
@@ -536,7 +556,7 @@ void main() {
     tester.view.viewInsets = const FakeViewPadding(bottom: 375);
     await tester.pumpAndSettle();
 
-    final save = find.widgetWithText(TextButton, '保存');
+    final save = find.widgetWithText(prism.PressSurface, '保存');
     await tester.ensureVisible(save);
     await tester.pumpAndSettle();
     expect(save.hitTestable(), findsOneWidget);

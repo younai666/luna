@@ -7,13 +7,14 @@ import 'package:luna/screens/image_model_screen.dart';
 import 'package:luna/services/luna_model_keys.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 /// Opens the text and image model settings for one character card.
 class CustomizeScreen extends StatefulWidget {
@@ -83,13 +84,11 @@ class _CustomizeHubState extends State<CustomizeScreen> {
     required Widget Function(Color) icon,
     required Widget page,
     required double rimAngle,
-    required double rimSpread,
-  }) => LiquidGlassCard(
-    borderRadius: 26.0,
+  }) => LunaSurface(
+    borderRadius: prism.AppCorner.xl,
     rimIntensity: 0.62,
     frostStrength: 0.38,
     rimAngleRad: rimAngle,
-    rimSpread: rimSpread,
     child: LunaSettingsRow(
       rowKey: key,
       icon: icon,
@@ -126,7 +125,6 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                   icon: (color) => LunaGlyph.customize(size: 20, color: color),
                   page: TextModelConfigScreen(cardId: _cardId),
                   rimAngle: -0.36,
-                  rimSpread: -0.04,
                 ),
                 const SizedBox(height: 16.0),
                 _modelEntry(
@@ -136,7 +134,6 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                   icon: (color) => LunaGlyph.photo(size: 20, color: color),
                   page: ImageModelConfigScreen(cardId: _cardId),
                   rimAngle: 0.32,
-                  rimSpread: 0.04,
                 ),
               ],
             );
@@ -537,8 +534,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   Widget _buildModelCard(BuildContext context, Color accent) {
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final busy = _isSaving || _isFetchingModels || _isTestingConnection;
-    return LiquidGlassCard(
-      borderRadius: 26,
+    return LunaSurface(
+      borderRadius: prism.AppCorner.xl,
       rimIntensity: .62,
       frostStrength: .39,
       rimAngleRad: .72,
@@ -670,12 +667,11 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
               const SizedBox(height: 14),
 
               // Card 1: API 协议 / API 地址
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.62,
                 frostStrength: 0.38,
                 rimAngleRad: -0.36,
-                rimSpread: -0.05,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
@@ -830,8 +826,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
               const SizedBox(height: 18.0),
 
               // Card 3: 上下文长度 (presets 128K/256K/512K/1M/2M + custom) & 上下文阈值 (auto 80%)
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.60,
                 frostStrength: 0.40,
                 rimAngleRad: -0.68,
@@ -949,37 +945,52 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                             ),
                           ),
                           const SizedBox(width: 8.0),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: _resetThresholdTo80Percent,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7.5,
-                                vertical: 2.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _thresholdFollows80Percent
-                                    ? accent.withAlpha(0x30)
-                                    : LunaBackdropStyle.glassForegroundOf(
-                                        context,
-                                      ).withAlpha(0x14),
-                                borderRadius: BorderRadius.circular(10.0),
-                              ),
-                              child: Text(
-                                '$_thresholdPercent%',
-                                style: TextStyle(
-                                  color: _thresholdFollows80Percent
-                                      ? LunaBackdropStyle.glassForegroundOf(
-                                          context,
-                                        )
-                                      : LunaBackdropStyle.glassForegroundOf(
-                                          context,
-                                        ).withAlpha(0x99),
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
+                          Builder(
+                            builder: (context) {
+                              final bool isStandard =
+                                  LunaThemeScope.surfaceStyleOf(context) ==
+                                  LunaSurfaceStyle.standard;
+                              final prism.ColorScheme scheme = prism.Theme.of(
+                                context,
+                              ).colorScheme;
+                              final Color chipFill = isStandard
+                                  ? (_thresholdFollows80Percent
+                                        ? scheme.primaryContainer
+                                        : scheme.surfaceContainerHighest)
+                                  : (_thresholdFollows80Percent
+                                        ? accent.withAlpha(0x30)
+                                        : LunaBackdropStyle.glassForegroundOf(
+                                            context,
+                                          ).withAlpha(0x14));
+                              final Color chipInk = isStandard
+                                  ? (_thresholdFollows80Percent
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurfaceVariant)
+                                  : (_thresholdFollows80Percent
+                                        ? LunaBackdropStyle.glassForegroundOf(
+                                            context,
+                                          )
+                                        : LunaBackdropStyle.glassForegroundOf(
+                                            context,
+                                          ).withAlpha(0x99));
+                              return prism.PressSurface(
+                                fill: chipFill,
+                                shape: prism.AppShape.full,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8.5,
+                                  vertical: 3.5,
                                 ),
-                              ),
-                            ),
+                                onPressed: _resetThresholdTo80Percent,
+                                child: Text(
+                                  '$_thresholdPercent%',
+                                  style: TextStyle(
+                                    color: chipInk,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                           const SizedBox(width: 10.0),
                           Expanded(
@@ -1034,8 +1045,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                     ? null
                     : Padding(
                         padding: const EdgeInsets.only(top: 14.0),
-                        child: LiquidGlassCard(
-                          borderRadius: 22.0,
+                        child: LunaSurface(
+                          borderRadius: prism.AppCorner.xl,
                           rimIntensity: 0.54,
                           frostStrength: 0.40,
                           rimAngleRad: 1.15,

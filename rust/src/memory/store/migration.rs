@@ -26,7 +26,8 @@ const STICKER_HISTORY_VERSION: i64 = GROUP_PROACTIVE_VERSION + 1;
 const MEMORY_CONTEXT_VERSION: i64 = STICKER_HISTORY_VERSION + 1;
 const GROUP_PHOTO_DESC_VERSION: i64 = MEMORY_CONTEXT_VERSION + 1;
 const GROUP_HISTORY_CUT_VERSION: i64 = GROUP_PHOTO_DESC_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = GROUP_HISTORY_CUT_VERSION + 1;
+const EXPRESSION_VERSION: i64 = GROUP_HISTORY_CUT_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = EXPRESSION_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -182,7 +183,7 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
             [],
         )?;
     }
-    if version < SCHEMA_VERSION {
+    if version < EXPRESSION_VERSION {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS learned_expressions (
                 scope_type TEXT NOT NULL CHECK(scope_type IN ('dm', 'group')),
@@ -304,6 +305,7 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
             ))?;
         }
     }
+    tx.execute_batch(include_str!("continuity.sql"))?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -322,7 +324,11 @@ pub(crate) fn remove_memory_context_schema_for_test(db: &Connection) -> DbResult
 pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<()> {
     remove_group_social_schema_for_test(db)?;
     db.execute_batch(
-        "DROP VIEW hidden_group_memory_sources;
+        "DROP TRIGGER IF EXISTS revoke_note_sharing;
+         DROP TRIGGER IF EXISTS invalidate_note_review;
+         DROP TABLE IF EXISTS note_sharing;
+         DROP TABLE IF EXISTS note_context;
+         DROP VIEW hidden_group_memory_sources;
          DROP INDEX group_messages_own_recent;
          DROP INDEX memories_group_daily;
          DROP TABLE group_member_relations;

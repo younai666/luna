@@ -5,10 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
-import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/widgets/luna_surface.dart';
 
 @immutable
 class LunaDockDestination {
@@ -360,7 +361,6 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final prism.ColorScheme prismScheme = prism.Theme.of(context).colorScheme;
-    final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     final double bottomMargin = LunaFloatingNavigationDock.bottomMarginOf(
       context,
@@ -372,27 +372,32 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
     final Color foreground = isStandard
         ? prismScheme.onSurface
         : LunaBackdropStyle.glassForegroundOf(context);
-    final Color standardFill = prism.SurfaceLevel.floatingOf(prismScheme)
-        .colorOf(prismScheme)
-        .withValues(
-          alpha: overWallpaper ? (isLight ? 0.90 : 0.86) : 1.0,
-        );
+    final Color standardFill = LunaSurface.floatingFillOf(context);
+    final BorderSide standardBorder = LunaSurface.floatingBorderSideOf(
+      context,
+      alwaysOnPureBlack: true,
+    );
     final double maxDockWidth =
         _count * LunaFloatingNavigationDock._maxItemExtent +
         LunaFloatingNavigationDock._barPadding * 4.0;
 
-    final List<BoxShadow> shadows = <BoxShadow>[
-      BoxShadow(
-        color: Colors.black.withValues(alpha: isLight ? 0.11 : 0.34),
-        blurRadius: 26.0,
-        offset: const Offset(0.0, 9.0),
-      ),
-      BoxShadow(
-        color: Colors.black.withValues(alpha: isLight ? 0.05 : 0.18),
-        blurRadius: 5.0,
-        offset: const Offset(0.0, 2.0),
-      ),
-    ];
+    final List<BoxShadow> shadows = isStandard
+        ? LunaSurface.floatingShadowsOf(context, prominent: true)
+        : <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isLight ? 0.11 : 0.34),
+              blurRadius: 26.0,
+              offset: const Offset(0.0, 9.0),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isLight ? 0.05 : 0.18),
+              blurRadius: 5.0,
+              offset: const Offset(0.0, 2.0),
+            ),
+          ];
+    final OutlinedBorder outerShape = isStandard
+        ? prism.AppShape.full
+        : const StadiumBorder();
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -435,18 +440,16 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                 },
                 child: DecoratedBox(
                   key: LunaFloatingNavigationDock.dockKey,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(
-                      LunaFloatingNavigationDock.barHeight * 0.5,
-                    ),
-                    boxShadow: shadows,
+                  decoration: ShapeDecoration(
+                    shape: outerShape,
+                    shadows: shadows,
                   ),
                   child: ClipPath(
-                    clipper: const ShapeBorderClipper(shape: StadiumBorder()),
+                    clipper: ShapeBorderClipper(shape: outerShape),
                     child: _wrapBarSurface(
                       isStandard: isStandard,
                       standardFill: standardFill,
-                      prismScheme: prismScheme,
+                      standardBorder: standardBorder,
                       dpr: dpr,
                       child: Listener(
                         behavior: HitTestBehavior.opaque,
@@ -500,6 +503,9 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
                                             lift: _lift,
                                             isLight: isLight,
                                             foreground: foreground,
+                                            idleForeground: isStandard
+                                                ? prismScheme.onSurfaceVariant
+                                                : null,
                                             activeForeground: isStandard
                                                 ? prismScheme.onPrimaryContainer
                                                 : null,
@@ -530,10 +536,11 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
       ),
     );
   }
+
   Widget _wrapBarSurface({
     required bool isStandard,
     required Color standardFill,
-    required prism.ColorScheme prismScheme,
+    required BorderSide standardBorder,
     required double dpr,
     required Widget child,
   }) {
@@ -541,14 +548,7 @@ class _LunaFloatingNavigationDockState extends State<LunaFloatingNavigationDock>
       return DecoratedBox(
         decoration: ShapeDecoration(
           color: standardFill,
-          shape: StadiumBorder(
-            side: BorderSide(
-              color: prismScheme.outlineVariant.withValues(
-                alpha: prismScheme.brightness == Brightness.dark ? 0.34 : 0.26,
-              ),
-              width: 0.7,
-            ),
-          ),
+          shape: prism.AppShape.full.copyWith(side: standardBorder),
         ),
         child: child,
       );
@@ -653,9 +653,13 @@ class _CrystalLensRimPainter extends CustomPainter {
 
     final Color? tonal = standardFill;
     if (tonal != null) {
-      canvas.drawRRect(
-        pill,
-        Paint()..color = tonal.withValues(alpha: 0.92 + 0.08 * l),
+      final RSuperellipse superPill = RSuperellipse.fromRectAndRadius(
+        rect,
+        Radius.circular(radius),
+      );
+      canvas.drawRSuperellipse(
+        superPill,
+        Paint()..color = tonal.withValues(alpha: 0.94 + 0.06 * l),
       );
       return;
     }
@@ -722,6 +726,7 @@ class _DockDestinationItem extends StatelessWidget {
     required this.lift,
     required this.isLight,
     required this.foreground,
+    this.idleForeground,
     this.activeForeground,
     required this.accent,
     required this.onActivate,
@@ -734,13 +739,15 @@ class _DockDestinationItem extends StatelessWidget {
   final LunaSpringValue lift;
   final bool isLight;
   final Color foreground;
+  final Color? idleForeground;
   final Color? activeForeground;
   final Color accent;
   final VoidCallback onActivate;
 
   @override
   Widget build(BuildContext context) {
-    final Color idleColor = foreground.withValues(alpha: isLight ? 0.58 : 0.62);
+    final Color idleColor =
+        idleForeground ?? foreground.withValues(alpha: isLight ? 0.58 : 0.62);
     // Keep high legibility on both light and dark backdrops.
     final Color activeColor = activeForeground ?? foreground;
 

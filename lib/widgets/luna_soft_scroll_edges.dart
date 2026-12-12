@@ -6,15 +6,8 @@ import 'package:flutter/rendering.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 
-/// Applies Luna's GPU separable progressive blur + adaptive edge dissolve
-/// (`shaders/soft_scroll_edge.frag`) to both the top header zone and bottom
-/// floating dock zone of scrollable screens.
-///
-/// - On solid backdrops (OLED black, warm ivory light, or any custom color):
-///   runs the exact 2-pass `ImageFilter.shader` progressive blur + color-matched
-///   fade used in [LunaChatFeed], falling back to smooth cubic scrims on Skia.
-/// - On custom wallpaper backdrops: uses an 8-stop cubic `ShaderMask(dstIn)`
-///   alpha dissolve so scrolling content melts cleanly into the wallpaper.
+/// Shared scroll fades for the navigation dock and chat composer. Only solid
+/// Liquid Glass pages use the two-pass blur; wallpapers use an alpha mask.
 class LunaSoftScrollEdges extends StatefulWidget {
   const LunaSoftScrollEdges({
     super.key,
@@ -23,7 +16,20 @@ class LunaSoftScrollEdges extends StatefulWidget {
     required this.bottomBarMargin,
     this.hasWallpaper = false,
     required this.child,
-  });
+  }) : _chatCanvas = null;
+
+  const LunaSoftScrollEdges.chat({
+    super.key,
+    required Color canvas,
+    required this.bottomBarHeight,
+    required this.bottomBarMargin,
+    required this.hasWallpaper,
+    required this.child,
+  }) : _chatCanvas = canvas,
+       topCrispOffset = 100.0;
+
+  final Color? _chatCanvas;
+  bool get _isChat => _chatCanvas != null;
 
   /// Distance below `MediaQuery.paddingOf(context).top` where content becomes
   /// 100% sharp (e.g. `86.0` for the Luna home header).
@@ -52,6 +58,14 @@ typedef _EdgeKey = ({
   double barTop,
   double barBottom,
   Color canvas,
+  bool isChat,
+});
+
+typedef _FadeBounds = ({
+  double topZero,
+  double topFull,
+  double bottomFull,
+  double bottomZero,
 });
 
 class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
@@ -64,13 +78,35 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
   _EdgeKey? _cachedKey;
   (ui.ImageFilter, ui.ImageFilter)? _cachedFilters;
 
+  (_FadeBounds, double, Color)? _scrimKey;
+  List<Widget> _solidScrims = const [];
+
+  bool _shaderEnabled = false;
+  bool _shaderLoading = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool enabled =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    if (enabled == _shaderEnabled) return;
+    _shaderEnabled = enabled;
+    if (!enabled) {
+      _hShader?.dispose();
+      _vShader?.dispose();
+      _hShader = null;
+      _vShader = null;
+      _program = null;
+      _cachedKey = null;
+      _cachedFilters = null;
+      return;
+    }
     _initShader(LiquidGlassShaderCache.softEdgeCached);
-    if (_program == null) {
+    if (_program == null && !_shaderLoading) {
+      _shaderLoading = true;
       LiquidGlassShaderCache.loadSoftEdge().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
+        _shaderLoading = false;
+        if (mounted && _shaderEnabled && p != null) {
           setState(() => _initShader(p));
         }
       });
@@ -103,10 +139,8 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
       topCrisp + 1.0,
       h - 1.0,
     );
-    final double legacyBotCrisp = (key.barTop - 48.0).clamp(
-      topCrisp + 1.0,
-      h - 1.0,
-    );
+    final double legacyBotCrisp = (key.barTop - (key.isChat ? 52.0 : 48.0))
+        .clamp(topCrisp + 1.0, h - 1.0);
 
     ui.ImageFilter pass(ui.FragmentShader shader, double axisX, double axisY) {
       shader
@@ -129,6 +163,33 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     return (pass(_hShader!, 1.0, 0.0), pass(_vShader!, 0.0, 1.0));
   }
 
+  // The composer and floating dock intentionally have different clearances.
+  _FadeBounds _fadeBounds(
+    double h,
+    double safeTop,
+    double topCrisp,
+    double barTop,
+  ) {
+    final chat = widget._isChat;
+    final topInset = chat ? 34.0 : (widget.hasWallpaper ? 26.0 : 24.0);
+    final topZero = (safeTop + topInset).clamp(0.0, h * (chat ? 0.44 : 0.40));
+    final topFull = (chat ? safeTop + 88.0 : topCrisp).clamp(
+      topZero + 1.0,
+      h * (chat ? 0.48 : 0.46),
+    );
+    final bottomFull = (barTop - (chat ? 30.0 : _bottomLeadDp)).clamp(
+      topFull + 1.0,
+      h - 1.0,
+    );
+    final bottomZero = (barTop + (chat ? 4.0 : 8.0)).clamp(bottomFull + 1.0, h);
+    return (
+      topZero: topZero,
+      topFull: topFull,
+      bottomFull: bottomFull,
+      bottomZero: bottomZero,
+    );
+  }
+
   ui.Shader _buildWallpaperDissolveShader({
     required Rect bounds,
     required double safeTop,
@@ -136,19 +197,11 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     required double barTop,
   }) {
     final double h = bounds.height;
-    if (h <= 1.0) {
-      return const LinearGradient(
-        colors: <Color>[Colors.white, Colors.white],
-      ).createShader(bounds);
+    if (h < 25.0) {
+      return const LinearGradient(colors: <Color>[Colors.white, Colors.white])
+          .createShader(bounds);
     }
-    final double topZeroY = (safeTop + 26.0).clamp(0.0, h * 0.40);
-    final double topFullY = topCrisp.clamp(topZeroY + 1.0, h * 0.46);
-    final double botFullY = (barTop - _bottomLeadDp).clamp(
-      topFullY + 1.0,
-      h - 1.0,
-    );
-    final double botZeroY = (barTop + 8.0).clamp(botFullY + 1.0, h);
-
+    final fade = _fadeBounds(h, safeTop, topCrisp, barTop);
     final List<Color> colors = <Color>[];
     final List<double> stops = <double>[];
     void addStop(double y, double alpha) {
@@ -157,20 +210,20 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     }
 
     addStop(0.0, 0.0);
-    addStop(topZeroY, 0.0);
+    addStop(fade.topZero, 0.0);
     for (int i = 1; i < _rampSamples; i++) {
       final double t = i / _rampSamples;
       final double eased = t * t * (3.0 - 2.0 * t);
-      addStop(ui.lerpDouble(topZeroY, topFullY, t)!, eased);
+      addStop(ui.lerpDouble(fade.topZero, fade.topFull, t)!, eased);
     }
-    addStop(topFullY, 1.0);
-    addStop(botFullY, 1.0);
+    addStop(fade.topFull, 1.0);
+    addStop(fade.bottomFull, 1.0);
     for (int i = 1; i < _rampSamples; i++) {
       final double t = i / _rampSamples;
       final double eased = 1.0 - t * t * (3.0 - 2.0 * t);
-      addStop(ui.lerpDouble(botFullY, botZeroY, t)!, eased);
+      addStop(ui.lerpDouble(fade.bottomFull, fade.bottomZero, t)!, eased);
     }
-    addStop(botZeroY, 0.0);
+    addStop(fade.bottomZero, 0.0);
     addStop(h, 0.0);
 
     return LinearGradient(
@@ -182,117 +235,87 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     ).createShader(bounds);
   }
 
-  Widget _buildSolidFallback({
-    required double height,
-    required double safeTop,
-    required double topCrisp,
-    required double barTop,
-    required Color canvas,
-  }) {
-    if (height < 25.0) return widget.child;
-    final double topZeroY = (safeTop + 24.0).clamp(0.0, height * 0.40);
-    final double topFullY = topCrisp.clamp(topZeroY + 1.0, height * 0.46);
-    final double botFullY = (barTop - _bottomLeadDp).clamp(
-      topFullY + 1.0,
-      height - 1.0,
-    );
-    final double botZeroY = (barTop + 8.0).clamp(botFullY + 1.0, height);
-    final double botSpan = height - botFullY;
-
-    final List<Color> topColors = <Color>[canvas, canvas];
-    final List<double> topStops = <double>[0.0, topZeroY / topFullY];
+  List<Widget> _buildSolidScrims(
+    _FadeBounds fade,
+    double height,
+    Color canvas,
+  ) {
+    final bottomHeight = height - fade.bottomFull;
+    final topColors = [canvas, canvas];
+    final topStops = [0.0, fade.topZero / fade.topFull];
+    final bottomColors = [canvas.withValues(alpha: 0.0)];
+    final bottomStops = [0.0];
     for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = 1.0 - t * t * (3.0 - 2.0 * t);
-      topStops.add(ui.lerpDouble(topZeroY, topFullY, t)! / topFullY);
-      topColors.add(canvas.withValues(alpha: eased));
+      final t = i / _rampSamples;
+      final eased = t * t * (3.0 - 2.0 * t);
+      final top = ui.lerpDouble(fade.topZero, fade.topFull, t)!;
+      final bottom = ui.lerpDouble(fade.bottomFull, fade.bottomZero, t)!;
+      topStops.add(top / fade.topFull);
+      topColors.add(canvas.withValues(alpha: 1.0 - eased));
+      bottomStops.add((bottom - fade.bottomFull) / bottomHeight);
+      bottomColors.add(canvas.withValues(alpha: eased));
     }
     topStops.add(1.0);
     topColors.add(canvas.withValues(alpha: 0.0));
+    bottomStops.add((fade.bottomZero - fade.bottomFull) / bottomHeight);
+    bottomStops.add(1.0);
+    bottomColors.add(canvas);
+    bottomColors.add(canvas);
 
-    final List<Color> botColors = <Color>[canvas.withValues(alpha: 0.0)];
-    final List<double> botStops = <double>[0.0];
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = t * t * (3.0 - 2.0 * t);
-      botStops.add((ui.lerpDouble(botFullY, botZeroY, t)! - botFullY) / botSpan);
-      botColors.add(canvas.withValues(alpha: eased));
-    }
-    botStops.add((botZeroY - botFullY) / botSpan);
-    botColors.add(canvas);
-    botStops.add(1.0);
-    botColors.add(canvas);
-
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        widget.child,
-        Positioned(
-          top: 0.0,
-          left: 0.0,
-          right: 0.0,
-          height: topFullY,
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: topColors,
-                  stops: topStops,
-                ),
-              ),
+    Widget scrim(
+      double top,
+      double span,
+      List<Color> colors,
+      List<double> stops,
+    ) => Positioned(
+      top: top,
+      left: 0,
+      right: 0,
+      height: span,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: colors,
+              stops: stops,
             ),
           ),
         ),
-        Positioned(
-          top: botFullY,
-          left: 0.0,
-          right: 0.0,
-          height: botSpan,
-          child: IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: botColors,
-                  stops: botStops,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+      ),
     );
+
+    return [
+      scrim(0, fade.topFull, topColors, topStops),
+      scrim(fade.bottomFull, bottomHeight, bottomColors, bottomStops),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final double safeTop = MediaQuery.paddingOf(context).top;
-    final Color canvas =
-        LunaBackdropStyle.solidColorOf(context) ?? LunaColors.pureBlack;
+    final chat = widget._isChat;
+    final safeTop = chat
+        ? MediaQuery.viewPaddingOf(context).top
+        : MediaQuery.paddingOf(context).top;
+    final canvas =
+        widget._chatCanvas ??
+        LunaBackdropStyle.solidColorOf(context) ??
+        LunaColors.pureBlack;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final double h = constraints.maxHeight;
-        if (!h.isFinite || h < 48.0) return widget.child;
+        if (!h.isFinite || h < (chat ? 25.0 : 48.0)) return widget.child;
 
-        final double topCrisp = (safeTop + widget.topCrispOffset).clamp(
-          safeTop + 16.0,
-          h * 0.45,
-        );
-        final double barTop =
-            (h - widget.bottomBarMargin - widget.bottomBarHeight).clamp(
-              topCrisp + 2.0,
-              h,
-            );
-        final double barBottom = (barTop + widget.bottomBarHeight).clamp(
-          barTop + 1.0,
-          h,
-        );
+        final topCrisp = chat
+            ? safeTop + widget.topCrispOffset
+            : (safeTop + widget.topCrispOffset).clamp(safeTop + 16.0, h * 0.45);
+        final barTop = (h - widget.bottomBarMargin - widget.bottomBarHeight)
+            .clamp(chat ? 0.0 : topCrisp + 2.0, h);
 
-        if (!widget.hasWallpaper &&
+        if (_shaderEnabled &&
+            !widget.hasWallpaper &&
             _hShader != null &&
             _vShader != null &&
             ui.ImageFilter.isShaderFilterSupported &&
@@ -302,7 +325,8 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
             safeTop: safeTop,
             topCrisp: topCrisp,
             barTop: barTop,
-            barBottom: barBottom,
+            barBottom: (barTop + widget.bottomBarHeight).clamp(barTop + 1.0, h),
+            isChat: chat,
             canvas: canvas,
           );
           if (_cachedKey != key) {
@@ -310,6 +334,14 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
             _cachedKey = key;
           }
           final (horizontal, vertical) = _cachedFilters!;
+          final blurred = LunaSoftEdgePass(
+            filter: vertical,
+            child: LunaSoftEdgePass(
+              filter: horizontal,
+              child: ColoredBox(color: canvas, child: widget.child),
+            ),
+          );
+          if (chat) return blurred;
           final double headerFadeHeight = (safeTop + 74.0).clamp(
             safeTop + 32.0,
             h * 0.35,
@@ -317,13 +349,7 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
           return Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              LunaSoftEdgePass(
-                filter: vertical,
-                child: LunaSoftEdgePass(
-                  filter: horizontal,
-                  child: ColoredBox(color: canvas, child: widget.child),
-                ),
-              ),
+              blurred,
               Positioned(
                 top: 0.0,
                 left: 0.0,
@@ -365,12 +391,15 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
           );
         }
 
-        return _buildSolidFallback(
-          height: h,
-          safeTop: safeTop,
-          topCrisp: topCrisp,
-          barTop: barTop,
-          canvas: canvas,
+        final fade = _fadeBounds(h, safeTop, topCrisp, barTop);
+        final key = (fade, h, canvas);
+        if (_scrimKey != key) {
+          _solidScrims = _buildSolidScrims(fade, h, canvas);
+          _scrimKey = key;
+        }
+        return Stack(
+          fit: StackFit.expand,
+          children: [widget.child, ..._solidScrims],
         );
       },
     );
@@ -378,7 +407,11 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
 }
 
 class LunaSoftEdgePass extends SingleChildRenderObjectWidget {
-  const LunaSoftEdgePass({super.key, required this.filter, required super.child});
+  const LunaSoftEdgePass({
+    super.key,
+    required this.filter,
+    required super.child,
+  });
 
   final ui.ImageFilter filter;
 

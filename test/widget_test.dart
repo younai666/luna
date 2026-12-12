@@ -29,7 +29,6 @@ import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_composer_drawer.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
@@ -38,6 +37,7 @@ import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
@@ -167,6 +167,41 @@ void main() {
     });
   });
   tearDown(() => messenger.setMockMethodCallHandler(vault, null));
+
+  testWidgets('Chinese locale supports chat, nickname and Moments editors', (
+    tester,
+  ) async {
+    tester.platformDispatcher.localesTestValue = const [Locale('zh', 'CN')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await tester.pumpWidget(const LunaApp());
+    await tester.pumpAndSettle();
+
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await _openRoleChat(tester);
+    final editor = find.byType(EditableText);
+    expect(
+      Localizations.localeOf(tester.element(editor)),
+      const Locale('zh', 'CN'),
+    );
+    await tester.enterText(editor, '你好');
+    await tester.enterText(editor, '');
+    await tap(find.byKey(LunaChatScreen.backButtonKey));
+    await tap(find.byKey(LunaHomePage.tabMeKey));
+    await tap(find.byKey(SettingsScreen.nicknameKey));
+    await tester.enterText(editor, '白茶');
+    await tap(find.text('取消'));
+    await tap(find.byKey(LunaHomePage.tabMomentsKey));
+    await tap(find.byTooltip('发布动态'));
+    await tap(find.text('发文字'));
+    await tester.enterText(editor, '今天晴天');
+    expect(find.text('今天晴天'), findsOneWidget);
+    await tap(find.text('取消'));
+    expect(editor, findsNothing);
+  });
 
   testWidgets(
     'home background follows all tabs and settings, independently of chat',
@@ -735,7 +770,7 @@ void main() {
       final Text userText = tester.widget<Text>(
         find.descendant(of: _findUserBubbles(), matching: find.text('你好 Luna')),
       );
-      expect(userText.style?.color, LunaColors.onFill(chatTheme.userBubbleColor));
+      expect(userText.style?.color, chatTheme.userBubbleForeground);
 
       // The user bubble is immediate while the merge window is open.
       await tester.pump(const Duration(milliseconds: 250));
@@ -753,12 +788,7 @@ void main() {
       expect(aiDecoration.color, chatTheme.aiBubbleColor);
       expect(aiDecoration.boxShadow, isNull);
       expect(aiDecoration.borderRadius, BorderRadius.circular(22.0));
-      final Border aiBorder = aiDecoration.border! as Border;
-      expect(
-        aiBorder.top.color,
-        LunaColors.bubbleBorder(chatTheme.aiBubbleColor, isUser: false),
-      );
-      expect(aiBorder.top.width, closeTo(0.6, 0.01));
+      expect(aiDecoration.border, isNull);
 
       final Align aiAlign = tester.widget<Align>(
         find.ancestor(of: _findAiBubbles(), matching: find.byType(Align)).first,
@@ -769,7 +799,7 @@ void main() {
         find.descendant(of: _findAiBubbles(), matching: find.byType(Text)),
       );
       expect(aiText.data, '在的呀，今天想聊点什么？');
-      expect(aiText.style?.color, LunaColors.onFill(chatTheme.aiBubbleColor));
+      expect(aiText.style?.color, chatTheme.aiBubbleForeground);
       expect(aiText.textWidthBasis, TextWidthBasis.longestLine);
     },
   );
@@ -1256,8 +1286,8 @@ void main() {
       expect(find.text('测试连接'), findsOneWidget);
 
       final Set<double> rimAngles = tester
-          .widgetList<LiquidGlassCard>(find.byType(LiquidGlassCard))
-          .map((LiquidGlassCard c) => c.rimAngleRad)
+          .widgetList<LunaSurface>(find.byType(LunaSurface))
+          .map((LunaSurface c) => c.rimAngleRad)
           .toSet();
       expect(rimAngles.length, greaterThanOrEqualTo(3));
 
@@ -1412,7 +1442,7 @@ void main() {
       expect(find.text('主题'), findsOneWidget);
       final transferCard = find.ancestor(
         of: find.byKey(SettingsScreen.aboutRowKey),
-        matching: find.byType(LiquidGlassCard),
+        matching: find.byType(LunaSurface),
       );
       final actions = find.descendant(
         of: transferCard,
@@ -1420,7 +1450,7 @@ void main() {
       );
       expect(
         tester.widgetList<LunaSettingsRow>(actions).map((row) => row.title),
-        ['角色卡导出', '角色卡导入', '检查更新', '全局日志', '关于 Luna'],
+        ['备份与恢复', '检查更新', '全局日志', '关于 Luna'],
       );
 
       await tester.tap(find.byKey(SettingsScreen.personaEntryKey));

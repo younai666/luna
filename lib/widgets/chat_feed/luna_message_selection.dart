@@ -265,9 +265,7 @@ class _AiInlineSelectableTextState extends State<_AiInlineSelectableText> {
 
   @override
   Widget build(BuildContext context) {
-    final Color accent = Color(
-      LunaRustBridge.appearanceConfig.value.accentColor,
-    );
+    final Color accent = LunaThemeScope.of(context).accentColor;
     // The overlay needs the chat's backdrop style for both the glass and text.
     return OverlayPortal(
       controller: _selectionPortal,

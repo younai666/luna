@@ -54,8 +54,8 @@ class LunaHomePage extends StatefulWidget {
 class _LunaHomePageState extends State<LunaHomePage>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   static const int _tabCount = 3;
-  static const Duration _tabFadeInDuration = Duration(milliseconds: 260);
-  static const Duration _tabFadeOutDuration = Duration(milliseconds: 210);
+  static const Duration _tabFadeInDuration = prism.fadeTabDuration;
+  static const Duration _tabFadeOutDuration = Duration(milliseconds: 160);
 
   late final LunaChatEngine _engine;
   late final LunaGroupChats _groups;
@@ -281,9 +281,9 @@ class _LunaHomePageState extends State<LunaHomePage>
       if (disable) {
         ctrl.value = i == nextIndex ? 1.0 : 0.0;
       } else if (i == nextIndex) {
-        ctrl.animateTo(1.0, curve: Curves.easeOutCubic);
+        ctrl.animateTo(1.0, curve: prism.Easing.standardDecelerate);
       } else {
-        ctrl.animateTo(0.0, curve: Curves.easeInOutCubic);
+        ctrl.animateTo(0.0, curve: prism.fadeTabCurve);
       }
     }
   }
@@ -500,8 +500,8 @@ class _LunaHomePageState extends State<LunaHomePage>
             children: <Widget>[
               Positioned.fill(
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
+                  duration: context.motionDuration(prism.fadeTabDuration),
+                  curve: prism.Easing.standardDecelerate,
                   color: homeBackdropColor,
                 ),
               ),
@@ -583,22 +583,26 @@ class _LunaCrossFadeTabSlot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool disable = MediaQuery.disableAnimationsOf(context);
     return AnimatedBuilder(
       animation: animation,
       child: RepaintBoundary(child: child),
       builder: (context, cachedChild) {
         final double v = animation.value.clamp(0.0, 1.0);
         final bool hidden = !active && v <= 0.004;
+        final double scale = disable || !active ? 1.0 : 0.985 + 0.015 * v;
+        // Removing the transform at rest would remount the entire tab.
+        final slot = Transform.scale(
+          scale: scale,
+          child: Opacity(opacity: v, child: cachedChild),
+        );
         return Offstage(
           offstage: hidden,
           child: TickerMode(
             enabled: !hidden,
             child: IgnorePointer(
               ignoring: !active,
-              child: ExcludeSemantics(
-                excluding: !active,
-                child: Opacity(opacity: v, child: cachedChild),
-              ),
+              child: ExcludeSemantics(excluding: !active, child: slot),
             ),
           ),
         );

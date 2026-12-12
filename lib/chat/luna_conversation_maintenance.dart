@@ -350,7 +350,14 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.memoryFailed);
     }
-    return 0;
+    // A stale index is not permission to materialize an unbounded transcript.
+    // Keep the latest complete exchanges until reconciliation catches up.
+    final floor = math.max(0, messages.length - 128);
+    if (floor == 0) return 0;
+    for (var i = floor; i < messages.length; i++) {
+      if (messages[i].isUser && !messages[i - 1].isUser) return i;
+    }
+    return floor;
   }
 
   void _scheduleReflection(String cardId, {bool doNow = false}) {

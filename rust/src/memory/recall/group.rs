@@ -16,6 +16,8 @@ use super::{
 // A cleared, expired or withdrawn private source cannot cross into a group.
 const PUBLIC_DM_FACT: &str = "m.source_scope='dm' AND m.group_summary IS NOT NULL
     AND m.kind=0 AND m.emotion<4
+    AND EXISTS(SELECT 1 FROM note_sharing p WHERE p.card_id=m.card_id AND p.note_id=m.note_id
+        AND 'group:'||p.group_id=:group_scope)
     AND EXISTS(SELECT 1 FROM memory_evidence e WHERE e.card_id=m.card_id AND e.note_id=m.note_id)
     AND NOT EXISTS(
         SELECT 1 FROM memory_evidence e
@@ -136,7 +138,7 @@ pub(crate) fn group_dialogue_context(
         ))?;
         for note in statement.query_map(
             named_params! {
-                ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":words": words,
+                ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":words": words, ":group_scope": group_scope,
             },
             Memory::read,
         )? {
@@ -215,7 +217,7 @@ pub(crate) fn group_dialogue_context(
     ))?;
     for summary in daily.query_map(
         named_params! {
-            ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":after": after,
+            ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":after": after, ":group_scope": group_scope,
         },
         |r| r.get::<_, String>(0),
     )? {

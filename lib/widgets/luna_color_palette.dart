@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/theme/luna_monet.dart';
@@ -10,6 +11,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 /// A transient preview. Only the explicit check button returns a color to save.
 Future<Color?> showLunaColorPalette(
@@ -176,41 +178,82 @@ class _LunaColorPaletteState extends State<_LunaColorPalette> {
       solidColor: effectiveBackdrop,
       child: Builder(
         builder: (context) {
+          final bool isStandard =
+              LunaThemeScope.surfaceStyleOf(context) ==
+              LunaSurfaceStyle.standard;
+          final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
           final foreground = LunaBackdropStyle.glassForegroundOf(context);
+          final Widget inner = Material(
+            type: MaterialType.transparency,
+            child: Column(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: _buildColorPlane(color),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                SizedBox(
+                  height: 46,
+                  child: Row(
+                    children: [
+                      Expanded(child: _buildHueSlider()),
+                      Semantics(
+                        button: true,
+                        label: '应用颜色',
+                        child: Tooltip(
+                          message: '应用颜色',
+                          child: SizedBox.square(
+                            dimension: 38,
+                            child: prism.PressSurface(
+                              key: const Key('luna_color_palette_apply'),
+                              fill: isStandard
+                                  ? scheme.primaryContainer
+                                  : foreground.withValues(alpha: 0.14),
+                              shape: const CircleBorder(),
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                Navigator.of(context).pop(color);
+                              },
+                              child: Center(
+                                child: LunaGlyph.check(
+                                  size: 18,
+                                  color: isStandard
+                                      ? scheme.onPrimaryContainer
+                                      : foreground,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+          if (isStandard) {
+            return LunaSurface(
+              level: prism.SurfaceLevel.floatingOf(scheme),
+              borderRadius: prism.AppCorner.xxl,
+              borderSide: LunaSurface.floatingBorderSideOf(
+                context,
+                alwaysOnPureBlack: true,
+              ),
+              shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
+              padding: const EdgeInsets.fromLTRB(13, 13, 11, 7),
+              child: inner,
+            );
+          }
           return LiquidGlassCard(
             borderRadius: 30,
             padding: const EdgeInsets.fromLTRB(13, 13, 9, 7),
             rimIntensity: 0.70,
             frostStrength: 0.62,
             rimAngleRad: -0.34,
-            child: Material(
-              type: MaterialType.transparency,
-              child: Column(
-                children: [
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: _buildColorPlane(color),
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  SizedBox(
-                    height: 46,
-                    child: Row(
-                      children: [
-                        Expanded(child: _buildHueSlider()),
-                        IconButton(
-                          key: const Key('luna_color_palette_apply'),
-                          tooltip: '应用颜色',
-                          onPressed: () => Navigator.of(context).pop(color),
-                          icon: LunaGlyph.check(size: 19, color: foreground),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            child: inner,
           );
         },
       ),

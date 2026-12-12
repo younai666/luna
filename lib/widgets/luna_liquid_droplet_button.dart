@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 double _dropletContentOpacity(double progress) => Curves.easeOutCubic.transform(
   ((progress.clamp(0.0, 1.0) - 0.16) / 0.46).clamp(0.0, 1.0),
@@ -550,6 +552,81 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
   @override
   Widget build(BuildContext context) {
     final Color ink = LunaBackdropStyle.glassForegroundOf(context);
+    if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
+      return prism.PopupAnchor(
+        placement: prism.PopupPlacement.overAnchorEnd,
+        targetBuilder: (VoidCallback open) => LiquidGlassCircleButton(
+          key: widget.buttonKey,
+          size: widget.size,
+          rimIntensity: widget.rimIntensity,
+          rimAngleRad: widget.rimAngleRad,
+          motion: LiquidButtonMotion.composeJelly,
+          semanticsLabel: widget.semanticsLabel,
+          onTap: () {
+            if (!widget.enabled) return;
+            open();
+          },
+          child: widget.iconBuilder(context, ink),
+        ),
+        popupBuilder: (BuildContext popupContext) {
+          final List<LunaFluidMenuAction<T>> actions = widget.actionsBuilder(
+            popupContext,
+          );
+          final prism.ColorScheme scheme = prism.Theme.of(
+            popupContext,
+          ).colorScheme;
+          final Color textInk = scheme.onSurface;
+          final Color danger = scheme.error;
+          final Color disabledInk = scheme.onSurfaceVariant.withValues(
+            alpha: 0.45,
+          );
+          return SizedBox(
+            width: widget.menuWidth,
+            child: LunaSurface(
+              key: widget.menuKey,
+              level: prism.SurfaceLevel.floatingOf(scheme),
+              borderRadius: prism.AppCorner.xl,
+              borderSide: LunaSurface.floatingBorderSideOf(
+                popupContext,
+                alwaysOnPureBlack: true,
+              ),
+              shadows: LunaSurface.floatingShadowsOf(
+                popupContext,
+                prominent: true,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (int i = 0; i < actions.length; i++) ...[
+                    if (i > 0) const LunaGlassCardDivider(),
+                    LunaFluidMenuRow(
+                      key: actions[i].itemKey,
+                      icon: actions[i].icon(
+                        !actions[i].enabled
+                            ? disabledInk
+                            : (actions[i].destructive ? danger : textInk),
+                      ),
+                      label: actions[i].label,
+                      color: !actions[i].enabled
+                          ? disabledInk
+                          : (actions[i].destructive ? danger : textInk),
+                      onTap: (actions[i].enabled && actions[i].dismissOnTap)
+                          ? () {
+                              Navigator.of(popupContext).pop();
+                              widget.onSelected(actions[i].value);
+                            }
+                          : null,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
+
     return KeyedSubtree(
       key: _anchorKey,
       child: Visibility(

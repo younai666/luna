@@ -1,13 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
-import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -109,6 +110,8 @@ class _LunaChatScreenState extends State<LunaChatScreen>
       if (nav != null && nav.canPop()) {
         nav.maybePop();
       }
+    } else if (_feedView.value.conversationId == null) {
+      _feedView.value = _currentFeed;
     }
   }
 
@@ -228,9 +231,31 @@ class _LunaChatScreenState extends State<LunaChatScreen>
     unawaited(_composerDrafts.flush());
   }
 
+  bool _readyToSend() {
+    if (Platform.isAndroid &&
+        widget.engine.chatCompletion == null &&
+        !LunaRustBridge.hasNativeEngine) {
+      showLunaToast(context, '聊天引擎尚未就绪，请稍后重试', isError: true);
+      return false;
+    }
+    if (widget.engine.chatCompletion != null ||
+        !LunaRustBridge.hasNativeEngine ||
+        LunaRustBridge.isLiveProviderReadyFor(widget.cardId)) {
+      return true;
+    }
+    closeComposer();
+    unawaited(_composerDrafts.flush());
+    Navigator.of(context).push<void>(
+      LunaGlassPageRoute<void>(
+        builder: (_) => TextModelConfigScreen(cardId: widget.cardId),
+      ),
+    );
+    return false;
+  }
+
   bool _handleSend(LunaOutgoingMessage message) {
     final String? scope = _composerScope;
-    if (!_canSend || scope == null) {
+    if (!_canSend || scope == null || !_readyToSend()) {
       return false;
     }
     final photos = _composerPhotos;
@@ -290,7 +315,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
       onPopInvokedWithResult: _handleBackInvoked,
       child: Scaffold(
         key: LunaChatScreen.screenKey,
-        backgroundColor: LunaColors.pureBlack,
+        backgroundColor: LunaThemeScope.of(context).chatBackgroundColor,
         resizeToAvoidBottomInset: false,
         body: LunaPageBackdrop(
           isChat: true,
@@ -357,6 +382,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                             onCamera: () => _attachComposerPhoto(capture: true),
                             onManageStickers: openStickerLibrary,
                             onSticker: (item) {
+                              if (!_readyToSend()) return;
                               HapticFeedback.lightImpact();
                               unawaited(
                                 widget.engine.sendSticker(widget.cardId, item),
@@ -416,41 +442,27 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                       child: _ConversationDisplayName(
                         cardId: widget.cardId,
                         builder: (context, name) {
-                          return ValueListenableBuilder<AppearanceConfigDto>(
-                            valueListenable: LunaRustBridge.appearanceConfig,
-                            builder:
-                                (
-                                  BuildContext context,
-                                  AppearanceConfigDto appearance,
-                                  _,
-                                ) {
-                                  final double screenW = MediaQuery.sizeOf(
-                                    context,
-                                  ).width;
-                                  final double maxPillW = (screenW - 144.0)
-                                      .clamp(164.0, 264.0);
-                                  return ValueListenableBuilder<
-                                    LunaTopPillStatus
-                                  >(
-                                    valueListenable:
-                                        widget.engine.topPillStatus,
-                                    builder: (context, status, _) =>
-                                        LunaTopStatusLiquidPill(
-                                          key: LunaChatScreen
-                                              .topCenterCapsuleKey,
-                                          displayName: name,
-                                          isTyping:
-                                              status != LunaTopPillStatus.idle,
-                                          status: status,
-                                          accentColor: Color(
-                                            appearance.accentColor,
-                                          ),
-                                          height: _topButtonSize,
-                                          minWidth: 96.0,
-                                          maxWidth: maxPillW,
-                                        ),
-                                  );
-                                },
+                          final double screenW = MediaQuery.sizeOf(context)
+                              .width;
+                          final double maxPillW = (screenW - 144.0).clamp(
+                            164.0,
+                            264.0,
+                          );
+                          final Color accent = LunaThemeScope.of(context)
+                              .accentColor;
+                          return ValueListenableBuilder<LunaTopPillStatus>(
+                            valueListenable: widget.engine.topPillStatus,
+                            builder: (context, status, _) =>
+                                LunaTopStatusLiquidPill(
+                                  key: LunaChatScreen.topCenterCapsuleKey,
+                                  displayName: name,
+                                  isTyping: status != LunaTopPillStatus.idle,
+                                  status: status,
+                                  accentColor: accent,
+                                  height: _topButtonSize,
+                                  minWidth: 96.0,
+                                  maxWidth: maxPillW,
+                                ),
                           );
                         },
                       ),

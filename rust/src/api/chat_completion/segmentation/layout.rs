@@ -212,6 +212,34 @@ fn pause_offsets(text: &str, sentence_pauses: bool) -> Option<Vec<usize>> {
     closers.is_empty().then_some(cuts)
 }
 
+/// A narrow fast path: complete, independently punctuated sentences only.
+/// Commas, fragments, abbreviations, quotes and complex layouts stay with the model.
+pub(super) fn complete_sentences(text: &str) -> Option<Vec<String>> {
+    if protected(text)
+        || !text.ends_with(['。', '？', '！'])
+        || text.contains([
+            '，', ',', '；', '…', '：', '.', '“', '”', '「', '」', '‘', '’', '\"', '\n',
+        ])
+    {
+        return None;
+    }
+    let cuts = pause_offsets(text, true)?;
+    if !(1..=2).contains(&cuts.len()) {
+        return None;
+    }
+    let mut start = 0;
+    let mut result = Vec::new();
+    for end in cuts.into_iter().chain(std::iter::once(text.len())) {
+        let part = text[start..end].trim();
+        if !part.ends_with(['。', '？', '！']) || !(6..=26).contains(&part.chars().count()) {
+            return None;
+        }
+        result.push(part.to_owned());
+        start = end;
+    }
+    Some(result)
+}
+
 /// Only short, unbroken conversational speech with several distinct breaths qualifies.
 pub(super) fn clause_split(text: &str) -> Option<Vec<String>> {
     let size = text.chars().filter(|c| !c.is_whitespace()).count();

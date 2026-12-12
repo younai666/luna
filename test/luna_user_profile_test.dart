@@ -6,8 +6,8 @@ import 'package:luna/services/luna_user_profile.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 class _UserProfileApi extends Fake implements RustLibApi {
   _UserProfileApi({required this.gender});
@@ -64,12 +64,12 @@ void main() {
       final gender = find.byKey(SettingsScreen.genderKey);
       final card = find.ancestor(
         of: nickname,
-        matching: find.byType(LiquidGlassCard),
+        matching: find.byType(LunaSurface),
       );
       final male = find.descendant(of: gender, matching: find.text('男'));
       final female = find.descendant(of: gender, matching: find.text('女'));
-      int selectedIndex() =>
-          tester.widget<LunaSlidingLiquidSegment>(gender).selectedIndex;
+      String selectedGender() =>
+          tester.widget<LunaPrismSegmentedControl<String>>(gender).value;
 
       expect(
         find.descendant(of: nickname, matching: find.text('白茶')),
@@ -84,28 +84,24 @@ void main() {
         tester.getBottomLeft(nickname).dy,
         lessThan(tester.getTopLeft(gender).dy),
       );
-      expect(selectedIndex(), storedGender.isEmpty ? -1 : 1);
-      expect(
-        tester.widget<LunaSlidingLiquidSegment>(gender).accent,
-        LunaColors.accentOnFill(accent, Color(background)),
-      );
+      expect(selectedGender(), storedGender);
 
       await tester.tap(male);
       await tester.pumpAndSettle();
-      expect(selectedIndex(), 0);
+      expect(selectedGender(), '男');
       await tester.tap(female);
       await tester.pumpAndSettle();
-      expect(selectedIndex(), 1);
+      expect(selectedGender(), '女');
       await tester.tap(female);
       await tester.pumpAndSettle();
-      expect(selectedIndex(), -1);
+      expect(selectedGender(), '');
       expect(api.genderWrites, ['男', '女', '']);
 
       await tester.tap(male);
       await tester.tap(male);
       await tester.pumpAndSettle();
       expect(api.genderWrites, ['男', '女', '', '男', '']);
-      expect(selectedIndex(), -1);
+      expect(selectedGender(), '');
       expect(tester.takeException(), isNull);
     });
   }

@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/theme/luna_monet.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -13,6 +17,13 @@ Future<void> showLunaPhotoViewer(
   Object heroTag,
 ) {
   final reducedMotion = MediaQuery.disableAnimationsOf(context);
+  final LunaResolvedTheme viewerTheme = LunaThemeResolver.resolve(
+    LunaRustBridge.appearanceConfig.value,
+    platformBrightness: Brightness.dark,
+    systemAccent: LunaMonetService.systemAccent.value,
+    preferChatWallpaper: true,
+    brightnessOverride: Brightness.dark,
+  );
   return Navigator.of(context).push<void>(
     PageRouteBuilder<void>(
       opaque: false,
@@ -25,10 +36,19 @@ Future<void> showLunaPhotoViewer(
           : const Duration(milliseconds: 230),
       pageBuilder: (context, animation, _) => FadeTransition(
         opacity: animation.drive(CurveTween(curve: Curves.easeOutCubic)),
-        child: ColoredBox(
-          color: Colors.black,
-          child: SafeArea(
-            child: _PhotoViewer(path: path, heroTag: heroTag),
+        child: LunaThemeScope(
+          resolved: viewerTheme,
+          child: prism.Theme(
+            data: viewerTheme.prismTheme,
+            child: LunaBackdropStyle(
+              solidColor: LunaColors.pureBlack,
+              child: ColoredBox(
+                color: Colors.black,
+                child: SafeArea(
+                  child: _PhotoViewer(path: path, heroTag: heroTag),
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -143,32 +163,13 @@ class _PhotoViewerState extends State<_PhotoViewer>
             rimIntensity: .62,
             semanticsLabel: '关闭图片',
             onTap: () => Navigator.of(context).pop(),
-            child: const CustomPaint(
-              size: Size.square(18),
-              painter: _CloseGlyph(),
+            child: LunaGlyph.close(
+              size: 18,
+              color: LunaBackdropStyle.glassForegroundOf(context),
             ),
           ),
         ),
       ],
     );
   }
-}
-
-class _CloseGlyph extends CustomPainter {
-  const _CloseGlyph();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final stroke = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 1.8
-      ..strokeCap = StrokeCap.round;
-    final start = size.width * .24;
-    final end = size.width * .76;
-    canvas.drawLine(Offset(start, start), Offset(end, end), stroke);
-    canvas.drawLine(Offset(start, end), Offset(end, start), stroke);
-  }
-
-  @override
-  bool shouldRepaint(covariant _CloseGlyph oldDelegate) => false;
 }

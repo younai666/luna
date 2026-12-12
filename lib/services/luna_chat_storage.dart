@@ -867,6 +867,11 @@ class LunaChatStorage {
     return (message: latest, lastAtMs: null);
   }
 
+  static Future<void> flushForBackup() async {
+    if (!await flushPending()) throw StateError('私聊记录尚未保存');
+    await Future.wait([..._groupOperations.values, ?_mediaOperations]);
+  }
+
   static Future<bool> flushPending() =>
       _writer ??
       (_pendingCommits.isEmpty

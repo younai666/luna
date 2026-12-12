@@ -35,6 +35,7 @@ pub(crate) fn memory_context_threshold(card_id: &str) -> Result<u32, String> {
 }
 
 pub(crate) struct TextRequestConfig {
+    pub context_length: u32,
     pub protocol: ApiProtocol,
     pub base_url: String,
     pub primary_model: String,
@@ -52,6 +53,7 @@ pub(crate) fn text_request_config(
     let secret = request_secret(explicit, || clone_text_key(models));
     Some((
         TextRequestConfig {
+            context_length: models.context_length,
             protocol: models.protocol,
             base_url: models.base_url.clone(),
             primary_model: models.primary_model.clone(),

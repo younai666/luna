@@ -4,24 +4,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/screens/appearance_screen.dart';
-import 'package:luna/screens/luna_character_card_transfer.dart';
+import 'package:luna/screens/luna_backup.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
 import 'package:luna/screens/luna_sticker_library_screen.dart';
 import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
-import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_sticker_library.dart';
-import 'package:luna/services/luna_user_profile.dart';
 import 'package:luna/services/luna_updates.dart';
+import 'package:luna/services/luna_user_profile.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
-import 'package:luna/widgets/luna_glass_motion.dart';
-import 'package:luna/widgets/luna_glass_text_editor.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
+import 'package:luna/widgets/luna_text_menu.dart';
 import 'package:luna/widgets/luna_update_island.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -50,17 +50,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final Future<LunaAppInfo?> _appInfo = LunaUpdates.appInfo();
   bool _checking = false;
   bool _editingNickname = false;
-  bool _transferringCharacterCards = false;
+  bool _transferring = false;
 
-  Future<void> _transferCharacterCards(
-    Future<void> Function(BuildContext) transfer,
-  ) async {
-    if (_transferringCharacterCards) return;
-    _transferringCharacterCards = true;
+  Future<void> _transfer() async {
+    if (_transferring) return;
+    setState(() => _transferring = true);
     try {
-      await transfer(context);
+      await showLunaTransfer(context);
     } finally {
-      _transferringCharacterCards = false;
+      if (mounted) setState(() => _transferring = false);
     }
   }
 
@@ -77,12 +75,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_editingNickname) return;
     _editingNickname = true;
     try {
-      final next = await showLunaGlassTextEditor(
-        context,
-        title: '用户昵称',
-        initialText: nickname,
-        limit: 32,
-        fieldKey: const Key('luna_user_nickname_edit'),
+      final String? next = await showLunaPrismSnapSheet<String>(
+        context: context,
+        minContentHeight: 224.0,
+        detents: const <double>[0.24, 0.65],
+        builder: (BuildContext sheetContext, ScrollController? _) =>
+            _LunaNicknameEditSheet(initialText: nickname),
       );
       if (next != null && next != nickname) await LunaUserProfile.save(next);
     } catch (_) {
@@ -93,7 +91,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _toggleGender(BuildContext context, String gender) async {
-    HapticFeedback.selectionClick();
     try {
       await LunaUserProfile.toggleGender(gender);
     } catch (_) {
@@ -129,111 +126,58 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _pushScreen(Widget page) {
-    HapticFeedback.selectionClick();
     Navigator.of(context)
         .push<void>(LunaGlassPageRoute<void>(builder: (_) => page));
   }
 
   void _showAboutSheet(BuildContext anchor) {
-    HapticFeedback.selectionClick();
-    showLunaGlassPopup<void>(
-      anchor,
-      alignment: Alignment.bottomCenter,
-      builder: (BuildContext sheetContext) {
-        final Color foreground = LunaBackdropStyle.glassForegroundOf(
-          sheetContext,
-        );
-        final bool isLight =
-            LunaBackdropStyle.glassToneOf(sheetContext) == LunaGlassTone.light;
-        final Color neutralCrystalVeil = isLight
-            ? Colors.white.withValues(alpha: 0.72)
-            : Colors.black.withValues(alpha: 0.54);
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16.0, 0.0, 16.0, 16.0),
-          child: LiquidGlassCard(
-            accentTint: 0.0,
-            frostStrength: 0.64,
-            borderRadius: 28.0,
-            rimIntensity: 0.78,
-            rimAngleRad: 0.42,
-            child: ColoredBox(
-              color: neutralCrystalVeil,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(22.0, 24.0, 22.0, 20.0),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    unawaited(
+      showLunaPrismSnapSheet<void>(
+        context: anchor,
+        minContentHeight: 256.0,
+        detents: const <double>[0.24, 0.65],
+        builder: (BuildContext sheetContext, ScrollController? _) {
+          final prism.ColorScheme scheme = prism.Theme.of(sheetContext)
+              .colorScheme;
+          final bool isLiquid =
+              LunaThemeScope.surfaceStyleOf(sheetContext) ==
+              LunaSurfaceStyle.liquidGlass;
+          final Color foreground = isLiquid
+              ? LunaBackdropStyle.glassForegroundOf(sheetContext)
+              : scheme.onSurface;
+          final Color secondary = isLiquid
+              ? foreground.withValues(alpha: 0.72)
+              : scheme.onSurfaceVariant;
+          final Color buttonFill = isLiquid
+              ? foreground.withValues(alpha: 0.12)
+              : scheme.surfaceContainerHigh;
+          final Color linkFill = isLiquid
+              ? foreground.withValues(alpha: 0.08)
+              : prism.SurfaceLevel.card.colorOf(scheme);
+
+          return LunaPrismSheetContent(
+            padding: const EdgeInsets.fromLTRB(22.0, 14.0, 22.0, 18.0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: <Widget>[
-                        LunaGlyph.wordmark(height: 25.0, color: foreground),
-                        const SizedBox(width: 10.0),
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 2.0),
-                          child: FutureBuilder<LunaAppInfo?>(
-                            future: _appInfo,
-                            builder: (_, snapshot) => Text(
-                              snapshot.data == null
-                                  ? ''
-                                  : 'v${snapshot.data!.version}',
-                              style: TextStyle(
-                                color: foreground.withValues(alpha: .64),
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                decoration: TextDecoration.none,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14.0),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: foreground,
-                        padding: EdgeInsets.zero,
-                        alignment: Alignment.centerLeft,
-                      ),
-                      onPressed: () => _openRepository(sheetContext),
-                      child: Text(
-                        LunaUpdates.repo,
-                        style: TextStyle(
-                          color: foreground,
-                          fontSize: 14,
-                          decoration: TextDecoration.underline,
-                          decorationColor: foreground.withValues(alpha: 0.55),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6.0),
-                    Text(
-                      '作者 · younai666',
-                      style: TextStyle(
-                        color: foreground.withValues(alpha: .72),
-                        fontSize: 13.0,
-                        height: 1.4,
-                        decoration: TextDecoration.none,
-                      ),
-                    ),
-                    const SizedBox(height: 20.0),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => Navigator.of(sheetContext).pop(),
-                      child: Container(
-                        width: double.infinity,
-                        height: 44.0,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: foreground.withValues(alpha: .11),
-                          borderRadius: BorderRadius.circular(22.0),
-                        ),
-                        child: Text(
-                          '好的',
+                    LunaGlyph.wordmark(height: 25.0, color: foreground),
+                    const SizedBox(width: 10.0),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2.0),
+                      child: FutureBuilder<LunaAppInfo?>(
+                        future: _appInfo,
+                        builder: (_, snapshot) => Text(
+                          snapshot.data == null
+                              ? ''
+                              : 'v${snapshot.data!.version}',
                           style: TextStyle(
-                            color: foreground,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
+                            color: secondary,
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w500,
                             decoration: TextDecoration.none,
                           ),
                         ),
@@ -241,11 +185,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 14.0),
+                prism.PressSurface(
+                  fill: linkFill,
+                  shape: prism.AppShape.all(prism.AppCorner.lg),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14.0,
+                    vertical: 12.0,
+                  ),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    unawaited(_openRepository(sheetContext));
+                  },
+                  child: Row(
+                    children: <Widget>[
+                      LunaGlyph.globeLink(size: 17.5, color: secondary),
+                      const SizedBox(width: 10.0),
+                      Expanded(
+                        child: Text(
+                          LunaUpdates.repo,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: foreground,
+                            fontSize: 14.0,
+                            fontWeight: FontWeight.w500,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6.0),
+                      LunaGlyph.chevronRight(size: 15.0, color: secondary),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10.0),
+                Text(
+                  '作者 · younai666',
+                  style: TextStyle(
+                    color: secondary,
+                    fontSize: 13.0,
+                    height: 1.4,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+                const SizedBox(height: 18.0),
+                prism.PressSurface(
+                  fill: buttonFill,
+                  shape: prism.AppShape.full,
+                  padding: const EdgeInsets.symmetric(vertical: 12.0),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    Navigator.of(sheetContext).pop();
+                  },
+                  child: Center(
+                    child: Text(
+                      '好的',
+                      style: prism.AppTextStyle.subheadline
+                          .of(sheetContext, emphasized: true)
+                          .copyWith(color: foreground),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -272,14 +278,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         alignTitleStart: widget.embeddedInTab,
       ),
       buildChildren: (BuildContext context) {
-        return [
-          LiquidGlassCard(
-            borderRadius: 26,
+        return <Widget>[
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             child: Column(
-              children: [
-                ValueListenableBuilder(
+              children: <Widget>[
+                ValueListenableBuilder<String>(
                   valueListenable: LunaUserProfile.nickname,
-                  builder: (_, nickname, _) => LunaSettingsRow(
+                  builder: (_, String nickname, _) => LunaSettingsRow(
                     rowKey: SettingsScreen.nicknameKey,
                     leading: const SizedBox.shrink(),
                     title: nickname.isEmpty ? '用户昵称' : nickname,
@@ -291,24 +297,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   leading: const SizedBox.shrink(),
                   title: '性别',
                   showChevron: false,
-                  verticalPadding: 9,
+                  verticalPadding: 9.0,
                   onTap: null,
                   trailing: SizedBox(
-                    width: 96,
-                    child: ValueListenableBuilder(
+                    width: 108.0,
+                    child: ValueListenableBuilder<String>(
                       valueListenable: LunaUserProfile.gender,
-                      builder: (context, gender, _) {
-                        const choices = ['男', '女'];
-                        return LunaSlidingLiquidSegment(
+                      builder: (BuildContext context, String gender, _) {
+                        return LunaPrismSegmentedControl<String>(
                           key: SettingsScreen.genderKey,
-                          labels: choices,
-                          selectedIndex: choices.indexOf(gender),
-                          accent: LunaColors.accentOnGlass(
-                            context,
-                            Theme.of(context).colorScheme.primary,
-                          ),
-                          onSelected: (index) =>
-                              _toggleGender(context, choices[index]),
+                          segments: const <(String, String)>[
+                            ('男', '男'),
+                            ('女', '女'),
+                          ],
+                          value: gender,
+                          allowDeselect: true,
+                          height: 36.0,
+                          inset: 3.0,
+                          onChanged: (String next) =>
+                              _toggleGender(context, next),
                         );
                       },
                     ),
@@ -317,12 +324,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 18),
-          LiquidGlassCard(
-            borderRadius: 26.0,
+          const SizedBox(height: 16.0),
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+              children: <Widget>[
                 ValueListenableBuilder(
                   valueListenable: LunaRustBridge.personaLibrary,
                   builder: (_, library, _) => LunaSettingsRow(
@@ -333,14 +340,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onTap: () => _pushScreen(const PersonaCollectionScreen()),
                   ),
                 ),
-                const LunaGlassCardDivider(indent: 52),
+                const LunaGlassCardDivider(indent: 52.0),
                 LunaSettingsRow(
                   rowKey: SettingsScreen.memoryEntryKey,
                   icon: (color) => LunaGlyph.memory(size: 20, color: color),
                   title: '记忆集',
                   onTap: () => _pushScreen(const MemoryCollectionScreen()),
                 ),
-                const LunaGlassCardDivider(indent: 52),
+                const LunaGlassCardDivider(indent: 52.0),
                 ListenableBuilder(
                   listenable: LunaStickerLibrary.ai.changes,
                   builder: (_, _) => LunaSettingsRow(
@@ -355,7 +362,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16.0),
           _settingsCapsule(
             LunaSettingsRow(
               rowKey: SettingsScreen.appearanceEntryKey,
@@ -364,7 +371,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _pushScreen(const AppearanceScreen()),
             ),
           ),
-          const SizedBox(height: 18.0),
+          const SizedBox(height: 16.0),
           _settingsCapsule(
             LunaSettingsRow(
               rowKey: SettingsScreen.specialEntryKey,
@@ -373,31 +380,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _pushScreen(const SpecialSettingsScreen()),
             ),
           ),
-          const SizedBox(height: 18.0),
-
-          LiquidGlassCard(
-            borderRadius: 26.0,
+          const SizedBox(height: 16.0),
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             rimIntensity: 0.56,
             frostStrength: 0.40,
             rimAngleRad: -0.98,
-            rimSpread: 0.08,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+              children: <Widget>[
                 LunaSettingsRow(
                   icon: (color) => LunaGlyph.upArrow(color: color, size: 20),
-                  title: '角色卡导出',
-                  onTap: () =>
-                      _transferCharacterCards(LunaCharacterCardTransfer.export),
+                  title: '备份与恢复',
+                  rowKey: const Key('luna_settings_transfer'),
+                  trailingText: _transferring ? '处理中…' : null,
+                  onTap: _transferring ? null : _transfer,
                 ),
-                const LunaGlassCardDivider(),
-                LunaSettingsRow(
-                  icon: (color) => LunaGlyph.downArrow(color: color, size: 20),
-                  title: '角色卡导入',
-                  onTap: () =>
-                      _transferCharacterCards(LunaCharacterCardTransfer.import),
-                ),
-                const LunaGlassCardDivider(),
+                const LunaGlassCardDivider(indent: 52.0),
                 LunaSettingsRow(
                   rowKey: const Key('luna_settings_update'),
                   icon: (color) =>
@@ -406,14 +405,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailingText: _checking ? '检查中…' : null,
                   onTap: _checkUpdate,
                 ),
-                const LunaGlassCardDivider(),
+                const LunaGlassCardDivider(indent: 52.0),
                 LunaSettingsRow(
                   rowKey: const Key('luna_settings_diagnostics'),
                   icon: (color) => LunaGlyph.receipt(color: color, size: 20),
                   title: '全局日志',
                   onTap: () => _pushScreen(const LunaDiagnosticsScreen()),
                 ),
-                const LunaGlassCardDivider(),
+                const LunaGlassCardDivider(indent: 52.0),
                 FutureBuilder<LunaAppInfo?>(
                   future: _appInfo,
                   builder: (_, snapshot) => Builder(
@@ -474,7 +473,7 @@ class _SpecialSettingsScreenState extends State<SpecialSettingsScreen> {
         backButtonKey: SpecialSettingsScreen.backButtonKey,
         onBack: () => Navigator.of(context).maybePop(),
       ),
-      children: [
+      children: <Widget>[
         ValueListenableBuilder<List<LunaProactiveRoleConfig>>(
           valueListenable: LunaRustBridge.proactiveConfigs,
           builder: (_, configs, _) {
@@ -489,7 +488,6 @@ class _SpecialSettingsScreenState extends State<SpecialSettingsScreen> {
                 trailingText: enabledCount > 0 ? '已开启 $enabledCount 个' : '已关闭',
                 highlightValue: enabledCount > 0,
                 onTap: () {
-                  HapticFeedback.selectionClick();
                   Navigator.of(context).push<void>(
                     LunaGlassPageRoute<void>(
                       builder: (_) => const ProactiveSettingsScreen(),
@@ -505,11 +503,147 @@ class _SpecialSettingsScreenState extends State<SpecialSettingsScreen> {
   }
 }
 
-Widget _settingsCapsule(LunaSettingsRow row) => LiquidGlassCard(
-  borderRadius: 26.0,
+Widget _settingsCapsule(LunaSettingsRow row) => LunaSurface(
+  borderRadius: prism.AppCorner.xl,
   rimIntensity: 0.60,
   frostStrength: 0.40,
   rimAngleRad: 0.64,
-  rimSpread: 0.04,
   child: row,
 );
+
+class _LunaNicknameEditSheet extends StatefulWidget {
+  const _LunaNicknameEditSheet({required this.initialText});
+
+  final String initialText;
+
+  @override
+  State<_LunaNicknameEditSheet> createState() => _LunaNicknameEditSheetState();
+}
+
+class _LunaNicknameEditSheetState extends State<_LunaNicknameEditSheet> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool isLiquid =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    final Color ink = isLiquid
+        ? LunaBackdropStyle.glassForegroundOf(context)
+        : scheme.onSurface;
+    final Color fieldFill = isLiquid
+        ? ink.withValues(alpha: 0.10)
+        : prism.SurfaceLevel.card.colorOf(scheme);
+    final Color cancelFill = isLiquid
+        ? ink.withValues(alpha: 0.11)
+        : scheme.surfaceContainerHigh;
+    final Color accent = scheme.primary;
+    final Color onAccent = scheme.onPrimary;
+
+    return LunaPrismSheetContent(
+      padding: const EdgeInsets.fromLTRB(22.0, 14.0, 22.0, 18.0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Semantics(
+            header: true,
+            child: Text(
+              '用户昵称',
+              style: prism.AppTextStyle.headline
+                  .of(context)
+                  .copyWith(color: ink),
+            ),
+          ),
+          const SizedBox(height: 14.0),
+          TextField(
+            key: const Key('luna_user_nickname_edit'),
+            controller: _controller,
+            autofocus: true,
+            contextMenuBuilder: buildLunaTextMenu,
+            keyboardType: TextInputType.text,
+            textInputAction: TextInputAction.done,
+            minLines: 1,
+            maxLines: 1,
+            inputFormatters: <TextInputFormatter>[
+              LengthLimitingTextInputFormatter(32),
+            ],
+            onSubmitted: (String value) =>
+                Navigator.of(context).pop(value.trim()),
+            style: TextStyle(color: ink, fontSize: 15.5, height: 1.4),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: fieldFill,
+              hintText: '输入昵称',
+              hintStyle: TextStyle(
+                color: ink.withValues(alpha: 0.45),
+                fontSize: 15.0,
+              ),
+              border: OutlineInputBorder(
+                borderSide: BorderSide.none,
+                borderRadius: BorderRadius.circular(16.0),
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14.0,
+                vertical: 12.0,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16.0),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: prism.PressSurface(
+                  fill: cancelFill,
+                  shape: prism.AppShape.full,
+                  padding: const EdgeInsets.symmetric(vertical: 12.0),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    Navigator.of(context).pop();
+                  },
+                  child: Center(
+                    child: Text(
+                      '取消',
+                      style: prism.AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(color: ink),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10.0),
+              Expanded(
+                child: prism.PressSurface(
+                  fill: accent,
+                  shape: prism.AppShape.full,
+                  padding: const EdgeInsets.symmetric(vertical: 12.0),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    Navigator.of(context).pop(_controller.text.trim());
+                  },
+                  child: Center(
+                    child: Text(
+                      '保存',
+                      style: prism.AppTextStyle.subheadline
+                          .of(context, emphasized: true)
+                          .copyWith(color: onAccent),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

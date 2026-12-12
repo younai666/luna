@@ -6,9 +6,11 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 class LunaGlassMotion {
   const LunaGlassMotion._();
@@ -83,15 +85,23 @@ class _LunaGlassRevealState extends State<LunaGlassReveal>
 
   void _onMotion() {
     final moving = _motion.isAnimating;
-    if (moving != _fast) {
-      _fast = moving;
-      if (moving) {
-        LiquidGlassFastMotion.enter();
-      } else {
-        LiquidGlassFastMotion.exit();
+    final bool isLiquid =
+        mounted &&
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    if (isLiquid) {
+      if (moving != _fast) {
+        _fast = moving;
+        if (moving) {
+          LiquidGlassFastMotion.enter();
+        } else {
+          LiquidGlassFastMotion.exit();
+        }
       }
+      LiquidGlassFastMotion.notifyLayoutShift();
+    } else if (_fast) {
+      _fast = false;
+      LiquidGlassFastMotion.exit();
     }
-    LiquidGlassFastMotion.notifyLayoutShift();
     if (!moving && widget.child == null && _content != null) {
       setState(() => _content = null);
     }
@@ -172,12 +182,14 @@ Future<T?> showLunaGlassPopup<T>(
   bool alignAnchorRight = false,
 }) async {
   final navigator = Navigator.of(context, rootNavigator: true);
+  final resolved = LunaThemeScope.of(context);
   final route = _LunaGlassPopupRoute<T>(
     builder: builder,
     alignment: alignment,
     label:
         barrierLabel ??
         MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    resolved: resolved,
     backdrop: LunaBackdropStyle.solidColorOf(context),
     adaptive:
         LunaBackdropStyle.glassToneOf(context) != LunaGlassTone.darkOverLight,
@@ -196,6 +208,7 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     required this.builder,
     required this.alignment,
     required this.label,
+    required this.resolved,
     required this.backdrop,
     required this.adaptive,
     required this.reduceMotion,
@@ -207,6 +220,7 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
   final WidgetBuilder builder;
   final Alignment alignment;
   final String label;
+  final LunaResolvedTheme resolved;
   final Color? backdrop;
   final bool adaptive;
   final bool reduceMotion;
@@ -214,8 +228,11 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
   final bool alignAnchorRight;
 
   @override
-  Color? get barrierColor =>
-      anchorAbove == null ? const Color(0x90000000) : null;
+  Color? get barrierColor => anchorAbove == null
+      ? (resolved.surfaceStyle == LunaSurfaceStyle.standard
+            ? resolved.prismTheme.colorScheme.modalScrim
+            : const Color(0x90000000))
+      : null;
 
   @override
   bool get barrierDismissible => true;
@@ -259,10 +276,16 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    final child = LunaBackdropStyle(
-      solidColor: backdrop,
-      adaptiveGlass: adaptive,
-      child: Builder(builder: builder),
+    final child = LunaThemeScope(
+      resolved: resolved,
+      child: prism.Theme(
+        data: resolved.prismTheme,
+        child: LunaBackdropStyle(
+          solidColor: backdrop,
+          adaptiveGlass: adaptive,
+          child: Builder(builder: builder),
+        ),
+      ),
     );
     final anchor = anchorAbove;
     return Material(
@@ -559,6 +582,7 @@ Future<T?> showLunaFluidContextMenu<T>(
 }) async {
   if (actions.isEmpty) return null;
   final navigator = Navigator.of(context, rootNavigator: true);
+  final resolved = LunaThemeScope.of(context);
   final route = _LunaFluidMenuRoute<T>(
     anchor: anchor,
     actions: actions,
@@ -566,6 +590,7 @@ Future<T?> showLunaFluidContextMenu<T>(
     maxWidth: maxWidth,
     alignRight: alignRight,
     dimBackground: dimBackground,
+    resolved: resolved,
     backdrop: LunaBackdropStyle.solidColorOf(context),
     adaptive:
         LunaBackdropStyle.glassToneOf(context) != LunaGlassTone.darkOverLight,
@@ -584,6 +609,7 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
     required this.maxWidth,
     required this.alignRight,
     required this.dimBackground,
+    required this.resolved,
     required this.backdrop,
     required this.adaptive,
     required this.reduceMotion,
@@ -606,6 +632,7 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
   final double maxWidth;
   final bool alignRight;
   final bool dimBackground;
+  final LunaResolvedTheme resolved;
   final Color? backdrop;
   final bool adaptive;
   final bool reduceMotion;
@@ -680,20 +707,30 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
 
     return Material(
       type: MaterialType.transparency,
-      child: LunaBackdropStyle(
-        solidColor: backdrop,
-        adaptiveGlass: adaptive,
-        child: Builder(
+      child: LunaThemeScope(
+        resolved: resolved,
+        child: prism.Theme(
+          data: resolved.prismTheme,
+          child: LunaBackdropStyle(
+            solidColor: backdrop,
+            adaptiveGlass: adaptive,
+            child: Builder(
           builder: (context) {
-            final Color ink = LunaBackdropStyle.glassForegroundOf(context);
+            final bool isStandard =
+                LunaThemeScope.surfaceStyleOf(context) ==
+                LunaSurfaceStyle.standard;
+            final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+            final Color ink = isStandard
+                ? scheme.onSurface
+                : LunaBackdropStyle.glassForegroundOf(context);
             final bool light =
                 LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
-            final Color danger = light
-                ? const Color(0xFF952D45)
-                : const Color(0xFFF19CA9);
-            final Color disabledInk = ink.withValues(
-              alpha: light ? 0.44 : 0.40,
-            );
+            final Color danger = isStandard
+                ? scheme.error
+                : (light ? const Color(0xFF952D45) : const Color(0xFFF19CA9));
+            final Color disabledInk = isStandard
+                ? scheme.onSurfaceVariant.withValues(alpha: 0.45)
+                : ink.withValues(alpha: light ? 0.44 : 0.40);
 
             final Widget menuRows = Column(
               mainAxisSize: MainAxisSize.min,
@@ -726,15 +763,30 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
             final Color neutralCrystalVeil = light
                 ? Colors.white.withValues(alpha: 0.24)
                 : Colors.black.withValues(alpha: 0.34);
-            final Widget card = LiquidGlassCard(
-              key: menuKey,
-              borderRadius: 24,
-              frostStrength: .54,
-              rimIntensity: .82,
-              rimAngleRad: -0.32,
-              accentTint: 0.0,
-              child: ColoredBox(color: neutralCrystalVeil, child: menuRows),
-            );
+            final Widget card = isStandard
+                ? LunaSurface(
+                    key: menuKey,
+                    level: prism.SurfaceLevel.floatingOf(scheme),
+                    borderRadius: prism.AppCorner.xl,
+                    borderSide: LunaSurface.floatingBorderSideOf(
+                      context,
+                      alwaysOnPureBlack: true,
+                    ),
+                    shadows: LunaSurface.floatingShadowsOf(
+                      context,
+                      prominent: true,
+                    ),
+                    child: menuRows,
+                  )
+                : LiquidGlassCard(
+                    key: menuKey,
+                    borderRadius: 24,
+                    frostStrength: .54,
+                    rimIntensity: .82,
+                    rimAngleRad: -0.32,
+                    accentTint: 0.0,
+                    child: ColoredBox(color: neutralCrystalVeil, child: menuRows),
+                  );
 
             return Stack(
               fit: StackFit.expand,
@@ -785,6 +837,8 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
           },
         ),
       ),
+    ),
+  ),
     );
   }
 }
@@ -840,17 +894,15 @@ class LunaFluidMenuRow extends StatelessWidget {
       );
     }
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        splashColor: color.withValues(alpha: .12),
-        highlightColor: color.withValues(alpha: .07),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap!();
-        },
-        child: content,
-      ),
+    return prism.PressSurface(
+      fill: const Color(0x00000000),
+      shape: const RoundedRectangleBorder(),
+      inkColor: color,
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        onTap!();
+      },
+      child: content,
     );
   }
 }

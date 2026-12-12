@@ -7,6 +7,7 @@ import 'package:luna/screens/luna_sticker_library_screen.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/src/rust/api/stickers.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -15,6 +16,7 @@ import 'package:luna/widgets/luna_cute_controls.dart' show showLunaToast;
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_sticker_grid.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 enum LunaComposerDrawer {
   closed,
@@ -309,7 +311,80 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
     with LiquidGlassShaderState<LunaComposerPanel> {
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
+    final Widget switcher = Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewPaddingOf(context).bottom),
+      child: AnimatedSwitcher(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 190),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeOutCubic,
+        layoutBuilder: (current, outgoing) => Stack(
+          fit: StackFit.expand,
+          children: [
+            for (final previous in outgoing)
+              IgnorePointer(child: ExcludeSemantics(child: previous)),
+            ?current,
+          ],
+        ),
+        transitionBuilder: (child, motion) => FadeTransition(
+          opacity: motion,
+          child: SlideTransition(
+            position: Tween(
+              begin: const Offset(0, .055),
+              end: Offset.zero,
+            ).animate(motion),
+            child: child,
+          ),
+        ),
+        child: widget.drawer == LunaComposerDrawer.more
+            ? _buildMore(ink)
+            : ListenableBuilder(
+                key: const ValueKey('stickers'),
+                listenable: LunaStickerLibrary.user.changes,
+                builder: (_, _) => LunaStickerGrid(
+                  key: const PageStorageKey('luna_chat_sticker_grid'),
+                  items: LunaStickerLibrary.user.items,
+                  onAdd: widget.onManageStickers,
+                  onTap: widget.onSticker,
+                  showContextMenu: true,
+                ),
+              ),
+      ),
+    );
+
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool dark = scheme.brightness == Brightness.dark;
+      final ShapeBorder shape = RoundedSuperellipseBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: dark ? 0.36 : 0.26),
+          width: 0.65,
+        ),
+      );
+      return ClipPath(
+        key: LunaComposerPanel.panelKey,
+        clipper: ShapeBorderClipper(shape: shape),
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: LunaSurface.tonalFillOf(
+              context,
+              level: prism.SurfaceLevel.floatingOf(scheme),
+            ),
+            shape: shape,
+          ),
+          child: prism.SurfaceScope(
+            level: prism.SurfaceLevel.card,
+            child: switcher,
+          ),
+        ),
+      );
+    }
+
     final surface =
         LunaBackdropStyle.solidColorOf(context) ??
         Theme.of(context).colorScheme.surface;
@@ -329,49 +404,7 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
         ),
         child: ColoredBox(
           color: sheet.withValues(alpha: .89),
-          child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewPaddingOf(context).bottom,
-            ),
-            child: AnimatedSwitcher(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 190),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeOutCubic,
-              layoutBuilder: (current, outgoing) => Stack(
-                fit: StackFit.expand,
-                children: [
-                  for (final previous in outgoing)
-                    IgnorePointer(child: ExcludeSemantics(child: previous)),
-                  ?current,
-                ],
-              ),
-              transitionBuilder: (child, motion) => FadeTransition(
-                opacity: motion,
-                child: SlideTransition(
-                  position: Tween(
-                    begin: const Offset(0, .055),
-                    end: Offset.zero,
-                  ).animate(motion),
-                  child: child,
-                ),
-              ),
-              child: widget.drawer == LunaComposerDrawer.more
-                  ? _buildMore(ink)
-                  : ListenableBuilder(
-                      key: const ValueKey('stickers'),
-                      listenable: LunaStickerLibrary.user.changes,
-                      builder: (_, _) => LunaStickerGrid(
-                        key: const PageStorageKey('luna_chat_sticker_grid'),
-                        items: LunaStickerLibrary.user.items,
-                        onAdd: widget.onManageStickers,
-                        onTap: widget.onSticker,
-                        showContextMenu: true,
-                      ),
-                    ),
-            ),
-          ),
+          child: switcher,
         ),
       ),
     );
@@ -429,50 +462,107 @@ class _MoreAction extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    label: title,
-    enabled: onTap != null,
-    excludeSemantics: true,
-    onTap: onTap,
-    child: LunaElasticPress(
-      pressedScale: .93,
-      enabled: onTap != null,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap == null
-            ? null
-            : () {
-                HapticFeedback.selectionClick();
-                onTap!();
-              },
+  Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    if (isStandard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final bool dark = scheme.brightness == Brightness.dark;
+      final Color tileFill = dark
+          ? scheme.surfaceContainerHighest
+          : scheme.surfaceContainerHigh;
+      final Color labelColor = onTap == null
+          ? scheme.onSurfaceVariant.withValues(alpha: 0.62)
+          : scheme.onSurface;
+      return Semantics(
+        button: true,
+        label: title,
+        enabled: onTap != null,
+        excludeSemantics: true,
+        onTap: onTap,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           spacing: 8,
           children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: ink.withValues(alpha: .075),
-                border: Border.all(
-                  color: ink.withValues(alpha: .14),
-                  width: .8,
-                ),
-                borderRadius: BorderRadius.circular(20),
+            prism.PressSurface(
+              fill: tileFill,
+              shape: prism.AppShape.all(20),
+              side: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: dark ? 0.34 : 0.24),
+                width: 0.6,
               ),
-              child: SizedBox.square(dimension: 62, child: Center(child: icon)),
+              inert: onTap == null,
+              onPressed: onTap == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onTap!();
+                    },
+              child: SizedBox.square(
+                dimension: 62,
+                child: Center(
+                  child: Opacity(opacity: onTap == null ? 0.56 : 1.0, child: icon),
+                ),
+              ),
             ),
             Text(
               title,
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: ink,
+                color: labelColor,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
               ),
             ),
           ],
         ),
+      );
+    }
+    return Semantics(
+      button: true,
+      label: title,
+      enabled: onTap != null,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: LunaElasticPress(
+        pressedScale: .93,
+        enabled: onTap != null,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap == null
+              ? null
+              : () {
+                  HapticFeedback.selectionClick();
+                  onTap!();
+                },
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 8,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: ink.withValues(alpha: .075),
+                  border: Border.all(
+                    color: ink.withValues(alpha: .14),
+                    width: .8,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: SizedBox.square(dimension: 62, child: Center(child: icon)),
+              ),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: ink,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

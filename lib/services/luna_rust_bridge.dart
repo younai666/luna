@@ -242,6 +242,7 @@ class LunaRustBridge {
   static final proactiveConfigs = _LunaChatBridge.proactiveConfigs;
   static const proactiveConfigFor = _LunaChatBridge.proactiveConfigFor;
   static const loadProactiveConfigs = _LunaChatBridge.loadProactiveConfigs;
+  static const setRoleQuiet = _LunaChatBridge.setRoleQuiet;
   static const setRoleProactiveEnabled =
       _LunaChatBridge.setRoleProactiveEnabled;
   static const recordUserMessageActivity =

@@ -219,6 +219,9 @@ impl Store {
                     link_sticker.execute(params![conversation,message.id,hash])?;
                 }
                 if !message.is_user && !message.recalled && !message.content.is_empty() {
+                    if !reset && message.sent_at_ms > cutoff && message.sent_at_ms >= at.saturating_sub(86_400_000) {
+                        crate::memory::recall::delivered_access(tx, &card, &message.local_date, message.sent_at_ms, &message.content)?;
+                    }
                     Store::record_checkin_delivery(tx, &card, &message.content, message.sent_at_ms, &message.local_date)?;
                 }
                 if message.is_user && !message.recalled && (cutoff == 0 || message.sent_at_ms > cutoff) {

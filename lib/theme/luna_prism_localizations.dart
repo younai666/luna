@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 
 /// Chinese localization strings consumed by `prism_ui` popups, sheets, and controls.
@@ -87,6 +88,5 @@ class LunaPrismLocalizationsDelegate
 const List<LocalizationsDelegate<dynamic>> lunaLocalizationsDelegates =
     <LocalizationsDelegate<dynamic>>[
       LunaPrismLocalizationsDelegate(),
-      DefaultMaterialLocalizations.delegate,
-      DefaultWidgetsLocalizations.delegate,
+      ...GlobalMaterialLocalizations.delegates,
     ];

@@ -151,7 +151,7 @@ impl Memory {
         }
     }
 
-    fn dto(&self, today: &str, clock: &Activity) -> MemoryEntryDto {
+    fn dto(&self, today: &str, clock: &Activity, pending_review: bool) -> MemoryEntryDto {
         let active = self.current(today);
         let activation = if self.archived || !active {
             MemoryActivation::Archived
@@ -170,6 +170,7 @@ impl Memory {
             pinned: self.pinned,
             active,
             activation,
+            pending_review,
             created_at_ms: self.created_at,
             updated_at_ms: self.updated_at,
         }
@@ -299,11 +300,15 @@ impl Store {
         let clock = Activity::read(&tx, card, today)?;
         let summary = impression(&tx, card, today, &clock)?;
         let entries = {
-            let mut query = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
+            let mut query = tx.prepare_cached(&format!("SELECT {ROW_FIELDS},c.phase IS 'review' AS review FROM memories m
+                LEFT JOIN note_context c USING(card_id,note_id)
                 WHERE m.card_id=?1 ORDER BY m.retired,m.pinned DESC,m.created_at_ms DESC,m.row_id DESC"))?;
-            let rows = query.query_map([card], Memory::read)?;
-            rows.map(|row| Ok(row?.dto(today, &clock)))
-                .collect::<DbResult<_>>()?
+            let rows = query.query_map([card], |r| Ok((Memory::read(r)?, r.get("review")?)))?;
+            rows.map(|row| {
+                let (entry, review) = row?;
+                Ok(entry.dto(today, &clock, review))
+            })
+            .collect::<DbResult<_>>()?
         };
         let (updated_at_ms, cutoff): (i64, i64) = tx.query_row(
             "SELECT updated_at_ms,cleared_at_ms FROM role_memory
@@ -353,6 +358,7 @@ impl Store {
             let normalized = normalize(text);
             let subject = subject_boundary(text);
             if let Some(key) = key {
+                if pending_review(tx,card,key)? {return Err("请先确认记忆变更".into());}
                 let previous: Option<(String, Option<String>)> = tx.query_row(
                     "SELECT subject,role_quote FROM memories WHERE card_id=?1 AND note_id=?2
                      AND retired=0 AND (expires_on IS NULL OR expires_on>=?3)", params![card,key,today],
@@ -360,8 +366,13 @@ impl Store {
                 let (previous_subject, role) = previous.ok_or("这条记忆已变更")?;
                 let subject = subject.unwrap_or(&previous_subject);
                 let terms = index(&[text,subject,role.as_deref().unwrap_or("")]);
+                // Protect a manual correction without detaching the original retraction chain.
+                tx.execute("INSERT INTO note_context(card_id,note_id,phase)
+                    SELECT card_id,note_id,'edited' FROM memories WHERE card_id=?1 AND note_id=?2 AND content<>?3
+                    ON CONFLICT(card_id,note_id) DO UPDATE SET phase='edited',previous_id=NULL",params![card,key,text])?;
                 tx.execute("UPDATE memories SET content=?3,subject=?4,normalized=?5,terms=?6,importance=?7,
                     topic=CASE WHEN origin=1 AND topic LIKE 'manual:%' THEN 'manual:'||?5 ELSE topic END,
+                    tags=CASE WHEN content<>?3 THEN '' ELSE tags END,
                     group_summary=CASE WHEN content=?3 THEN group_summary END,
                     is_private=is_private OR (source_scope<>'dm' AND content<>?3),
                     pinned=?8,archived=archived AND NOT ?8,updated_at_ms=?9,pending=1
@@ -436,9 +447,13 @@ impl Store {
                 let normalized = normalize(&note.fact);
                 let subject = subject_boundary(&note.fact).unwrap_or_default();
                 let mut is_private = private_request;
+                let mut previous = None;
+                let mut review = false;
                 let existing: Option<(String, String, i64, bool, u8, bool)> = tx.query_row(
-                    "SELECT note_id,normalized,source_at_ms,pinned,origin,is_private FROM memories
+                    "SELECT note_id,normalized,source_at_ms,pinned OR EXISTS(
+                         SELECT 1 FROM note_context c WHERE c.card_id=memories.card_id AND c.note_id=memories.note_id AND c.phase='edited'),origin,is_private FROM memories
                      WHERE card_id=?1 AND retired=0 AND kind=0 AND source_scope=?5
+                     AND NOT EXISTS(SELECT 1 FROM note_context c WHERE c.card_id=memories.card_id AND c.note_id=memories.note_id AND c.phase='review')
                      AND ((topic=?2 AND subject=?3) OR normalized=?4)
                      ORDER BY topic=?2 DESC,source_at_ms DESC LIMIT 1",
                     params![card,note.topic,subject,normalized,source_scope],
@@ -451,8 +466,14 @@ impl Store {
                             params![card,old_id])?;
                         wrote = true;
                     }
-                    if pinned || origin == 1 || old_at > source_at {
-                        continue;
+                    if old_at > source_at {continue;}
+                    if pinned || origin == 1 {
+                        if !is_dm || old_key==normalized {continue;}
+                        review=true;
+                        is_private=true;
+                        if tx.query_row("SELECT EXISTS(SELECT 1 FROM note_context JOIN memories USING(card_id,note_id)
+                            WHERE card_id=?1 AND previous_id=?2 AND phase='review' AND normalized=?3 AND retired=0)",
+                            params![card,old_id,normalized],|r|r.get::<_,bool>(0))? {continue;}
                     }
                     if origin == 2 && old_key == normalized {
                         wrote |= tx.execute("UPDATE memories SET archived=0,source_at_ms=?3,updated_at_ms=?4,
@@ -475,7 +496,8 @@ impl Store {
                     if origin == 2 && is_dm {
                         link_at(tx, card, &old_id, old_at)?;
                     }
-                    retire(tx, card, &old_id, at)?;
+                    if !review {retire(tx, card, &old_id, at)?;}
+                    if is_dm {previous=Some(old_id);}
                 }
                 let id = id()?;
                 tx.execute("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,
@@ -483,6 +505,11 @@ impl Store {
                     VALUES(?1,?2,0,2,?3,?4,?5,?6,?7,5,?8,?9,?8,?10,?10,?11,?12,?13,?14)", params![
                     card,id,note.topic,subject,note.fact,normalized,note.request_terms(request_text),
                     source_at,at,today,note.expires_on,is_private,source_scope,!is_dm])?;
+                if let Some(old)=previous {
+                    if review {tx.execute("UPDATE memories SET archived=1,pending=0 WHERE card_id=?1 AND note_id=?2",params![card,id])?;}
+                    tx.execute("INSERT INTO note_context(card_id,note_id,phase,previous_id) VALUES(?1,?2,?3,?4)",
+                        params![card,id,if review {"review"} else {"update"},old])?;
+                }
                 if is_dm {
                     link_at(tx, card, &id, source_at)?;
                 } else if let Some((group_id, msg_id)) = source_evidence {
@@ -536,7 +563,19 @@ impl Store {
                 }
             }
             let at = now_ms();
-            let background = super::history::forget_background(tx, card, target)?;
+            // A request about a superseded value must sever that historic link
+            // without erasing the current value or revealing the older record.
+            let mut history=tx.prepare_cached("SELECT n.note_id,n.content,n.topic FROM note_context c JOIN memories n
+                ON n.card_id=c.card_id AND n.note_id=c.previous_id WHERE n.card_id=?1 AND n.retired=1 AND c.phase<>'review'")?;
+            let mut removed=false;
+            for old in history.query_map([card], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))? {
+                let (id,text,topic)=old?;
+                if target.matches(&text)||target.matches(&topic){
+                    tx.execute("UPDATE note_context SET previous_id=NULL WHERE card_id=?1 AND previous_id=?2 AND phase<>'review'",params![card,id])?;
+                    removed=true;
+                }
+            }
+            let background = super::history::forget_background(tx, card, target)? || removed;
             if !matched.is_empty() {
                 for note in matched {
                     set_visibility(tx, card, &note.id, false, true, today, at)?;
@@ -576,6 +615,9 @@ impl Store {
                 )
                 .optional()?
                 .ok_or("这条记忆已变更")?;
+            if pending_review(tx, card, id)? {
+                return Err("请先确认记忆变更".into());
+            }
             set_visibility(tx, card, id, !pinned, false, today, at)
         })
     }
@@ -628,6 +670,9 @@ impl Store {
     pub(crate) fn delete_role(&self, card: &str) -> DbResult<()> {
         self.write(None, |tx| {
             delete_contents(tx, card)?;
+            tx.execute("DELETE FROM moments WHERE author=?1", [card])?;
+            tx.execute("DELETE FROM moment_comments WHERE author=?1", [card])?;
+            tx.execute("DELETE FROM muted_authors WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM conversations WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM character_daily_plans WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM role_sticker_taste WHERE card_id=?1", [card])?;
@@ -646,6 +691,10 @@ impl Store {
     }
 }
 
+fn pending_review(db: &Connection, card: &str, id: &str) -> DbResult<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM note_context WHERE card_id=?1 AND note_id=?2 AND phase='review')",params![card,id],|r|r.get(0))?)
+}
+
 fn set_visibility(
     conn: &Connection,
     card: &str,
@@ -655,6 +704,20 @@ fn set_visibility(
     today: &str,
     at: i64,
 ) -> DbResult<()> {
+    if !archived {
+        let previous: Option<String> = conn.query_row("SELECT previous_id FROM note_context WHERE card_id=?1 AND note_id=?2 AND phase='review'",
+            params![card,id],|r|r.get(0)).optional()?;
+        if let Some(old) = previous {
+            // Promote first so the trigger discards only competing proposals.
+            conn.execute(
+                "UPDATE note_context SET phase='update' WHERE card_id=?1 AND note_id=?2",
+                params![card, id],
+            )?;
+            if conn.execute("UPDATE memories SET retired=1,pending=0,updated_at_ms=?3 WHERE card_id=?1 AND note_id=?2 AND archived=0 AND retired=0",params![card,old,at])?!=1 {
+                return Err("原记忆已变更，请重新检查".into());
+            }
+        }
+    }
     if conn.execute(
         "UPDATE memories SET pinned=?3,archived=?4,strength=1,strength_on=?5,
         updated_at_ms=?6,pending=NOT ?4 WHERE card_id=?1 AND note_id=?2 AND retired=0

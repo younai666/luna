@@ -4,12 +4,14 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
 enum _GroupEdit { create, add, remove }
@@ -241,9 +243,18 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
   );
 
   Widget _identityFields(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
-    return LiquidGlassCard(
-      borderRadius: 25,
+    final Color hintColor = isStandard
+        ? scheme.onSurfaceVariant
+        : ink.withValues(alpha: .62);
+    final Color cursorColor = isStandard
+        ? scheme.primary
+        : Theme.of(context).colorScheme.primary;
+    return LunaSurface(
+      borderRadius: prism.AppCorner.xl,
       child: Column(
         children: [
           _field(
@@ -252,6 +263,8 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
             label: '群名',
             maxLength: 64,
             ink: ink,
+            hintColor: hintColor,
+            cursorColor: cursorColor,
           ),
           const LunaGlassCardDivider(),
           _field(
@@ -261,6 +274,8 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
             maxLength: 2000,
             maxLines: 4,
             ink: ink,
+            hintColor: hintColor,
+            cursorColor: cursorColor,
           ),
         ],
       ),
@@ -273,11 +288,14 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
     required String label,
     required int maxLength,
     required Color ink,
+    required Color hintColor,
+    required Color cursorColor,
     int maxLines = 1,
   }) => TextField(
     key: key,
     controller: controller,
     enabled: !_saving,
+    cursorColor: cursorColor,
     contextMenuBuilder: buildLunaTextMenu,
     keyboardType: maxLines == 1 ? TextInputType.text : TextInputType.multiline,
     minLines: 1,
@@ -289,7 +307,7 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
       border: InputBorder.none,
       contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
       hintText: label,
-      hintStyle: TextStyle(color: ink.withValues(alpha: .62)),
+      hintStyle: TextStyle(color: hintColor),
     ),
   );
 }
@@ -307,7 +325,13 @@ class _GroupConfirmButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final accent = isStandard
+        ? scheme.primary
+        : Theme.of(context).colorScheme.primary;
+    final onAccent = isStandard ? scheme.onPrimary : LunaColors.onFill(accent);
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final duration = LunaGlassMotion.shortDuration(context);
     return Semantics(
@@ -329,8 +353,8 @@ class _GroupConfirmButton extends StatelessWidget {
             child: AnimatedContainer(
               duration: duration,
               curve: LunaGlassMotion.ease,
-              width: 31,
-              height: 31,
+              width: 32,
+              height: 32,
               decoration: BoxDecoration(
                 color: enabled ? accent : accent.withValues(alpha: 0),
                 shape: BoxShape.circle,
@@ -338,7 +362,7 @@ class _GroupConfirmButton extends StatelessWidget {
               child: Center(
                 child: LunaGlyph.check(
                   size: 17,
-                  color: enabled ? LunaColors.onFill(accent) : ink,
+                  color: enabled ? onAccent : ink,
                 ),
               ),
             ),
@@ -365,12 +389,29 @@ class _RoleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ink = LunaBackdropStyle.glassForegroundOf(context);
-    final accent = Theme.of(context).colorScheme.primary;
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final Color ink = LunaBackdropStyle.glassForegroundOf(context);
+    final Color accent = Theme.of(context).colorScheme.primary;
+    final Color onAccent = LunaColors.onFill(accent);
+    final Color rowFill = selected
+        ? (isStandard
+              ? scheme.primaryContainer.withValues(
+                  alpha: scheme.brightness == Brightness.dark ? 0.52 : 0.72,
+                )
+              : accent.withValues(alpha: .14))
+        : (isStandard
+              ? LunaSurface.tonalFillOf(context)
+              : const Color(0x00000000));
+    final Color checkBorder = selected
+        ? accent
+        : (isStandard
+              ? scheme.outlineVariant.withValues(alpha: atLimit ? 0.25 : 0.75)
+              : ink.withValues(alpha: atLimit ? .18 : .37));
     final duration = LunaGlassMotion.shortDuration(context);
-    final radius = BorderRadius.circular(20);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 3),
+      padding: const EdgeInsets.only(bottom: 6),
       child: Semantics(
         key: LunaGroupEditorScreen.roleKey(role.cardId),
         label: role.name,
@@ -379,89 +420,65 @@ class _RoleRow extends StatelessWidget {
         selected: selected,
         onTap: onTap,
         excludeSemantics: true,
-        child: LunaElasticPress(
-          enabled: onTap != null,
-          pressedScale: .985,
-          child: AnimatedContainer(
-            duration: duration,
-            curve: LunaGlassMotion.ease,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: selected ? .14 : 0),
-              borderRadius: radius,
-            ),
-            child: Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                onTap: onTap,
-                enableFeedback: false,
-                borderRadius: radius,
-                splashColor: ink.withValues(alpha: .12),
-                highlightColor: ink.withValues(alpha: .06),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 13,
-                    vertical: 9,
+        child: prism.PressSurface(
+          fill: rowFill,
+          shape: prism.AppShape.all(prism.AppCorner.xl),
+          inkColor: ink,
+          selected: selected,
+          inert: onTap == null,
+          showsHover: onTap != null,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          onPressed: onTap,
+          child: Row(
+            spacing: 13,
+            children: [
+              LunaCharacterAvatar(
+                cardId: role.cardId,
+                displayName: role.name,
+                avatarPath: role.avatarPath,
+                size: 43,
+                adaptiveMonogram: true,
+              ),
+              Expanded(
+                child: Text(
+                  role.name,
+                  style: TextStyle(
+                    color: selected && isStandard
+                        ? scheme.onPrimaryContainer
+                        : ink,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
-                  child: Row(
-                    spacing: 13,
-                    children: [
-                      LunaCharacterAvatar(
-                        cardId: role.cardId,
-                        displayName: role.name,
-                        avatarPath: role.avatarPath,
-                        size: 43,
-                        adaptiveMonogram: true,
-                      ),
-                      Expanded(
-                        child: Text(
-                          role.name,
-                          style: TextStyle(
-                            color: ink,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      AnimatedContainer(
-                        key: ValueKey('luna_group_selection_${role.cardId}'),
-                        duration: duration,
-                        curve: LunaGlassMotion.ease,
-                        height: 23,
-                        width: 23,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: accent.withValues(alpha: selected ? 1 : 0),
-                          border: Border.all(
-                            color: selected
-                                ? accent
-                                : ink.withValues(alpha: atLimit ? .18 : .37),
-                            width: 1.35,
-                          ),
-                        ),
-                        child: AnimatedOpacity(
-                          opacity: selected ? 1 : 0,
-                          duration: duration,
-                          curve: LunaGlassMotion.ease,
-                          child: AnimatedScale(
-                            scale: selected ? 1 : .80,
-                            duration: duration,
-                            curve: LunaGlassMotion.ease,
-                            child: Center(
-                              child: LunaGlyph.check(
-                                size: 13,
-                                color: LunaColors.onFill(accent),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              AnimatedContainer(
+                key: ValueKey('luna_group_selection_${role.cardId}'),
+                duration: duration,
+                curve: LunaGlassMotion.ease,
+                height: 23,
+                width: 23,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: accent.withValues(alpha: selected ? 1 : 0),
+                  border: Border.all(color: checkBorder, width: 1.4),
+                ),
+                child: AnimatedOpacity(
+                  opacity: selected ? 1 : 0,
+                  duration: duration,
+                  curve: LunaGlassMotion.ease,
+                  child: AnimatedScale(
+                    scale: selected ? 1 : .80,
+                    duration: duration,
+                    curve: LunaGlassMotion.ease,
+                    child: Center(
+                      child: LunaGlyph.check(size: 13, color: onAccent),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ),

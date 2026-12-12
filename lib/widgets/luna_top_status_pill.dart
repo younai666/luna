@@ -9,6 +9,7 @@ import 'package:luna/models/luna_chat_models.dart' show LunaTopPillStatus;
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
 import 'package:luna/widgets/luna_typing_indicator.dart';
 
@@ -483,35 +484,16 @@ class _LunaTopStatusLiquidPillState extends State<LunaTopStatusLiquidPill>
 
         final Widget pillSurface;
         if (isStandard) {
-          final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
-          final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
-          final bool isDark = scheme.brightness == Brightness.dark;
-          final Color base = prism.SurfaceLevel.floatingOf(
-            scheme,
-          ).colorOf(scheme);
-          final Color fill = overWallpaper
-              ? base.withValues(alpha: isDark ? 0.84 : 0.90)
-              : base;
           pillSurface = DecoratedBox(
             decoration: ShapeDecoration(
-              color: fill,
-              shape: StadiumBorder(
-                side: overWallpaper
-                    ? BorderSide(
-                        color: scheme.outlineVariant.withValues(
-                          alpha: isDark ? 0.34 : 0.28,
-                        ),
-                        width: 0.65,
-                      )
-                    : BorderSide.none,
-              ),
-              shadows: <BoxShadow>[
-                BoxShadow(
-                  color: scheme.shadow.withValues(alpha: isDark ? 0.24 : 0.08),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
+              color: LunaSurface.floatingFillOf(context),
+              shape: prism.AppShape.full.copyWith(
+                side: LunaSurface.floatingBorderSideOf(
+                  context,
+                  alwaysOnPureBlack: true,
                 ),
-              ],
+              ),
+              shadows: LunaSurface.floatingShadowsOf(context),
             ),
             child: pillContent,
           );

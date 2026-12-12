@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -36,10 +37,14 @@ class LunaReplyExcerpt extends StatelessWidget {
       _ => hasSender ? '[图片]' : '图片',
     };
     final summary = hasSender ? '${message!.senderName}: $body' : body;
-    final foreground =
-        color ??
-        LunaBackdropStyle.glassForegroundOf(context)
-            .withValues(alpha: inComposer ? 0.80 : 0.73);
+    final Color defaultColor =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+            LunaThemeScope.maybeOf(context) != null
+        ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+        : LunaBackdropStyle.glassForegroundOf(
+            context,
+          ).withValues(alpha: inComposer ? 0.80 : 0.73);
+    final foreground = color ?? defaultColor;
     final double photoSize = inComposer ? 26 : 22;
     return Row(
       mainAxisSize: MainAxisSize.min,

@@ -22,8 +22,23 @@ pub(crate) struct RoleProactiveContext {
     pub impression: String,
     pub memories: Vec<ProactiveMemorySummary>,
     pub recent_states: Vec<String>,
+    pub continuity: crate::memory::continuity::Continuity,
     pub conversation_id: Option<String>,
     pub recent_turns: Vec<StoredChatTurn>,
+}
+
+impl RoleProactiveContext {
+    pub(crate) fn memory_lines(&self, limit: usize) -> String {
+        self.memories
+            .iter()
+            .take(limit)
+            .map(|m| match &m.expires_on {
+                Some(date) => format!("- [{date}到期] {}", m.content),
+                None => format!("- {}", m.content),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 // Only one channel may offer an event while a reply is being generated. A crash or
@@ -126,7 +141,7 @@ impl Store {
                 WHERE card_id=?1 AND expires_on IS NOT NULL AND coalesce(event_on,expires_on)<date(?2,'-3 days') AND followed_up_at_ms IS NULL
                 AND retired=0 AND archived=0", params![card,today,now])?;
             let mut query = tx.prepare_cached("SELECT m.row_id,m.content,coalesce(m.event_on,m.expires_on),m.importance,m.pinned FROM memories m
-                WHERE m.card_id=?1 AND m.kind IN (0,1) AND retired=0 AND archived=0 AND followed_up_at_ms IS NULL
+                WHERE m.card_id=?1 AND m.kind IN (0,1) AND m.source_scope='dm' AND retired=0 AND archived=0 AND followed_up_at_ms IS NULL
                 AND expires_on IS NOT NULL AND coalesce(event_on,expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
                 AND (checkin_lease_ms IS NULL OR checkin_lease_ms<=?3)
                 AND NOT EXISTS (SELECT 1 FROM memories twin WHERE twin.card_id=m.card_id
@@ -218,18 +233,33 @@ impl Store {
         ).optional()?;
         let Some(cutoff) = cutoff else { return Ok(out) };
         let activity = super::Activity::read(&tx, card_id, today)?;
+        out.continuity =
+            crate::memory::continuity::current(&tx, card_id, today, before_ms, &activity)?;
         out.impression = super::records::impression(&tx, card_id, today, &activity)?;
         {
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {},coalesce(event_on,expires_on) AS event_date FROM memories m WHERE card_id=?1 AND m.kind IN (0,1) AND retired=0 AND archived=0
+                 AND m.source_scope='dm' AND m.source_at_ms<?3 AND m.followed_up_at_ms IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM note_context c WHERE c.card_id=m.card_id AND c.note_id=m.note_id
+                    AND (c.phase IN ('closed','boundary','bond') OR (c.phase='open' AND coalesce(m.event_on,m.expires_on) IS NULL)))
                  AND (expires_on IS NULL OR expires_on>=?2)
                  ORDER BY CASE WHEN coalesce(event_on,expires_on)=?2 THEN 0 ELSE 1 END,pinned DESC,
                  importance+emotion DESC,updated_at_ms DESC", super::ROW_FIELDS))?;
-            for row in stmt.query_map(params![card_id,today], |r| Ok((super::Memory::read(r)?, r.get("event_date")?)))? {
+            for row in stmt.query_map(params![card_id, today, before_ms], |r| {
+                Ok((super::Memory::read(r)?, r.get("event_date")?))
+            })? {
                 let (memory, event_date) = row?;
-                if memory.state(&activity).phase() == crate::memory::lifecycle::Phase::Dormant { continue; }
-                out.memories.push(ProactiveMemorySummary { kind: memory.kind, content: memory.content, expires_on: event_date });
-                if out.memories.len() == 18 { break; }
+                if memory.state(&activity).phase() == crate::memory::lifecycle::Phase::Dormant {
+                    continue;
+                }
+                out.memories.push(ProactiveMemorySummary {
+                    kind: memory.kind,
+                    content: memory.wire_text(),
+                    expires_on: event_date,
+                });
+                if out.memories.len() == 18 {
+                    break;
+                }
             }
         }
         out.recent_states = super::recent_states(&tx, card_id, None, before_ms)?.into_iter().map(|s| s.text).collect();

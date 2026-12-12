@@ -8,6 +8,7 @@ import 'package:luna/luna_home_page.dart';
 import 'package:luna/screens/startup_agreement.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/theme/luna_appearance.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 
 const _vault = MethodChannel('com.luna.luna/vault');
@@ -17,8 +18,9 @@ final _exit = find.text('不同意并退出');
 Finder _agree([int seconds = 0]) =>
     find.text(seconds == 0 ? '同意并进入' : '同意并进入 (${seconds}s)');
 
-TextButton _button(WidgetTester tester, Finder label) =>
-    tester.widget(find.ancestor(of: label, matching: find.byType(TextButton)));
+prism.PressSurface _button(WidgetTester tester, Finder label) => tester.widget(
+  find.ancestor(of: label, matching: find.byType(prism.PressSurface)),
+);
 
 class _AgreementStore {
   int version = 0;

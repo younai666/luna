@@ -235,6 +235,27 @@ impl PrivateChatDatabase {
             .map_err(|error| format!("无法读取单聊消息：{error}"))
     }
 
+    /// A bounded, read-only window around a grounded memory, never a text search.
+    pub fn source_window(
+        &self,
+        conversation_id: String,
+        id: String,
+    ) -> Result<Vec<PrivateChatMessageDto>, String> {
+        let db = self.connection.lock().expect("private chat connection");
+        let read = || -> DbResult<Vec<PrivateChatMessageDto>> {
+            let mut q=db.prepare_cached("WITH anchor AS (SELECT position FROM private_chat_messages
+                WHERE conversation_id=?1 AND id=?2 AND deferred=0 AND json_extract(payload,'$.recall') IS NULL),
+                earlier AS (SELECT position,payload FROM private_chat_messages WHERE conversation_id=?1
+                AND position<=(SELECT position FROM anchor) AND deferred=0 ORDER BY position DESC LIMIT 9),
+                later AS (SELECT position,payload FROM private_chat_messages WHERE conversation_id=?1
+                AND position>(SELECT position FROM anchor) AND deferred=0 ORDER BY position LIMIT 8)
+                SELECT position,payload FROM earlier UNION ALL SELECT position,payload FROM later ORDER BY position")?;
+            let rows = q.query_map(params![conversation_id, id], |r| decode_payload(r.get(1)?))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        };
+        read().map_err(|e| format!("无法读取来源：{e}"))
+    }
+
     pub fn has_quote(&self, conversation_id: String, id: String) -> Result<bool, String> {
         let db = self.connection.lock().expect("private chat connection");
         db.query_row(

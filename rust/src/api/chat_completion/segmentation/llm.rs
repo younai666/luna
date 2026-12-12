@@ -164,6 +164,17 @@ impl ReplyPlan {
         {
             return;
         }
+        for group in [&mut self.before, &mut self.after] {
+            for i in (0..group.len()).rev() {
+                if needs_split(&group[i].text) {
+                    if let Some(parts) = layout::complete_sentences(&group[i].text) {
+                        let children = group[i].children(parts);
+                        group.splice(i..=i, children);
+                    }
+                }
+            }
+        }
+        let groups = [&self.before, &self.after];
         let mut remaining = MAX_INPUT_CHARS;
         let (indices, sources): (Vec<_>, Vec<_>) = groups
             .into_iter()
@@ -337,10 +348,7 @@ mod tests {
         let mut llm_plan = plan(multi_sentence);
         llm_plan
             .refine(None, |_| async {
-                Some(
-                    r#"["窗外雨刚停下来地面还亮晶晶的！","要不要现在下去楼下巷口买杯热可可？","顺便把伞带回来。"]"#
-                        .into(),
-                )
+                panic!("clear sentence boundaries need no network")
             })
             .await;
         assert_eq!(

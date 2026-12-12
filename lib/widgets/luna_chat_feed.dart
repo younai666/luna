@@ -14,6 +14,7 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/models/luna_group_mentions.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/services/luna_diagnostics.dart';
@@ -28,6 +29,7 @@ import 'package:luna/widgets/luna_photo_viewer.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 part 'chat_feed/luna_feed_groups.dart';
 part 'chat_feed/luna_group_feed_interactions.dart';
@@ -87,6 +89,7 @@ class LunaChatFeed extends StatefulWidget {
     this.groupAvatarActionsFor,
     this.groupUserName,
     this.firstUnreadMessageId,
+    this.sourceMessageId,
     this.groupReactionNameFor,
     this.groupController,
     this.onReply,
@@ -112,6 +115,7 @@ class LunaChatFeed extends StatefulWidget {
   groupAvatarActionsFor;
   final String? groupUserName;
   final String? firstUnreadMessageId;
+  final String? sourceMessageId;
   final String Function(String)? groupReactionNameFor;
   final LunaGroupFeedController? groupController;
   final ValueChanged<String>? onReply;
@@ -152,8 +156,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   static const double _defaultInputBarHeight = 56.0;
   static const double _bottomFeedClearance = 34.0;
   static const double _topControlsClearance = 104.0;
-  static const int _rampSamples = 8;
-  static const double _composerEdgeLeadDp = 36.0;
   static const Duration _groupMotion = Duration(milliseconds: 160);
 
   final ScrollController _scrollController = ScrollController();
@@ -174,14 +176,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   final Set<String> _freshReactionIds = <String>{};
   late final AnimationController _switchController;
   late final CurvedAnimation _switchOpacity;
-
-  ui.FragmentProgram? _softEdgeProgram;
-  ui.FragmentShader? _softEdgeHShader;
-  ui.FragmentShader? _softEdgeVShader;
-  _SoftEdgeGeometry? _softEdgeKey;
-  (ui.ImageFilter, ui.ImageFilter)? _softEdgeFilters;
-  (double, double, double, Color)? _scrimKey;
-  List<Widget> _solidScrims = const [];
 
   double _lastKeyboardInset = 0.0;
   double _lastVisibleBarHeight = _defaultInputBarHeight;
@@ -221,31 +215,16 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       parent: _switchController,
       curve: Curves.easeOutCubic,
     );
-    if (widget.firstUnreadMessageId case final id?) {
+    if (widget.sourceMessageId case final id?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_jumpToReplySource(id));
+      });
+    } else if (widget.firstUnreadMessageId case final id?) {
       _revealUnreadBoundary(id);
     } else if (widget.messages.isNotEmpty) {
       _pendingScrollReset = true;
       _scheduleScrollAdjustment();
     }
-    _initSoftEdgeShader(LiquidGlassShaderCache.softEdgeCached);
-    if (_softEdgeProgram == null) {
-      LiquidGlassShaderCache.loadSoftEdge().then((ui.FragmentProgram? p) {
-        if (mounted && p != null) {
-          setState(() => _initSoftEdgeShader(p));
-        }
-      });
-    }
-  }
-
-  void _initSoftEdgeShader(ui.FragmentProgram? program) {
-    if (program == null || _softEdgeProgram == program) return;
-    _softEdgeProgram = program;
-    _softEdgeKey = null;
-    _softEdgeFilters = null;
-    _softEdgeHShader?.dispose();
-    _softEdgeVShader?.dispose();
-    _softEdgeHShader = program.fragmentShader();
-    _softEdgeVShader = program.fragmentShader();
   }
 
   @override
@@ -273,7 +252,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     final bool openedHistory = conversationChanged && !newConversation;
     final bool silentHydration =
         widget.suppressNextEntranceAnimation &&
-        !oldWidget.suppressNextEntranceAnimation;
+        (!oldWidget.suppressNextEntranceAnimation ||
+            (oldWidget.messages.isEmpty && widget.messages.isNotEmpty));
 
     if (widget.messages.isEmpty) _clearGroupCatchUp();
     _freshMessageIds.clear();
@@ -730,8 +710,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     _quoteHighlightTimer?.cancel();
     _switchOpacity.dispose();
     _switchController.dispose();
-    _softEdgeHShader?.dispose();
-    _softEdgeVShader?.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -761,8 +739,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     final _FeedLayoutMeta meta = _layoutMetaFor(messages);
     final LunaResolvedTheme resolved = LunaThemeScope.of(context);
     final Color canvas =
-        LunaBackdropStyle.solidColorOf(context) ??
-        resolved.chatBackgroundColor;
+        LunaBackdropStyle.solidColorOf(context) ?? resolved.chatBackgroundColor;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
     final Duration groupMotion = reduceMotion ? Duration.zero : _groupMotion;
     final Widget rows = _buildRows(
@@ -808,17 +785,15 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         ),
       ),
     );
+    if (messages.isEmpty) return listView;
     return _withComposerGeometry(
       child: listView,
-      builder: (context, geometry, child) => LayoutBuilder(
-        builder: (context, constraints) => messages.isEmpty
-            ? child
-            : _buildEdges(
-                viewportHeight: constraints.maxHeight,
-                geometry: geometry,
-                canvas: canvas,
-                child: child,
-              ),
+      builder: (context, geometry, child) => LunaSoftScrollEdges.chat(
+        canvas: canvas,
+        bottomBarHeight: geometry.barHeight,
+        bottomBarMargin: geometry.barBottomSpacing,
+        hasWallpaper: _hasCustomChatWallpaper,
+        child: child,
       ),
     );
   }
@@ -893,266 +868,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     _feedBottomPadding =
         geometry.barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
   }
-
-  Widget _buildEdges({
-    required double viewportHeight,
-    required _ComposerGeometry geometry,
-    required Color canvas,
-    required Widget child,
-  }) {
-    final safeTop = geometry.safeTop;
-    final barTop =
-        (viewportHeight - geometry.barBottomSpacing - geometry.barHeight).clamp(
-          0.0,
-          viewportHeight,
-        );
-    if (!_hasCustomChatWallpaper &&
-        _softEdgeHShader != null &&
-        _softEdgeVShader != null &&
-        ui.ImageFilter.isShaderFilterSupported &&
-        viewportHeight * 0.45 >= safeTop + 12.0) {
-      final double barBottom = (barTop + geometry.barHeight).clamp(
-        barTop + 1.0,
-        viewportHeight,
-      );
-      final key = (
-        height: viewportHeight,
-        safeTop: safeTop,
-        barTop: barTop,
-        barBottom: barBottom,
-        canvas: canvas,
-      );
-      if (_softEdgeKey != key) {
-        _softEdgeFilters = _configureSoftEdges(key);
-        _softEdgeKey = key;
-      }
-      final (horizontal, vertical) = _softEdgeFilters!;
-      return LunaSoftEdgePass(
-        filter: vertical,
-        child: LunaSoftEdgePass(
-          filter: horizontal,
-          child: ColoredBox(color: canvas, child: child),
-        ),
-      );
-    }
-    if (_hasCustomChatWallpaper) {
-      return ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) => _buildEdgeDissolveShader(
-          bounds: bounds,
-          safeTop: safeTop,
-          barTop: barTop,
-        ),
-        child: child,
-      );
-    }
-    return _buildSolidEdgeScrims(
-      viewportHeight: viewportHeight,
-      safeTop: safeTop,
-      barTop: barTop,
-      canvas: canvas,
-      child: child,
-    );
-  }
-
-  (ui.ImageFilter, ui.ImageFilter) _configureSoftEdges(_SoftEdgeGeometry key) {
-    final height = key.height;
-    final safeTop = key.safeTop;
-    final barTop = key.barTop;
-    final topCrisp = (safeTop + 100.0).clamp(safeTop + 12.0, height * 0.45);
-    final botCrisp = (barTop - _composerEdgeLeadDp).clamp(
-      topCrisp + 1.0,
-      height - 1.0,
-    );
-    final legacyBotCrisp = (barTop - 52.0).clamp(topCrisp + 1.0, height - 1.0);
-    final invHeight = 1.0 / height;
-
-    ui.ImageFilter pass(ui.FragmentShader shader, double axisX, double axisY) {
-      shader
-        ..setFloat(2, height)
-        ..setFloat(3, safeTop * invHeight)
-        ..setFloat(4, topCrisp * invHeight)
-        ..setFloat(5, botCrisp * invHeight)
-        ..setFloat(6, barTop * invHeight)
-        ..setFloat(7, key.barBottom * invHeight)
-        ..setFloat(8, axisX)
-        ..setFloat(9, axisY)
-        ..setFloat(10, axisY)
-        ..setFloat(11, legacyBotCrisp * invHeight)
-        ..setFloat(12, key.canvas.r)
-        ..setFloat(13, key.canvas.g)
-        ..setFloat(14, key.canvas.b);
-      return ui.ImageFilter.shader(shader);
-    }
-
-    return (
-      pass(_softEdgeHShader!, 1.0, 0.0),
-      pass(_softEdgeVShader!, 0.0, 1.0),
-    );
-  }
-
-  Widget _buildSolidEdgeScrims({
-    required double viewportHeight,
-    required double safeTop,
-    required double barTop,
-    required Color canvas,
-    required Widget child,
-  }) {
-    if (viewportHeight < 25.0) return child;
-    final key = (viewportHeight, safeTop, barTop, canvas);
-    if (key != _scrimKey) {
-      _solidScrims = _solidEdgeScrims(viewportHeight, safeTop, barTop, canvas);
-      _scrimKey = key;
-    }
-    return Stack(fit: StackFit.expand, children: [child, ..._solidScrims]);
-  }
-
-  static List<Widget> _solidEdgeScrims(
-    double viewportHeight,
-    double safeTop,
-    double barTop,
-    Color canvas,
-  ) {
-    final double topZeroY = (safeTop + 34.0).clamp(0.0, viewportHeight * 0.44);
-    final double topFullY = (safeTop + 88.0).clamp(
-      topZeroY + 1.0,
-      viewportHeight * 0.48,
-    );
-    final double botFullY = (barTop - 30.0).clamp(
-      topFullY + 1.0,
-      viewportHeight - 1.0,
-    );
-    final double botZeroY = (barTop + 4.0).clamp(
-      botFullY + 1.0,
-      viewportHeight,
-    );
-
-    final List<Color> topColors = <Color>[canvas, canvas];
-    final List<double> topStops = <double>[0.0, topZeroY / topFullY];
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = 1.0 - t * t * (3.0 - 2.0 * t);
-      topStops.add(ui.lerpDouble(topZeroY, topFullY, t)! / topFullY);
-      topColors.add(canvas.withValues(alpha: eased));
-    }
-    topStops.add(1.0);
-    topColors.add(canvas.withValues(alpha: 0.0));
-
-    final double botSpan = viewportHeight - botFullY;
-    final List<Color> botColors = <Color>[canvas.withValues(alpha: 0.0)];
-    final List<double> botStops = <double>[0.0];
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = t * t * (3.0 - 2.0 * t);
-      botStops.add(
-        (ui.lerpDouble(botFullY, botZeroY, t)! - botFullY) / botSpan,
-      );
-      botColors.add(canvas.withValues(alpha: eased));
-    }
-    botStops.add((botZeroY - botFullY) / botSpan);
-    botColors.add(canvas);
-    botStops.add(1.0);
-    botColors.add(canvas);
-
-    return [
-      Positioned(
-        top: 0,
-        left: 0,
-        right: 0,
-        height: topFullY,
-        child: IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: topColors,
-                stops: topStops,
-              ),
-            ),
-          ),
-        ),
-      ),
-      Positioned(
-        top: botFullY,
-        left: 0,
-        right: 0,
-        height: botSpan,
-        child: IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: botColors,
-                stops: botStops,
-              ),
-            ),
-          ),
-        ),
-      ),
-    ];
-  }
-
-  /// Smooth 8-stop cubic-eased pure-alpha edge dissolve across both the top
-  /// header (`0..safeTop+34dp` -> `safeTop+88dp`) and bottom typing bar
-  /// (`barTop-30dp` -> `barTop+4dp`), melting messages into `#000000` with
-  /// zero blurry smudge dots, zero cut lines, and zero leak below the bar.
-  ui.Shader _buildEdgeDissolveShader({
-    required Rect bounds,
-    required double safeTop,
-    required double barTop,
-  }) {
-    final double h = bounds.height;
-    if (h < 25.0) {
-      return const LinearGradient(
-        colors: <Color>[Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
-        tileMode: ui.TileMode.clamp,
-      ).createShader(bounds);
-    }
-
-    final double topZeroY = (safeTop + 34.0).clamp(0.0, h * 0.44);
-    final double topFullY = (safeTop + 88.0).clamp(topZeroY + 1.0, h * 0.48);
-    final double botFullY = (barTop - 30.0).clamp(topFullY + 1.0, h - 1.0);
-    final double botZeroY = (barTop + 4.0).clamp(botFullY + 1.0, h);
-
-    final List<Color> colors = <Color>[];
-    final List<double> stops = <double>[];
-
-    void addStop(double y, double alpha) {
-      final double clampedY = (y / h).clamp(0.0, 1.0);
-      final double monotonicStop = stops.isEmpty
-          ? clampedY
-          : math.max(stops.last, clampedY);
-      stops.add(monotonicStop);
-      colors.add(Color.fromRGBO(0, 0, 0, alpha.clamp(0.0, 1.0)));
-    }
-
-    addStop(0.0, 0.0);
-    addStop(topZeroY, 0.0);
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = t * t * (3.0 - 2.0 * t);
-      addStop(ui.lerpDouble(topZeroY, topFullY, t)!, eased);
-    }
-    addStop(topFullY, 1.0);
-    addStop(botFullY, 1.0);
-    for (int i = 1; i < _rampSamples; i++) {
-      final double t = i / _rampSamples;
-      final double eased = 1.0 - t * t * (3.0 - 2.0 * t);
-      addStop(ui.lerpDouble(botFullY, botZeroY, t)!, eased);
-    }
-    addStop(botZeroY, 0.0);
-    addStop(h, 0.0);
-
-    return LinearGradient(
-      begin: Alignment.topCenter,
-      end: Alignment.bottomCenter,
-      colors: colors,
-      stops: stops,
-      tileMode: ui.TileMode.clamp,
-    ).createShader(bounds);
-  }
 }
 
 typedef _ComposerGeometry = ({
@@ -1160,12 +875,4 @@ typedef _ComposerGeometry = ({
   double keyboardInset,
   double barBottomSpacing,
   double barHeight,
-});
-
-typedef _SoftEdgeGeometry = ({
-  double height,
-  double safeTop,
-  double barTop,
-  double barBottom,
-  Color canvas,
 });

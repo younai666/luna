@@ -7,12 +7,14 @@ import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
 class PersonaScreen extends StatefulWidget {
@@ -320,7 +322,17 @@ class _PersonaScreenState extends State<PersonaScreen> {
   }
 
   Widget _buildAvatarCard(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final Color pickFill = isStandard
+        ? scheme.primaryContainer
+        : foreground.withValues(alpha: 0.11);
+    final Color pickInk = isStandard ? scheme.onPrimaryContainer : foreground;
+    final Color clearInk = isStandard
+        ? scheme.onSurfaceVariant
+        : foreground.withAlpha(0xB8);
     return AnimatedBuilder(
       animation: _namePreviewListenable,
       builder: (context, _) {
@@ -331,8 +343,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
             : (typedRemark.isNotEmpty
                   ? typedRemark
                   : (widget.isCreating ? _defaultDraftName : 'Luna'));
-        return LiquidGlassCard(
-          borderRadius: 26.0,
+        return LunaSurface(
+          borderRadius: prism.AppCorner.xl,
           rimIntensity: 0.60,
           frostStrength: 0.38,
           rimAngleRad: -0.22,
@@ -364,40 +376,54 @@ class _PersonaScreenState extends State<PersonaScreen> {
               ),
               const SizedBox(width: 8.0),
               if (_avatarPath.isNotEmpty) ...[
-                TextButton(
+                prism.PressSurface(
                   key: PersonaScreen.avatarClearKey,
-                  style: TextButton.styleFrom(
-                    foregroundColor: foreground.withAlpha(0xB8),
-                    minimumSize: const Size(44, 36),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  fill: const Color(0x00000000),
+                  shape: prism.AppShape.full,
+                  inkColor: clearInk,
+                  inert: _isPickingAvatar,
+                  showsHover: !_isPickingAvatar,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10.0,
+                    vertical: 8.0,
                   ),
                   onPressed: _isPickingAvatar ? null : _clearAvatar,
-                  child: const Text('清除', style: TextStyle(fontSize: 13.5)),
-                ),
-                const SizedBox(width: 2.0),
-              ],
-              TextButton.icon(
-                key: PersonaScreen.avatarPickKey,
-                style: TextButton.styleFrom(
-                  foregroundColor: foreground,
-                  backgroundColor: foreground.withValues(alpha: 0.11),
-                  minimumSize: const Size(0, 36),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
+                  child: Text(
+                    '清除',
+                    style: TextStyle(
+                      color: clearInk,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                  shape: const StadiumBorder(),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                const SizedBox(width: 4.0),
+              ],
+              prism.PressSurface(
+                key: PersonaScreen.avatarPickKey,
+                fill: pickFill,
+                shape: prism.AppShape.full,
+                inert: _isPickingAvatar,
+                showsHover: !_isPickingAvatar,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13.0,
+                  vertical: 8.0,
                 ),
                 onPressed: _isPickingAvatar ? null : _pickAvatar,
-                icon: LunaGlyph.camera(size: 15.5, color: foreground),
-                label: Text(
-                  _avatarPath.isEmpty ? '设置' : '更换',
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    LunaGlyph.camera(size: 15.5, color: pickInk),
+                    const SizedBox(width: 6.0),
+                    Text(
+                      _avatarPath.isEmpty ? '设置' : '更换',
+                      style: TextStyle(
+                        color: pickInk,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -489,37 +515,40 @@ class _PersonaScreenState extends State<PersonaScreen> {
   }
 
   Widget _aiWriterButton(BuildContext context, _AiWriterTarget target) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
-    final accent = Theme.of(context).colorScheme.primary;
+    final accent = isStandard
+        ? scheme.primary
+        : Theme.of(context).colorScheme.primary;
     final isLight =
         LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
-    return LunaElasticPress(
-      child: GestureDetector(
-        key: target.controlKey('btn'),
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _openAiWriter(context, target),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11.0, vertical: 5.5),
-          decoration: ShapeDecoration(
-            color: foreground.withValues(alpha: isLight ? 0.09 : 0.13),
-            shape: const StadiumBorder(),
+    final Color fill = isStandard
+        ? scheme.primaryContainer
+        : foreground.withValues(alpha: isLight ? 0.09 : 0.13);
+    final Color textColor = isStandard ? scheme.onPrimaryContainer : foreground;
+    final Color starColor = isStandard ? scheme.onPrimaryContainer : accent;
+    return prism.PressSurface(
+      key: target.controlKey('btn'),
+      fill: fill,
+      shape: prism.AppShape.full,
+      padding: const EdgeInsets.symmetric(horizontal: 11.5, vertical: 6.0),
+      onPressed: () => _openAiWriter(context, target),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          LunaGlyph.sparkleStar(size: 14.0, color: starColor, filled: true),
+          const SizedBox(width: 5.0),
+          Text(
+            target.buttonLabel,
+            style: TextStyle(
+              color: textColor,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              LunaGlyph.sparkleStar(size: 14.0, color: accent, filled: true),
-              const SizedBox(width: 5.0),
-              Text(
-                target.buttonLabel,
-                style: TextStyle(
-                  color: foreground,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }
@@ -625,8 +654,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 1: 角色名称 / 备注名称 / 角色简介
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.60,
                 frostStrength: 0.38,
                 rimAngleRad: -0.40,
@@ -670,8 +699,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 2: 核心人设
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.60,
                 frostStrength: 0.38,
                 rimAngleRad: 0.64,
@@ -691,8 +720,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 3: 场景（选填 + AI 帮写场景）
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.60,
                 frostStrength: 0.38,
                 rimAngleRad: -0.34,
@@ -713,8 +742,8 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 4: 对话风格与称呼
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.60,
                 frostStrength: 0.38,
                 rimAngleRad: -0.82,
@@ -732,9 +761,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
 
               const SizedBox(height: 16.0),
 
-              // Card 4: 高级自定义指令 + 个人备注
-              LiquidGlassCard(
-                borderRadius: 26.0,
+              // Card 5: 高级自定义指令 + 个人备注
+              LunaSurface(
+                borderRadius: prism.AppCorner.xl,
                 rimIntensity: 0.60,
                 frostStrength: 0.38,
                 rimAngleRad: 0.94,
@@ -770,36 +799,51 @@ class _PersonaScreenState extends State<PersonaScreen> {
 
               if (widget.isCreating) ...[
                 const SizedBox(height: 18.0),
-                LiquidGlassCard(
-                  key: PersonaScreen.confirmCreateButtonKey,
-                  borderRadius: 24.0,
-                  rimIntensity: 0.68,
-                  frostStrength: 0.42,
-                  rimAngleRad: -0.48,
-                  interactive: !_isSaving,
-                  onTap: _isSaving ? null : _handleSave,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18.0,
-                    vertical: 15.0,
-                  ),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: <Widget>[
-                        LunaGlyph.check(size: 17.5, color: foreground),
-                        const SizedBox(width: 8.0),
-                        Text(
-                          _isSaving ? '正在添加…' : '确认添加',
-                          style: TextStyle(
-                            color: foreground,
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
-                          ),
+                Builder(
+                  builder: (context) {
+                    final bool isStandard =
+                        LunaThemeScope.surfaceStyleOf(context) ==
+                        LunaSurfaceStyle.standard;
+                    final prism.ColorScheme scheme = prism.Theme.of(
+                      context,
+                    ).colorScheme;
+                    final Color ctaInk = isStandard
+                        ? scheme.onPrimary
+                        : foreground;
+                    return LunaSurface(
+                      key: PersonaScreen.confirmCreateButtonKey,
+                      borderRadius: prism.AppCorner.xl,
+                      selected: isStandard,
+                      fillsSelection: isStandard,
+                      borderSide: isStandard ? BorderSide.none : null,
+                      rimIntensity: 0.68,
+                      frostStrength: 0.42,
+                      rimAngleRad: -0.48,
+                      onTap: _isSaving ? null : _handleSave,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18.0,
+                        vertical: 15.0,
+                      ),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            LunaGlyph.check(size: 17.5, color: ctaInk),
+                            const SizedBox(width: 8.0),
+                            Text(
+                              _isSaving ? '正在添加…' : '确认添加',
+                              style: TextStyle(
+                                color: ctaInk,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  },
                 ),
               ],
             ],
@@ -984,10 +1028,278 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
-    final Color accent = Theme.of(context).colorScheme.primary;
+    final Color mutedInk = isStandard
+        ? scheme.onSurfaceVariant
+        : foreground.withValues(alpha: 0.68);
+    final Color accent = isStandard
+        ? scheme.primary
+        : Theme.of(context).colorScheme.primary;
+    final Color onAccent = isStandard
+        ? scheme.onPrimary
+        : LunaColors.onFill(accent);
+    final Color fieldFill = isStandard
+        ? (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerHighest
+              : scheme.surfaceContainerHigh)
+        : foreground.withValues(alpha: 0.09);
+    final OutlineInputBorder idleBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+      borderSide: isStandard
+          ? BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+              width: 0.8,
+            )
+          : BorderSide.none,
+    );
+    final OutlineInputBorder focusedBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+      borderSide: BorderSide(color: accent, width: 1.4),
+    );
+    final Color secondaryBtnFill = isStandard
+        ? (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerHighest
+              : scheme.surfaceContainerHigh)
+        : foreground.withValues(alpha: 0.12);
     final target = widget.target;
     final hasExisting = _initialDraft.isNotEmpty;
+
+    final Widget body = SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              LunaGlyph.sparkleStar(size: 18.0, color: accent, filled: true),
+              const SizedBox(width: 8.0),
+              Expanded(
+                child: Text(
+                  target.buttonLabel,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 17.0,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_isScene) ...[
+            const SizedBox(height: 6.0),
+            Text(
+              _hasResult
+                  ? '直接重新生成可换个构思。编辑预览或补充新要求，可接着这一版调整。'
+                  : hasExisting
+                  ? '将结合「${widget.name}」的人设与当前场景，润色为有弹性作息与生活气息的场景设定。'
+                  : '将根据「${widget.name}」的人设，自动构思居住环境、常去地点与弹性作息。',
+              style: TextStyle(color: mutedInk, fontSize: 12.8, height: 1.45),
+            ),
+          ],
+          const SizedBox(height: 12.0),
+          TextField(
+            key: target.controlKey('hint'),
+            controller: _hintController,
+            readOnly: _generating,
+            cursorColor: accent,
+            contextMenuBuilder: buildLunaTextMenu,
+            minLines: 1,
+            maxLines: 3,
+            style: TextStyle(color: foreground, fontSize: 14.0),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: fieldFill,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 13.0,
+                vertical: 11.0,
+              ),
+              hintText: '补充偏好或要求（可选）',
+              hintStyle: TextStyle(color: mutedInk, fontSize: 13.2),
+              border: idleBorder,
+              enabledBorder: idleBorder,
+              focusedBorder: focusedBorder,
+            ),
+          ),
+          LunaGlassReveal(
+            child: (_generating || _errorText != null || _hasResult)
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 14.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        if (_generating)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 10.0),
+                            child: Text(
+                              _isScene ? '正在结合人设构思生活场景…' : '正在构思核心人设…',
+                              style: TextStyle(color: mutedInk, fontSize: 13.5),
+                            ),
+                          ),
+                        if (_errorText != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8.0),
+                            child: Text(
+                              _errorText!,
+                              style: TextStyle(
+                                color: lunaSettingsErrorColor(context),
+                                fontSize: 13.0,
+                                height: 1.4,
+                              ),
+                            ),
+                          ),
+                        if (_hasResult) ...[
+                          Row(
+                            children: <Widget>[
+                              Text(
+                                '生成预览（可自由修改）',
+                                style: TextStyle(
+                                  color: mutedInk,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (_usedModel != null) ...[
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _usedModel!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.end,
+                                    style: TextStyle(
+                                      color: mutedInk.withValues(alpha: 0.8),
+                                      fontSize: 11.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 8.0),
+                          TextField(
+                            key: target.controlKey('preview'),
+                            controller: _previewController,
+                            readOnly: _generating,
+                            cursorColor: accent,
+                            contextMenuBuilder: buildLunaTextMenu,
+                            minLines: 4,
+                            maxLines: 9,
+                            style: TextStyle(
+                              color: foreground,
+                              fontSize: 13.8,
+                              height: 1.5,
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              filled: true,
+                              fillColor: fieldFill,
+                              contentPadding: const EdgeInsets.all(12.0),
+                              border: idleBorder,
+                              enabledBorder: idleBorder,
+                              focusedBorder: focusedBorder,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(height: 14.0),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8.0,
+            runSpacing: 8.0,
+            children: <Widget>[
+              prism.PressSurface(
+                fill: const Color(0x00000000),
+                shape: prism.AppShape.full,
+                inkColor: foreground,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14.0,
+                  vertical: 9.0,
+                ),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.of(context).pop();
+                },
+                child: Text(
+                  '取消',
+                  style: TextStyle(
+                    color: mutedInk,
+                    fontSize: 13.8,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              ListenableBuilder(
+                listenable: _edits,
+                builder: (_, _) => prism.PressSurface(
+                  key: target.controlKey('generate'),
+                  fill: secondaryBtnFill,
+                  shape: prism.AppShape.full,
+                  inert: _generating,
+                  showsHover: !_generating,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15.0,
+                    vertical: 9.0,
+                  ),
+                  onPressed: _generating ? null : _generate,
+                  child: Text(
+                    _generating
+                        ? '生成中…'
+                        : !_hasResult
+                        ? (hasExisting ? '润色${target.label}' : '开始生成')
+                        : _isScene
+                        ? '重新生成'
+                        : _wantsAlternative
+                        ? '换一版'
+                        : '继续润色',
+                    style: TextStyle(
+                      color: _generating ? mutedInk : foreground,
+                      fontSize: 13.8,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+              if (_hasResult && !_generating)
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _previewController,
+                  builder: (BuildContext context, value, _) {
+                    final bool canApply = value.text.trim().isNotEmpty;
+                    return prism.PressSurface(
+                      key: target.controlKey('apply'),
+                      fill: canApply ? accent : secondaryBtnFill,
+                      shape: prism.AppShape.full,
+                      inert: !canApply,
+                      showsHover: canApply,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16.0,
+                        vertical: 9.0,
+                      ),
+                      onPressed: canApply ? _apply : null,
+                      child: Text(
+                        _isScene ? '应用到场景' : '填入核心人设',
+                        style: TextStyle(
+                          color: canApply ? onAccent : mutedInk,
+                          fontSize: 13.8,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
 
     return PopScope<String>(
       onPopInvokedWithResult: (didPop, _) {
@@ -1004,246 +1316,27 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
           vertical: 16.0,
         ),
         constraints: const BoxConstraints(maxWidth: 460.0),
-        child: LiquidGlassCard(
-          borderRadius: 28.0,
-          frostStrength: 0.36,
-          rimIntensity: 0.72,
-          overlayStyle: LiquidGlassOverlayStyle.frosted,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 14.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    LunaGlyph.sparkleStar(
-                      size: 18.0,
-                      color: accent,
-                      filled: true,
-                    ),
-                    const SizedBox(width: 8.0),
-                    Expanded(
-                      child: Text(
-                        target.buttonLabel,
-                        style: TextStyle(
-                          color: foreground,
-                          fontSize: 17.0,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
+        child: isStandard
+            ? LunaSurface(
+                level: prism.SurfaceLevel.floatingOf(scheme),
+                borderRadius: prism.AppCorner.xxl,
+                borderSide: LunaSurface.floatingBorderSideOf(
+                  context,
+                  alwaysOnPureBlack: true,
                 ),
-                if (_isScene) ...[
-                  const SizedBox(height: 6.0),
-                  Text(
-                    _hasResult
-                        ? '直接重新生成可换个构思。编辑预览或补充新要求，可接着这一版调整。'
-                        : hasExisting
-                        ? '将结合「${widget.name}」的人设与当前场景，润色为有弹性作息与生活气息的场景设定。'
-                        : '将根据「${widget.name}」的人设，自动构思居住环境、常去地点与弹性作息。',
-                    style: TextStyle(
-                      color: foreground.withValues(alpha: 0.68),
-                      fontSize: 12.8,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12.0),
-                TextField(
-                  key: target.controlKey('hint'),
-                  controller: _hintController,
-                  readOnly: _generating,
-                  contextMenuBuilder: buildLunaTextMenu,
-                  minLines: 1,
-                  maxLines: 3,
-                  style: TextStyle(color: foreground, fontSize: 14.0),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    filled: true,
-                    fillColor: foreground.withValues(alpha: 0.09),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 13.0,
-                      vertical: 11.0,
-                    ),
-                    hintText: '补充偏好或要求（可选）',
-                    hintStyle: TextStyle(
-                      color: foreground.withAlpha(0x98),
-                      fontSize: 13.2,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16.0),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
+                shadows: LunaSurface.floatingShadowsOf(
+                  context,
+                  prominent: true,
                 ),
-                LunaGlassReveal(
-                  child: (_generating || _errorText != null || _hasResult)
-                      ? Padding(
-                          padding: const EdgeInsets.only(top: 14.0),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              if (_generating)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 10.0,
-                                  ),
-                                  child: Text(
-                                    _isScene ? '正在结合人设构思生活场景…' : '正在构思核心人设…',
-                                    style: TextStyle(
-                                      color: foreground.withValues(alpha: 0.78),
-                                      fontSize: 13.5,
-                                    ),
-                                  ),
-                                ),
-                              if (_errorText != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 8.0),
-                                  child: Text(
-                                    _errorText!,
-                                    style: TextStyle(
-                                      color: lunaSettingsErrorColor(context),
-                                      fontSize: 13.0,
-                                      height: 1.4,
-                                    ),
-                                  ),
-                                ),
-                              if (_hasResult) ...[
-                                Row(
-                                  children: <Widget>[
-                                    Text(
-                                      '生成预览（可自由修改）',
-                                      style: TextStyle(
-                                        color: foreground.withValues(
-                                          alpha: 0.76,
-                                        ),
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    if (_usedModel != null) ...[
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          _usedModel!,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          textAlign: TextAlign.end,
-                                          style: TextStyle(
-                                            color: foreground.withValues(
-                                              alpha: 0.64,
-                                            ),
-                                            fontSize: 11.5,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                const SizedBox(height: 8.0),
-                                TextField(
-                                  key: target.controlKey('preview'),
-                                  controller: _previewController,
-                                  readOnly: _generating,
-                                  contextMenuBuilder: buildLunaTextMenu,
-                                  minLines: 4,
-                                  maxLines: 9,
-                                  style: TextStyle(
-                                    color: foreground,
-                                    fontSize: 13.8,
-                                    height: 1.5,
-                                  ),
-                                  decoration: InputDecoration(
-                                    isDense: true,
-                                    filled: true,
-                                    fillColor: foreground.withValues(
-                                      alpha: 0.09,
-                                    ),
-                                    contentPadding: const EdgeInsets.all(12.0),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(16.0),
-                                      borderSide: BorderSide.none,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        )
-                      : null,
-                ),
-                const SizedBox(height: 14.0),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8.0,
-                  runSpacing: 8.0,
-                  children: <Widget>[
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: foreground.withValues(alpha: 0.78),
-                        shape: const StadiumBorder(),
-                      ),
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('取消'),
-                    ),
-                    ListenableBuilder(
-                      listenable: _edits,
-                      builder: (_, _) => TextButton(
-                        key: target.controlKey('generate'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: foreground,
-                          backgroundColor: foreground.withValues(alpha: 0.12),
-                          shape: const StadiumBorder(),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14.0,
-                            vertical: 8.0,
-                          ),
-                        ),
-                        onPressed: _generating ? null : _generate,
-                        child: Text(
-                          _generating
-                              ? '生成中…'
-                              : !_hasResult
-                              ? (hasExisting ? '润色${target.label}' : '开始生成')
-                              : _isScene
-                              ? '重新生成'
-                              : _wantsAlternative
-                              ? '换一版'
-                              : '继续润色',
-                        ),
-                      ),
-                    ),
-                    if (_hasResult && !_generating)
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: _previewController,
-                        builder: (BuildContext context, value, _) {
-                          final bool canApply = value.text.trim().isNotEmpty;
-                          return TextButton(
-                            key: target.controlKey('apply'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: LunaColors.onFill(accent),
-                              backgroundColor: canApply
-                                  ? accent
-                                  : foreground.withValues(alpha: 0.12),
-                              shape: const StadiumBorder(),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16.0,
-                                vertical: 8.0,
-                              ),
-                            ),
-                            onPressed: canApply ? _apply : null,
-                            child: Text(_isScene ? '应用到场景' : '填入核心人设'),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
+                child: body,
+              )
+            : LiquidGlassCard(
+                borderRadius: 28.0,
+                frostStrength: 0.36,
+                rimIntensity: 0.72,
+                overlayStyle: LiquidGlassOverlayStyle.frosted,
+                child: body,
+              ),
       ),
     );
   }

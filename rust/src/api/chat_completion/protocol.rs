@@ -1151,7 +1151,15 @@ mod tests {
             let prefix = build_provider_turns(protocol, &turns, None, None);
             let bytes = serde_json::to_vec(&prefix).unwrap();
             for wrap_up in [false, true] {
-                let note = short_followup_tail(ShortFollowupDto { elapsed_sec: 20, budget_sec: 30, sustain: false, wrap_up });
+                let note = short_followup_tail(
+                    ShortFollowupDto {
+                        elapsed_sec: 20,
+                        budget_sec: 30,
+                        sustain: false,
+                        wrap_up,
+                    },
+                    Some(r#"[[LUNA_CONTEXT:{"live_timeline":"傍晚"}]]"#),
+                );
                 if let ApiProtocol::Anthropic = protocol {
                     let original = anthropic_chat_payload("model", "persona", prefix.clone(), None);
                     let mut request = anthropic_chat_payload("model", "persona", prefix.clone(), Some(&note));
@@ -1171,7 +1179,8 @@ mod tests {
                 assert_eq!(context.as_str(), Some(note.as_str()));
                 let data: Value = serde_json::from_str(note.strip_prefix("[[LUNA_CONTEXT:").unwrap().strip_suffix("]]").unwrap()).unwrap();
                 assert_eq!(data["short_followup"]["wrap_up"], wrap_up);
-                assert_eq!(data.as_object().unwrap().len(), 1);
+                assert_eq!(data["live_timeline"], "傍晚");
+                assert_eq!(data.as_object().unwrap().len(), 2);
             }
         }
     }

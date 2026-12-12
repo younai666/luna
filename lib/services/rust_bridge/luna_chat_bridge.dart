@@ -7,6 +7,8 @@ class LunaProactiveRoleConfig {
   const LunaProactiveRoleConfig({
     required this.cardId,
     this.enabled = false,
+    this.quietUntilMs = 0,
+    this.quietNights = false,
     this.dailyCap = 2,
     this.unreadBackoffLimit = 2,
     this.consecutiveUnread = 0,
@@ -18,6 +20,8 @@ class LunaProactiveRoleConfig {
 
   final String cardId;
   final bool enabled;
+  final int quietUntilMs;
+  final bool quietNights;
   final int dailyCap;
   final int unreadBackoffLimit;
   final int consecutiveUnread;
@@ -40,6 +44,8 @@ class LunaProactiveRoleConfig {
     return LunaProactiveRoleConfig(
       cardId: cardId,
       enabled: enabled ?? this.enabled,
+      quietUntilMs: quietUntilMs,
+      quietNights: quietNights,
       dailyCap: dailyCap ?? this.dailyCap,
       unreadBackoffLimit: unreadBackoffLimit ?? this.unreadBackoffLimit,
       consecutiveUnread: consecutiveUnread ?? this.consecutiveUnread,
@@ -64,6 +70,8 @@ abstract final class _LunaChatBridge {
   ) => LunaProactiveRoleConfig(
     cardId: dto.cardId,
     enabled: dto.enabled,
+    quietUntilMs: dto.quietUntilMs.toInt(),
+    quietNights: dto.quietNights,
     dailyCap: dto.dailyCap,
     unreadBackoffLimit: dto.unreadBackoffLimit,
     consecutiveUnread: dto.consecutiveUnread,
@@ -107,6 +115,23 @@ abstract final class _LunaChatBridge {
     ];
     proactiveConfigs.value = List<LunaProactiveRoleConfig>.unmodifiable(result);
     return proactiveConfigs.value;
+  }
+
+  static Future<LunaProactiveRoleConfig> setRoleQuiet(
+    String cardId,
+    int untilMs,
+    bool nights,
+  ) async {
+    final now = DateTime.now();
+    final config = await rust_proactive.setRoleQuiet(
+      cardId: cardId,
+      untilMs: untilMs,
+      nights: nights,
+      nowMs: now.millisecondsSinceEpoch,
+      localOffsetMinutes: now.timeZoneOffset.inMinutes,
+    );
+    await loadProactiveConfigs();
+    return _fromProactiveDto(config);
   }
 
   static Future<LunaProactiveRoleConfig> setRoleProactiveEnabled(

@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_sticker_library.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_sticker_grid.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
 class LunaSharedStickers {
@@ -43,34 +44,48 @@ class LunaSharedStickers {
             constraints: const BoxConstraints(maxWidth: 340),
             child: LunaWallpaperAvailability(
               path: wallpaper,
-              builder: (_, existing) => LunaBackdropStyle(
-                solidColor: existing == null ? canvas : null,
-                child: LiquidGlassCard(
-                  borderRadius: 26,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      LunaSettingsRow(
-                        icon: (color) =>
-                            LunaGlyph.sticker(size: 20, color: color),
-                        title: '存到我的表情',
-                        showChevron: false,
-                        onTap: () =>
-                            Navigator.of(popup).pop(LunaStickerLibrary.user),
-                      ),
-                      const LunaGlassCardDivider(indent: 52),
-                      LunaSettingsRow(
-                        icon: (color) =>
-                            LunaGlyph.album(size: 20, color: color),
-                        title: '存到表情集',
-                        showChevron: false,
-                        onTap: () =>
-                            Navigator.of(popup).pop(LunaStickerLibrary.ai),
-                      ),
-                    ],
+              builder: (surfaceContext, existing) {
+                final prism.ColorScheme scheme = prism.Theme.of(
+                  surfaceContext,
+                ).colorScheme;
+                return LunaBackdropStyle(
+                  solidColor: existing == null ? canvas : null,
+                  child: LunaSurface(
+                    level: prism.SurfaceLevel.floatingOf(scheme),
+                    borderRadius: prism.AppCorner.xxl,
+                    borderSide: LunaSurface.floatingBorderSideOf(
+                      surfaceContext,
+                      alwaysOnPureBlack: true,
+                    ),
+                    shadows: LunaSurface.floatingShadowsOf(
+                      surfaceContext,
+                      prominent: true,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        LunaSettingsRow(
+                          icon: (color) =>
+                              LunaGlyph.sticker(size: 20, color: color),
+                          title: '存到我的表情',
+                          showChevron: false,
+                          onTap: () =>
+                              Navigator.of(popup).pop(LunaStickerLibrary.user),
+                        ),
+                        const LunaGlassCardDivider(indent: 52),
+                        LunaSettingsRow(
+                          icon: (color) =>
+                              LunaGlyph.album(size: 20, color: color),
+                          title: '存到表情集',
+                          showChevron: false,
+                          onTap: () =>
+                              Navigator.of(popup).pop(LunaStickerLibrary.ai),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         ),

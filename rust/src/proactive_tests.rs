@@ -1103,3 +1103,80 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
         jni_finalize_inbox_media,
     );
 }
+
+#[tokio::test]
+async fn role_quiet_blocks_generation_and_racing_delivery() {
+    use crate::proactive_engine::{commit_tick, set_quiet, TickCommit};
+    let fixture = TempFixture::new("quiet");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "quiet".into(),
+        ..Default::default()
+    };
+    let now = ts_ms(2026, 12, 5, 23, 30);
+    let active = set_role_proactive_enabled_internal(&store, &card.id, true, now, 480, 0).unwrap();
+    let quiet = set_quiet(&store, &card.id, now + 3_600_000, true, now, 480).unwrap();
+    let morning = ts_ms(2026, 12, 6, 8, 0);
+    assert_eq!(
+        compute_next_wake_at_ms(&quiet, None, true, now, 480, 0),
+        Some(morning)
+    );
+    assert!(matches!(
+        commit_tick(&store, &active, |_| -> crate::memory::DbResult<()> {
+            panic!("stale delivery")
+        })
+        .unwrap(),
+        TickCommit::Skipped(SkipReason::Quiet, _)
+    ));
+    let outcome = execute_proactive_tick_with_runner(&store, &card, now, 480, 0, |_, _| async {
+        panic!("muted role called model")
+    })
+    .await;
+    assert_eq!(outcome.skip_reason, "quiet");
+    let resumed = set_quiet(&store, &card.id, 0, false, now, 480).unwrap();
+    assert!(compute_next_wake_at_ms(&resumed, None, true, now, 480, 0).unwrap() < morning);
+}
+
+#[tokio::test]
+async fn cold_chat_keeps_its_activity_when_daily_plan_arrives() {
+    let fixture = TempFixture::new("chat_before_plan");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "cold".into(),
+        ..Default::default()
+    };
+    let now = ts_ms(2026, 12, 5, 19, 10);
+    let cue = detect_schedule_mutation("今晚我可能要加班赶项目了", "抱抱你，我也陪你熬会").unwrap();
+    let (pending, _) = apply_reactive_replan(
+        &store,
+        &card,
+        now,
+        480,
+        Some(&cue),
+        PlanSource::ChatMutation,
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.generated_at_ms, 0);
+    let ctx = RoleProactiveContext::default();
+    let (done, live) =
+        ensure_daily_plan_with_runner(&store, &card, &ctx, "晴", now, 480, |_, _| async {
+            Err("offline".into())
+        })
+        .await
+        .unwrap();
+    assert_eq!(live.source, PlanSource::ChatMutation);
+    assert!(done
+        .slots
+        .windows(2)
+        .all(|p| p[0].end_minute == p[1].start_minute));
+    let (cached, _) =
+        ensure_daily_plan_with_runner(&store, &card, &ctx, "", now, 480, |_, _| async {
+            panic!("double generation")
+        })
+        .await
+        .unwrap();
+    assert_eq!(cached.generated_at_ms, now);
+    assert_eq!(cached.weather_summary, "晴");
+}

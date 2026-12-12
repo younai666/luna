@@ -7,8 +7,9 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
-import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 /// Shared loader/cache for Luna's Impeller optical shaders (`liquid_glass.frag`
 /// and `soft_scroll_edge.frag`) so all controls reuse compiled GPU programs.
@@ -1054,22 +1055,6 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     if (isStandard) {
-      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
-      final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
-      final Color base = prism.SurfaceLevel.floatingOf(scheme).colorOf(scheme);
-      final Color fill = overWallpaper
-          ? base.withValues(
-              alpha: scheme.brightness == Brightness.dark ? 0.84 : 0.90,
-            )
-          : base;
-      final BorderSide side = overWallpaper
-          ? BorderSide(
-              color: scheme.outlineVariant.withValues(
-                alpha: scheme.brightness == Brightness.dark ? 0.34 : 0.28,
-              ),
-              width: 0.65,
-            )
-          : BorderSide.none;
       return Semantics(
         button: true,
         label: widget.semanticsLabel,
@@ -1079,20 +1064,15 @@ class _LiquidGlassCircleButtonState extends State<LiquidGlassCircleButton>
           child: DecoratedBox(
             decoration: ShapeDecoration(
               shape: const CircleBorder(),
-              shadows: <BoxShadow>[
-                BoxShadow(
-                  color: scheme.shadow.withValues(
-                    alpha: scheme.brightness == Brightness.dark ? 0.24 : 0.08,
-                  ),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
+              shadows: LunaSurface.floatingShadowsOf(context),
             ),
             child: prism.PressSurface(
-              fill: fill,
+              fill: LunaSurface.floatingFillOf(context),
               shape: const CircleBorder(),
-              side: side,
+              side: LunaSurface.floatingBorderSideOf(
+                context,
+                alwaysOnPureBlack: true,
+              ),
               clipsChild: true,
               onPressed: () {
                 HapticFeedback.selectionClick();

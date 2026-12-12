@@ -36,6 +36,12 @@ abstract class PrivateChatDatabase implements RustOpaqueInterface {
     required List<PrivateChatComposerDraftDto> drafts,
     required List<String> deletedScopes,
   });
+
+  /// A bounded, read-only window around a grounded memory, never a text search.
+  Future<List<PrivateChatMessageDto>> sourceWindow({
+    required String conversationId,
+    required String id,
+  });
 }
 
 /// Each commit can acknowledge a sent draft together with its user bubble,

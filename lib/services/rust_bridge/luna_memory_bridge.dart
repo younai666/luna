@@ -229,6 +229,7 @@ abstract final class _LunaMemoryBridge {
       entries: [
         ...previous.entries.where((entry) => entry.id != entryId),
         MemoryEntryDto(
+          pendingReview: false,
           id: entryId ?? 'memory_$now-${previous.updatedAtMs}',
           content: text,
           editableContent: text,
@@ -305,6 +306,7 @@ abstract final class _LunaMemoryBridge {
     if (index < 0) throw StateError('这条记忆已变更');
     final entry = entries[index];
     entries[index] = MemoryEntryDto(
+      pendingReview: false,
       id: entry.id,
       content: entry.content,
       editableContent: entry.editableContent,

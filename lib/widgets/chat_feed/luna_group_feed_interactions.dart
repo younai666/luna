@@ -101,10 +101,19 @@ class _GroupReactionRoster extends StatelessWidget {
           requestFocus: false,
           builder: (context) {
             final ink = LunaBackdropStyle.glassForegroundOf(context);
-            return LiquidGlassCard(
+            final prism.ColorScheme scheme = prism.Theme.of(
+              context,
+            ).colorScheme;
+            return LunaSurface(
               key: const Key('luna_group_reaction_roster'),
+              level: prism.SurfaceLevel.floatingOf(scheme),
               overlayStyle: LiquidGlassOverlayStyle.frosted,
               borderRadius: 18,
+              borderSide: LunaSurface.floatingBorderSideOf(
+                context,
+                alwaysOnPureBlack: true,
+              ),
+              shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
               child: SingleChildScrollView(
                 child: Column(

@@ -7,8 +7,8 @@ import 'package:luna/screens/luna_group_search_screen.dart';
 import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
@@ -16,6 +16,7 @@ import 'package:luna/widgets/luna_glass_switch.dart';
 import 'package:luna/widgets/luna_glass_text_editor.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 /// Returns true when the group has been deleted.
 class LunaGroupDetailsScreen extends StatefulWidget {
@@ -199,8 +200,8 @@ class _LunaGroupDetailsScreenState extends State<LunaGroupDetailsScreen> {
             },
           ),
           const SizedBox(height: 14),
-          LiquidGlassCard(
-            borderRadius: 25,
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             child: Column(
               children: [
                 LunaSettingsRow(
@@ -256,8 +257,8 @@ class _LunaGroupDetailsScreenState extends State<LunaGroupDetailsScreen> {
             ),
           ),
           const SizedBox(height: 14),
-          LiquidGlassCard(
-            borderRadius: 25,
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             child: Column(
               children: [
                 LunaSettingsRow(
@@ -274,7 +275,11 @@ class _LunaGroupDetailsScreenState extends State<LunaGroupDetailsScreen> {
                   rowKey: LunaGroupDetailsScreen.deleteKey,
                   icon: (ink) => LunaGlyph.close(color: ink),
                   title: '删除并退出',
-                  titleColor: LunaColors.warningOnGlass(context),
+                  titleColor:
+                      LunaThemeScope.surfaceStyleOf(context) ==
+                          LunaSurfaceStyle.standard
+                      ? prism.Theme.of(context).colorScheme.error
+                      : LunaColors.warningOnGlass(context),
                   showChevron: false,
                   onTap: _working
                       ? null
@@ -310,8 +315,8 @@ class _MemberGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     const gap = 8.0;
-    return LiquidGlassCard(
-      borderRadius: 25,
+    return LunaSurface(
+      borderRadius: prism.AppCorner.xl,
       padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
       child: LayoutBuilder(
         builder: (context, limits) {
@@ -325,36 +330,41 @@ class _MemberGrid extends StatelessWidget {
               for (final member in members)
                 SizedBox(
                   width: width,
-                  child: LunaElasticPress(
-                    enabled: onOpen != null,
-                    child: GestureDetector(
-                      key: ValueKey('luna_group_member_${member.cardId}'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onOpen == null
-                          ? null
-                          : () => onOpen!(member.cardId),
-                      child: Column(
-                        spacing: 5,
-                        children: [
-                          ExcludeSemantics(
-                            child: LunaCharacterAvatar(
-                              cardId: member.cardId,
-                              displayName: member.nickname,
-                              avatarPath: avatarPaths[member.cardId] ?? '',
-                              size: size,
-                              cornerRadius: size * .24,
-                              adaptiveMonogram: true,
-                            ),
+                  child: prism.PressSurface(
+                    key: ValueKey('luna_group_member_${member.cardId}'),
+                    fill: const Color(0x00000000),
+                    shape: prism.AppShape.all(prism.AppCorner.md),
+                    inkColor: ink,
+                    inert: onOpen == null,
+                    showsHover: onOpen != null,
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    onPressed: onOpen == null
+                        ? null
+                        : () {
+                            HapticFeedback.selectionClick();
+                            onOpen!(member.cardId);
+                          },
+                    child: Column(
+                      spacing: 5,
+                      children: [
+                        ExcludeSemantics(
+                          child: LunaCharacterAvatar(
+                            cardId: member.cardId,
+                            displayName: member.nickname,
+                            avatarPath: avatarPaths[member.cardId] ?? '',
+                            size: size,
+                            cornerRadius: size * .24,
+                            adaptiveMonogram: true,
                           ),
-                          Text(
-                            member.nickname,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: ink, fontSize: 12.5),
-                          ),
-                        ],
-                      ),
+                        ),
+                        Text(
+                          member.nickname,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: ink, fontSize: 12.5),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -404,9 +414,22 @@ class _MemberControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final canTap = onTap != null;
-    final radius = BorderRadius.circular(size * .24);
+    final Color fill = isStandard
+        ? (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerHighest
+              : scheme.surfaceContainerHigh)
+        : const Color(0x00000000);
+    final BorderSide side = isStandard
+        ? BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.42),
+            width: 0.8,
+          )
+        : BorderSide(color: ink.withValues(alpha: .26));
     return Center(
       child: Semantics(
         key: controlKey,
@@ -415,35 +438,26 @@ class _MemberControl extends StatelessWidget {
         enabled: canTap,
         onTap: onTap,
         excludeSemantics: true,
-        child: LunaElasticPress(
-          enabled: canTap,
-          child: AnimatedOpacity(
-            opacity: canTap ? 1 : .46,
-            duration: LunaGlassMotion.shortDuration(context),
-            curve: LunaGlassMotion.ease,
-            child: Material(
-              type: MaterialType.transparency,
-              child: InkWell(
-                borderRadius: radius,
-                enableFeedback: false,
-                splashColor: ink.withValues(alpha: .12),
-                highlightColor: ink.withValues(alpha: .06),
-                onTap: onTap == null
-                    ? null
-                    : () {
-                        HapticFeedback.selectionClick();
-                        onTap!();
-                      },
-                child: Container(
-                  width: size,
-                  height: size,
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(color: ink.withValues(alpha: .26)),
-                  ),
-                  child: Center(child: icon),
-                ),
-              ),
+        child: AnimatedOpacity(
+          opacity: canTap ? 1 : .42,
+          duration: LunaGlassMotion.shortDuration(context),
+          curve: LunaGlassMotion.ease,
+          child: SizedBox.square(
+            dimension: size,
+            child: prism.PressSurface(
+              fill: fill,
+              shape: prism.AppShape.all(size * .24),
+              side: side,
+              inkColor: ink,
+              inert: !canTap,
+              showsHover: canTap,
+              onPressed: onTap == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onTap!();
+                    },
+              child: Center(child: icon),
             ),
           ),
         ),

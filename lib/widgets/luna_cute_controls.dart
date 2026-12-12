@@ -4,17 +4,20 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_monet.dart';
-import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/theme/luna_prism_localizations.dart';
+import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_measurement.dart';
 import 'package:luna/widgets/luna_wallpaper_availability.dart';
 
@@ -127,10 +130,15 @@ class LunaSettingsPage extends StatelessWidget {
   }
 }
 
-Color lunaSettingsErrorColor(BuildContext context) =>
-    LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light
-    ? const Color(0xFF9F2735)
-    : const Color(0xFFFFA0AA);
+Color lunaSettingsErrorColor(BuildContext context) {
+  if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+      LunaThemeScope.maybeOf(context) != null) {
+    return prism.Theme.of(context).colorScheme.error;
+  }
+  return LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light
+      ? const Color(0xFF9F2735)
+      : const Color(0xFFFFA0AA);
+}
 
 LiquidGlassCircleButton lunaSettingsSaveButton({
   required Key key,
@@ -191,20 +199,18 @@ class LunaPageBackdrop extends StatelessWidget {
     );
     final Color? systemAccent = LunaMonetService.systemAccent.value;
     final LunaResolvedTheme? scoped = LunaThemeScope.maybeOf(context);
-    final LunaResolvedTheme baseResolved = preview != null
+    final bool hasChatSeed =
+        isChat && config.monetEnabled && config.chatWallpaperSeed != 0;
+    final LunaResolvedTheme baseResolved = preview != null ||
+            scoped == null ||
+            hasChatSeed
         ? LunaThemeResolver.resolve(
             config,
             platformBrightness: platformBrightness,
             systemAccent: systemAccent,
             preferChatWallpaper: isChat,
           )
-        : (scoped ??
-              LunaThemeResolver.resolve(
-                config,
-                platformBrightness: platformBrightness,
-                systemAccent: systemAccent,
-                preferChatWallpaper: isChat,
-              ));
+        : scoped;
     final Color baseColor = isChat
         ? baseResolved.chatBackgroundColor
         : baseResolved.homeBackgroundColor;
@@ -214,21 +220,13 @@ class LunaPageBackdrop extends StatelessWidget {
     return LunaWallpaperAvailability(
       path: imagePath,
       builder: (context, existingPath) {
-        final Widget content = _buildBackground(
-          context,
-          body,
-          baseColor: baseColor,
-          imagePath: existingPath,
-        );
-        if (scoped == null && preview == null) return content;
         final Brightness canvasBrightness = existingPath != null
             ? baseResolved.brightness
             : (LunaColors.isLight(baseColor)
                   ? Brightness.light
                   : Brightness.dark);
         final LunaResolvedTheme effectiveResolved =
-            canvasBrightness == baseResolved.brightness &&
-                (!isChat || config.chatWallpaperSeed == 0)
+            canvasBrightness == baseResolved.brightness
             ? baseResolved
             : LunaThemeResolver.resolve(
                 config,
@@ -237,13 +235,46 @@ class LunaPageBackdrop extends StatelessWidget {
                 preferChatWallpaper: isChat,
                 brightnessOverride: canvasBrightness,
               );
-        return LunaThemeScope(
+        final Widget content = _buildBackground(
+          context,
+          body,
+          baseColor: baseColor,
+          imagePath: existingPath,
+        );
+        final Widget surfaced = prism.SurfaceScope(
+          level: prism.SurfaceLevel.page,
+          child: isChat && preview == null
+              ? LunaThemeCrossFade(
+                  surfaceStyle: effectiveResolved.surfaceStyle,
+                  prismTheme: effectiveResolved.prismTheme,
+                  child: content,
+                )
+              : content,
+        );
+        Widget themed = LunaThemeScope(
           resolved: effectiveResolved,
           child: prism.Theme(
             data: effectiveResolved.prismTheme,
-            child: Theme(data: effectiveResolved.materialTheme, child: content),
+            child: scoped != null || preview != null
+                ? Theme(
+                    data: effectiveResolved.materialTheme,
+                    child: surfaced,
+                  )
+                : surfaced,
           ),
         );
+        if (Localizations.of<prism.UiLocalizations>(
+              context,
+              prism.UiLocalizations,
+            ) ==
+            null) {
+          themed = Localizations.override(
+            context: context,
+            delegates: lunaLocalizationsDelegates,
+            child: themed,
+          );
+        }
+        return themed;
       },
     );
   }
@@ -339,32 +370,31 @@ class _LunaToastSurface extends StatelessWidget {
   final Listenable? repaint;
   final double ripple;
 
+  static Color foregroundOf(
+    BuildContext context, {
+    required bool emphasized,
+  }) {
+    if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      return emphasized ? scheme.onErrorContainer : scheme.onSurface;
+    }
+    return LunaBackdropStyle.glassForegroundOf(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
-      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
-      final Color fill = emphasized
-          ? scheme.errorContainer
-          : prism.SurfaceLevel.floatingOf(scheme).colorOf(scheme);
       return DecoratedBox(
         decoration: ShapeDecoration(
-          color: fill,
-          shape: StadiumBorder(
-            side: BorderSide(
-              color: (emphasized ? scheme.error : scheme.outlineVariant)
-                  .withValues(alpha: 0.35),
-              width: 0.7,
+          color: LunaSurface.floatingFillOf(context, emphasized: emphasized),
+          shape: prism.AppShape.full.copyWith(
+            side: LunaSurface.floatingBorderSideOf(
+              context,
+              emphasized: emphasized,
+              alwaysOnPureBlack: true,
             ),
           ),
-          shadows: <BoxShadow>[
-            BoxShadow(
-              color: scheme.shadow.withValues(
-                alpha: scheme.brightness == Brightness.dark ? 0.32 : 0.10,
-              ),
-              blurRadius: 14,
-              offset: const Offset(0, 4),
-            ),
-          ],
+          shadows: LunaSurface.floatingShadowsOf(context),
         ),
         child: child,
       );
@@ -695,14 +725,13 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
         return Stack(
           clipBehavior: Clip.none,
           children: <Widget>[
-            // Keep top status-bar icons clean with an ultra-subtle fade strictly
-            // confined to the status-bar zone (never crossing below the buttons
-            // so scrolling cards/pills NEVER get sliced by a dark horizontal line).
+            // Keep top status-bar & header zone clean with a smooth fade so
+            // scrolling cards dissolve cleanly underneath the floating title.
             Positioned(
               left: 0.0,
               right: 0.0,
               top: 0.0,
-              height: topInset + 18.0,
+              height: topInset + 72.0,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -710,13 +739,13 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[
-                        veilBase.withValues(alpha: 0.88),
-                        veilBase.withValues(alpha: 0.62),
+                        veilBase.withValues(alpha: 0.98),
+                        veilBase.withValues(alpha: 0.92),
+                        veilBase.withValues(alpha: 0.72),
                         veilBase.withValues(alpha: 0.28),
-                        veilBase.withValues(alpha: 0.08),
                         veilBase.withValues(alpha: 0.0),
                       ],
-                      stops: const <double>[0.0, 0.36, 0.64, 0.86, 1.0],
+                      stops: const <double>[0.0, 0.56, 0.76, 0.90, 1.0],
                     ),
                   ),
                 ),
@@ -864,7 +893,12 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                                                     style: _toastTextStyle
                                                         .copyWith(
                                                           color:
-                                                              glassForeground,
+                                                              _LunaToastSurface
+                                                                  .foregroundOf(
+                                                                    context,
+                                                                    emphasized:
+                                                                        _toastIsError,
+                                                                  ),
                                                         ),
                                                   ),
                                                 ),
@@ -967,7 +1001,6 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
   Widget build(BuildContext context) {
     final int count = widget.labels.length;
     if (count == 0) return const SizedBox.shrink();
-    final double radius = widget.height * 0.5;
     final bool hasSelection =
         widget.selectedIndex >= 0 && widget.selectedIndex < count;
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
@@ -998,10 +1031,7 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
     return Container(
       height: widget.height,
       padding: const EdgeInsets.all(2.5),
-      decoration: BoxDecoration(
-        color: trackColor,
-        borderRadius: BorderRadius.circular(radius),
-      ),
+      decoration: ShapeDecoration(color: trackColor, shape: prism.AppShape.full),
       child: Stack(
         children: <Widget>[
           Positioned.fill(
@@ -1024,30 +1054,34 @@ class _LunaSlidingLiquidSegmentState extends State<LunaSlidingLiquidSegment>
           Row(
             children: List<Widget>.generate(count, (int i) {
               final bool selected = i == widget.selectedIndex;
+              final Widget label = AnimatedDefaultTextStyle(
+                duration: duration,
+                curve: LunaGlassMotion.ease,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? activeText : inactiveText,
+                  fontSize: widget.fontSize,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+                child: Center(child: Text(widget.labels[i])),
+              );
               return Expanded(
                 child: Semantics(
                   selected: selected,
                   button: true,
-                  child: LunaElasticPress(
-                    pressedScale: .95,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => widget.onSelected(i),
-                      child: AnimatedDefaultTextStyle(
-                        duration: duration,
-                        curve: LunaGlassMotion.ease,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: selected ? activeText : inactiveText,
-                          fontSize: widget.fontSize,
-                          fontWeight: selected
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                        ),
-                        child: Center(child: Text(widget.labels[i])),
-                      ),
-                    ),
+                  child: prism.PressSurface(
+                    fill: const Color(0x00000000),
+                    shape: prism.AppShape.full,
+                    look: selected ? prism.PressLook.none : prism.PressLook.ink,
+                    ringStandsOff: selected,
+                    selected: selected,
+                    childFills: true,
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      widget.onSelected(i);
+                    },
+                    child: label,
                   ),
                 ),
               );
@@ -1109,7 +1143,6 @@ class _LunaSegmentHighlight extends CustomPainter {
 class LunaGlassCardDivider extends StatelessWidget {
   const LunaGlassCardDivider({super.key, this.indent = 18.0});
 
-  /// Kept optional for call-site compatibility; dividers always stay centered.
   final double indent;
 
   @override
@@ -1122,15 +1155,15 @@ class LunaGlassCardDivider extends StatelessWidget {
             alpha:
                 prism.Theme.of(context).colorScheme.brightness ==
                     Brightness.dark
-                ? 0.34
-                : 0.45,
+                ? 0.32
+                : 0.42,
           )
         : LunaBackdropStyle.glassForegroundOf(context).withAlpha(0x30);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18.0),
+      padding: EdgeInsets.only(left: indent, right: 18.0),
       child: Divider(
         height: 1.0,
-        thickness: 0.7,
+        thickness: 0.65,
         color: dividerColor,
       ),
     );
@@ -1199,6 +1232,11 @@ class _LunaCurrentPersonaDropletBarState
   }
 
   void _enterFastMotion() {
+    if (!mounted ||
+        LunaThemeScope.surfaceStyleOf(context) !=
+            LunaSurfaceStyle.liquidGlass) {
+      return;
+    }
     if (!_fastMotionEntered) {
       _fastMotionEntered = true;
       LiquidGlassFastMotion.enter();
@@ -1300,6 +1338,8 @@ class _LunaCurrentPersonaDropletBarState
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final double dpr = MediaQuery.devicePixelRatioOf(context);
     return ValueListenableBuilder<PersonaLibraryDto>(
       valueListenable: LunaRustBridge.personaLibrary,
@@ -1307,104 +1347,83 @@ class _LunaCurrentPersonaDropletBarState
         final CharacterCardDto realActive = LunaRustBridge.activeCharacterCard;
         final CharacterCardDto active = _optimisticCard ?? realActive;
         final double targetH = _targetDropletHeight(library.cards.length);
+        final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+        final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+        final Color accent = isStandard ? scheme.primary : foreground;
 
-        final foreground = LunaBackdropStyle.glassForegroundOf(context);
-        // Pre-build static bar & list subtrees OUTSIDE AnimatedBuilder so
-        // every frame of the 120Hz droplet spring does 0 widget rebuilds.
-        final Widget barHeader = Positioned(
-          left: 0.0,
-          right: 0.0,
-          top: 0.0,
-          height: _barHeight,
-          child: RepaintBoundary(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(26.0),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key:
-                      widget.barKey ??
-                      LunaCurrentPersonaDropletBar.defaultBarKey,
-                  onTap: _toggle,
-                  splashColor: foreground.withAlpha(0x14),
-                  highlightColor: foreground.withAlpha(0x0B),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18.0),
-                    child: Row(
-                      children: <Widget>[
-                        SizedBox(
-                          width: 22.0,
-                          child: Center(
-                            child: LunaGlyph.sparkleStar(
-                              size: 19.5,
-                              color: foreground,
-                              filled: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 14.0),
-                        Text(
-                          '当前人设',
-                          style: TextStyle(
-                            color: foreground,
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 12.0),
-                        Expanded(
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 220),
-                            switchInCurve: const Cubic(0.20, 0.96, 0.30, 1.0),
-                            switchOutCurve: Curves.easeOutCubic,
-                            transitionBuilder:
-                                (Widget child, Animation<double> anim) {
-                                  return FadeTransition(
-                                    opacity: anim,
-                                    child: SlideTransition(
-                                      position: Tween<Offset>(
-                                        begin: const Offset(0.0, 0.22),
-                                        end: Offset.zero,
-                                      ).animate(anim),
-                                      child: child,
-                                    ),
-                                  );
-                                },
-                            child: Align(
-                              key: ValueKey<String>(
-                                '${active.id}_${active.name}',
-                              ),
-                              alignment: Alignment.centerRight,
-                              child: Text(
-                                active.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.end,
-                                style: TextStyle(
-                                  color: foreground,
-                                  fontSize: 14.0,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6.0),
-                        AnimatedRotation(
-                          turns: _isOpen ? 0.25 : 0.0,
-                          duration: const Duration(milliseconds: 240),
-                          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                          child: LunaGlyph.chevronRight(
-                            size: 15.5,
-                            color: foreground.withAlpha(0xAA),
-                          ),
-                        ),
-                      ],
+        final Widget barRowContent = Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18.0),
+          child: Row(
+            children: <Widget>[
+              SizedBox(
+                width: 22.0,
+                child: Center(
+                  child: LunaGlyph.sparkleStar(
+                    size: 19.5,
+                    color: isStandard ? scheme.primary : foreground,
+                    filled: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14.0),
+              Text(
+                '当前人设',
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 12.0),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: const Cubic(0.20, 0.96, 0.30, 1.0),
+                  switchOutCurve: Curves.easeOutCubic,
+                  transitionBuilder: (Widget child, Animation<double> anim) {
+                    return FadeTransition(
+                      opacity: anim,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0.0, 0.22),
+                          end: Offset.zero,
+                        ).animate(anim),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: Align(
+                    key: ValueKey<String>('${active.id}_${active.name}'),
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      active.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        color: isStandard
+                            ? scheme.onSurfaceVariant
+                            : foreground,
+                        fontSize: 14.0,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+              const SizedBox(width: 6.0),
+              AnimatedRotation(
+                turns: _isOpen ? 0.25 : 0.0,
+                duration: const Duration(milliseconds: 240),
+                curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                child: LunaGlyph.chevronRight(
+                  size: 15.5,
+                  color: isStandard
+                      ? scheme.onSurfaceVariant.withValues(alpha: 0.72)
+                      : foreground.withAlpha(0xAA),
+                ),
+              ),
+            ],
           ),
         );
 
@@ -1416,44 +1435,47 @@ class _LunaCurrentPersonaDropletBarState
             listRows.add(const LunaGlassCardDivider());
           }
           listRows.add(
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () => _pickCard(card),
-                splashColor: foreground.withAlpha(0x16),
-                highlightColor: foreground.withAlpha(0x0C),
-                child: SizedBox(
-                  height: _rowHeight,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18.0),
-                    child: Row(
-                      children: <Widget>[
-                        LunaGlyph.sparkleStar(
-                          size: 15.0,
-                          color: selected
-                              ? foreground
-                              : foreground.withAlpha(0x75),
-                          filled: selected,
-                        ),
-                        const SizedBox(width: 11.0),
-                        Expanded(
-                          child: Text(
-                            card.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: foreground,
-                              fontSize: 14.2,
-                              fontWeight: selected
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                            ),
+            prism.PressSurface(
+              fill: const Color(0x00000000),
+              shape: const RoundedRectangleBorder(),
+              inkColor: foreground,
+              onPressed: () => _pickCard(card),
+              child: SizedBox(
+                height: _rowHeight,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18.0),
+                  child: Row(
+                    children: <Widget>[
+                      LunaGlyph.sparkleStar(
+                        size: 15.0,
+                        color: selected
+                            ? accent
+                            : (isStandard
+                                  ? scheme.onSurfaceVariant.withValues(
+                                      alpha: 0.65,
+                                    )
+                                  : foreground.withAlpha(0x75)),
+                        filled: selected,
+                      ),
+                      const SizedBox(width: 11.0),
+                      Expanded(
+                        child: Text(
+                          card.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: selected && isStandard
+                                ? scheme.primary
+                                : foreground,
+                            fontSize: 14.2,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w400,
                           ),
                         ),
-                        if (selected)
-                          LunaGlyph.check(size: 16.0, color: foreground),
-                      ],
-                    ),
+                      ),
+                      if (selected) LunaGlyph.check(size: 16.0, color: accent),
+                    ],
                   ),
                 ),
               ),
@@ -1465,30 +1487,28 @@ class _LunaCurrentPersonaDropletBarState
             listRows.add(const LunaGlassCardDivider());
           }
           listRows.add(
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: _handleCreateNew,
-                splashColor: foreground.withAlpha(0x16),
-                highlightColor: foreground.withAlpha(0x0C),
-                child: SizedBox(
-                  height: _rowHeight,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18.0),
-                    child: Row(
-                      children: <Widget>[
-                        LunaGlyph.plus(size: 15.0, color: foreground),
-                        const SizedBox(width: 11.0),
-                        Text(
-                          '新建角色卡',
-                          style: TextStyle(
-                            color: foreground,
-                            fontSize: 14.0,
-                            fontWeight: FontWeight.w600,
-                          ),
+            prism.PressSurface(
+              fill: const Color(0x00000000),
+              shape: const RoundedRectangleBorder(),
+              inkColor: foreground,
+              onPressed: _handleCreateNew,
+              child: SizedBox(
+                height: _rowHeight,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18.0),
+                  child: Row(
+                    children: <Widget>[
+                      LunaGlyph.plus(size: 15.0, color: accent),
+                      const SizedBox(width: 11.0),
+                      Text(
+                        '新建角色卡',
+                        style: TextStyle(
+                          color: isStandard ? scheme.primary : foreground,
+                          fontSize: 14.0,
+                          fontWeight: FontWeight.w600,
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1499,11 +1519,106 @@ class _LunaCurrentPersonaDropletBarState
         final Widget cachedDropletList = RepaintBoundary(
           child: ClipRRect(
             key: LunaCurrentPersonaDropletBar.dropletListKey,
-            borderRadius: BorderRadius.circular(24.0),
+            borderRadius: BorderRadius.circular(prism.AppCorner.xl),
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(vertical: 6.0),
               physics: const BouncingScrollPhysics(),
               child: Column(mainAxisSize: MainAxisSize.min, children: listRows),
+            ),
+          ),
+        );
+
+        if (isStandard) {
+          final Widget headerCard = SizedBox(
+            height: _barHeight,
+            child: LunaSurface(
+              borderRadius: prism.AppCorner.xl,
+              onTap: _toggle,
+              child: KeyedSubtree(
+                key:
+                    widget.barKey ??
+                    LunaCurrentPersonaDropletBar.defaultBarKey,
+                child: barRowContent,
+              ),
+            ),
+          );
+          final Widget dropdownCard = LunaSurface(
+            borderRadius: prism.AppCorner.xl,
+            child: cachedDropletList,
+          );
+          return AnimatedBuilder(
+            animation: _dropletController,
+            child: dropdownCard,
+            builder: (BuildContext context, Widget? listCard) {
+              final double rawT = _dropletController.value;
+              final double clampedT = rawT.clamp(0.0, 1.0);
+              final double extraH =
+                  (targetH + _dropletGap) * rawT.clamp(0.0, 1.04);
+              final double contentOpacity = ((clampedT - 0.14) / 0.56).clamp(
+                0.0,
+                1.0,
+              );
+              final double contentScale = (0.94 + 0.06 * clampedT).clamp(
+                0.92,
+                1.02,
+              );
+              return SizedBox(
+                height: _barHeight + extraH,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Positioned(
+                      left: 0.0,
+                      right: 0.0,
+                      top: 0.0,
+                      height: _barHeight,
+                      child: headerCard,
+                    ),
+                    if (contentOpacity > 0.01)
+                      Positioned(
+                        left: 0.0,
+                        right: 0.0,
+                        top: _barHeight + _dropletGap,
+                        height: targetH,
+                        child: IgnorePointer(
+                          ignoring: !_isOpen,
+                          child: Opacity(
+                            opacity: contentOpacity,
+                            child: Transform.scale(
+                              scale: contentScale,
+                              alignment: Alignment.topCenter,
+                              child: listCard,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          );
+        }
+
+        // Pre-build static bar & list subtrees OUTSIDE AnimatedBuilder so
+        // every frame of the 120Hz droplet spring does 0 widget rebuilds.
+        final Widget barHeader = Positioned(
+          left: 0.0,
+          right: 0.0,
+          top: 0.0,
+          height: _barHeight,
+          child: RepaintBoundary(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(26.0),
+              child: prism.PressSurface(
+                key:
+                    widget.barKey ??
+                    LunaCurrentPersonaDropletBar.defaultBarKey,
+                fill: const Color(0x00000000),
+                shape: const RoundedRectangleBorder(),
+                inkColor: foreground,
+                onPressed: _toggle,
+                child: barRowContent,
+              ),
             ),
           ),
         );
@@ -1632,6 +1747,7 @@ class _LunaToastManager {
 
   static OverlayEntry? _entry;
   static GlobalKey<_LunaLiquidToastBannerState>? _bannerKey;
+  static ModalRoute<dynamic>? _ownerRoute;
 
   static void show(
     BuildContext context,
@@ -1656,12 +1772,15 @@ class _LunaToastManager {
     final Color? backdrop = LunaBackdropStyle.solidColorOf(context);
     final bool adaptive =
         LunaBackdropStyle.glassToneOf(context) != LunaGlassTone.darkOverLight;
+    final LunaResolvedTheme resolved = LunaThemeScope.of(context);
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
 
     final _LunaLiquidToastBannerState? active = _bannerKey?.currentState;
     if (_entry != null &&
         active != null &&
         active.mounted &&
         active.widget.anchor == anchor) {
+      _ownerRoute = route;
       active.update(
         message: message,
         isError: isError,
@@ -1674,22 +1793,29 @@ class _LunaToastManager {
     final GlobalKey<_LunaLiquidToastBannerState> key =
         GlobalKey<_LunaLiquidToastBannerState>();
     _bannerKey = key;
+    _ownerRoute = route;
     late final OverlayEntry entry;
     entry = OverlayEntry(
-      builder: (BuildContext ctx) => LunaBackdropStyle(
-        solidColor: backdrop,
-        adaptiveGlass: adaptive,
-        child: _LunaLiquidToastBanner(
-          key: key,
-          initialMessage: message,
-          initialIsError: isError,
-          initialIsDestructive: isDestructive,
-          anchor: anchor,
-          onDismissed: () {
-            if (_entry == entry) {
-              _disposeEntry();
-            }
-          },
+      builder: (BuildContext ctx) => LunaThemeScope(
+        resolved: resolved,
+        child: prism.Theme(
+          data: resolved.prismTheme,
+          child: LunaBackdropStyle(
+            solidColor: backdrop,
+            adaptiveGlass: adaptive,
+            child: _LunaLiquidToastBanner(
+              key: key,
+              initialMessage: message,
+              initialIsError: isError,
+              initialIsDestructive: isDestructive,
+              anchor: anchor,
+              onDismissed: () {
+                if (_entry == entry) {
+                  _disposeEntry();
+                }
+              },
+            ),
+          ),
         ),
       ),
     );
@@ -1698,6 +1824,28 @@ class _LunaToastManager {
   }
 
   static void dismiss() {
+    final bool inBuildOrFinalize =
+        SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks;
+    if (inBuildOrFinalize) {
+      // Called from a departing page's dispose() during finalizeTree():
+      // preserve any floating toast owned by the currently active route so
+      // popping a sub-page does not kill or lock the parent's fresh toast.
+      final OverlayEntry? staleEntry =
+          (_ownerRoute != null && _ownerRoute!.isCurrent) ? null : _entry;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _LunaHeaderToastRegistry.dismissAll();
+        if (staleEntry != null && identical(_entry, staleEntry)) {
+          final _LunaLiquidToastBannerState? active = _bannerKey?.currentState;
+          if (active != null && active.mounted) {
+            active.dismissNow();
+          } else {
+            _disposeEntry();
+          }
+        }
+      });
+      return;
+    }
     _LunaHeaderToastRegistry.dismissAll();
     final _LunaLiquidToastBannerState? active = _bannerKey?.currentState;
     if (active != null && active.mounted) {
@@ -1711,6 +1859,7 @@ class _LunaToastManager {
     _entry?.remove();
     _entry = null;
     _bannerKey = null;
+    _ownerRoute = null;
   }
 }
 
@@ -1784,9 +1933,22 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
 
   void dismissNow() {
     if (_isDismissing || !mounted) return;
-    setState(() => _isDismissing = true);
+    _isDismissing = true;
     _hideTimer?.cancel();
-    LunaGlassMotion.settle(_progress, 0.0, reverse: true).whenComplete(() {
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      setState(() {});
+    } else {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+    LunaGlassMotion.settle(
+      _progress,
+      0.0,
+      reverse: true,
+      disableAnimations: MediaQuery.disableAnimationsOf(context),
+    ).whenCompleteOrCancel(() {
       if (mounted && _isDismissing) widget.onDismissed();
     });
   }
@@ -1803,7 +1965,10 @@ class _LunaLiquidToastBannerState extends State<_LunaLiquidToastBanner>
     final double safeBottom = MediaQuery.paddingOf(context).bottom;
     final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final Color foreground = _LunaToastSurface.foregroundOf(
+      context,
+      emphasized: _emphasized,
+    );
     final double bottom = math.max(keyboard, safeBottom) + 92.0;
 
     return Positioned(
@@ -1953,124 +2118,149 @@ class LunaSettingsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final value = trailingText?.trim() ?? '';
     final sub = subtitle?.trim() ?? '';
-    final foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+        LunaThemeScope.maybeOf(context) != null;
+    final prism.ColorScheme? scheme = isStandard
+        ? prism.Theme.of(context).colorScheme
+        : null;
+    final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final Color secondaryColor = scheme != null
+        ? scheme.onSurfaceVariant
+        : foreground.withAlpha(0x9E);
+    final Color valueColor = highlightValue
+        ? (scheme != null ? scheme.primary : foreground)
+        : (scheme != null
+              ? scheme.onSurfaceVariant
+              : foreground.withAlpha(0xB8));
+    final Color chevronColor = scheme != null
+        ? scheme.onSurfaceVariant.withValues(alpha: 0.72)
+        : foreground.withAlpha(0xA8);
     final progress = chevronProgress;
     final chevron = LunaGlyph.chevronRight(
       size: 16.0,
-      color: foreground.withAlpha(0xA8),
+      color: chevronColor,
     );
-    return LunaElasticPress(
-      enabled: onTap != null,
-      pressedScale: 0.988,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: rowKey,
-          onTap: onTap,
-          splashColor: foreground.withAlpha(0x14),
-          highlightColor: foreground.withAlpha(0x0B),
-          child: SizedBox(
-            width: double.infinity,
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: 18,
-                vertical: verticalPadding,
-              ),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final double availW = constraints.maxWidth.isFinite
-                      ? constraints.maxWidth
-                      : 300.0;
-                  final double trailingMaxW = math.max(
-                    48.0,
-                    (availW - _actionSize * actions.length - 120.0) * 0.48,
-                  );
-                  return Row(
-                    mainAxisSize: MainAxisSize.max,
-                    children: <Widget>[
-                      leading ??
-                          SizedBox(
-                            width: 22,
-                            child: Center(
-                              child: icon!(titleColor ?? foreground),
-                            ),
+    final Widget? resolvedLeading = leading;
+    final bool hasLeadingSlot =
+        resolvedLeading == null ||
+        resolvedLeading is! SizedBox ||
+        (resolvedLeading.width ?? 0) > 0 ||
+        (resolvedLeading.height ?? 0) > 0;
+
+    return prism.PressSurface(
+      key: rowKey,
+      fill: const Color(0x00000000),
+      shape: const RoundedRectangleBorder(),
+      inkColor: foreground,
+      inert: onTap == null,
+      showsHover: onTap != null,
+      onPressed: onTap == null
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              onTap!();
+            },
+      child: SizedBox(
+        width: double.infinity,
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: 18,
+            vertical: verticalPadding,
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final double availW = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : 300.0;
+              final double trailingMaxW = math.max(
+                48.0,
+                (availW - _actionSize * actions.length - 120.0) * 0.48,
+              );
+              return Row(
+                mainAxisSize: MainAxisSize.max,
+                children: <Widget>[
+                  if (hasLeadingSlot) ...[
+                    resolvedLeading ??
+                        SizedBox(
+                          width: 22,
+                          child: Center(
+                            child: icon!(titleColor ?? foreground),
                           ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: titleColor ?? foreground,
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (sub.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text(
-                                sub,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: foreground.withAlpha(0x9E),
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                            ],
-                          ],
                         ),
-                      ),
-                      if (actions.isNotEmpty) ...[
-                        const SizedBox(width: 4),
-                        for (final action in actions)
-                          SizedBox.square(
-                            dimension: _actionSize,
-                            child: action,
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: titleColor ?? foreground,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w600,
                           ),
-                      ],
-                      if (value.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: trailingMaxW),
-                          child: Text(
-                            value,
+                        ),
+                        if (sub.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            sub,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.end,
                             style: TextStyle(
-                              color: highlightValue
-                                  ? foreground
-                                  : foreground.withAlpha(0xB8),
-                              fontSize: 13.5,
-                              fontWeight: highlightValue
-                                  ? FontWeight.w600
-                                  : FontWeight.w400,
+                              color: secondaryColor,
+                              fontSize: 12.5,
                             ),
                           ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (actions.isNotEmpty) ...[
+                    const SizedBox(width: 4),
+                    for (final action in actions)
+                      SizedBox.square(
+                        dimension: _actionSize,
+                        child: action,
+                      ),
+                  ],
+                  if (value.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: trailingMaxW),
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                          color: valueColor,
+                          fontSize: 13.5,
+                          fontWeight: highlightValue
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                         ),
-                      ],
-                      if (showChevron) ...[
-                        const SizedBox(width: 6),
-                        if (progress == null)
-                          chevron
-                        else
-                          RotationTransition(
-                            turns: progress.drive(Tween(begin: 0.0, end: .25)),
-                            child: chevron,
-                          ),
-                      ],
-                      ?trailing,
-                    ],
-                  );
-                },
-              ),
-            ),
+                      ),
+                    ),
+                  ],
+                  if (showChevron) ...[
+                    const SizedBox(width: 6),
+                    if (progress == null)
+                      chevron
+                    else
+                      RotationTransition(
+                        turns: progress.drive(Tween(begin: 0.0, end: .25)),
+                        child: chevron,
+                      ),
+                  ],
+                  ?trailing,
+                ],
+              );
+            },
           ),
         ),
       ),

@@ -47,6 +47,8 @@ pub(crate) struct ProactiveRoleState {
     pub next_wake_at_ms: Option<i64>,
     pub pending_followup: bool,
     pub last_slot_triggered: String,
+    pub quiet_until_ms: i64,
+    pub quiet_nights: bool,
 }
 
 impl ProactiveRoleState {
@@ -65,6 +67,21 @@ impl ProactiveRoleState {
             next_wake_at_ms: None,
             pending_followup: false,
             last_slot_triggered: String::new(),
+            quiet_until_ms: 0,
+            quiet_nights: false,
+        }
+    }
+
+    fn allowed_at(&self, at: i64, offset: i32) -> i64 {
+        let at = at.max(self.quiet_until_ms);
+        if !self.quiet_nights {
+            return at;
+        }
+        let minute = i64::from(resolve_local_clock(at, offset).minute_of_day);
+        if (480..1380).contains(&minute) {
+            at
+        } else {
+            at - at.rem_euclid(60_000) + (480 - minute).rem_euclid(1440) * 60_000
         }
     }
 
@@ -89,6 +106,7 @@ pub(crate) enum SkipReason {
     TooSoonAfterLast,
     NotYetDue,
     ValueGateSkip,
+    Quiet,
     UserActive,
 }
 
@@ -100,6 +118,7 @@ impl SkipReason {
             Self::UnreadBackoff => "unread_backoff",
             Self::TooSoonAfterLast => "too_soon",
             Self::NotYetDue => "not_yet_due",
+            Self::Quiet => "quiet",
             Self::ValueGateSkip => "value_gate_skip",
             Self::UserActive => "user_active",
         }
@@ -152,6 +171,25 @@ pub(crate) fn evaluate_stage1_gate(
 /// 2. Low-probability 10–25 min post-chat follow-up check
 /// 3. Natural alignment with timeline slot transitions + per-role ±20–45 min random jitter.
 pub(crate) fn compute_next_wake_at_ms(
+    state: &ProactiveRoleState,
+    plan: Option<&DailyPlan>,
+    has_due_commitment: bool,
+    now_ms: i64,
+    offset_minutes: i32,
+    rng_roll: u64,
+) -> Option<i64> {
+    next_candidate(
+        state,
+        plan,
+        has_due_commitment,
+        now_ms,
+        offset_minutes,
+        rng_roll,
+    )
+    .map(|at| state.allowed_at(at, offset_minutes))
+}
+
+fn next_candidate(
     state: &ProactiveRoleState,
     plan: Option<&DailyPlan>,
     has_due_commitment: bool,
@@ -230,8 +268,8 @@ fn read_proactive_state(conn: &Connection, card_id: &str) -> DbResult<ProactiveR
             "SELECT enabled, daily_cap, unread_backoff_limit, consecutive_unread,
                     sent_today_date, sent_today_count, last_proactive_at_ms,
                     last_user_msg_at_ms, last_assistant_msg_at_ms, next_wake_at_ms,
-                    pending_followup, last_slot_triggered
-             FROM proactive_role_state WHERE card_id=?1",
+                    pending_followup, last_slot_triggered, coalesce(q.until_ms,0), coalesce(q.nights,0)
+             FROM proactive_role_state LEFT JOIN role_quiet q USING(card_id) WHERE card_id=?1",
         )?
         .query_row([card_id], |r| {
             Ok(ProactiveRoleState {
@@ -248,6 +286,8 @@ fn read_proactive_state(conn: &Connection, card_id: &str) -> DbResult<ProactiveR
                 next_wake_at_ms: r.get(9)?,
                 pending_followup: r.get::<_, i64>(10)? != 0,
                 last_slot_triggered: r.get(11)?,
+                quiet_until_ms: r.get(12)?,
+                quiet_nights: r.get(13)?,
             })
         })
         .optional()?;
@@ -327,8 +367,56 @@ pub(crate) fn commit_tick<T>(
             if !current.enabled {
                 return Ok(TickCommit::Skipped(SkipReason::Disabled, None));
             }
+            if (current.quiet_until_ms, current.quiet_nights)
+                != (state.quiet_until_ms, state.quiet_nights)
+            {
+                return Ok(TickCommit::Skipped(
+                    SkipReason::Quiet,
+                    current.next_wake_at_ms,
+                ));
+            }
             write_proactive_state(tx, state)?;
             Ok(TickCommit::Committed(write(tx)?))
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn set_quiet(
+    store: &Store,
+    card: &str,
+    until: i64,
+    nights: bool,
+    now: i64,
+    offset: i32,
+) -> Result<ProactiveRoleState, String> {
+    if until > now.saturating_add(48 * 3_600_000) {
+        return Err("暂停时间不正确".into());
+    }
+    let plan = load_daily_plan(store, card, now, offset)?;
+    let due = due_for_role(store, card, now, offset)?;
+    store
+        .write_with(|tx| {
+            let mut state = read_proactive_state(tx, card)?;
+            if !state.enabled {
+                return Err("该角色未开启主动消息".into());
+            }
+            state.quiet_nights = nights;
+            state.quiet_until_ms = if until > now { until } else { 0 };
+            tx.execute(
+                "INSERT INTO role_quiet(card_id,until_ms,nights) VALUES(?1,?2,?3)
+            ON CONFLICT(card_id) DO UPDATE SET until_ms=excluded.until_ms,nights=excluded.nights",
+                params![card, state.quiet_until_ms, nights],
+            )?;
+            state.next_wake_at_ms = compute_next_wake_at_ms(
+                &state,
+                plan.as_ref(),
+                due,
+                now,
+                offset,
+                secure_random_u64(),
+            );
+            write_proactive_state(tx, &state)?;
+            Ok(state)
         })
         .map_err(|e| e.to_string())
 }
@@ -530,6 +618,14 @@ where
     let result: Result<(), String> = async {
         let mut state = load_proactive_state(store, &card.id)?;
         outcome.next_wake_epoch_ms = state.next_wake_at_ms;
+        if state.enabled && state.allowed_at(now_ms, offset_minutes) > now_ms {
+            outcome.skip_reason = SkipReason::Quiet.as_str().to_owned();
+            state.next_wake_at_ms = state
+                .next_wake_at_ms
+                .map(|wake| state.allowed_at(wake.max(now_ms), offset_minutes));
+            outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
+            return Ok(());
+        }
         let role_ctx = store
             .role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
             .map_err(|e| e.to_string())?;
@@ -620,6 +716,13 @@ where
         let (plan, live) =
             advance_live_state_0token(store, &card.id, finished_at_ms, offset_minutes)?
                 .unwrap_or((plan, live));
+        let resume = state.allowed_at(finished_at_ms, offset_minutes);
+        if resume > finished_at_ms {
+            outcome.skip_reason = SkipReason::Quiet.as_str().to_owned();
+            state.next_wake_at_ms = Some(resume);
+            outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
+            return Ok(());
+        }
         let attention = live.attention_at(finished_at_ms);
         let sent_day = resolve_local_clock(finished_at_ms, offset_minutes).local_date;
         if state.sent_today_date != sent_day {
@@ -703,26 +806,11 @@ fn build_stage2_prompt(
     now_ms: i64,
     offset_minutes: i32,
 ) -> (String, String) {
-    let mut system = format!(
-        "你是「{}」，正在决定是否主动给用户发一条微信/即时消息。\n",
-        card.name.trim()
-    );
-    if !card.description.trim().is_empty() {
-        system.push_str(&format!("[角色简介]\n{}\n", card.description.trim()));
-    }
-    if !card.character_setting.trim().is_empty() {
-        system.push_str(&format!("[核心人设]\n{}\n", card.character_setting.trim()));
-    }
-    if !card.scene.trim().is_empty() {
-        system.push_str(&format!("[生活场景与日常作息]\n{}\n", card.scene.trim()));
-    }
-    if !card.chat_style.trim().is_empty() {
-        system.push_str(&format!("[对话风格]\n{}\n", card.chat_style.trim()));
-    }
+    let mut system = crate::api::provider_config::character_card_sections(card).join("\n");
     system.push_str(
         "\n[主动消息价值门控]\n\
 1. 结合你的当前生活时间线、实时情绪、今天天气/周末、最近聊过的话题、以及今天到期的约定或重要记忆，判断是否真的有自然、真挚、不打扰的小事或关心想主动发给对方。\n\
-2. 允许偶尔分享小确幸、日常切片（刚喝到的咖啡、路边看到的猫、刚忙完喘口气等）或轻声惦记约定。\n\
+2. 优先自己生活里确有新进展的小事，或对方关心的共同话题。说过的就不再播报，不把计划当结果、不替对方编经历、不靠催促和内疚索取回复。尊重边界，已结束的事不追问。\n\
 3. 如果当前时段角色正在深睡/极其忙碌，或者此刻没有真正自然想说的话，请严格只输出：SKIP\n\
 4. 若决定发送：用角色口吻写 1~2 条简短自然的口语气泡（换行分隔即可，每条简短像真人发微信，禁用星号/括号动作描写）。\n\
 5. 刚聊完不久，只在确实漏了一句或碰巧想分享时才接着说。已有未读就默认 SKIP，有具体由头才轻轻补一句，不催、不重开话题。隔了很久也从具体小事自然开口。\n\
@@ -759,19 +847,28 @@ fn build_stage2_prompt(
         user_sections.push(format!("[长期印象]\n{}", role_ctx.impression.trim()));
     }
     if !role_ctx.memories.is_empty() {
-        let mems: Vec<String> = role_ctx
-            .memories
-            .iter()
-            .take(8)
-            .map(|m| {
-                if let Some(exp) = &m.expires_on {
-                    format!("- [{}到期] {}", exp, m.content)
-                } else {
-                    format!("- {}", m.content)
-                }
-            })
-            .collect();
-        user_sections.push(format!("[重要记忆与待跟进约定]\n{}", mems.join("\n")));
+        user_sections.push(format!(
+            "[重要记忆与待跟进约定]\n{}",
+            role_ctx.memory_lines(8)
+        ));
+    }
+    if !role_ctx.continuity.relationship.is_empty() {
+        user_sections.push(format!(
+            "[关系与进展]\n{}",
+            role_ctx.continuity.relationship.join("\n")
+        ));
+    }
+    if !role_ctx.continuity.self_events.is_empty() {
+        user_sections.push(format!(
+            "[你已说过的近况，有新进展再提，不要重复播报]\n{}",
+            role_ctx.continuity.self_events.join("\n")
+        ));
+    }
+    if !role_ctx.recent_states.is_empty() {
+        user_sections.push(format!(
+            "[对方临时近况，不推断长期性格]\n{}",
+            role_ctx.recent_states.join("\n")
+        ));
     }
 
     let mut history_lines = Vec::new();

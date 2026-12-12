@@ -72,6 +72,17 @@ abstract final class LunaPrivateChatStorage {
     ]);
   }
 
+  static Future<List<LunaChatMessage>> sourceWindow(
+    String conversationId,
+    String id,
+  ) async => [
+    for (final row in await (await _database).sourceWindow(
+      conversationId: conversationId,
+      id: id,
+    ))
+      _decodeMessage(row),
+  ];
+
   static Future<bool> hasQuote(String conversationId, String messageId) async =>
       (await _database).hasQuote(conversationId: conversationId, id: messageId);
 

@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 mixin ModelPickerState<T extends StatefulWidget> on State<T>, TickerProvider {
   @protected
@@ -122,14 +123,22 @@ class LunaModelPicker extends StatelessWidget {
   );
 
   Widget _buildPanel(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
     final duration = LunaGlassMotion.shortDuration(context);
+    final Color panelColor = isStandard
+        ? (scheme.brightness == Brightness.dark
+              ? scheme.surfaceContainerHighest
+              : scheme.surfaceContainerHigh)
+        : foreground.withValues(alpha: .065);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
       child: Material(
         key: panelKey,
-        color: foreground.withValues(alpha: .065),
-        borderRadius: BorderRadius.circular(18),
+        color: panelColor,
+        shape: prism.AppShape.all(prism.AppCorner.lg),
         clipBehavior: Clip.antiAlias,
         child: AnimatedSize(
           duration: duration,
@@ -148,8 +157,12 @@ class LunaModelPicker extends StatelessWidget {
                     physics: const BouncingScrollPhysics(),
                     itemCount: models.length,
                     separatorBuilder: (_, _) => const LunaGlassCardDivider(),
-                    itemBuilder: (_, index) =>
-                        _modelRow(models[index], foreground, duration),
+                    itemBuilder: (itemContext, index) => _modelRow(
+                      itemContext,
+                      models[index],
+                      foreground,
+                      duration,
+                    ),
                   ),
                 ),
               if (models.isEmpty)
@@ -179,7 +192,20 @@ class LunaModelPicker extends StatelessWidget {
     );
   }
 
-  Widget _modelRow(ModelCatalogEntry model, Color ink, Duration duration) {
+  Widget _modelRow(
+    BuildContext context,
+    ModelCatalogEntry model,
+    Color ink,
+    Duration duration,
+  ) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final Color activeColor = accent;
+    final Color onActiveColor = LunaColors.onFill(accent);
+    final Color trashColor = isStandard
+        ? scheme.onSurfaceVariant
+        : ink.withValues(alpha: .73);
     final selected = model.id == primaryModel;
     return Semantics(
       key: ValueKey(model.id),
@@ -198,18 +224,17 @@ class LunaModelPicker extends StatelessWidget {
               opacity: selected ? 1 : 0,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: accent,
+                  color: activeColor,
                   shape: BoxShape.circle,
-                  border: Border.all(
-                    width: .65,
-                    color: ink.withValues(alpha: .28),
-                  ),
+                  border: isStandard
+                      ? null
+                      : Border.all(
+                          width: .65,
+                          color: ink.withValues(alpha: .28),
+                        ),
                 ),
                 child: Center(
-                  child: LunaGlyph.check(
-                    size: 13,
-                    color: LunaColors.onFill(accent),
-                  ),
+                  child: LunaGlyph.check(size: 13, color: onActiveColor),
                 ),
               ),
             ),
@@ -219,21 +244,25 @@ class LunaModelPicker extends StatelessWidget {
         onTap: onSelect == null ? null : () => onSelect!(model.id),
         actions: [
           Semantics(
+            container: true,
+            excludeSemantics: true,
             button: true,
+            enabled: onDelete != null,
             label: '移除 ${model.id}',
-            child: LunaElasticPress(
-              enabled: onDelete != null,
-              pressedScale: .91,
-              child: InkResponse(
-                containedInkWell: true,
-                onTap: onDelete == null ? null : () => onDelete!(model.id),
-                child: Center(
-                  child: LunaGlyph.trash(
-                    size: 16,
-                    color: ink.withValues(alpha: .73),
-                  ),
-                ),
-              ),
+            onTap: onDelete == null ? null : () => onDelete!(model.id),
+            child: prism.PressSurface(
+              fill: const Color(0x00000000),
+              shape: const CircleBorder(),
+              inkColor: trashColor,
+              inert: onDelete == null,
+              showsHover: onDelete != null,
+              onPressed: onDelete == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onDelete!(model.id);
+                    },
+              child: Center(child: LunaGlyph.trash(size: 16, color: trashColor)),
             ),
           ),
         ],
@@ -302,13 +331,12 @@ class LunaModelNetworkActions extends StatelessWidget {
     required VoidCallback? onTap,
   }) {
     final duration = LunaGlassMotion.shortDuration(context);
-    return LiquidGlassCard(
+    return LunaSurface(
       key: key,
-      borderRadius: 24,
+      borderRadius: prism.AppCorner.xl,
       rimIntensity: .64,
       frostStrength: .36,
       rimAngleRad: rimAngle,
-      interactive: onTap != null,
       onTap: onTap,
       semanticsLabel: label,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 15),

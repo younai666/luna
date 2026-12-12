@@ -9,14 +9,16 @@ import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
+import 'package:luna/widgets/luna_choices.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_glass_switch.dart';
 import 'package:luna/widgets/luna_group_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 /// Settings for 「特殊 → AI主动发消息」.
 ///
@@ -161,22 +163,60 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
     });
   }
 
-  Future<void> _toggleRole(CharacterCardDto card, bool nextEnabled) async {
-    if (_busyCardIds.contains(card.id)) return;
-    setState(() => _busyCardIds.add(card.id));
+  Future<void> _quiet(LunaProactiveRoleConfig cfg) async {
+    final now = clock.now();
+    final morning = DateTime(
+      now.year,
+      now.month,
+      now.day + (now.hour < 8 ? 0 : 1),
+      8,
+    );
+    final choice = await showLunaChoices<(int, bool)>(context, [
+      if (cfg.quietUntilMs > now.millisecondsSinceEpoch)
+        ((0, cfg.quietNights), '取消暂停', (c) => LunaGlyph.refresh(color: c)),
+      (
+        (
+          now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+          cfg.quietNights,
+        ),
+        '暂停 1 小时',
+        (c) => LunaGlyph.proactive(color: c),
+      ),
+      (
+        (morning.millisecondsSinceEpoch, cfg.quietNights),
+        now.hour < 8 ? '暂停到早上 8 点' : '暂停到明早 8 点',
+        (c) => LunaGlyph.scene(color: c),
+      ),
+      (
+        (cfg.quietUntilMs, !cfg.quietNights),
+        cfg.quietNights ? '关闭夜间免打扰' : '夜间免打扰 23:00–08:00',
+        (c) => LunaGlyph.bell(color: c),
+      ),
+    ], title: '主动消息');
+    if (choice == null || !mounted) return;
+    await _updateRole(
+      cfg.cardId,
+      () => LunaRustBridge.setRoleQuiet(cfg.cardId, choice.$1, choice.$2),
+    );
+  }
+
+  Future<void> _updateRole(
+    String cardId,
+    Future<LunaProactiveRoleConfig> Function() save, {
+    bool enabling = false,
+  }) async {
+    if (_busyCardIds.contains(cardId)) return;
+    setState(() => _busyCardIds.add(cardId));
     try {
-      final updated = await LunaRustBridge.setRoleProactiveEnabled(
-        card.id,
-        nextEnabled,
-      );
+      final updated = await save();
       await LunaBackgroundBridge.syncProactiveSchedule(
-        cardId: card.id,
+        cardId: cardId,
         enabled: updated.enabled,
         nextWakeEpochMs: updated.nextWakeAtMs,
       );
       if (!mounted) return;
-      if (nextEnabled) {
-        if (!LunaRustBridge.isLiveProviderReadyFor(card.id)) {
+      if (enabling) {
+        if (!LunaRustBridge.isLiveProviderReadyFor(cardId)) {
           showLunaToast(context, '已开启，请先为该角色配置文本模型');
         } else if (!_notifStatus.granted) {
           if (_notifStatus.canRequest) {
@@ -194,7 +234,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
     } catch (_) {
       if (mounted) showLunaToast(context, '设置未保存，请重试', isError: true);
     } finally {
-      if (mounted) setState(() => _busyCardIds.remove(card.id));
+      if (mounted) setState(() => _busyCardIds.remove(cardId));
     }
   }
 
@@ -257,6 +297,11 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
 
   String _roleSubtitle(CharacterCardDto card, LunaProactiveRoleConfig config) {
     if (!config.enabled) return '默认关闭';
+    if (config.quietUntilMs > clock.now().millisecondsSinceEpoch) {
+      final end = DateTime.fromMillisecondsSinceEpoch(config.quietUntilMs);
+      return '已暂停至 ${end.hour.toString().padLeft(2, '0')}:${end.minute.toString().padLeft(2, '0')}';
+    }
+    if (config.quietNights) return '夜间免打扰 23:00–08:00';
     if (!LunaRustBridge.isLiveProviderReadyFor(card.id)) {
       return '已开启 · 请先配置文本模型';
     }
@@ -277,8 +322,18 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
         onBack: () => Navigator.of(context).maybePop(),
       ),
       buildChildren: (BuildContext context) {
+        final bool isStandard =
+            LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+        final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
         final Color pageInk = LunaBackdropStyle.pageForegroundOf(context);
         final Color glassInk = LunaBackdropStyle.glassForegroundOf(context);
+        final bool overWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
+        final Color sectionHeaderColor = isStandard && !overWallpaper
+            ? scheme.onSurfaceVariant
+            : pageInk.withValues(alpha: 0.68);
+        final Color secondaryGlassInk = isStandard
+            ? scheme.onSurfaceVariant
+            : glassInk.withAlpha(0x9E);
 
         return <Widget>[
           Padding(
@@ -286,7 +341,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
             child: Text(
               '角色开关',
               style: TextStyle(
-                color: pageInk.withValues(alpha: 0.62),
+                color: sectionHeaderColor,
                 fontSize: 13.0,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.4,
@@ -307,8 +362,8 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                       final byId = <String, LunaProactiveRoleConfig>{
                         for (final c in configs) c.cardId: c,
                       };
-                      return LiquidGlassCard(
-                        borderRadius: 26.0,
+                      return LunaSurface(
+                        borderRadius: prism.AppCorner.xl,
                         rimIntensity: 0.60,
                         frostStrength: 0.40,
                         rimAngleRad: -0.32,
@@ -333,8 +388,20 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                                     subtitle: _roleSubtitle(card, cfg),
                                     enabled: cfg.enabled,
                                     busy: _busyCardIds.contains(card.id),
-                                    onChanged: (next) =>
-                                        _toggleRole(card, next),
+                                    onTap:
+                                        cfg.enabled &&
+                                            LunaRustBridge.hasMemoryStorage
+                                        ? () => _quiet(cfg)
+                                        : null,
+                                    onChanged: (next) => _updateRole(
+                                      card.id,
+                                      () =>
+                                          LunaRustBridge.setRoleProactiveEnabled(
+                                            card.id,
+                                            next,
+                                          ),
+                                      enabling: next,
+                                    ),
                                   );
                                 },
                               ),
@@ -359,15 +426,15 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                           child: Text(
                             '群聊',
                             style: TextStyle(
-                              color: pageInk.withValues(alpha: .62),
+                              color: sectionHeaderColor,
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
                       ),
-                      LiquidGlassCard(
-                        borderRadius: 26,
+                      LunaSurface(
+                        borderRadius: prism.AppCorner.xl,
                         rimIntensity: .60,
                         frostStrength: .40,
                         rimAngleRad: -.32,
@@ -435,15 +502,15 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
             child: Text(
               '通知与后台',
               style: TextStyle(
-                color: pageInk.withValues(alpha: 0.62),
+                color: sectionHeaderColor,
                 fontSize: 13.0,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.4,
               ),
             ),
           ),
-          LiquidGlassCard(
-            borderRadius: 26.0,
+          LunaSurface(
+            borderRadius: prism.AppCorner.xl,
             rimIntensity: 0.58,
             frostStrength: 0.40,
             rimAngleRad: 0.48,
@@ -480,7 +547,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                           child: Text(
                             '允许不受电池优化限制，并在系统设置中开启后台运行与自启动，以减少漏收消息。',
                             style: TextStyle(
-                              color: glassInk.withValues(alpha: 0.72),
+                              color: secondaryGlassInk,
                               fontSize: 12.6,
                               height: 1.45,
                             ),
@@ -525,7 +592,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                             Text(
                               '容易漏收消息时开启，会略微增加耗电',
                               style: TextStyle(
-                                color: glassInk.withAlpha(0x9E),
+                                color: secondaryGlassInk,
                                 fontSize: 12.5,
                               ),
                             ),
@@ -557,6 +624,7 @@ class _RoleProactiveRow extends StatelessWidget {
     required this.card,
     required this.displayName,
     required this.subtitle,
+    required this.onTap,
     required this.enabled,
     required this.busy,
     required this.onChanged,
@@ -565,13 +633,20 @@ class _RoleProactiveRow extends StatelessWidget {
   final CharacterCardDto card;
   final String displayName;
   final String subtitle;
+  final VoidCallback? onTap;
   final bool enabled;
   final bool busy;
   final ValueChanged<bool> onChanged;
 
   @override
   Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
+    final Color subtitleColor = isStandard
+        ? scheme.onSurfaceVariant
+        : foreground.withAlpha(0x9E);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 18.0, vertical: 13.0),
       child: Row(
@@ -584,31 +659,36 @@ class _RoleProactiveRow extends StatelessWidget {
           ),
           const SizedBox(width: 12.0),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: foreground,
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+            child: Semantics(
+              button: onTap != null,
+              label: onTap == null ? null : '主动消息免打扰',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: busy ? null : onTap,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2.0),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: subtitleColor, fontSize: 12.5),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 2.0),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: foreground.withAlpha(0x9E),
-                    fontSize: 12.5,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
           const SizedBox(width: 12.0),

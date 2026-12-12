@@ -368,6 +368,18 @@ fn applies_incremental_edits_and_reads_stable_order_with_keyset_pages() {
     });
     db.commit(change).unwrap();
     let chat = "chat_a";
+    assert!(db
+        .source_window(chat.into(), "c".into())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.source_window(chat.into(), "b".into())
+            .unwrap()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "z", "b", "d", "e"]
+    );
     let newest = db.page(chat.into(), None, 2).unwrap();
     assert_eq!(newest.messages, vec![message("d"), message("e")]);
     let middle = db.page(chat.into(), newest.next_before, 2).unwrap();

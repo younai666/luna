@@ -7,7 +7,7 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_surface.dart';
 
 const _personaHint = Key('luna_persona_ai_persona_hint');
 const _personaPreview = Key('luna_persona_ai_persona_preview');
@@ -70,26 +70,24 @@ void main() {
     await tester.pumpAndSettle();
     await _openWriter(tester, PersonaScreen.aiSceneButtonKey);
     final sceneDialog = find.byKey(PersonaScreen.aiSceneDialogKey);
-    final sceneGlass = tester.widget<LiquidGlassCard>(
-      find.descendant(of: sceneDialog, matching: find.byType(LiquidGlassCard)),
+    final sceneSurface = tester.widget<LunaSurface>(
+      find.descendant(of: sceneDialog, matching: find.byType(LunaSurface)),
     );
-    expect(sceneGlass.overlayStyle, LiquidGlassOverlayStyle.frosted);
-    expect(sceneGlass.child, isA<SingleChildScrollView>());
+    expect(sceneSurface.child, isA<SingleChildScrollView>());
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
 
     await _openWriter(tester, PersonaScreen.aiPersonaButtonKey);
     final personaDialog = find.byKey(PersonaScreen.aiPersonaDialogKey);
-    final personaGlass = tester.widget<LiquidGlassCard>(
+    final personaSurface = tester.widget<LunaSurface>(
       find.descendant(
         of: personaDialog,
-        matching: find.byType(LiquidGlassCard),
+        matching: find.byType(LunaSurface),
       ),
     );
-    expect(personaGlass.frostStrength, sceneGlass.frostStrength);
-    expect(personaGlass.rimIntensity, sceneGlass.rimIntensity);
-    expect(personaGlass.overlayStyle, sceneGlass.overlayStyle);
-    expect(personaGlass.child, isA<SingleChildScrollView>());
+    expect(personaSurface.borderRadius, sceneSurface.borderRadius);
+    expect(personaSurface.level, sceneSurface.level);
+    expect(personaSurface.child, isA<SingleChildScrollView>());
 
     await tester.tap(find.text('开始生成'));
     await tester.pumpAndSettle();

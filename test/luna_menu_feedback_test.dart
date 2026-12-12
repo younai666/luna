@@ -7,6 +7,7 @@ import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_photo_actions.dart';
@@ -298,7 +299,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(Dialog),
-        matching: find.byType(LiquidGlassCard),
+        matching: find.byType(LunaSurface),
       ),
       findsOneWidget,
     );

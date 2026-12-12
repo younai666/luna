@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_action_capsule.dart';
 
@@ -37,10 +38,14 @@ Widget buildLunaTextMenu(
       ),
   ];
   if (actions.isEmpty) return const SizedBox.shrink();
-  // The root selection overlay does not inherit the field's backdrop.
+  // The root selection overlay does not inherit the field's backdrop or local
+  // chat Monet theme scope.
   final backdrop = editable.context
       .getInheritedWidgetOfExactType<LunaBackdropStyle>();
-  return LunaBackdropStyle(
+  final LunaResolvedTheme? scopedTheme = editable.context
+      .getInheritedWidgetOfExactType<LunaThemeScope>()
+      ?.resolved;
+  final Widget menu = LunaBackdropStyle(
     solidColor: backdrop?.solidColor,
     adaptiveGlass: backdrop?.adaptiveGlass ?? true,
     child: TextFieldTapRegion(
@@ -52,5 +57,10 @@ Widget buildLunaTextMenu(
         ),
       ),
     ),
+  );
+  if (scopedTheme == null) return menu;
+  return LunaThemeScope(
+    resolved: scopedTheme,
+    child: prism.Theme(data: scopedTheme.prismTheme, child: menu),
   );
 }

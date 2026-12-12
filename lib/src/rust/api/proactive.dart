@@ -73,6 +73,20 @@ Future<List<ProactiveRoleConfigDto>> listProactiveRoleConfigs({
   localOffsetMinutes: localOffsetMinutes,
 );
 
+Future<ProactiveRoleConfigDto> setRoleQuiet({
+  required String cardId,
+  required PlatformInt64 untilMs,
+  required bool nights,
+  required PlatformInt64 nowMs,
+  required int localOffsetMinutes,
+}) => RustLib.instance.api.crateApiProactiveSetRoleQuiet(
+  cardId: cardId,
+  untilMs: untilMs,
+  nights: nights,
+  nowMs: nowMs,
+  localOffsetMinutes: localOffsetMinutes,
+);
+
 Future<ProactiveRoleConfigDto> setRoleProactiveEnabled({
   required String cardId,
   required bool enabled,
@@ -458,6 +472,8 @@ class ProactiveGroupConfigDto {
 class ProactiveRoleConfigDto {
   final String cardId;
   final bool enabled;
+  final PlatformInt64 quietUntilMs;
+  final bool quietNights;
   final int dailyCap;
   final int unreadBackoffLimit;
   final int consecutiveUnread;
@@ -469,6 +485,8 @@ class ProactiveRoleConfigDto {
   const ProactiveRoleConfigDto({
     required this.cardId,
     required this.enabled,
+    required this.quietUntilMs,
+    required this.quietNights,
     required this.dailyCap,
     required this.unreadBackoffLimit,
     required this.consecutiveUnread,
@@ -482,6 +500,8 @@ class ProactiveRoleConfigDto {
   int get hashCode =>
       cardId.hashCode ^
       enabled.hashCode ^
+      quietUntilMs.hashCode ^
+      quietNights.hashCode ^
       dailyCap.hashCode ^
       unreadBackoffLimit.hashCode ^
       consecutiveUnread.hashCode ^
@@ -497,6 +517,8 @@ class ProactiveRoleConfigDto {
           runtimeType == other.runtimeType &&
           cardId == other.cardId &&
           enabled == other.enabled &&
+          quietUntilMs == other.quietUntilMs &&
+          quietNights == other.quietNights &&
           dailyCap == other.dailyCap &&
           unreadBackoffLimit == other.unreadBackoffLimit &&
           consecutiveUnread == other.consecutiveUnread &&

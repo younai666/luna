@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::{FixedOffset, TimeDelta};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::chat_time::{MessageGap, MessageTime};
@@ -169,12 +169,35 @@ impl Store {
         if role.is_some_and(|(_, _, deleted)| deleted) {
             return Ok(DialogueContext::default());
         }
-        let recent_group = recent_group_updates(
+        let mut recent_group = recent_group_updates(
             &tx,
             card,
             query.before_ms,
             role.map_or(0, |(cutoff, _, _)| cutoff),
         )?;
+        let cutoff = role.map_or(0, |(cutoff, _, _)| cutoff);
+        // Only posts this exact role authored or was explicitly invited to see.
+        let mut posts = tx.prepare_cached("SELECT body,author=?1 FROM moments m WHERE created_ms>?2 AND created_ms<?3
+            AND body<>'' AND (author=?1 OR (author='' AND EXISTS(SELECT 1 FROM moment_comments c WHERE c.post=m.id AND c.author=?1)))
+            ORDER BY id DESC LIMIT 2")?;
+        for row in posts.query_map(
+            params![
+                card,
+                cutoff.max(query.before_ms.saturating_sub(259_200_000)),
+                query.before_ms
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )? {
+            let (body, own) = row?;
+            if query.raw_text.contains("朋友圈") || query.keywords.grade(&body, false).precise {
+                recent_group.push(format!(
+                    "{}发的朋友圈：{}",
+                    if own { "你" } else { "用户" },
+                    clean(&body, 140)
+                ));
+            }
+        }
+        drop(posts);
         let Some((cutoff, epoch, _)) = role else {
             return Ok(DialogueContext {
                 recent_background: recent_group,
@@ -183,6 +206,14 @@ impl Store {
         };
         let activity = Activity::read(&tx, card, today)?;
         let mut output = DialogueContext {
+            recent_background: super::continuity::current(
+                &tx,
+                card,
+                today,
+                query.before_ms,
+                &activity,
+            )?
+            .lines(),
             impression: clean(&impression(&tx, card, today, &activity)?, IMPRESSION_LIMIT),
             learned_expressions: if !query.explicit {
                 self.select_expressions(&tx, super::ExpressionScope::Dm, card, &query.raw_text)?
@@ -191,6 +222,13 @@ impl Store {
             },
             ..DialogueContext::default()
         };
+        output.recent_background.extend(super::continuity::previous(
+            &tx,
+            card,
+            today,
+            cutoff,
+            &query.raw_text,
+        )?);
         let conversation = conversation.unwrap_or("");
         let scope = Scope {
             card,
@@ -296,7 +334,7 @@ impl Store {
         }
         let limit = slots - output.earlier_user_words.len();
         let prior = output.observations.len();
-        let mut warm = Vec::new();
+
         if !expression.is_empty() && prior < limit {
             let ranked = direct(&tx, &scope, &expression, query, &activity)?;
             let score_floor = ranked.first().map_or(0.0, |rank| rank.score * 0.56);
@@ -311,9 +349,6 @@ impl Store {
                     today,
                 )? {
                     continue;
-                }
-                if hit.precise && !hit.note.pinned && hit.state.cooled(query.before_ms) {
-                    warm.push(hit.note.id.clone());
                 }
                 if output.observations.len() == limit {
                     break;
@@ -365,25 +400,8 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        if !warm.is_empty()
-            && deadline.is_none_or(|end| Instant::now() < end)
-            && !request_tasks::cancelled(request)
-        {
-            conn.progress_handler(0, None::<fn() -> bool>);
-            let at = query.before_ms;
-            if deadline.is_some() {
-                // The caller's wall-clock budget also ends here. Hand the optional write to
-                // a separate lease so a slow commit cannot time out the completed read.
-                let (store, card, today) = (self.clone(), card.to_owned(), today.to_owned());
-                tokio::task::spawn_blocking(move || {
-                    let mut conn = store.connect(None)?;
-                    reinforce(
-                        &mut conn, &card, &today, &activity, epoch, at, &warm, request,
-                    )
-                });
-            } else {
-                let _ = reinforce(&mut conn, card, today, &activity, epoch, at, &warm, request);
-            }
+        if request_tasks::cancelled(request) {
+            return Err("请求已取消".into());
         }
         Ok(output)
     }
@@ -391,9 +409,7 @@ impl Store {
 
 struct Hit {
     note: Memory,
-    state: super::lifecycle::State,
     score: f64,
-    precise: bool,
 }
 
 fn direct(
@@ -411,6 +427,7 @@ fn direct(
         ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
     ))?;
     let mut hits = Vec::new();
+    let current = Keywords::new([query.raw_text.chars().take(950).collect()]);
     for row in statement.query_map(params![expression, scope.card, scope.today], Memory::read)? {
         let note = row?;
         let matched = query.keywords.grade_indexed(
@@ -420,6 +437,12 @@ fn direct(
         );
         if matched.relevance > 0.0 && !pure_tag_allowed(conn, scope.card, &note, query)? {
             continue;
+        }
+        // Prefer a distinctive new topic without suppressing short followups or
+        // changing the group director’s explicit quotation/peer anchors.
+        let mut matched = matched;
+        if current.grade(&note.content, query.explicit).precise {
+            matched.relevance *= 1.35;
         }
         hits.extend(rank_hit(note, matched, activity, query));
     }
@@ -509,9 +532,7 @@ fn rank_hit(note: Memory, matched: Match, activity: &Activity, query: &RecallQue
     let salience = 0.76 + f64::from(note.salience()) * 0.06;
     Some(Hit {
         note,
-        state,
         score: matched.relevance * (0.45 + 0.55 * strength) * salience * novelty,
-        precise: matched.precise,
     })
 }
 
@@ -553,77 +574,53 @@ fn associated(
     Ok(None)
 }
 
-#[allow(clippy::too_many_arguments, reason = "explicit recall snapshot and cancellation inputs")]
-fn reinforce(
-    conn: &mut Connection,
+// Retrieval is read-only. Only a distinctive match in a delivered bubble counts
+// as access, never as a new user confirmation. Replays pre-dating the note cannot
+// revive it. This runs in the same transaction as the incremental message index.
+pub(super) fn delivered_access(
+    db: &Connection,
     card: &str,
     today: &str,
-    activity: &Activity,
-    epoch: i64,
     at: i64,
-    ids: &[String],
-    request: Option<u32>,
+    text: &str,
 ) -> DbResult<()> {
-    // A recall's opportunistic reinforcement never waits for a busy writer.
-    conn.busy_timeout(Duration::ZERO)?;
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let actual: Option<i64> = tx
-        .query_row(
-            "SELECT epoch FROM role_memory WHERE card_id=?1 AND deleted=0",
-            [card],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if actual != Some(epoch) {
+    if today.is_empty() || at <= 0 || text.chars().nth(3).is_none() || meta(text) {
         return Ok(());
     }
-    let mut changed = false;
-    let mut revived = false;
-    {
-        let mut read = tx.prepare_cached(&format!(
-            "SELECT {ROW_FIELDS} FROM memories m WHERE card_id=?1 AND note_id=?2
-            AND retired=0 AND archived=0 AND pinned=0 AND (expires_on IS NULL OR expires_on>=?3)
-            AND {UNWITHDRAWN_GROUP_NOTE}"
-        ))?;
-        let mut update = tx.prepare_cached(
-            "UPDATE memories SET strength=?3,strength_on=?4,
-            accessed_at=?5,pending=pending OR ?6 WHERE card_id=?1 AND note_id=?2",
-        )?;
-        for id in ids {
-            let Some(note) = read
-                .query_row(params![card, id, today], Memory::read)
-                .optional()?
-            else {
-                continue;
-            };
-            let old = note.state(activity);
-            let asleep = old.phase() == Phase::Dormant;
-            let state = old.apply(if asleep {
-                Event::Revive { at }
-            } else {
-                Event::Access { at }
-            });
-            if old != state {
-                update.execute(params![
-                    card,
-                    id,
-                    state.strength,
-                    today,
-                    state.accessed_at,
-                    asleep
-                ])?;
-                revived |= old.phase() != state.phase();
-                changed = true;
-            }
-        }
+    let query = Keywords::new([text.chars().take(640).collect()]);
+    let expression = query.expression();
+    if expression.is_empty() {
+        return Ok(());
     }
-    if changed {
-        if revived {
-            super::store::changed(&tx, card, at)?;
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT {ROW_FIELDS} FROM memory_fts
+        JOIN memories m ON m.row_id=memory_fts.rowid WHERE memory_fts MATCH ?1
+        AND m.card_id=?2 AND m.updated_at_ms<?3 AND m.pinned=0 AND m.retired=0 AND m.archived=0
+        AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {UNWITHDRAWN_GROUP_NOTE}
+        ORDER BY rank LIMIT 8"
+    ))?;
+    let rows = stmt.query_map(params![expression, card, at, today], Memory::read)?;
+    for row in rows {
+        let note = row?;
+        if !note.state.cooled(at) || !query.grade(&note.content, false).precise {
+            continue;
         }
-        if let Some(result) = request_tasks::commit_if_active(request, || tx.commit()) {
-            result?;
+        let old = note.state(&Activity::read(db, card, today)?);
+        let asleep = old.phase() == Phase::Dormant;
+        let next = old.apply(if asleep {
+            Event::Revive { at }
+        } else {
+            Event::Access { at }
+        });
+        db.execute(
+            "UPDATE memories SET strength=?3,strength_on=?4,accessed_at=?5,pending=pending OR ?6
+            WHERE card_id=?1 AND note_id=?2",
+            params![card, note.id, next.strength, today, at, asleep],
+        )?;
+        if next.phase() != old.phase() {
+            super::store::changed(db, card, at)?;
         }
+        break;
     }
     Ok(())
 }

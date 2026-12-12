@@ -636,6 +636,19 @@ class LunaChatEngine extends ChangeNotifier {
     }
   }
 
+  // An opening is only a preview until the first user message commits with it.
+  // Browsing a card must not create an empty conversation or schedule maintenance.
+  LunaChatMessage? _opening(String cardId) {
+    if (!_historyHydrated || _historyLoadFailed) return null;
+    final text = LunaRustBridge.characterCard(cardId)?.openingStatement.trim();
+    if (text == null || text.isEmpty) return null;
+    return LunaChatMessage(
+      id: 'opening_$cardId',
+      sender: LunaMessageSender.ai,
+      text: text,
+    );
+  }
+
   LunaChatMessage? quoteSourceFor(String cardId, String? messageId) {
     if (messageId == null) {
       _quoteIndexedMessages = null;
@@ -643,7 +656,10 @@ class LunaChatEngine extends ChangeNotifier {
       return null;
     }
     final String? convId = conversationForCard(cardId)?.id;
-    final messages = convId == null ? null : _messagesByConversation[convId];
+    if (convId == null) {
+      return messageId == 'opening_$cardId' ? _opening(cardId) : null;
+    }
+    final messages = _messagesByConversation[convId];
     if (!identical(messages, _quoteIndexedMessages)) {
       _quoteSources = {
         for (final message in (messages ?? const <LunaChatMessage>[]).reversed)
@@ -657,9 +673,9 @@ class LunaChatEngine extends ChangeNotifier {
 
   List<LunaChatMessage> visibleMessagesForCard(String cardId) {
     final String? convId = conversationForCard(cardId)?.id;
+    if (convId == null) return [?_opening(cardId)];
     final List<LunaChatMessage> messages =
-        (convId == null ? null : _messagesByConversation[convId]) ??
-        const <LunaChatMessage>[];
+        _messagesByConversation[convId] ?? const <LunaChatMessage>[];
     final session = _replySessions[cardId];
     final recall = session?.recallPreview;
     final reaction = session?.reactionPreview;
@@ -958,6 +974,7 @@ class LunaChatEngine extends ChangeNotifier {
     // Commit the shortened schedule with the send so recovery can only
     // resume the retained bubble.
     _stageChatMessages(targetConversationId, [
+      if (existingConv == null) ?_opening(cardId),
       for (final previous in current)
         if (interrupted != null && previous.replyTurnId == interrupted.id) ...[
           if (!previous.replyDeferred || previous.id == retainedBubble?.id)
@@ -1067,10 +1084,10 @@ class LunaChatEngine extends ChangeNotifier {
       LunaRustBridge.syncHistoryBeforeMemoryRefresh = null;
       LunaRustBridge.cancelMemoryMaintenance();
     }
-    if (identical(LunaRoleChatActions.clearRoleChat, clearRoleChat)) {
+    if (LunaRoleChatActions.clearRoleChat == clearRoleChat) {
       LunaRoleChatActions.clearRoleChat = null;
     }
-    if (identical(LunaRoleChatActions.deleteRoleChat, deleteRoleChat)) {
+    if (LunaRoleChatActions.deleteRoleChat == deleteRoleChat) {
       LunaRoleChatActions.deleteRoleChat = null;
     }
     _queuedMaintenance.clear();

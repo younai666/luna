@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_sticker_library.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
@@ -89,8 +90,25 @@ class _LunaStickerLibraryScreenState extends State<LunaStickerLibraryScreen> {
             listenable: _library.changes,
             builder: (context, _) {
               final items = _library.items;
-              final accent = Theme.of(context).colorScheme.primary;
+              final bool isStandard =
+                  LunaThemeScope.surfaceStyleOf(context) ==
+                  LunaSurfaceStyle.standard;
+              final prism.ColorScheme scheme = prism.Theme.of(
+                context,
+              ).colorScheme;
+              final Color accent = isStandard
+                  ? scheme.primary
+                  : Theme.of(context).colorScheme.primary;
+              final Color onAccent = isStandard
+                  ? scheme.onPrimary
+                  : LunaColors.onFill(accent);
               final ink = LunaBackdropStyle.glassForegroundOf(context);
+              final Color deleteFill = isStandard
+                  ? scheme.errorContainer
+                  : (widget.ai ? accent : ink.withValues(alpha: .10));
+              final Color deleteInk = isStandard
+                  ? scheme.onErrorContainer
+                  : (widget.ai ? onAccent : ink);
               return Column(
                 children: [
                   Padding(
@@ -117,9 +135,7 @@ class _LunaStickerLibraryScreenState extends State<LunaStickerLibraryScreen> {
                                   child: SizedBox.square(
                                     dimension: 32,
                                     child: Center(
-                                      child: LunaGlyph.check(
-                                        color: LunaColors.onFill(accent),
-                                      ),
+                                      child: LunaGlyph.check(color: onAccent),
                                     ),
                                   ),
                                 )
@@ -160,11 +176,9 @@ class _LunaStickerLibraryScreenState extends State<LunaStickerLibraryScreen> {
                                   Expanded(
                                     child: _BatchButton(
                                       label: '移到前面',
-                                      icon: LunaGlyph.upArrow(
-                                        color: LunaColors.onFill(accent),
-                                      ),
+                                      icon: LunaGlyph.upArrow(color: onAccent),
                                       fill: accent,
-                                      ink: LunaColors.onFill(accent),
+                                      ink: onAccent,
                                       onTap: _selection.isEmpty || _busy
                                           ? null
                                           : () => _apply(
@@ -175,17 +189,9 @@ class _LunaStickerLibraryScreenState extends State<LunaStickerLibraryScreen> {
                                 Expanded(
                                   child: _BatchButton(
                                     label: '删除',
-                                    icon: LunaGlyph.trash(
-                                      color: widget.ai
-                                          ? LunaColors.onFill(accent)
-                                          : ink,
-                                    ),
-                                    fill: widget.ai
-                                        ? accent
-                                        : ink.withValues(alpha: .10),
-                                    ink: widget.ai
-                                        ? LunaColors.onFill(accent)
-                                        : ink,
+                                    icon: LunaGlyph.trash(color: deleteInk),
+                                    fill: deleteFill,
+                                    ink: deleteInk,
                                     onTap: _selection.isEmpty || _busy
                                         ? null
                                         : () =>
@@ -222,33 +228,37 @@ class _BatchButton extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => LunaElasticPress(
-    pressedScale: .96,
-    enabled: onTap != null,
-    child: AnimatedOpacity(
-      opacity: onTap == null ? .48 : 1,
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 170),
-      child: Material(
-        color: fill,
-        shape: const StadiumBorder(),
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          onTap: onTap,
-          child: SizedBox(
-            height: 46,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: 8,
-              children: [
-                icon,
-                Text(
-                  label,
-                  style: TextStyle(color: ink, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
+  Widget build(BuildContext context) => AnimatedOpacity(
+    opacity: onTap == null ? .48 : 1,
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 170),
+    child: Semantics(
+      button: true,
+      enabled: onTap != null,
+      child: prism.PressSurface(
+        fill: fill,
+        shape: prism.AppShape.full,
+        inert: onTap == null,
+        showsHover: onTap != null,
+        onPressed: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
+        child: SizedBox(
+          height: 46,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 8,
+            children: [
+              icon,
+              Text(
+                label,
+                style: TextStyle(color: ink, fontWeight: FontWeight.w600),
+              ),
+            ],
           ),
         ),
       ),

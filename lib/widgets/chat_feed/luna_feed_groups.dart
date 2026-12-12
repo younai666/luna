@@ -262,7 +262,9 @@ extension _LunaFeedRows on _LunaChatFeedState {
     required Duration groupMotion,
     required Widget child,
   }) {
-    final ink = LunaBackdropStyle.glassForegroundOf(context);
+    final bool onWallpaper =
+        _hasCustomChatWallpaper || LunaBackdropStyle.hasWallpaperOf(context);
+    final Color ink = LunaBackdropStyle.pageForegroundOf(context);
     Widget label(String name, double left, double right) => Padding(
       padding: EdgeInsets.only(left: left, right: right, bottom: 4),
       child: Text(
@@ -270,10 +272,13 @@ extension _LunaFeedRows on _LunaChatFeedState {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
-          color: ink.withValues(alpha: .8),
+          color: ink.withValues(alpha: onWallpaper ? 0.90 : 0.78),
           fontSize: 12,
           fontWeight: FontWeight.w500,
           height: 1.2,
+          shadows: onWallpaper
+              ? const <Shadow>[Shadow(color: Color(0xCC000000), blurRadius: 4)]
+              : null,
         ),
       ),
     );
@@ -347,7 +352,23 @@ extension _LunaFeedRows on _LunaChatFeedState {
     required Widget child,
   }) {
     if (timeLabel == null && !unreadBoundary) return child;
-    final onWallpaper = _hasCustomChatWallpaper;
+    final onWallpaper =
+        _hasCustomChatWallpaper || LunaBackdropStyle.hasWallpaperOf(context);
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
+        LunaThemeScope.maybeOf(context) != null;
+    final Color separatorColor = onWallpaper
+        ? const Color(0xFFEAEAEF)
+        : isStandard
+        ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+        : (canvas.computeLuminance() > 0.45
+              ? const Color(0xFF716C66)
+              : const Color(0xFF8D8C94));
+    final Color unreadColor = onWallpaper
+        ? const Color(0xFFEAEAEF)
+        : isStandard
+        ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+        : LunaBackdropStyle.pageForegroundOf(context).withValues(alpha: .55);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -360,11 +381,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
                 timeLabel,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: onWallpaper
-                      ? const Color(0xFFE0E0E4)
-                      : canvas.computeLuminance() > 0.45
-                      ? const Color(0xFF716C66)
-                      : const Color(0xFF8D8C94),
+                  color: separatorColor,
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
                   height: 1.25,
@@ -382,10 +399,13 @@ extension _LunaFeedRows on _LunaChatFeedState {
               '以下为新消息',
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: LunaBackdropStyle.glassForegroundOf(context)
-                    .withValues(alpha: .55),
+                color: unreadColor,
                 fontSize: 12,
+                fontWeight: FontWeight.w500,
                 height: 1.25,
+                shadows: onWallpaper
+                    ? const [Shadow(color: Color(0xE6000000), blurRadius: 4)]
+                    : null,
               ),
             ),
           ),

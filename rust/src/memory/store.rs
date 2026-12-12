@@ -1,10 +1,11 @@
 mod history;
 mod maintenance;
 mod migration;
+pub(crate) use migration::SCHEMA_VERSION;
 #[cfg(test)]
 pub(crate) use migration::{
     remove_group_memory_schema_for_test, remove_group_social_schema_for_test,
-    remove_memory_context_schema_for_test, SCHEMA_VERSION,
+    remove_memory_context_schema_for_test,
 };
 mod proactive;
 mod records;
@@ -13,9 +14,7 @@ pub(crate) use proactive::{ProactiveMemorySummary, RoleProactiveContext};
 
 use std::fs;
 use std::ops::{Deref, DerefMut};
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,7 +144,6 @@ impl Store {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn at(root: &Path) -> DbResult<Self> {
         Self::open(root.join("memory.sqlite3"), None)
     }

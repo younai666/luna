@@ -33,12 +33,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       allMessages,
     );
     if (!_isCurrentReply(turn)) return;
-    final startIdx = math.min(
-      retainedStart,
-      turn.followup == null
-          ? allMessages.indexWhere((message) => message.replyTurnId == turn.id)
-          : allMessages.length - 1,
-    );
+    final startIdx = _dispatchStart(allMessages, retainedStart, card.id, turn);
     final List<LunaChatMessage> window = allMessages.sublist(startIdx);
     final String? jobId;
     if (turn.followup == null &&
@@ -67,6 +62,47 @@ extension _LunaChatDispatch on LunaChatEngine {
         await LunaBackgroundBridge.discardPreparedDetachedMedia(jobId);
       }
     }
+  }
+
+  // Skip history that cannot possibly fit before resolving photos, quotes and
+  // sticker labels. Rust computes the final budget per request, including search.
+  int _dispatchStart(
+    List<LunaChatMessage> messages,
+    int retained,
+    String cardId,
+    _LunaReplyTurn turn,
+  ) {
+    final anchor = turn.followup == null
+        ? messages.indexWhere((m) => m.replyTurnId == turn.id)
+        : messages.lastIndexWhere((m) => m.isUser && !m.isRecalled);
+    // A recovered detached reply can be the first visible turn. Its delivered
+    // assistant bubbles are the anchor; there is no user text to synthesize.
+    if (anchor < 0) {
+      if (turn.followup != null &&
+          messages.isNotEmpty &&
+          !messages.last.isUser) {
+        return 0;
+      }
+      throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
+    }
+    var floor = math.min(retained, anchor);
+    while (floor > 0 && messages[floor - 1].isUser && messages[floor].isUser) {
+      floor--;
+    }
+    var left = LunaRustBridge.textModelFor(cardId).value.contextLength;
+    int? start;
+    for (var i = messages.length - 1; i >= floor; i--) {
+      final m = messages[i];
+      if (!m.isRecalled && m.text.isNotEmpty) left -= 12 + (m.text.length ~/ 2);
+      if (i <= anchor &&
+          m.isUser &&
+          !m.isRecalled &&
+          (i == 0 || !messages[i - 1].isUser)) {
+        if (left < 0) return start ?? i;
+        start = i;
+      }
+    }
+    return floor;
   }
 
   Future<void> _dispatchPreparedCompletion({

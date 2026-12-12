@@ -13,6 +13,7 @@ import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/stickers.dart';
+import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -24,6 +25,7 @@ import 'package:luna/widgets/luna_group_mention_controller.dart';
 import 'package:luna/widgets/luna_group_mention_picker.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 class LunaGroupChatScreen extends StatefulWidget {
@@ -398,7 +400,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
       onPopInvokedWithResult: _onBack,
       child: Scaffold(
         key: LunaGroupChatScreen.screenKey,
-        backgroundColor: LunaColors.pureBlack,
+        backgroundColor: LunaThemeScope.of(context).chatBackgroundColor,
         resizeToAvoidBottomInset: false,
         body: LunaPageBackdrop(
           isChat: true,
@@ -495,14 +497,20 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                     ),
                     if (_loadingFailed)
                       Center(
-                        child: LiquidGlassCard(
-                          interactive: true,
+                        child: LunaSurface(
+                          borderRadius: prism.AppCorner.xl,
+                          level: prism.SurfaceLevel.floatingOf(
+                            prism.Theme.of(context).colorScheme,
+                          ),
+                          borderSide: LunaSurface.floatingBorderSideOf(
+                            context,
+                            alwaysOnPureBlack: true,
+                          ),
+                          shadows: LunaSurface.floatingShadowsOf(context),
                           onTap: _open,
                           semanticsLabel: '重新加载群聊',
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: LunaGlyph.refresh(color: ink),
-                          ),
+                          padding: const EdgeInsets.all(14),
+                          child: LunaGlyph.refresh(color: ink),
                         ),
                       ),
                     Positioned(
@@ -613,12 +621,35 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                       ]),
                       builder: (context, _) {
                         final unread = _feed.value;
-                        final color = unread.mentionsUser
-                            ? LunaColors.accentOnGlass(context, accent)
-                            : ink;
+                        final bool isStandard =
+                            LunaThemeScope.surfaceStyleOf(context) ==
+                            LunaSurfaceStyle.standard;
+                        final prism.ColorScheme scheme = prism.Theme.of(
+                          context,
+                        ).colorScheme;
+                        final Color color = unread.mentionsUser
+                            ? (isStandard
+                                  ? scheme.onPrimaryContainer
+                                  : LunaColors.accentOnGlass(context, accent))
+                            : (isStandard ? scheme.onSurface : ink);
                         final label = unread.mentionsUser
                             ? '有人@我'
                             : '${unread.count} 条新消息';
+                        final Widget pillContent = Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 7,
+                          children: [
+                            LunaGlyph.downArrow(size: 13, color: color),
+                            Text(
+                              label,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        );
                         return Positioned(
                           right: safe.right + 18,
                           bottom:
@@ -632,40 +663,64 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                           child: LunaGlassReveal(
                             child: unread.count == 0 || _query.value != null
                                 ? null
-                                : LiquidGlassCard(
-                                    key: LunaGroupChatScreen.catchUpKey,
-                                    semanticsLabel: label,
-                                    interactive: true,
-                                    onTap: () {
-                                      _closeComposer();
-                                      _feed.jumpToLatest();
-                                    },
-                                    overlayStyle:
-                                        LiquidGlassOverlayStyle.frosted,
-                                    borderRadius: 99,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 9,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      spacing: 7,
-                                      children: [
-                                        LunaGlyph.downArrow(
-                                          size: 13,
-                                          color: color,
-                                        ),
-                                        Text(
-                                          label,
-                                          style: TextStyle(
-                                            color: color,
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
+                                : (isStandard
+                                      ? Semantics(
+                                          button: true,
+                                          label: label,
+                                          child: DecoratedBox(
+                                            decoration: ShapeDecoration(
+                                              shape: prism.AppShape.full,
+                                              shadows:
+                                                  LunaSurface.floatingShadowsOf(
+                                                    context,
+                                                  ),
+                                            ),
+                                            child: prism.PressSurface(
+                                              key: LunaGroupChatScreen
+                                                  .catchUpKey,
+                                              fill: unread.mentionsUser
+                                                  ? scheme.primaryContainer
+                                                  : LunaSurface.floatingFillOf(
+                                                      context,
+                                                    ),
+                                              shape: prism.AppShape.full,
+                                              side: unread.mentionsUser
+                                                  ? BorderSide.none
+                                                  : LunaSurface.floatingBorderSideOf(
+                                                      context,
+                                                      alwaysOnPureBlack: true,
+                                                    ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 13,
+                                                    vertical: 9,
+                                                  ),
+                                              onPressed: () {
+                                                HapticFeedback.selectionClick();
+                                                _closeComposer();
+                                                _feed.jumpToLatest();
+                                              },
+                                              child: pillContent,
+                                            ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
+                                        )
+                                      : LiquidGlassCard(
+                                          key: LunaGroupChatScreen.catchUpKey,
+                                          semanticsLabel: label,
+                                          interactive: true,
+                                          onTap: () {
+                                            _closeComposer();
+                                            _feed.jumpToLatest();
+                                          },
+                                          overlayStyle:
+                                              LiquidGlassOverlayStyle.frosted,
+                                          borderRadius: 99,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 9,
+                                          ),
+                                          child: pillContent,
+                                        )),
                           ),
                         );
                       },

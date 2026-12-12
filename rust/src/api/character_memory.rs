@@ -17,6 +17,7 @@ pub struct MemoryEntryDto {
     pub pinned: bool,
     pub active: bool,
     pub activation: MemoryActivation,
+    pub pending_review: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -314,4 +315,124 @@ pub(crate) fn delete_character_memory_storage(card_id: &str) -> Result<(), Strin
     storage()?
         .delete_role(card_id)
         .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Clone)]
+pub struct NoteAudienceDto {
+    pub group_id: String,
+    pub name: String,
+    pub allowed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct NoteDetailDto {
+    pub source: String,
+    pub evidence: Option<String>,
+    pub conversation_id: Option<String>,
+    pub message_id: Option<String>,
+    pub previous: Option<String>,
+    pub projection: Option<String>,
+    pub audience: Vec<NoteAudienceDto>,
+}
+
+pub fn memory_detail(card_id: String, entry_id: String) -> Result<NoteDetailDto, String> {
+    card_name(&card_id)?;
+    storage()?
+        .read_with(|db| detail(db, &card_id, &entry_id))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn detail(
+    db: &rusqlite::Connection,
+    card_id: &str,
+    entry_id: &str,
+) -> crate::memory::DbResult<NoteDetailDto> {
+    use rusqlite::{params, OptionalExtension};
+    let (source, projection, previous) = db.query_row("SELECT
+            CASE WHEN c.phase='review' THEN '待确认的变更' WHEN c.phase='edited' THEN '手动修订' WHEN m.origin=1 THEN '手动记录'
+            WHEN m.source_scope<>'dm' THEN '群聊' WHEN m.kind=1 THEN '共同经历' WHEN m.kind=2 THEN '角色近况'
+            WHEN c.phase='boundary' THEN '相处边界' WHEN c.phase='open' THEN '进行中' WHEN c.phase='closed' THEN '已结束'
+            ELSE '私聊' END || ' · ' || m.evidence_on,
+            CASE WHEN m.kind=0 AND m.emotion<4 AND m.is_private=0 AND m.archived=0 AND m.source_scope='dm' THEN m.group_summary END,
+            old.content FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
+            LEFT JOIN memories old ON old.card_id=m.card_id AND old.note_id=c.previous_id AND old.archived=0
+              AND c.phase='review' AND old.retired=0
+            WHERE m.card_id=?1 AND m.note_id=?2 AND m.retired=0",params![card_id,entry_id],
+            |r|Ok((r.get(0)?,r.get::<_,Option<String>>(1)?,r.get(2)?)))?;
+    let evidence=db.query_row("SELECT substr(s.content,1,360),s.conversation_id,s.message_id FROM memory_evidence e
+            JOIN memories m USING(card_id,note_id) JOIN chat_messages s USING(conversation_id,message_id)
+            JOIN conversations h ON h.conversation_id=e.conversation_id AND h.card_id=e.card_id
+            WHERE e.card_id=?1 AND e.note_id=?2 AND m.source_scope='dm' AND s.recalled=0 AND h.deleted=0
+            AND NOT EXISTS(SELECT 1 FROM forgotten_chat_sources x WHERE x.conversation_id=s.conversation_id AND x.message_id=s.message_id)
+            AND (EXISTS(SELECT 1 FROM note_context c WHERE c.card_id=e.card_id AND c.note_id=e.note_id AND c.phase='review') OR
+            NOT EXISTS(SELECT 1 FROM hidden_memory_sources x WHERE x.conversation_id=s.conversation_id AND x.message_id=s.message_id)) AND s.is_user=(m.kind<>2) ORDER BY s.sent_at_ms DESC LIMIT 1",params![card_id,entry_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    let (evidence, conversation_id, message_id) = evidence
+        .map(|(text, c, m)| (Some(text), Some(c), Some(m)))
+        .unwrap_or_default();
+    let mut audience = Vec::new();
+    if projection.is_some() && evidence.is_some() {
+        let mut q=db.prepare("SELECT g.group_id,g.name,p.note_id IS NOT NULL FROM chat_groups g
+                JOIN chat_group_members a USING(group_id) LEFT JOIN note_sharing p ON p.group_id=g.group_id
+                AND p.card_id=a.card_id AND p.note_id=?2 WHERE a.card_id=?1 AND g.deleted=0 ORDER BY g.name")?;
+        audience = q
+            .query_map(params![card_id, entry_id], |r| {
+                Ok(NoteAudienceDto {
+                    group_id: r.get(0)?,
+                    name: r.get(1)?,
+                    allowed: r.get(2)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+    }
+    Ok(NoteDetailDto {
+        source,
+        evidence,
+        conversation_id,
+        message_id,
+        previous,
+        projection,
+        audience,
+    })
+}
+
+pub fn set_memory_audience(
+    card_id: String,
+    entry_id: String,
+    projection: String,
+    groups: Vec<String>,
+) -> Result<(), String> {
+    card_name(&card_id)?;
+    storage()?
+        .write_with(|db| share(db, &card_id, &entry_id, &projection, &groups))
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn share(
+    db: &rusqlite::Transaction,
+    card_id: &str,
+    entry_id: &str,
+    projection: &str,
+    groups: &[String],
+) -> crate::memory::DbResult<()> {
+    use rusqlite::params;
+    let note = detail(db, card_id, entry_id)?;
+    if !groups.is_empty()
+        && (note.projection.as_deref() != Some(projection)
+            || groups
+                .iter()
+                .any(|id| !note.audience.iter().any(|g| g.group_id == *id)))
+    {
+        return Err("记忆或群聊已变更".into());
+    }
+    db.execute(
+        "DELETE FROM note_sharing WHERE card_id=?1 AND note_id=?2",
+        params![card_id, entry_id],
+    )?;
+    for group in groups {
+        db.execute(
+            "INSERT INTO note_sharing(card_id,note_id,group_id) VALUES(?1,?2,?3)",
+            params![card_id, entry_id, group],
+        )?;
+    }
+    Ok(())
 }

@@ -395,20 +395,20 @@ pub(crate) fn read_live(conn: &Connection, card_id: &str) -> DbResult<Option<Liv
     }))
 }
 
-fn write_plan(conn: &Connection, plan: &DailyPlan, overwrite: bool) -> DbResult<()> {
+fn write_plan(conn: &Connection, plan: &DailyPlan) -> DbResult<()> {
     conn.execute(
         "INSERT INTO character_daily_plans(card_id, local_date, weekday_label, weather_summary,
                                            slots_json, generated_at_ms)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(card_id, local_date) DO UPDATE SET slots_json=excluded.slots_json WHERE ?7",
+         ON CONFLICT(card_id, local_date) DO UPDATE SET slots_json=excluded.slots_json,
+             weather_summary=excluded.weather_summary,generated_at_ms=excluded.generated_at_ms",
         params![
             plan.card_id,
             plan.local_date,
             plan.weekday_label,
             plan.weather_summary,
             serde_json::to_string(&plan.slots)?,
-            plan.generated_at_ms,
-            overwrite
+            plan.generated_at_ms
         ],
     )?;
     Ok(())
@@ -697,6 +697,37 @@ fn advance_plan(
     Ok((plan, live))
 }
 
+// A DM, a proactive tick and a group wake can all encounter the same cold day.
+// Serialize only their cold generation and recheck SQLite once inside the gate.
+fn plan_gate(card: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex, Weak},
+    };
+    type Gates = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+    static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Mutex::default);
+    let mut gates = GATES.lock().expect("plan gates");
+    gates.retain(|_, gate| gate.strong_count() != 0);
+    if let Some(gate) = gates.get(card).and_then(Weak::upgrade) {
+        return gate;
+    }
+    let gate = Arc::new(tokio::sync::Mutex::new(()));
+    gates.insert(card.into(), Arc::downgrade(&gate));
+    gate
+}
+
+// Chat may establish a local activity before the daily model job runs. It
+// controls the affected slots but is not a completed plan for the whole day.
+fn completed_plan(
+    store: &Store,
+    id: &str,
+    at: i64,
+    offset: i32,
+) -> Result<Option<(DailyPlan, LiveCharacterState)>, String> {
+    Ok(advance_live_state_0token(store, id, at, offset)?
+        .filter(|(plan, _)| plan.generated_at_ms != 0))
+}
+
 /// Ensures today's L2 Daily Plan & Live State exist for `card_id` (lazy generation:
 /// at most 1 lightweight LLM call/day/role; subsequent calls use 0-Token local progression).
 pub(crate) async fn ensure_daily_plan_and_live_state(
@@ -706,11 +737,20 @@ pub(crate) async fn ensure_daily_plan_and_live_state(
     offset_minutes: i32,
 ) -> Result<(DailyPlan, LiveCharacterState), String> {
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    if let Some((plan, live)) = advance_live_state_0token(store, &card.id, now_ms, offset_minutes)?
-    {
+    if let Some((plan, live)) = completed_plan(store, &card.id, now_ms, offset_minutes)? {
         return Ok((plan, live));
     }
 
+    let _generation = plan_gate(&card.id).lock_owned().await;
+    if let Some(cached) = completed_plan(store, &card.id, now_ms, offset_minutes)? {
+        return Ok(cached);
+    }
+    if !store
+        .read_with(|db| persona_is_current(db, card))
+        .map_err(|e| e.to_string())?
+    {
+        return Err("角色卡已更新".into());
+    }
     let role_ctx = store
         .role_context_for_proactive(&card.id, &clock.local_date, now_ms, 8)
         .map_err(|e| e.to_string())?;
@@ -760,8 +800,7 @@ where
     Fut: Future<Output = Result<String, String>>,
 {
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    if let Some((plan, live)) = advance_live_state_0token(store, &card.id, now_ms, offset_minutes)?
-    {
+    if let Some((plan, live)) = completed_plan(store, &card.id, now_ms, offset_minutes)? {
         return Ok((plan, live));
     }
 
@@ -785,7 +824,10 @@ where
         .ok()
         .and_then(|raw| parse_slots_from_llm(&raw, PlanSource::DailyPlan))
         .unwrap_or_else(|| fallback_slots(card, &clock));
-    if role_ctx.memories.is_empty() && night_chat.is_none() {
+    if role_ctx.memories.is_empty()
+        && role_ctx.continuity.self_events.is_empty()
+        && night_chat.is_none()
+    {
         for slot in &mut slots {
             slot.group_scene = true;
         }
@@ -805,10 +847,43 @@ where
             if !persona_is_current(tx, card)? {
                 return Err("角色卡已更新".into());
             }
-            write_plan(tx, &plan, false)?;
-            // A local replan may have committed while the model was generating.
-            let plan =
-                read_plan(tx, &card.id, &clock.local_date)?.expect("daily plan just written");
+            let mut plan = plan;
+            if let Some(existing) = read_plan(tx, &card.id, &clock.local_date)? {
+                if existing.generated_at_ms != 0 {
+                    return advance_plan(tx, existing, &clock, now_ms, offset_minutes);
+                }
+                for local in existing
+                    .slots
+                    .into_iter()
+                    .filter(|s| s.source >= PlanSource::MemoryPlan)
+                {
+                    let mut merged = Vec::new();
+                    for slot in plan.slots {
+                        if slot.end_minute <= local.start_minute
+                            || slot.start_minute >= local.end_minute
+                        {
+                            merged.push(slot);
+                            continue;
+                        }
+                        if slot.start_minute < local.start_minute {
+                            merged.push(TimelineSlot {
+                                end_minute: local.start_minute,
+                                ..slot.clone()
+                            });
+                        }
+                        if slot.end_minute > local.end_minute {
+                            merged.push(TimelineSlot {
+                                start_minute: local.end_minute,
+                                ..slot
+                            });
+                        }
+                    }
+                    merged.push(local);
+                    merged.sort_by_key(|s| s.start_minute);
+                    plan.slots = merged;
+                }
+            }
+            write_plan(tx, &plan)?;
             advance_plan(tx, plan, &clock, now_ms, offset_minutes)
         })
         .map_err(|e| e.to_string())
@@ -868,19 +943,14 @@ fn build_daily_plan_prompt(
         ));
     }
     if !role_ctx.memories.is_empty() {
-        let mems: Vec<String> = role_ctx
-            .memories
-            .iter()
-            .take(6)
-            .map(|m| {
-                if let Some(exp) = &m.expires_on {
-                    format!("- [{}到期] {}", exp, m.content)
-                } else {
-                    format!("- {}", m.content)
-                }
-            })
-            .collect();
-        lines.push(format!("相关记忆与约定：\n{}", mems.join("\n")));
+        lines.push(format!("相关记忆与约定：\n{}", role_ctx.memory_lines(6)));
+    }
+    let ongoing = &role_ctx.continuity.self_events;
+    if !ongoing.is_empty() {
+        lines.push(format!(
+            "延续自己的生活，计划不是已发生的事：\n{}",
+            ongoing.join("\n")
+        ));
     }
     (system, lines.join("\n"))
 }
@@ -1332,7 +1402,7 @@ pub(crate) fn apply_reactive_replan(
                 weekday_label: clock.weekday_label.clone(),
                 weather_summary: String::new(),
                 slots: fallback_slots(card, &clock),
-                generated_at_ms: now_ms,
+                generated_at_ms: 0,
             });
             let previous = read_live(tx, &card.id)?;
             let mut context = previous
@@ -1372,7 +1442,7 @@ pub(crate) fn apply_reactive_replan(
                 );
             }
             if is_new || cue.is_some() {
-                write_plan(tx, &plan, true)?;
+                write_plan(tx, &plan)?;
             }
             if late
                 && context
