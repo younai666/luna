@@ -109,6 +109,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
     _LunaReplyTurn turn,
     List<({String text, String? quoteId})> segments, {
     RecallDirectiveDto? recall,
+    String? voicePath,
     String? imageQuoteId,
     String? reactionEmoji,
     LunaPickedPhoto? photo,
@@ -116,6 +117,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
     List<({String text, String? quoteId})> postImageSegments = const [],
   }) {
     LunaChatMessage stage({
+      String? voice,
       String text = '',
       LunaPickedPhoto? photo,
       LunaStickerAttachment? sticker,
@@ -125,6 +127,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
       id: 'msg_${++_messageSeq}',
       sender: LunaMessageSender.ai,
       text: text,
+      voicePath: voice,
       photos: photo == null ? const [] : [photo],
       sticker: sticker,
       replyToMessageId: replyTo,
@@ -140,7 +143,11 @@ extension _LunaReplyDelivery on LunaChatEngine {
       for (final (index, segment) in segments.indexed) ...[
         if (recall != null && index == recall.precedingSegments)
           stage(recall: (text: recall.draft, atMs: 0)),
-        stage(text: segment.text, replyTo: validQuote(segment.quoteId)),
+        stage(
+          text: segment.text,
+          voice: index == 0 ? voicePath : null,
+          replyTo: validQuote(segment.quoteId),
+        ),
       ],
       if (photo != null) stage(photo: photo, replyTo: validQuote(imageQuoteId)),
       if (sticker != null)

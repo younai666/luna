@@ -1,5 +1,32 @@
 # Luna developer summary
 
+## Luna Beta 0.1.9 · v1.0.12+4022 · December 14, 2026 (JST)
+
+[Release notes](releases/v1.0.12.md) · [Handoff](HANDOFF.md) · [Voice lifecycle](ARCHITECTURE.md#voice-messages-and-calls) · [Data flow](PRIVACY.md)
+
+### Voice, continuity and recovery
+
+- **Clips:** DM and group recording, discard, local preview and on-send recognition. Playback intent is reserved before the file read, so late reads cannot replace a newer selection or undo stop. Text expansion reuses the transcript. Reduced motion covers recording feedback and transcript expansion. Provider selection, endpoint validation and voice speed are handled by the voice configuration page.
+- **Calls:** the user dials from a DM. Standard calls use the text service and voice recognition/synthesis, including a streaming synthesis path. Supported real-time configurations use a single socket. The opening uses existing history and recalled context. Early speech suppresses the opening, and restoring the presentation does not redial. Replayed real-time input IDs are bounded and deduplicated. Android provides a call notification and a separate optional overlay.
+- **Storage:** call text follows the DM persistence and memory path. Valid older shared experiences may remain available without tying relationship changes to time spent chatting. Group relationship observations use group evidence. The encrypted backup test exercises a relative WAV reference, a missing clip and a restored clip. No additional database schema version.
+- **Local checks:** isolated bridge regeneration matched 19 files; Rust all-target check with warnings denied, 484 tests passed and 15 ignored; Flutter analysis clean, 293 tests passed. These checks include local fixtures, not a live API or a physical-device run.
+
+### Android distribution
+
+Build Tools 36 repack, re-alignment and v2/v3 signing. Uncompressed entries compared against Gradle output; both 64-bit ABIs checked for 16 KiB ELF load alignment. Download sizes, not installed sizes.
+
+| ABI | Gradle (bytes) | Signed download (bytes) |
+| --- | ---: | ---: |
+| arm64-v8a | 13,116,411 | 12,610,651 |
+| armeabi-v7a | 12,068,613 | 11,713,633 |
+| x86_64 | 13,382,378 | 12,889,170 |
+
+On an isolated Android 15 x86_64 emulator, the public signed 4022 APK installed over public 4021 without a data reset. The previously saved DM draft reopened and survived a switch to hold-to-talk and back. Light and dark screens, model catalog expansion, preview playback completion and the recognition test were checked with a local HTTP fixture using generated WAV bytes. No microphone or notification grant, live speech recognition, physical audio check or provider charge was involved. The crash buffer was empty. Android overlay permission, movement and tap-to-return were exercised separately with an isolated window harness, not a live call.
+
+### Conversation input and caching · December 13, 2026 (JST)
+
+Shorter DM and group prompts defer wording to the character card. Group history labels retain date boundaries and speaker attribution. The overflow window uses absolute bubble offsets, and already paced short replies avoid redundant semantic splitting. Recall removes exact duplicate notes without merging speakers or discarding original evidence. Memory proposals now distinguish prior entries from transcript IDs. Streaming and non-streaming responses share cache usage parsing. The chat-context changes alone add no settings, model roles or schema. Voice APIs required bridge regeneration. See [provider samples, trade-offs and offline checks](PERFORMANCE.md).
+
 ## luna Alpha 0.1.9 · v1.0.11+4021 · December 13, 2026 (JST)
 
 [Release notes](releases/v1.0.11.md) · [Handoff](HANDOFF.md) · [Architecture and test map](ARCHITECTURE.md) · [Storage measurements](PERFORMANCE.md)

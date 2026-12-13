@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:luna/screens/startup_agreement.dart';
+import 'package:luna/screens/voice_call_screen.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
@@ -163,8 +164,10 @@ class _LunaAppState extends State<LunaApp> with WidgetsBindingObserver {
           themeMode: resolved.themeMode,
           localizationsDelegates: lunaLocalizationsDelegates,
           supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en')],
-          builder: (BuildContext context, Widget? child) =>
-              LunaPrismHost(resolved: resolved, child: child!),
+          builder: (BuildContext context, Widget? child) => LunaPrismHost(
+            resolved: resolved,
+            child: VoiceCallLayer(child: child!),
+          ),
           home: LunaStartupAgreement(
             onEnter: widget.onEnter,
             child: LunaRootRouteParallaxHost(

@@ -207,6 +207,8 @@ class ChatRecentReactionDto {
 
 /// Live chat completion result returned to Flutter UI.
 class ChatReplyResultDto {
+  final bool? voiceRequested;
+
   /// Exact visible bubble reserved for delivery-time event acknowledgement.
   final String? checkinDelivery;
   final int? followupDelaySec;
@@ -245,6 +247,7 @@ class ChatReplyResultDto {
   final int? totalInputTokens;
 
   const ChatReplyResultDto({
+    this.voiceRequested,
     this.checkinDelivery,
     this.followupDelaySec,
     this.followupSustain,
@@ -272,6 +275,7 @@ class ChatReplyResultDto {
 
   @override
   int get hashCode =>
+      voiceRequested.hashCode ^
       checkinDelivery.hashCode ^
       followupDelaySec.hashCode ^
       followupSustain.hashCode ^
@@ -301,6 +305,7 @@ class ChatReplyResultDto {
       identical(this, other) ||
       other is ChatReplyResultDto &&
           runtimeType == other.runtimeType &&
+          voiceRequested == other.voiceRequested &&
           checkinDelivery == other.checkinDelivery &&
           followupDelaySec == other.followupDelaySec &&
           followupSustain == other.followupSustain &&

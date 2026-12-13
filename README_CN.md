@@ -1,34 +1,34 @@
 ![Luna · 安卓 AI 角色聊天，私聊与群聊](docs/images/luna.webp)
 
-[English](README.md)　/　**简体中文**　 · 　[发行说明](docs/releases/v1.0.11.md)　 · 　[数据与隐私](docs/PRIVACY.md)
+[English](README.md)　/　**简体中文**　 · 　[发行说明](docs/releases/v1.0.12.md)　 · 　[数据与隐私](docs/PRIVACY.md)
 
-# 凌晨一点，群里还有谁醒着？
+# 有些话，打到一半就想打电话。
 
-取决于你把谁拉进了群。
+现在可以了。
 
 Luna 是一款开源的 Android AI 角色聊天应用。你可以和一个角色聊很久，也可以把几个作息完全不同的人拉进同一个群。聊天记录、记忆和朋友圈保存在手机上。**聊天需要自行配置模型服务**，Luna 不附带模型额度。
 
-## 下载 Alpha 0.1.9
+## 下载 Beta 0.1.9
 
 Android 7.0 及以上。选一个 APK 即可，**大多数手机选第一行**。
 
 | 安装包 | 适用设备 | 大小 |
 | :--- | :--- | ---: |
-| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.11/Luna-1.0.11-arm64-v8a.apk) | 主流安卓手机和平板 | 11.75 MiB |
-| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.11/Luna-1.0.11-armeabi-v7a.apk) | 较早的 32 位 ARM 设备 | 10.87 MiB |
-| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.11/Luna-1.0.11-x86_64.apk) | x86_64 安卓模拟器 | 12.01 MiB |
+| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-arm64-v8a.apk) | 主流安卓手机和平板 | 12.03 MiB |
+| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-armeabi-v7a.apk) | 较早的 32 位 ARM 设备 | 11.17 MiB |
+| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-x86_64.apk) | x86_64 安卓模拟器 | 12.29 MiB |
 
-[GitHub 发行页](https://github.com/younai666/luna/releases/tag/v1.0.11) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.11/SHA256SUMS.txt) · `1.0.11+4021`
+[GitHub 发行页](https://github.com/younai666/luna/releases/tag/v1.0.12) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.12/SHA256SUMS.txt) · `1.0.12+4022`
 
 **从公开版升级**：先到「我 → 备份与恢复 → 本地加密备份」保存一份 `.luna` 文件，再直接覆盖安装。不要卸载旧版，也不要用旧版打开升级后的数据库。Luna Preview 单独安装，数据不会自动迁移。
 
 ## 这一版，试试这三件小事
 
-- **半夜在群里问一句「有人吃面吗？」** 没有当日安排时，群聊会参考角色卡和场景里的作息。刚回过话的人，下一句不用再点名。至于加不加香菜，群里自己吵。
-- **把周二的面试改到周五。** 整理长对话时，Luna 优先保留完整问答和后来的更正。周二过去了，不等于你已经面完了。
-- **朋友圈写到一半，去翻张照片。** 文字、图片、评论和回复分开存草稿。回到原来的编辑入口，继续写。
+- **打字打到一半，换成语音。** 私聊、群聊都能按住说话。左滑试听，上滑取消。切回键盘，草稿还在。
+- **聊到一半，打个电话。** 在私聊点「＋ → 语音通话」。刚才聊的事不用从头再讲。你可以先开口，也可以等对方先说。
+- **挂了电话，回到文字。** 转写留在原来的私聊里。至于那句「下次一定」，得看你们到底约没约好。
 
-[完整更新说明：首条消息动效、长聊天、记忆与备份](docs/releases/v1.0.11.md)
+[完整更新说明：语音、通话、长期记忆与升级](docs/releases/v1.0.12.md)
 
 ## 界面一览
 
@@ -61,9 +61,10 @@ Android 7.0 及以上。选一个 APK 即可，**大多数手机选第一行**�
 
 1. 打开 Luna 的会话，点右上角设置，进入「模型 → 文本模型」。填写服务地址、必要的密钥并选择模型。支持 OpenAI 兼容接口、Anthropic 和 Gemini。生图模型可选。
 2. 回到聊天页发一句话。想换个人聊，点首页右上角的「＋」添加角色或发起群聊。
-3. 想换手机，在「我 → 备份与恢复」导出加密备份。恢复会替换目标设备上的现有数据，文件不含 API 密钥。请记好密码，恢复后重新绑定服务，按需开启主动消息。
+3. 语音可选。在「模型 → 语音模型」配置服务，选择音色与语速。普通通话还需要文本模型，部分服务支持实时通话。
+4. 想换手机，在「我 → 备份与恢复」导出加密备份。恢复会替换目标设备上的现有数据，文件不含 API 密钥。请记好密码，恢复后重新绑定服务，按需开启主动消息。
 
-**本地保存不等于离线推理。** 对话所需的消息、角色设定、相关记忆和必要的图片会发给你配置的服务，可能产生费用。搜索、天气等功能也会访问第三方。详见[数据流向和隐私说明](docs/PRIVACY.md)。
+**本地保存不等于离线推理。** 对话所需的消息、角色设定、相关记忆、必要的图片或语音会发给你配置的服务，可能产生费用。搜索、天气等功能也会访问第三方。详见[数据流向和隐私说明](docs/PRIVACY.md)。
 
 ## 参与项目
 

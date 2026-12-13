@@ -1,5 +1,28 @@
 # Performance verification
 
+## Beta 0.1.9 · conversation input and caching · December 13, 2026
+
+Comparison with Alpha 0.1.9 (`76937f5`). Synthetic Chinese text only. A local harness used Luna's Rust prompt builders, window and wire serialization, then sent non-streaming requests to `deepseek-v4.1-flash` through the configured gateway. Main dialogue used `low`; auxiliary tasks disabled thinking as in the app. No customer history, image calls, keys or model transcripts in this repository.
+
+| Live workload | Requests per version | Input, before → after | Uncached input | Weighted cache hit | Output incl. reasoning |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DM, 16,384 window | 100 | 404,132 → 353,532 | 33,188 → 26,364 | 91.79% → 92.54% | 9,771 → 11,151 |
+| DM under pressure, 8,192 window | 12 | 43,741 → 41,354 | 25,309 → 16,010 | 42.14% → 61.29% | 1,235 → 1,500 |
+| Group director, 3/5/10 members | 3 | 2,402 → 1,638 | 2,402 → 1,382 | 0% → 15.63% | 199 → 182 |
+| Memory, incremental + archive | 2 | 3,349 → 2,391 | 3,349 → 2,391 | 0% → 0% | 780 → 595 |
+
+The two DM runs used identical user inputs and the same prior baseline replies, not two independently evolving chats. The main sample used a map restorer persona, a simulated timeline, no photos or memory injection, and did not include background jobs. Opening input was 1,712 → 1,206. Both runs answered five in-history probes correctly (rescheduling, food preference, a childhood drawing, a pet's recovery and a cancellation). This does not establish long-term recall accuracy. In a separate memory fixture, validated notes and archive threads both retained the cancellation. Use `existing` IDs for replacements, not transcript references.
+
+Cache hit = sum of cached input / sum of input for requests reporting both. All table rows reported both. Missing cost fields (including the entire new 100-DM run) prevent a bill comparison. DM input fell 12.52%, uncached input 20.56%, but output rose 14.12% (reasoning 6,133 → 7,188). Median / nearest-rank P95 full-request time was 3,303 / 5,359 → 3,745 / 5,799 ms. Sequential runs, cache warmth and network variance limit attribution. No first-bubble, device or 100× speed/cost claim.
+
+The pressure sample uses turns 77–88 of a timestamped replay, without archive maintenance. Group speaker input averaged 1,284 → 947 tokens per request; selections differed (9 vs 6 speaker requests), so do not compare group totals as identical work. Final main, pressure and group messages were checked against the measured payloads offline.
+
+### Offline guardrails
+
+- Replaying the **same** 100 baseline replies through the old and new segmentation gates selected 31 → 9 auxiliary calls; on the revised replies, 34 → 8. These are eligibility counts, not billed calls. Existing multiple short bubbles retain their pacing; dense single replies, long text and image boundaries still have a refinement path.
+- Across 500 synthetic exchanges cycling the baseline dialogue with sequence numbers and timestamps, the 8,192-window start moved 409 → 113 times. Mean exchanges in the window after turn 100: 41.74 → 47.98. This measures the Rust overflow guard, not provider cache hits or production archive cadence.
+- Run `cargo test --locked --manifest-path rust/Cargo.toml --lib chat_completion::window::tests` for a deterministic 500-turn paging/coalescing regression. `cargo test --locked --manifest-path rust/Cargo.toml --lib chat_completion::segmentation` covers pacing and protected content. These tests require no provider. Obtain new permission before repeating any paid run.
+
 ## Private chat SQLite paging · December 13, 2026
 
 From PowerShell 7 run `./tool/benchmark.ps1` (default 20,000 rows), or `./tool/benchmark.ps1 -Rows 50000`. The runner also accepts 10,000. The long chat is separate from the 40 × 500 catalog fixture. All rows are synthetic. `long_dm_10_pages` starts at the tail and checks each absolute prefix, first ID and remote quote through ten contiguous 192-row reads. It does not render frames.

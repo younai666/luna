@@ -311,7 +311,12 @@ impl RestoreMedia {
             match value {
                 Value::Object(map) => {
                     for (name, v) in map {
-                        if matches!(
+                        if name == "voicePath" {
+                            // Unlike photos, clip references are relative to the app root.
+                            if let Value::String(path) = v {
+                                media.check(path)?;
+                            }
+                        } else if matches!(
                             name.as_str(),
                             "path"
                                 | "filePath"
@@ -538,7 +543,8 @@ mod tests {
             [],
         )?;
         let original = format!("{}/luna_chat_media/test", root.display());
-        let payload = serde_json::json!({"photos":[{"path":original}],"text":original});
+        let voice = "luna_chat_media/chat/voice_m.wav";
+        let payload = serde_json::json!({"photos":[{"path":original}],"text":original,"voicePath":voice});
         chat.execute("INSERT INTO private_chat_messages(conversation_id,id,position,payload) VALUES('chat','m',1,?1)",[payload.to_string()])?;
         db.execute(
             "INSERT INTO proactive_role_state(card_id,enabled) VALUES('luna',1)",
@@ -561,6 +567,10 @@ mod tests {
         export(&root, &cache, "test password", &state)?;
         assert!(restore(&destination, &cache, "test password")?.contains("媒体文件缺失"));
         chat.execute("DELETE FROM private_chat_composer_drafts", [])?;
+        export(&root, &cache, "test password", &state)?;
+        assert!(restore(&destination, &cache, "test password")?.contains("媒体文件缺失"));
+        fs::create_dir_all(root.join("luna_chat_media/chat"))?;
+        fs::write(root.join(voice), b"clip")?;
         db.execute_batch("DROP TABLE moment_draft_photo; DROP TABLE moment_drafts; DROP TABLE moment_comment_links;
             DROP INDEX moments_recent; PRAGMA user_version=23;
             INSERT INTO moments(author,body,created_ms) VALUES('','旧动态',1);
@@ -597,6 +607,8 @@ mod tests {
         )?;
         let restored: serde_json::Value = serde_json::from_str(&restored)?;
         assert_eq!(restored["text"], original);
+        assert_eq!(restored["voicePath"], voice);
+        assert_eq!(fs::read(prepared.join(voice))?, b"clip");
         assert_eq!(
             restored["photos"][0]["path"],
             format!("{}/luna_chat_media/test", destination.display())

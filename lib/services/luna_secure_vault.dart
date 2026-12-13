@@ -43,11 +43,13 @@ class LunaSecureVault {
 
   static Future<({int version, String value})?> loadApiKeySet({
     required bool image,
-  }) async {
+  }) => loadSlot(image ? 'image' : 'text');
+
+  static Future<({int version, String value})?> loadSlot(String slot) async {
     const method = 'loadApiKeySet';
     final reply = await _invoke<Map<Object?, Object?>>(
       method,
-      arguments: <String, String>{'slot': image ? 'image' : 'text'},
+      arguments: <String, String>{'slot': slot},
       missingPluginValue: const {},
     );
     if (reply.isEmpty) return null;
@@ -62,9 +64,11 @@ class LunaSecureVault {
   static Future<void> saveApiKeySet({
     required bool image,
     required String payload,
-  }) async {
+  }) => saveSlot(image ? 'image' : 'text', payload);
+
+  static Future<void> saveSlot(String slot, String payload) async {
     await _invokeMutation('saveApiKeySet', <String, String>{
-      'slot': image ? 'image' : 'text',
+      'slot': slot,
       'secret': payload,
     });
   }

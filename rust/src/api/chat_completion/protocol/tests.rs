@@ -1158,6 +1158,40 @@ fn local_time_follows_existing_multimodal_parts_with_or_without_text() {
 }
 
 #[test]
+fn distinguishes_unknown_cache_counts_from_reported_zero() {
+    for (protocol, root) in [
+        (ApiProtocol::Anthropic, json!({"usage":{"input_tokens":80}})),
+        (
+            ApiProtocol::Anthropic,
+            json!({"usage":{"input_tokens":60,"cache_creation_input_tokens":20}}),
+        ),
+        (
+            ApiProtocol::Gemini,
+            json!({"usageMetadata":{"promptTokenCount":80}}),
+        ),
+        (
+            ApiProtocol::OpenAiCompatible,
+            json!({"usage":{"prompt_tokens":80,"prompt_cache_hit_tokens":81}}),
+        ),
+    ] {
+        assert_eq!(
+            extract_usage(protocol, &root),
+            Some(PromptUsage {
+                input_tokens: 80,
+                cached_tokens: None
+            })
+        );
+    }
+    let zero = json!({"usage":{"input_tokens":80,"input_tokens_details":{"cached_tokens":0}}});
+    assert_eq!(
+        extract_usage(ApiProtocol::OpenAiCompatible, &zero)
+            .unwrap()
+            .cached_tokens,
+        Some(0)
+    );
+}
+
+#[test]
 fn extracts_prompt_cache_usage_across_all_three_protocols() {
     assert_eq!(
         extract_usage(
@@ -1165,7 +1199,7 @@ fn extracts_prompt_cache_usage_across_all_three_protocols() {
             &json!({"usage": {"prompt_tokens": 4800, "prompt_tokens_details": {"cached_tokens": 4120}}}),
         ),
         Some(PromptUsage {
-            cached_tokens: 4120,
+            cached_tokens: Some(4120),
             input_tokens: 4800,
         })
     );
@@ -1175,7 +1209,7 @@ fn extracts_prompt_cache_usage_across_all_three_protocols() {
             &json!({"usage": {"prompt_tokens": 3000, "prompt_cache_hit_tokens": 2400}}),
         ),
         Some(PromptUsage {
-            cached_tokens: 2400,
+            cached_tokens: Some(2400),
             input_tokens: 3000,
         })
     );
@@ -1184,7 +1218,7 @@ fn extracts_prompt_cache_usage_across_all_three_protocols() {
             ApiProtocol::OpenAiCompatible,
             &json!({"usage": {"prompt_tokens": 500, "completion_tokens": 20}}),
         ),
-        None
+        Some(PromptUsage { input_tokens: 500, cached_tokens: None })
     );
     assert_eq!(
         extract_usage(
@@ -1192,7 +1226,7 @@ fn extracts_prompt_cache_usage_across_all_three_protocols() {
             &json!({"usage": {"input_tokens": 180, "cache_read_input_tokens": 4120, "cache_creation_input_tokens": 500}}),
         ),
         Some(PromptUsage {
-            cached_tokens: 4120,
+            cached_tokens: Some(4120),
             input_tokens: 4800,
         })
     );
@@ -1202,7 +1236,7 @@ fn extracts_prompt_cache_usage_across_all_three_protocols() {
             &json!({"usageMetadata": {"promptTokenCount": 4800, "cachedContentTokenCount": 4120}}),
         ),
         Some(PromptUsage {
-            cached_tokens: 4120,
+            cached_tokens: Some(4120),
             input_tokens: 4800,
         })
     );

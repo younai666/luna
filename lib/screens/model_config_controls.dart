@@ -97,32 +97,50 @@ class LunaModelPicker extends StatelessWidget {
           onTap: onToggle,
         ),
       ),
-      AnimatedBuilder(
-        animation: motion,
-        builder: (context, child) =>
-            motion.isDismissed && !expanded ? const SizedBox.shrink() : child!,
-        child: SizeTransition(
-          sizeFactor: motion,
-          alignment: Alignment.topCenter,
-          child: IgnorePointer(
-            ignoring: !expanded,
-            child: ExcludeSemantics(
-              excluding: !expanded,
-              child: ExcludeFocus(
-                excluding: !expanded,
-                child: FadeTransition(
-                  opacity: motion,
-                  child: RepaintBoundary(child: _buildPanel(context)),
-                ),
-              ),
-            ),
-          ),
-        ),
+      LunaModelOptions(
+        motion: motion,
+        expanded: expanded,
+        models: [for (final model in models) model.id],
+        primaryModel: primaryModel,
+        accent: accent,
+        onSelect: onSelect,
+        onFetch: onFetch,
+        onAdd: onAdd,
+        onDelete: onDelete,
+        removable: true,
       ),
     ],
   );
+}
 
-  Widget _buildPanel(BuildContext context) {
+/// Shared inset picker. Preset choices can have localized names and no delete action.
+class LunaModelOptions extends StatelessWidget {
+  const LunaModelOptions({
+    super.key,
+    required this.motion,
+    required this.expanded,
+    required this.models,
+    required this.primaryModel,
+    required this.accent,
+    required this.onSelect,
+    this.labels = const {},
+    this.onFetch,
+    this.onAdd,
+    this.onDelete,
+    this.removable = false,
+  });
+  final Animation<double> motion;
+  final bool expanded;
+  final List<String> models;
+  final Map<String, String> labels;
+  final String primaryModel;
+  final Color accent;
+  final ValueChanged<String>? onSelect, onDelete;
+  final VoidCallback? onFetch, onAdd;
+  final bool removable;
+
+  @override
+  Widget build(BuildContext context) {
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
@@ -133,59 +151,82 @@ class LunaModelPicker extends StatelessWidget {
               ? scheme.surfaceContainerHighest
               : scheme.surfaceContainerHigh)
         : foreground.withValues(alpha: .065);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-      child: Material(
-        key: panelKey,
-        color: panelColor,
-        shape: prism.AppShape.all(prism.AppCorner.lg),
-        clipBehavior: Clip.antiAlias,
-        child: AnimatedSize(
-          duration: duration,
-          curve: LunaGlassMotion.ease,
-          alignment: Alignment.topCenter,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (models.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.separated(
-                    primary: false,
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    physics: const BouncingScrollPhysics(),
-                    itemCount: models.length,
-                    separatorBuilder: (_, _) => const LunaGlassCardDivider(),
-                    itemBuilder: (itemContext, index) => _modelRow(
-                      itemContext,
-                      models[index],
-                      foreground,
-                      duration,
-                    ),
-                  ),
-                ),
-              if (models.isEmpty)
-                LunaSettingsRow(
-                  rowKey: fetchKey,
-                  icon: (color) => LunaGlyph.refresh(color: color),
-                  title: '获取模型',
-                  showChevron: false,
-                  verticalPadding: 12,
-                  onTap: onFetch,
-                ),
-              if (onAdd != null) ...[
-                const LunaGlassCardDivider(),
-                LunaSettingsRow(
-                  rowKey: addKey,
-                  icon: (color) => LunaGlyph.plus(size: 15, color: color),
-                  title: '手动添加',
-                  showChevron: false,
-                  verticalPadding: 12,
-                  onTap: onAdd,
-                ),
-              ],
-            ],
+    final options = AnimatedSize(
+      duration: duration,
+      curve: LunaGlassMotion.ease,
+      alignment: Alignment.topCenter,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (models.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: ListView.separated(
+                primary: false,
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                physics: const BouncingScrollPhysics(),
+                itemCount: models.length,
+                separatorBuilder: (_, _) => const LunaGlassCardDivider(),
+                itemBuilder: (itemContext, index) =>
+                    _modelRow(itemContext, models[index], foreground, duration),
+              ),
+            ),
+          if (models.isEmpty)
+            LunaSettingsRow(
+              rowKey: LunaModelPicker.fetchKey,
+              icon: (color) => LunaGlyph.refresh(color: color),
+              title: '获取模型',
+              showChevron: false,
+              verticalPadding: 12,
+              onTap: onFetch,
+            ),
+          if (onAdd != null) ...[
+            const LunaGlassCardDivider(),
+            LunaSettingsRow(
+              rowKey: LunaModelPicker.addKey,
+              icon: (color) => LunaGlyph.plus(size: 15, color: color),
+              title: '手动添加',
+              showChevron: false,
+              verticalPadding: 12,
+              onTap: onAdd,
+            ),
+          ],
+        ],
+      ),
+    );
+    final shape = prism.AppShape.all(prism.AppCorner.lg);
+    return AnimatedBuilder(
+      animation: motion,
+      builder: (context, child) {
+        if (!expanded && motion.isDismissed) return const SizedBox.shrink();
+        final progress = motion.value;
+        // Resize the surface itself so both lower corners stay round in motion.
+        return Padding(
+          padding: EdgeInsets.fromLTRB(12, 0, 12, 12 * progress),
+          child: Opacity(
+            opacity: progress,
+            child: Material(
+              key: LunaModelPicker.panelKey,
+              color: panelColor,
+              shape: shape,
+              clipBehavior: Clip.antiAlias,
+              child: Align(
+                alignment: Alignment.topCenter,
+                heightFactor: progress,
+                child: child,
+              ),
+            ),
+          ),
+        );
+      },
+      child: IgnorePointer(
+        ignoring: !expanded,
+        child: ExcludeSemantics(
+          excluding: !expanded,
+          child: ExcludeFocus(
+            excluding: !expanded,
+            child: RepaintBoundary(child: options),
           ),
         ),
       ),
@@ -194,7 +235,7 @@ class LunaModelPicker extends StatelessWidget {
 
   Widget _modelRow(
     BuildContext context,
-    ModelCatalogEntry model,
+    String model,
     Color ink,
     Duration duration,
   ) {
@@ -206,13 +247,13 @@ class LunaModelPicker extends StatelessWidget {
     final Color trashColor = isStandard
         ? scheme.onSurfaceVariant
         : ink.withValues(alpha: .73);
-    final selected = model.id == primaryModel;
+    final selected = model == primaryModel;
     return Semantics(
-      key: ValueKey(model.id),
+      key: ValueKey(model),
       selected: selected,
       child: LunaSettingsRow(
-        title: model.id,
-        verticalPadding: 3,
+        title: labels[model] ?? model,
+        verticalPadding: removable ? 3 : 13,
         leading: SizedBox.square(
           dimension: 22,
           child: AnimatedScale(
@@ -241,31 +282,35 @@ class LunaModelPicker extends StatelessWidget {
           ),
         ),
         showChevron: false,
-        onTap: onSelect == null ? null : () => onSelect!(model.id),
-        actions: [
-          Semantics(
-            container: true,
-            excludeSemantics: true,
-            button: true,
-            enabled: onDelete != null,
-            label: '移除 ${model.id}',
-            onTap: onDelete == null ? null : () => onDelete!(model.id),
-            child: prism.PressSurface(
-              fill: const Color(0x00000000),
-              shape: const CircleBorder(),
-              inkColor: trashColor,
-              inert: onDelete == null,
-              showsHover: onDelete != null,
-              onPressed: onDelete == null
-                  ? null
-                  : () {
-                      HapticFeedback.selectionClick();
-                      onDelete!(model.id);
-                    },
-              child: Center(child: LunaGlyph.trash(size: 16, color: trashColor)),
-            ),
-          ),
-        ],
+        onTap: onSelect == null ? null : () => onSelect!(model),
+        actions: removable
+            ? [
+                Semantics(
+                  container: true,
+                  excludeSemantics: true,
+                  button: true,
+                  enabled: onDelete != null,
+                  label: '移除 $model',
+                  onTap: onDelete == null ? null : () => onDelete!(model),
+                  child: prism.PressSurface(
+                    fill: const Color(0x00000000),
+                    shape: const CircleBorder(),
+                    inkColor: trashColor,
+                    inert: onDelete == null,
+                    showsHover: onDelete != null,
+                    onPressed: onDelete == null
+                        ? null
+                        : () {
+                            HapticFeedback.selectionClick();
+                            onDelete!(model);
+                          },
+                    child: Center(
+                      child: LunaGlyph.trash(size: 16, color: trashColor),
+                    ),
+                  ),
+                ),
+              ]
+            : const [],
       ),
     );
   }
@@ -280,6 +325,9 @@ class LunaModelNetworkActions extends StatelessWidget {
     required this.testing,
     required this.onFetch,
     required this.onTest,
+    this.preview = false,
+    this.showFetch = true,
+    this.verifySpeech = false,
   });
 
   final Key fetchKey;
@@ -288,29 +336,38 @@ class LunaModelNetworkActions extends StatelessWidget {
   final bool testing;
   final VoidCallback? onFetch;
   final VoidCallback? onTest;
+  final bool preview, showFetch, verifySpeech;
 
   @override
   Widget build(BuildContext context) {
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     return Row(
       children: [
-        Expanded(
-          child: _action(
-            context,
-            key: fetchKey,
-            label: fetching ? '获取中…' : '获取模型',
-            busy: fetching,
-            rimAngle: -.86,
-            icon: LunaGlyph.refresh(color: ink, size: 18),
-            onTap: onFetch,
+        if (showFetch) ...[
+          Expanded(
+            child: _action(
+              context,
+              key: fetchKey,
+              label: verifySpeech
+                  ? (fetching ? '识别中…' : '测试识别')
+                  : fetching
+                  ? '获取中…'
+                  : '获取模型',
+              busy: fetching,
+              rimAngle: -.86,
+              icon: LunaGlyph.refresh(color: ink, size: 18),
+              onTap: onFetch,
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
+          const SizedBox(width: 12),
+        ],
         Expanded(
           child: _action(
             context,
             key: testKey,
-            label: testing ? '测试中…' : '测试连接',
+            label: preview
+                ? (testing ? '试听中…' : '试听')
+                : (testing ? '测试中…' : '测试连接'),
             busy: testing,
             rimAngle: .38,
             icon: LunaGlyph.pulseBolt(color: ink, size: 18),

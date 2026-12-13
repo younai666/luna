@@ -26,6 +26,10 @@ pub(super) struct SocialContext {
     lore: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     relations: Vec<MemberImpression>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    earlier_exchanges: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) recent_voice_senders: Vec<String>,
     #[serde(skip)]
     pub(super) expressions: Vec<ExpressionHabit>,
 }
@@ -43,6 +47,8 @@ impl SocialContext {
         self.recall.is_empty()
             && self.lore.is_empty()
             && self.relations.is_empty()
+            && self.earlier_exchanges.is_empty()
+            && self.recent_voice_senders.is_empty()
             && self.expressions.is_empty()
     }
 }
@@ -64,10 +70,36 @@ pub(super) fn social_context(
          JOIN chat_group_members m ON m.group_id=r.group_id AND m.card_id=r.to_card_id
          WHERE r.group_id=?1 AND r.from_card_id=?2 ORDER BY r.updated_at_ms DESC,r.to_card_id",
     )?;
-    let relations = relations.query_map(params![group, card], |row| {
+    let relations: Vec<_> = relations.query_map(params![group, card], |row| {
         Ok(MemberImpression { member: row.get(0)?, impression: row.get(1)? })
     })?.collect::<Result<_, _>>()?;
+    // A directed impression and a past exchange are different evidence. Read
+    // the latter from live rows so recalls and clears also remove the example.
+    let mut earlier_exchanges = Vec::new();
+    if !relations.is_empty() {
+        let mut history = db.prepare_cached(
+            "WITH own AS MATERIALIZED (
+                SELECT group_id,reply_to_message_id,local_date,content,message_id,position
+                FROM group_messages WHERE group_id=?1 AND sender_card_id=?2 AND recalled=0
+                AND sender_card_id IS NOT NULL AND message_kind='chat' AND local_date<?3
+                ORDER BY sent_at_ms DESC LIMIT 64
+             ) SELECT own.local_date,m.nickname,substr(q.content,1,48),substr(own.content,1,48)
+             FROM own JOIN group_messages q ON q.group_id=own.group_id AND q.message_id=own.reply_to_message_id
+             JOIN group_member_relations r ON r.group_id=q.group_id AND r.from_card_id=?2 AND r.to_card_id=q.sender_card_id
+             JOIN chat_group_members m ON m.group_id=q.group_id AND m.card_id=q.sender_card_id
+             WHERE q.recalled=0 AND q.message_kind='chat' AND q.content<>'' AND own.content<>''
+             AND NOT EXISTS (SELECT 1 FROM hidden_group_memory_sources h WHERE h.card_id=?2 AND h.group_id=?1
+                             AND h.message_id IN (q.message_id,own.message_id))
+             ORDER BY own.position DESC LIMIT 1",
+        )?;
+        if let Some(exchange) = history.query_row(params![group,card,today], |row| {
+            Ok(serde_json::json!({"day":row.get::<_,String>(0)?,"member":row.get::<_,String>(1)?,
+                "said":row.get::<_,String>(2)?,"my_reply":row.get::<_,String>(3)?}))
+        }).optional()? { earlier_exchanges.push(exchange); }
+    }
     Ok(SocialContext {
+        earlier_exchanges,
+        recent_voice_senders: Vec::new(),
         recall,
         lore,
         relations,

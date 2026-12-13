@@ -607,6 +607,11 @@ class _LunaGroupDispatch {
     for (final (i, planned) in timings.indexed) {
       final index = startIndex + i;
       final row = messages[index];
+      // Let synthesis overlap the normal reading delay. An interrupted turn
+      // never writes a file unless the message itself is being committed.
+      final voice = index == 0 && prepared.voiceRequested == true
+          ? LunaVoice.synthesize(card, row.content)
+          : null;
       final gap = _landingGapMs(
         prepared.attention,
         row.content.runes.length,
@@ -655,6 +660,10 @@ class _LunaGroupDispatch {
         }
         await typing.waitForDelivery(timing);
       }
+      final audio = voice == null ? null : await voice;
+      if (current(turn) && voice != null && audio == null) {
+        _showMediaFailure(turn, '语音合成失败，已保留原文');
+      }
       final graceful = !current(turn) && turn.takeGraceful(card);
       if (!current(turn) && !graceful) return;
       if (!await _deliver(
@@ -662,6 +671,7 @@ class _LunaGroupDispatch {
         turnId,
         card,
         index,
+        voice: audio == null ? null : (messageId: row.messageId, bytes: audio),
         compact: compact,
         gapMs: gap,
         graceful: graceful,
@@ -705,7 +715,7 @@ class _LunaGroupDispatch {
     if (!current(turn)) return null;
     if (image.directive.useImg2Img && reference == null) {
       LunaDiagnostics.record(LunaEvent.imageFailed);
-      _showImageFailure(turn, '找不到用于改图的参考图片');
+      _showMediaFailure(turn, '找不到用于改图的参考图片');
       return null;
     }
     final result = await _request(
@@ -724,7 +734,7 @@ class _LunaGroupDispatch {
         statusCode: result.statusCode,
         latencyMs: result.latencyMs,
       );
-      _showImageFailure(turn, '生成图片失败');
+      _showMediaFailure(turn, '生成图片失败');
       return null;
     }
     final saved = await LunaPhotoPicker.saveGeneratedMedia(
@@ -735,7 +745,7 @@ class _LunaGroupDispatch {
     if (current(turn)) {
       if (saved == null) {
         LunaDiagnostics.record(LunaEvent.imageFailed);
-        _showImageFailure(turn, '无法处理生成的图片');
+        _showMediaFailure(turn, '无法处理生成的图片');
       } else {
         LunaDiagnostics.record(LunaEvent.imageReady);
       }
@@ -743,7 +753,7 @@ class _LunaGroupDispatch {
     return saved;
   }
 
-  void _showImageFailure(_GroupTurn turn, String message) {
+  void _showMediaFailure(_GroupTurn turn, String message) {
     if (_chats._visibleGroup == turn.groupId) {
       _chats._onImageFailure?.call(message);
     }
@@ -829,6 +839,7 @@ class _LunaGroupDispatch {
     int gapMs = 0,
     bool graceful = false,
     ({String messageId, LunaPickedPhoto photo})? image,
+    ({String messageId, Uint8List bytes})? voice,
   }) async {
     final queued = turn.delivery;
     final released = Completer<void>();
@@ -853,6 +864,7 @@ class _LunaGroupDispatch {
         index,
         compact,
         graceful: graceful,
+        voice: voice,
         image: image,
       );
     } finally {
@@ -868,6 +880,7 @@ class _LunaGroupDispatch {
     bool compact, {
     bool graceful = false,
     ({String messageId, LunaPickedPhoto photo})? image,
+    ({String messageId, Uint8List bytes})? voice,
   }) async {
     final result = await _writeRequest(
       turn,
@@ -878,6 +891,7 @@ class _LunaGroupDispatch {
         messageIndex: index,
         requestId: request,
         graceful: graceful,
+        voice: voice,
         image: image,
       ),
       (delivered) {
@@ -885,7 +899,12 @@ class _LunaGroupDispatch {
           _publish(turn, row);
         }
         for (final row in delivered.reply.messages) {
-          _publish(turn, row, photos: delivered.photos);
+          _publish(
+            turn,
+            row,
+            photos: delivered.photos,
+            voice: delivered.voicePath,
+          );
           if (row.content.isNotEmpty && !row.recalled && !graceful) {
             turn.mentionSources.add(card);
           }
@@ -904,7 +923,7 @@ class _LunaGroupDispatch {
     if (_chats._disposed || (!current(turn) && !graceful)) return false;
     if (result.archiveFailed) {
       LunaDiagnostics.record(LunaEvent.storageFailed);
-      _showImageFailure(turn, '无法保存到群聊');
+      _showMediaFailure(turn, '无法保存到群聊');
       return false;
     }
     final delivered = result.reply;
@@ -953,6 +972,7 @@ class _LunaGroupDispatch {
     _GroupTurn turn,
     GroupMessageDto row, {
     List<LunaPickedPhoto> photos = const [],
+    String? voice,
   }) {
     final existing = _chats
         .messagesFor(turn.groupId)
@@ -961,6 +981,7 @@ class _LunaGroupDispatch {
     final next = LunaGroupBridge.toChatMessage(
       row,
       localPhotos: existing?.photos ?? photos,
+      voice: existing?.voicePath ?? voice,
     );
     // Multiple staggered reactions on the same bubble can return out of order.
     final reactions = existing?.groupReactions ?? const <String, String>{};

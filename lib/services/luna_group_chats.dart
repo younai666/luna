@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64, PlatformInt64Util;
+import 'package:luna/services/luna_voice.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
@@ -550,6 +551,7 @@ class LunaGroupChats extends ChangeNotifier {
     List<String> mentionedCardIds = const [],
     bool isMentionAll = false,
     StickerDto? sticker,
+    Uint8List? voice,
   }) async {
     if (_disposed || !isReady(id) || !_submitting.add(id)) return false;
     final turn = _dispatch.begin(id);
@@ -573,7 +575,12 @@ class LunaGroupChats extends ChangeNotifier {
       StickerMediaDto? media,
     ) async {
       if (!_dispatch.current(turn)) return null;
-      return LunaGroupBridge.appendMessage(id, input(media), outgoing.photos);
+      return LunaGroupBridge.appendMessage(
+        id,
+        input(media),
+        outgoing.photos,
+        voice: voice,
+      );
     }
 
     try {

@@ -179,31 +179,13 @@ struct StreamChoice<'a> {
 }
 
 #[derive(Deserialize)]
-struct StreamUsageDetails {
-    #[serde(default)]
-    cached_tokens: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct StreamUsage {
-    #[serde(default)]
-    prompt_tokens: Option<u64>,
-    #[serde(default)]
-    input_tokens: Option<u64>,
-    #[serde(default)]
-    prompt_cache_hit_tokens: Option<u64>,
-    #[serde(default)]
-    prompt_tokens_details: Option<StreamUsageDetails>,
-}
-
-#[derive(Deserialize)]
 struct StreamEvent<'a> {
     #[serde(default)]
     error: Option<NonNullField>,
     #[serde(default, borrow)]
     choices: Option<FirstChoice<'a>>,
     #[serde(default)]
-    usage: Option<StreamUsage>,
+    usage: Option<serde_json::Value>,
 }
 
 pub(super) struct OpenAiStream {
@@ -234,6 +216,9 @@ impl OpenAiStream {
             return Err(StreamError::OutputTooLong);
         }
         output.push_str(text);
+        if text.contains(super::call::PAUSES) {
+            super::call::on_progress(output);
+        }
         Ok(())
     }
 
@@ -332,16 +317,13 @@ impl OpenAiStream {
             if event.error.is_some() {
                 return Err(StreamError::UpstreamError);
             }
-            if let Some(usage) = event.usage.and_then(|usage| {
-                super::protocol::PromptUsage::from_openai_fields(
-                    usage.prompt_tokens.or(usage.input_tokens),
-                    usage
-                        .prompt_tokens_details
-                        .and_then(|details| details.cached_tokens)
-                        .or(usage.prompt_cache_hit_tokens),
-                )
-            }) {
-                self.usage = Some(usage);
+            if let Some(usage) = event.usage.as_ref().and_then(super::protocol::PromptUsage::openai) {
+                // A later totals-only event must not erase the cache breakdown.
+                if usage.cached_tokens.is_some()
+                    || self.usage.is_none_or(|prev| prev.input_tokens != usage.input_tokens)
+                {
+                    self.usage = Some(usage);
+                }
             }
             if let Some(choice) = event.choices.and_then(|choices| choices.0) {
                 if let Some(reason) = choice.finish_reason.as_deref().map(str::trim) {
@@ -492,6 +474,16 @@ mod tests {
     }
 
     #[test]
+    fn streaming_usage_preserves_totals_without_inventing_misses() {
+        let mut stream = OpenAiStream::new();
+        stream
+            .push(b"data: {\"usage\":{\"prompt_tokens\":42}}\n\n")
+            .unwrap();
+        let usage = stream.take_usage().unwrap();
+        assert_eq!((usage.input_tokens, usage.cached_tokens), (42, None));
+    }
+
+    #[test]
     fn captures_usage_from_final_sse_chunk_including_cached_tokens() {
         let mut openai = OpenAiStream::new();
         openai
@@ -499,6 +491,7 @@ mod tests {
                 concat!(
                     "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"},\"finish_reason\":\"stop\"}]}\n\n",
                     "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4800,\"prompt_tokens_details\":{\"cached_tokens\":4120}}}\n\n",
+                    "data: {\"usage\":{\"prompt_tokens\":4800}}\n\n",
                     "data: [DONE]\n\n",
                 )
                 .as_bytes(),
@@ -508,7 +501,7 @@ mod tests {
         assert_eq!(
             openai.take_usage(),
             Some(super::super::protocol::PromptUsage {
-                cached_tokens: 4120,
+                cached_tokens: Some(4120),
                 input_tokens: 4800,
             })
         );
@@ -527,7 +520,7 @@ mod tests {
         assert_eq!(
             deepseek.take_usage(),
             Some(super::super::protocol::PromptUsage {
-                cached_tokens: 800,
+                cached_tokens: Some(800),
                 input_tokens: 1000,
             })
         );

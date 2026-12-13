@@ -73,6 +73,10 @@ pub enum PrivateChatReplyState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivateChatMessageDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
     pub id: String,
     pub sender: PrivateChatSender,
     #[serde(default)]

@@ -7,6 +7,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:luna/services/luna_voice.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/chat/luna_role_chat_actions.dart';
 import 'package:luna/services/luna_background_bridge.dart';
@@ -853,6 +854,146 @@ class LunaChatEngine extends ChangeNotifier {
     quoteId: quoteId,
   );
 
+  Future<bool> sendVoice(
+    String cardId,
+    String text,
+    Uint8List bytes,
+    String? quote,
+  ) async {
+    if (!isRoleHistoryReady(cardId)) return false;
+    final previous = conversationForCard(cardId)?.id;
+    final owner = previous ?? 'chat_${++_conversationSeq}';
+    final path = LunaChatStorage.voicePath(
+      owner,
+      'mic_${clock.now().microsecondsSinceEpoch}',
+    );
+    await LunaChatStorage.saveVoice(path, bytes);
+    final sent =
+        !_disposed &&
+        conversationForCard(cardId)?.id == previous &&
+        _sendUserMessage(
+          cardId: cardId,
+          text: text,
+          quoteId: quote,
+          voicePath: path,
+          reservedConversationId: owner,
+        );
+    if (!sent) await (await LunaChatStorage.voiceFile(path)).delete();
+    return sent;
+  }
+
+  bool canCall(String card) {
+    final session = _replySessions[card];
+    return isRoleHistoryReady(card) &&
+        (session == null ||
+            session.current == null &&
+                session.merging == null &&
+                session.queue.isEmpty &&
+                session.inboxQueue.isEmpty);
+  }
+
+  Future<void> appendCallLine(
+    String card,
+    String call,
+    String text, {
+    required bool user,
+  }) async {
+    if (_disposed ||
+        !isRoleHistoryReady(card) ||
+        LunaRustBridge.characterCard(card) == null) {
+      throw StateError('会话不可用');
+    }
+    final existing = conversationForCard(card);
+    final id = existing?.id ?? 'chat_${++_conversationSeq}';
+    if (existing == null) {
+      _conversations.insert(
+        0,
+        LunaConversationSummary(id: id, title: '语音通话', characterCardId: card),
+      );
+      if (_activeCardId == card) _activeConversationId = id;
+    }
+    final now = clock.now();
+    _endFollowupChain();
+    _stageChatMessages(id, [
+      if (existing == null) ?_opening(card),
+      ...?_messagesByConversation[id],
+      LunaChatMessage(
+        id: 'msg_${++_messageSeq}',
+        sender: user ? LunaMessageSender.user : LunaMessageSender.ai,
+        text: text,
+        callId: call,
+        sentAtMs: now.millisecondsSinceEpoch,
+        sentAtOffsetMinutes: now.timeZoneOffset.inMinutes,
+        localDate: now.toIso8601String().substring(0, 10),
+      ),
+    ]);
+    _emit();
+    if (user && LunaRustBridge.hasMemoryStorage) {
+      runLunaDetached(
+        _recordUserActivityAndSyncSchedule(card, id, now),
+        LunaEvent.backgroundFailed,
+      );
+    }
+    if (!await _persistChatChanges()) throw StateError('通话记录未保存');
+    if (!_disposed) _scheduleMaintenance(id);
+  }
+
+  ({List<ChatTurnInput> turns, int start}) callHistory(
+    String card,
+    String call,
+  ) {
+    final id = conversationForCard(card)?.id;
+    final messages = visibleMessagesForCard(card);
+    final skip = math.max(0, messages.length - 48);
+    return (
+      start: (_prefixes[id]?.count ?? 0) + skip,
+      turns: callTurns(messages.skip(skip), call),
+    );
+  }
+
+  // Channel changes are prompt metadata, never new chat or memory entries.
+  static List<ChatTurnInput> callTurns(
+    Iterable<LunaChatMessage> messages,
+    String call,
+  ) {
+    final history = messages
+        .where(
+          (m) =>
+              !m.isRecalled &&
+              m.hasText &&
+              m.replyState != LunaReplyState.failed,
+        )
+        .toList();
+    final first = history.indexWhere((m) => m.callId == call);
+    final before = (first < 0 ? history.length : first) - 1;
+    String? previous;
+    final turns = <ChatTurnInput>[];
+    for (final (index, m) in history.indexed) {
+      final channel = m.callId == call
+          ? '本次通话'
+          : m.callId != null
+          ? '此前通话'
+          : m.voicePath != null
+          ? '语音条'
+          : '文字';
+      final at = index == before ? _messageTime(m)?.split('.').first : null;
+      final label = at != null
+          ? '[$channel $at] '
+          : channel != previous
+          ? '[$channel] '
+          : '';
+      previous = channel;
+      turns.add(
+        ChatTurnInput(
+          role: m.isUser ? 'user' : 'assistant',
+          content: '$label${m.text}',
+          images: const [],
+        ),
+      );
+    }
+    return turns;
+  }
+
   Future<void> sendSticker(String cardId, StickerDto sticker) async {
     if (_disposed || !_historyHydrated || _historyLoadFailed) return;
     final previousId = conversationForCard(cardId)?.id;
@@ -894,6 +1035,7 @@ class LunaChatEngine extends ChangeNotifier {
     String? quoteId,
     LunaStickerAttachment? sticker,
     String? reservedConversationId,
+    String? voicePath,
   }) {
     if (!isRoleHistoryReady(cardId)) return false;
     final String trimmedText = text.trim();
@@ -962,6 +1104,7 @@ class LunaChatEngine extends ChangeNotifier {
       id: userMessageId,
       sender: LunaMessageSender.user,
       text: trimmedText,
+      voicePath: voicePath,
       photos: photos,
       sticker: sticker,
       sentAtMs: sentAt.millisecondsSinceEpoch,

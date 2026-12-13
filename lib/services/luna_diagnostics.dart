@@ -28,6 +28,7 @@ enum LunaEvent {
   chatServerFailed('对话', '对话服务报错（HTTP 5xx）', warning: true),
   followupTriggered('对话', '触发续发回复'),
   followupTimedOut('对话', '续发回复超时', warning: true),
+  voiceFailed('语音', '语音合成失败，已保留原文', warning: true),
   imageReady('图片', '图片或 GIF 已生成'),
   imageFailed('图片', '媒体生成失败', warning: true),
   mediaOpened('图片', '已打开图片预览'),

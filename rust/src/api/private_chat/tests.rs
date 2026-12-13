@@ -456,3 +456,18 @@ fn prefix_matches_restored_turns_and_scopes_quotes_to_their_chat() {
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].id, "owner");
 }
+
+#[test]
+fn audio_attachments_and_call_lines_survive_reopening_alongside_old_text() {
+    let files = Fixture::new();
+    let mut source = manifest();
+    let rows = &mut source["messagesByConversation"]["chat_1"];
+    rows[0]["voicePath"] = json!("luna_chat_media/chat_1/voice_msg_1.wav");
+    rows[2]["callId"] = json!("call_1");
+    files.write("chat_history.json",&source);
+    drop(files.open());
+    let page = files.open().page("chat_1".into(),None,40).unwrap();
+    assert_eq!(page.messages[0].voice_path.as_deref(),Some("luna_chat_media/chat_1/voice_msg_1.wav"));
+    assert_eq!(page.messages[2].call_id.as_deref(),Some("call_1"));
+    assert!(page.messages[1].voice_path.is_none() && page.messages[1].call_id.is_none());
+}

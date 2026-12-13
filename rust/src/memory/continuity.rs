@@ -57,8 +57,18 @@ pub(super) fn current(
             AND (m.expires_on IS NULL OR m.expires_on>=?2)
             AND (c.phase='boundary' OR (m.event_on BETWEEN ?2 AND date(?2,'+1 day') AND m.followed_up_at_ms IS NULL))
             AND {current}
+        ), anchor AS (
+            SELECT m.row_id FROM memories m JOIN note_context c USING(card_id,note_id)
+            WHERE m.card_id=?1 AND m.kind=1 AND c.phase='bond' AND m.source_scope='dm'
+            AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3 AND m.evidence_on<?2
+            AND (m.expires_on IS NULL OR m.expires_on>=?2) AND (m.pinned OR m.importance>=4)
+            AND NOT EXISTS (SELECT 1 FROM memories n INDEXED BY memories_by_topic
+                WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject
+                AND n.retired=0 AND n.archived=0 AND n.source_scope='dm' AND n.source_at_ms<?3
+                AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id))
+            ORDER BY m.pinned DESC,m.importance DESC,m.evidence_count DESC,m.source_at_ms DESC LIMIT 1
         ), focus AS MATERIALIZED (
-            SELECT row_id FROM ranked WHERE priority<=4
+            SELECT row_id FROM ranked WHERE priority<=4 UNION SELECT row_id FROM anchor
         ) SELECT {ROW_FIELDS}, c.phase FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
         WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM focus)
         ORDER BY m.row_id IN (SELECT row_id FROM focus) DESC,m.source_at_ms DESC,m.row_id DESC"
@@ -77,6 +87,7 @@ pub(super) fn current(
         }
         let (bucket, label) = match phase.as_deref() {
             Some("boundary") => (0, "相处边界"),
+            Some("bond") if note.evidence_on.as_str() < day => (1, "过往共同经历"),
             Some("bond") => (1, "共同经历"),
             Some("closed") => (2, "已结束，勿追问"),
             _ if note.kind == 2 => (3, "你的近况"),

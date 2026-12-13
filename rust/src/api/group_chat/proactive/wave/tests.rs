@@ -298,9 +298,11 @@ fn relationships_and_peer_mentions_weight_awake_followups() {
         }).collect::<DbResult<Vec<_>>>()?;
         db.execute("INSERT INTO group_member_relations VALUES(?1,'card_0','first','总能听懂对方的梗',?2)", params![GROUP, now])?;
         let plain = peer_weights(db, GROUP, &pool, "first", &HashSet::new(), &[], now)?;
-        assert_eq!((plain[0].1, plain[1].1), (30_000, 10_000));
+        assert_eq!((plain[0].1, plain[1].1), (12_500, 10_000));
+        db.execute("UPDATE group_member_relations SET impression='不喜欢别人说他俩不对付' WHERE group_id=?1", [GROUP])?;
+        assert!(familiarity(365 * DAY) > 100 && familiarity(365 * DAY) < familiarity(0));
         let ping = peer_weights(db, GROUP, &pool, "first", &HashSet::new(), &["card_1".into()], now)?;
-        assert_eq!((ping[0].1, ping[1].1), (30_000, 40_000));
+        assert_eq!((ping[0].1, ping[1].1), (12_500, 40_000));
         assert_eq!(weighted_pick(&ping, 31_000).unwrap().card.id, "card_1");
         Ok(())
     }).unwrap();

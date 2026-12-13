@@ -1,5 +1,17 @@
 # Luna handoff
 
+## Luna Beta 0.1.9 · December 14, 2026 (JST)
+
+`v1.0.12` · Android `1.0.12+4022` · `com.luna.luna.beta` · [release notes](releases/v1.0.12.md) · [verification](DEV_SUMMARY.md) · [voice lifecycle](ARCHITECTURE.md#voice-messages-and-calls).
+
+- **Public upgrade:** keep the certificate and package from Alpha 0.1.9 (`v1.0.11`, 4021). Beta is the public product name, not an opt-in channel. Use a non-draft, non-prerelease GitHub **Latest** release: older clients normally read the release list but fall back to `/releases/latest` on API rate limits. Keep all three ABI assets and the checksum file together. No forced install.
+- **Voice:** one encrypted voice slot for the device, with per-role styles. Reconfigure on a new phone. Do not put API keys or audio in Git, logs or issue reports. `voicePath` and `callId` are optional fields in the existing message payload; older rows need no schema migration. The Android recording and overlay UI are optional. Denial of overlay access must never end the call.
+- **Next acceptance:** physical ARM devices, Bluetooth changes, cellular interruptions, OEM lock/background policies, prolonged call and 24-hour limit, live provider interruptions and first audible latency. Do not treat protocol fixtures or synthetic audio as live provider evidence. Obtain approval before making billable requests or recording a user.
+
+### Chat context
+
+See [conversation measurements](PERFORMANCE.md) before tuning. Keep the absolute `retained_start` through ordinary requests, retries and continuations; pagination must not reset the cache anchor. Only overflow can trade a small part of text history for a stable prefix. Keep explicit quotes, media and current-turn fields. A missing cache count is unknown, not zero. The benchmark found higher output and full-request latency despite lower input. The next useful check is time to first rendered bubble with real app scheduling on an isolated device. No new paid run without approval.
+
 ## luna Alpha 0.1.9 · December 13, 2026 (JST)
 
 `v1.0.11` · Android `1.0.11+4021` · `com.luna.luna.beta` · [release notes](releases/v1.0.11.md) · [development summary](DEV_SUMMARY.md) · [architecture](ARCHITECTURE.md).
@@ -66,5 +78,5 @@ The public upgrade boundary is `1.0.10+4020` → `1.0.11+4021` with the same cer
   flutter test --no-pub
   ```
 - **Public builds.** Keep `android/github-release.properties` unchanged (package, certificate SHA-256 and minimum code). Use the existing release key outside the checkout. With public signing configured, set `LUNA_PUBLIC_BETA=true`, `LUNA_COMPACT_APK=true`, disable test signing, and run `flutter build apk --release --no-pub --split-per-abi --target-platform android-arm,android-arm64,android-x64 --split-debug-info=<private-symbol-directory>`. Retain matching symbols privately for `flutter symbolize`. Do not include keys, symbols, APKs or application data in Git.
-- **Compact packaging (4021).** For each ABI use Build Tools 36 `zipalign -z -P 16 4` on the compact APK to a new file. This invalidates the earlier signature. Re-sign the aligned output with the same public key using `apksigner` v2/v3 (no v1 or v4 for this minSdk 24 distribution). Never modify the signed result. Compare every uncompressed entry with the original; verify alignment, certificates and 64-bit ELF load alignment. The [manual workflow](../.github/workflows/release.yml) is an alternative build path, not a second publisher for the same tag; it does not perform this extra compression pass.
+- **Compact packaging (4021–4022).** For each ABI use Build Tools 36 `zipalign -z -P 16 4` on the compact APK to a new file. This invalidates the earlier signature. Re-sign the aligned output with the same public key using `apksigner` v2/v3 (no v1 or v4 for this minSdk 24 distribution). Never modify the signed result. Compare every uncompressed entry with the original; verify alignment, certificates and 64-bit ELF load alignment. The [manual workflow](../.github/workflows/release.yml) is an alternative build path, not a second publisher for the same tag; it does not perform this extra compression pass.
 - **Publishing.** Increment both version name and code; create a matching annotated `v*` tag on `main`. Run `python tool/prepare_github_release.py <tag> --apk-dir <final-apks> --output <staging>` against that exact checkout. Publish three `Luna-<version>-<abi>.apk` assets and `SHA256SUMS.txt` with `docs/releases/<tag>.md` as the body. Keep the `更新说明` heading for the in-app updater. Verify GitHub Latest, both README download sections and public download hashes. Test upgrades on a disposable device; rollback requires a pre-upgrade snapshot including both databases and their WAL sidecars.

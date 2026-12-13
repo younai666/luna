@@ -565,6 +565,7 @@ class GroupMutationDto {
 }
 
 class GroupPreparedReplyDto {
+  final bool? voiceRequested;
   final GroupReplyStatus status;
   final List<GroupMessageDto> messages;
   final int nextMessageIndex;
@@ -576,6 +577,7 @@ class GroupPreparedReplyDto {
   final bool followup;
 
   const GroupPreparedReplyDto({
+    this.voiceRequested,
     required this.status,
     required this.messages,
     required this.nextMessageIndex,
@@ -589,6 +591,7 @@ class GroupPreparedReplyDto {
 
   @override
   int get hashCode =>
+      voiceRequested.hashCode ^
       status.hashCode ^
       messages.hashCode ^
       nextMessageIndex.hashCode ^
@@ -604,6 +607,7 @@ class GroupPreparedReplyDto {
       identical(this, other) ||
       other is GroupPreparedReplyDto &&
           runtimeType == other.runtimeType &&
+          voiceRequested == other.voiceRequested &&
           status == other.status &&
           messages == other.messages &&
           nextMessageIndex == other.nextMessageIndex &&

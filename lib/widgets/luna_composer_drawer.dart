@@ -290,6 +290,7 @@ class LunaComposerPanel extends StatefulWidget {
     required this.drawer,
     required this.onAlbum,
     required this.onCamera,
+    this.onCall,
     required this.onManageStickers,
     required this.onSticker,
   });
@@ -300,6 +301,7 @@ class LunaComposerPanel extends StatefulWidget {
   final LunaComposerDrawer drawer;
   final VoidCallback onAlbum;
   final VoidCallback onCamera;
+  final VoidCallback? onCall;
   final VoidCallback onManageStickers;
   final ValueChanged<StickerDto> onSticker;
 
@@ -434,13 +436,16 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
             onTap: widget.onCamera,
           ),
         ),
-        Expanded(
-          child: _MoreAction(
-            title: '语音通话',
-            ink: ink,
-            icon: LunaGlyph.handset(size: 27, color: ink),
+        if (widget.onCall != null)
+          Expanded(
+            child: _MoreAction(
+              onTap: widget.onCall,
+              title: '语音通话',
+              ink: ink,
+              icon: LunaGlyph.handset(size: 27, color: ink),
+            ),
           ),
-        ),
+        if (widget.onCall == null) const Spacer(),
         const Spacer(),
       ],
     ),

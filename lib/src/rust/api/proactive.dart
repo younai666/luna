@@ -165,6 +165,7 @@ class BackgroundInboxEventDto {
   final String? userMessageId;
   final String? userText;
   final PlatformInt64? userSentAtMs;
+  final bool? voiceRequested;
   final List<String> aiSegments;
   final List<String> postImageSegments;
   final String? reactionEmoji;
@@ -203,6 +204,7 @@ class BackgroundInboxEventDto {
     this.userMessageId,
     this.userText,
     this.userSentAtMs,
+    this.voiceRequested,
     required this.aiSegments,
     required this.postImageSegments,
     this.reactionEmoji,
@@ -243,6 +245,7 @@ class BackgroundInboxEventDto {
       userMessageId.hashCode ^
       userText.hashCode ^
       userSentAtMs.hashCode ^
+      voiceRequested.hashCode ^
       aiSegments.hashCode ^
       postImageSegments.hashCode ^
       reactionEmoji.hashCode ^
@@ -285,6 +288,7 @@ class BackgroundInboxEventDto {
           userMessageId == other.userMessageId &&
           userText == other.userText &&
           userSentAtMs == other.userSentAtMs &&
+          voiceRequested == other.voiceRequested &&
           aiSegments == other.aiSegments &&
           postImageSegments == other.postImageSegments &&
           reactionEmoji == other.reactionEmoji &&

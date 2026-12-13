@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:luna/services/luna_voice.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
@@ -124,6 +125,7 @@ class LunaRustBridge {
       final secrets = (
         _readVault(_LunaModelBridge._textModelKeys),
         _readVault(_LunaModelBridge._imageModelKeys),
+        LunaVoice.restore(),
       ).wait;
       _LunaProfileBridge.appearanceConfig.value = loadAppearanceConfig();
       _LunaProfileBridge.personaLibrary.value = loadPersonaLibrary();

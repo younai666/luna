@@ -46,7 +46,7 @@ internal class LunaVaultBridge(
 
                 "saveApiKeySet", "loadApiKeySet" -> {
                     val slot = call.argument<String>("slot") ?: "text"
-                    if (slot != "text" && slot != "image") {
+                    if (slot != "text" && slot != "image" && slot != "voice") {
                         result.error("INVALID_ARGS", "Invalid API key slot.", null)
                         return@setMethodCallHandler
                     }

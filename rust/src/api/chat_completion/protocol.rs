@@ -39,18 +39,28 @@ type Attempt = Result<(u16, String, Option<PromptUsage>), AttemptError>;
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PromptUsage {
-    pub cached_tokens: u64,
+    /// Missing usage is not a cache miss. Some gateways only report input.
+    pub cached_tokens: Option<u64>,
     pub input_tokens: u64,
 }
 
 impl PromptUsage {
-    pub(super) fn from_openai_fields(input: Option<u64>, cached: Option<u64>) -> Option<Self> {
-        let input = input.filter(|&count| count > 0)?;
-        let cached = cached?;
-        Some(Self {
-            cached_tokens: cached,
-            input_tokens: input,
+    fn new(input_tokens: u64, cached: Option<u64>) -> Option<Self> {
+        (input_tokens > 0).then(|| Self {
+            input_tokens,
+            cached_tokens: cached.filter(|&count| count <= input_tokens),
         })
+    }
+
+    pub(super) fn openai(usage: &Value) -> Option<Self> {
+        let input = usage["prompt_tokens"]
+            .as_u64()
+            .or_else(|| usage["input_tokens"].as_u64())?;
+        let cached = usage["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| usage["input_tokens_details"]["cached_tokens"].as_u64())
+            .or_else(|| usage["prompt_cache_hit_tokens"].as_u64());
+        Self::new(input, cached)
     }
 }
 
@@ -628,7 +638,7 @@ impl ChatModel<'_> {
 
     async fn openai(&self, system_prompt: &str, wire_messages: Vec<Value>) -> DetailedReply {
         let wire_messages = openai_messages(system_prompt, wire_messages);
-        let stream = self
+        let stream = super::call::streaming() || self
             .reply_targets
             .is_some_and(|targets| !targets.is_empty());
         self.send(json!({"model": self.model, "messages": wire_messages, "stream": stream}))

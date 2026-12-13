@@ -301,6 +301,7 @@ fn slots(store: &Store, user: &str, cards: &[&str]) -> GroupTurnPlanDto {
 
 fn draft(messages: Vec<GroupMessageDto>) -> GroupPreparedReplyDto {
     GroupPreparedReplyDto {
+        voice_requested: None,
         status: GroupReplyStatus::Sent,
         messages,
         next_message_index: 0,
@@ -343,6 +344,7 @@ async fn group_image_commit_requires_archive_and_records_the_picture_for_peers()
         groups.writer.lock().unwrap().insert(
             ReplyKey::new(&plan.turn_id, card),
             DraftSlot::Ready(GroupPreparedReplyDto {
+                voice_requested: None,
                 status: GroupReplyStatus::Sent,
                 messages: vec![row],
                 next_message_index: 0,
@@ -749,6 +751,7 @@ async fn draft_is_unpublished_until_due_and_new_burst_discards_remaining_items()
     first.reply_to_message_id = Some("ask".into());
     let second = message("out2", Some(card), "晚晚", "第二条");
     let draft = GroupPreparedReplyDto {
+        voice_requested: None,
         status: GroupReplyStatus::Sent,
         messages: vec![first, second],
         next_message_index: 0,

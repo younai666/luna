@@ -633,6 +633,26 @@ fn nickname_scope_and_group_mention_spans_use_exact_labels() {
 }
 
 #[test]
+fn history_dates_are_absolute_at_each_boundary_and_on_a_new_page() {
+    let mut rows = [
+        message("1", None, "我", "昨天"),
+        message("2", Some("peer"), "小林", "过会儿说"),
+        message("3", None, "我", "今天见"),
+    ];
+    rows[2].local_date = "2026-12-09".into();
+    rows[2].sent_at_ms += 86_400_000;
+    let full = formatter::history("card_0", &rows);
+    let text = &full[0].content;
+    assert_eq!(text.matches("2026-12-08").count(), 1);
+    assert_eq!(text.matches("2026-12-09").count(), 1);
+    assert!(text.contains("| 小林]: 过会儿说"));
+    assert!(text.starts_with(&formatter::history("card_0", &rows[..2])[0].content));
+    assert!(formatter::history("card_0", &rows[1..])
+        .iter()
+        .any(|t| t.content.contains("2026-12-08")));
+}
+
+#[test]
 fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
     let (card, group, speaker) = prompt_fixture();
     let user = message("user", None, "你", "周五见啦");
@@ -2994,4 +3014,26 @@ fn only_standalone_farewells_end_the_exchange() {
         }
     }
     assert!(!director::quiet_text("好？"));
+}
+
+#[test]
+fn earlier_peer_exchange_is_directional_and_disappears_on_recall() {
+    let temp = Temp::new();
+    let store = Store::at(&temp.0).unwrap();
+    store.write_with(|db| {
+        seed(db)?;
+        db.execute("INSERT INTO group_member_relations VALUES('group_test','card_0','card_1','常聊旧地图',1)",[])?;
+        storage::insert(db,"group_test","turn",message("source",Some("card_1"),"群友1","带上旧地图"))?;
+        let mut reply=message("answer",Some("card_0"),"晚晚","我来找路");
+        reply.reply_to_message_id=Some("source".into());
+        storage::insert(db,"group_test","turn",reply)?;
+        let query=crate::memory::RecallQuery::new(false,[("周末",None)]);
+        let read=|card|storage::social_context(db,"group_test",card,"2026-12-09",&query).map(|m|serde_json::json!(m).to_string());
+        let first=read("card_0")?;
+        assert!(first.contains("带上旧地图") && first.contains("我来找路"),"{first}");
+        assert!(!read("card_1")?.contains("earlier_exchanges"));
+        db.execute("UPDATE group_messages SET recalled=1 WHERE message_id='source'",[])?;
+        assert!(!read("card_0")?.contains("earlier_exchanges"));
+        Ok(())
+    }).unwrap();
 }

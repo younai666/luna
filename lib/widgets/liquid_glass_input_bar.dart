@@ -1,4 +1,9 @@
 import 'dart:async';
+
+import 'package:luna/widgets/luna_cute_controls.dart' show showLunaToast;
+import 'package:luna/widgets/luna_voice_widgets.dart';
+import 'package:luna/services/luna_voice.dart';
+
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -33,6 +38,8 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.onChanged,
     this.onSend,
     this.onSubmit,
+    this.onVoice,
+    this.closeComposer,
     this.photos = const [],
     this.onMore,
     this.onStickers,
@@ -59,6 +66,8 @@ class LiquidGlassInputBar extends StatefulWidget {
   final VoidCallback? onMore;
   final VoidCallback? onStickers;
   final VoidCallback? onComposerTap;
+  final VoiceSubmit? onVoice;
+  final VoidCallback? closeComposer;
   final bool moreOpen;
   final bool stickersOpen;
   final ValueChanged<LunaPickedPhoto>? onRemovePhoto;
@@ -125,6 +134,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   bool _tickersEnabled = true;
   bool _ejectWasMultiline = false;
   bool _submitting = false;
+  bool _voice = false;
   String? _ghostSendText;
 
   void _notifyTransient() => _transientRepaint.tick();
@@ -341,6 +351,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   void _handleFocusChange() {
     if (_effectiveFocusNode.hasFocus) {
+      if (_voice) setState(() => _voice = false);
       _focusController.animateTo(1.0, curve: Curves.easeOutCubic);
       _wakeSheen();
     } else {
@@ -492,7 +503,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: _effectiveController,
       builder: (context, draft, _) {
-        final hasDraft = draft.text.trim().isNotEmpty || _hasPhotos;
+        final hasDraft =
+            !_voice && (draft.text.trim().isNotEmpty || _hasPhotos);
         final canSend = widget.onSubmit != null || widget.onSend != null;
         return TweenAnimationBuilder<double>(
           tween: Tween(begin: hasDraft ? 1 : 0, end: hasDraft ? 1 : 0),
@@ -669,9 +681,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                   : AnimatedBuilder(
                       animation: _focusController,
                       builder: (BuildContext context, _) {
-                        final prism.ColorScheme scheme = prism.Theme.of(
-                          context,
-                        ).colorScheme;
+                        final prism.ColorScheme scheme = prism.Theme.of(context)
+                            .colorScheme;
                         final BorderSide restSide =
                             LunaSurface.floatingBorderSideOf(
                               context,
@@ -694,9 +705,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                         return DecoratedBox(
                           decoration: ShapeDecoration(
                             color: LunaSurface.floatingFillOf(context),
-                            shape: prism.AppShape.all(
-                              activeBarRadius,
-                            ).copyWith(side: side),
+                            shape: prism.AppShape.all(activeBarRadius)
+                                .copyWith(side: side),
                             shadows: LunaSurface.floatingShadowsOf(
                               context,
                               prominent: true,
@@ -755,7 +765,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 _buildReplyPreview(),
-                                if (_hasPhotos) _buildPhotoStrip(),
+                                if (!_voice && _hasPhotos) _buildPhotoStrip(),
                                 _buildComposerRow(),
                               ],
                             ),
@@ -961,6 +971,18 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   }
 
   Widget _buildComposerRow() {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 190);
+    Widget fade(bool active, Widget child) => IgnorePointer(
+      ignoring: !active,
+      child: AnimatedOpacity(
+        duration: duration,
+        opacity: active ? 1 : 0,
+        curve: active ? Curves.easeOutCubic : Curves.easeInCubic,
+        child: child,
+      ),
+    );
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
@@ -977,12 +999,70 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                 _buttonInset,
               ),
               child: _ComposerButton(
-                label: '语音输入',
-                onTap: () {},
-                child: LunaGlyph.voiceWave(color: foreground),
+                label: _voice ? '键盘输入' : '语音输入',
+                onTap: () {
+                  if (!_voice &&
+                      LunaVoice.config.value?.provider.canHear == false) {
+                    showLunaToast(context, '当前语音服务仅支持合成');
+                    return;
+                  }
+                  if (!_voice && LunaVoice.config.value == null) {
+                    showLunaToast(context, '请先在模型中配置语音模型');
+                    return;
+                  }
+                  HapticFeedback.selectionClick();
+                  setState(() => _voice = !_voice);
+                  if (_voice) {
+                    _effectiveFocusNode.unfocus();
+                    widget.closeComposer?.call();
+                  } else {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && !_voice) {
+                        _effectiveFocusNode.requestFocus();
+                      }
+                    });
+                  }
+                },
+                child: AnimatedSwitcher(
+                  duration: duration,
+                  child: _voice
+                      ? LunaGlyph.keyboard(
+                          key: const ValueKey('keyboard'),
+                          color: foreground,
+                        )
+                      : LunaGlyph.voiceWave(
+                          key: const ValueKey('wave'),
+                          color: foreground,
+                        ),
+                ),
               ),
             ),
-            Expanded(child: textField!),
+            Expanded(
+              // The outer composer owns the height animation. Keep one mounted
+              // editor so rapid reversals preserve focus, selection and draft.
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned(
+                    left: _voice ? 0 : null,
+                    right: _voice ? 0 : null,
+                    bottom: _voice ? 0 : null,
+                    child: fade(!_voice, textField!),
+                  ),
+                  fade(
+                    _voice,
+                    SizedBox(
+                      height: _minBarHeight,
+                      width: double.infinity,
+                      child: VoiceHold(
+                        submit: _voice ? widget.onVoice : null,
+                        ink: foreground,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: _buttonInset),
               child: _buildStickerButton(foreground),

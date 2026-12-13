@@ -1,4 +1,8 @@
 import 'dart:async';
+
+import 'package:luna/screens/voice_call_screen.dart';
+import 'package:luna/services/luna_voice.dart';
+
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -275,6 +279,24 @@ class _LunaChatScreenState extends State<LunaChatScreen>
     return true;
   }
 
+  void _startCall() {
+    if (LunaVoice.config.value == null) {
+      showLunaToast(context, '请先在模型中配置语音模型');
+      return;
+    }
+    if (!_readyToSend()) return;
+    if (LunaVoice.config.value?.provider.canHear == false) {
+      showLunaToast(context, '当前语音服务仅支持合成');
+      return;
+    }
+    if (!widget.engine.canCall(widget.cardId)) {
+      showLunaToast(context, '等这条消息发完再拨打');
+      return;
+    }
+    closeComposer();
+    VoiceCallLayer.dial(context, widget.engine, widget.cardId);
+  }
+
   void _openRoleSettings() {
     unawaited(_composerDrafts.flush());
     closeComposer();
@@ -402,6 +424,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                           excluding: !composerDrawer.isPanel,
                           child: LunaComposerPanel(
                             drawer: visiblePanel,
+                            onCall: _startCall,
                             onAlbum: _attachComposerPhoto,
                             onCamera: () => _attachComposerPhoto(capture: true),
                             onManageStickers: openStickerLibrary,
@@ -416,10 +439,32 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                         ),
                       ),
                       child: LiquidGlassInputBar(
+                        key: ValueKey(widget.cardId),
                         controller: _composerController,
                         focusNode: composerFocus,
                         onChanged: _handleComposerTextChanged,
                         onSubmit: canSend ? _handleSend : null,
+                        closeComposer: closeComposer,
+                        onVoice: !canSend
+                            ? null
+                            : (text, bytes) async {
+                                if (!_readyToSend()) return false;
+                                final quote = _composerDraft?.quoteId;
+                                final sent = await widget.engine.sendVoice(
+                                  widget.cardId,
+                                  text,
+                                  bytes,
+                                  quote,
+                                );
+                                if (sent && mounted) {
+                                  if (quote != null &&
+                                      _composerDraft?.quoteId == quote) {
+                                    _cancelQuote();
+                                  }
+                                  _activateComposerScope();
+                                }
+                                return sent;
+                              },
                         photos: photos,
                         onMore: toggleMore,
                         onStickers: toggleStickers,

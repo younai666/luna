@@ -266,7 +266,29 @@ extension _LunaBackgroundSync on LunaChatEngine {
         continue;
       }
       if (!missingOwner && !_mergedInboxEventIds.contains(event.eventId)) {
-        historyChanged = _mergeSingleInboxEvent(event) || historyChanged;
+        String? voice;
+        if (event.ok &&
+            event.voiceRequested == true &&
+            event.aiSegments.isNotEmpty &&
+            LunaRustBridge.characterCard(event.cardId) != null &&
+            event.kind != 'short_followup') {
+          bool current() =>
+              !_disposed &&
+              !_missingDetachedOwner(event) &&
+              !_mergedInboxEventIds.contains(event.eventId);
+          voice = await LunaVoice.render(
+            event.conversationId,
+            event.eventId,
+            event.cardId,
+            event.aiSegments.first,
+            current: current,
+          );
+          if (!current()) continue;
+          if (voice == null && _foreground && _openCardId == event.cardId) {
+            onToast?.call('语音合成失败，已保留原文', isError: true);
+          }
+        }
+        historyChanged = _mergeSingleInboxEvent(event, voice) || historyChanged;
       }
       final lastDue = event.deliveryTiming?.lastOrNull?.deliverAtMs.toInt();
       if (!event.ok ||
@@ -522,7 +544,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
     );
   }
 
-  bool _mergeSingleInboxEvent(rust_proactive.BackgroundInboxEventDto event) {
+  bool _mergeSingleInboxEvent(
+    rust_proactive.BackgroundInboxEventDto event,
+    String? voicePath,
+  ) {
     // An older Android build could leave an unshown continuation in SQLite.
     if (event.kind == 'short_followup' ||
         LunaRustBridge.characterCard(event.cardId) == null) {
@@ -641,7 +666,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
       LunaStickerAttachment? sticker,
       String? quote,
       String? draft,
+      String? voice,
     }) => LunaChatMessage(
+      voicePath: voice,
       id: 'msg_${++_messageSeq}',
       sender: LunaMessageSender.ai,
       text: text,
@@ -658,7 +685,11 @@ extension _LunaBackgroundSync on LunaChatEngine {
       for (final (i, segment) in pre.indexed) ...[
         if (recall != null && i == recall.precedingSegments)
           bubble(draft: recall.draft),
-        bubble(text: segment.text, quote: segment.quoteId),
+        bubble(
+          text: segment.text,
+          voice: i == 0 ? voicePath : null,
+          quote: segment.quoteId,
+        ),
       ],
       if (photo != null) bubble(image: photo, quote: imageQuoteId),
       if (sticker != null) bubble(sticker: sticker, quote: imageQuoteId),

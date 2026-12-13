@@ -81,6 +81,7 @@ pub struct BackgroundInboxEventDto {
     pub user_message_id: Option<String>,
     pub user_text: Option<String>,
     pub user_sent_at_ms: Option<i64>,
+    pub voice_requested: Option<bool>,
     pub ai_segments: Vec<String>,
     pub post_image_segments: Vec<String>,
     pub reaction_emoji: Option<String>,

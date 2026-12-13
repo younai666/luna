@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64, PlatformInt64Util;
@@ -251,13 +252,18 @@ abstract final class LunaGroupBridge {
   appendMessage(
     String groupId,
     rust.GroupUserMessageInput input,
-    List<LunaPickedPhoto> photos,
-  ) => _withSnapshot(
+    List<LunaPickedPhoto> photos, {
+    Uint8List? voice,
+  }) => _withSnapshot(
     groupId,
     () => _withRust(() async {
       final List<LunaPickedPhoto> local;
       final rust.GroupMessageDto row;
+      final path = voice == null
+          ? null
+          : LunaChatStorage.voicePath(groupId, input.messageId, group: true);
       try {
+        if (path != null) await LunaChatStorage.saveVoice(path, voice!);
         local = await LunaChatStorage.persistGroupPhotos(
           groupId,
           photos,
@@ -268,12 +274,15 @@ abstract final class LunaGroupBridge {
           message: input,
         );
       } catch (_) {
-        if (photos.isNotEmpty) {
-          await LunaChatStorage.discardGroupPhotos(groupId, input.messageId);
+        if (photos.isNotEmpty || voice != null) {
+          await LunaChatStorage.discardGroupMedia(groupId, input.messageId);
         }
         rethrow;
       }
-      return (row: row, message: toChatMessage(row, localPhotos: local));
+      return (
+        row: row,
+        message: toChatMessage(row, localPhotos: local, voice: path),
+      );
     }),
   );
 
@@ -349,6 +358,7 @@ abstract final class LunaGroupBridge {
       rust.GroupReplyResultDto reply,
       List<LunaPickedPhoto> photos,
       bool archiveFailed,
+      String? voicePath,
     })
   >
   deliverReply({
@@ -358,6 +368,7 @@ abstract final class LunaGroupBridge {
     required int messageIndex,
     required int requestId,
     bool graceful = false,
+    ({String messageId, Uint8List bytes})? voice,
     ({String messageId, LunaPickedPhoto photo})? image,
   }) {
     Future<rust.GroupReplyResultDto> deliver({required bool imageSaved}) =>
@@ -370,45 +381,53 @@ abstract final class LunaGroupBridge {
           graceful: graceful,
           requestId: requestId,
         );
-    if (image == null) {
+    final id = image?.messageId ?? voice?.messageId;
+    if (id == null) {
       return _withRust(
         () async => (
           reply: await deliver(imageSaved: false),
           photos: const <LunaPickedPhoto>[],
           archiveFailed: false,
+          voicePath: null,
         ),
       );
     }
     return _withSnapshot(
       groupId,
       () => _withRust(() async {
-        final List<LunaPickedPhoto> saved;
+        List<LunaPickedPhoto> saved = const [];
+        String? voicePath;
         try {
-          saved = await LunaChatStorage.persistGroupPhotos(groupId, [
-            image.photo,
-          ], messageId: image.messageId);
+          if (image != null) {
+            saved = await LunaChatStorage.persistGroupPhotos(groupId, [
+              image.photo,
+            ], messageId: id);
+          } else if (voice != null) {
+            voicePath = LunaChatStorage.voicePath(groupId, id, group: true);
+            await LunaChatStorage.saveVoice(voicePath, voice.bytes);
+          }
         } on FileSystemException {
-          await LunaChatStorage.discardGroupPhotos(groupId, image.messageId);
+          await LunaChatStorage.discardGroupMedia(groupId, id);
           return (
             reply: await deliver(imageSaved: false),
             photos: const <LunaPickedPhoto>[],
             archiveFailed: true,
+            voicePath: null,
           );
         }
         var committed = false;
         try {
-          final reply = await deliver(imageSaved: true);
-          committed = reply.messages.any(
-            (row) => row.messageId == image.messageId,
-          );
+          final reply = await deliver(imageSaved: image != null);
+          committed = reply.messages.any((row) => row.messageId == id);
           return (
             reply: reply,
+            voicePath: committed ? voicePath : null,
             photos: committed ? saved : const <LunaPickedPhoto>[],
             archiveFailed: false,
           );
         } finally {
           if (!committed) {
-            await LunaChatStorage.discardGroupPhotos(groupId, image.messageId);
+            await LunaChatStorage.discardGroupMedia(groupId, id);
           }
         }
       }),
@@ -468,7 +487,9 @@ abstract final class LunaGroupBridge {
   static LunaChatMessage toChatMessage(
     rust.GroupMessageDto message, {
     List<LunaPickedPhoto> localPhotos = const [],
+    String? voice,
   }) => LunaChatMessage(
+    voicePath: message.recalled ? null : voice,
     id: message.messageId,
     sender: message.senderCardId == null
         ? LunaMessageSender.user
@@ -544,7 +565,11 @@ abstract final class LunaGroupBridge {
             row.messageId,
           );
         }
-        final message = toChatMessage(row, localPhotos: photos);
+        final message = toChatMessage(
+          row,
+          localPhotos: photos,
+          voice: existing?.voicePath,
+        );
         merged[row.messageId] = message;
         updates.add(message);
       }
@@ -566,6 +591,7 @@ abstract final class LunaGroupBridge {
     groupId,
     () => _withRust(() async {
       final previouslySaved = await LunaChatStorage.loadGroupMessages(groupId);
+      final voices = await LunaChatStorage.groupVoices(groupId);
       final photosById = {
         for (final message in previouslySaved)
           if (message.hasPhotos) message.id: message.photos,
@@ -597,7 +623,13 @@ abstract final class LunaGroupBridge {
             );
             if (archived.length > photos.length) photos = archived;
           }
-          messages.add(toChatMessage(row, localPhotos: photos));
+          messages.add(
+            toChatMessage(
+              row,
+              localPhotos: photos,
+              voice: voices[row.messageId],
+            ),
+          );
         }
         if (page.length < _pageSize) break;
         before = page.first.position;

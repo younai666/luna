@@ -295,6 +295,8 @@ class PrivateChatInsertionDto {
 }
 
 class PrivateChatMessageDto {
+  final String? voicePath;
+  final String? callId;
   final String id;
   final PrivateChatSender sender;
   final String text;
@@ -318,6 +320,8 @@ class PrivateChatMessageDto {
   final PrivateChatTimingDto? deliveryTiming;
 
   const PrivateChatMessageDto({
+    this.voicePath,
+    this.callId,
     required this.id,
     required this.sender,
     required this.text,
@@ -343,6 +347,8 @@ class PrivateChatMessageDto {
 
   @override
   int get hashCode =>
+      voicePath.hashCode ^
+      callId.hashCode ^
       id.hashCode ^
       sender.hashCode ^
       text.hashCode ^
@@ -370,6 +376,8 @@ class PrivateChatMessageDto {
       identical(this, other) ||
       other is PrivateChatMessageDto &&
           runtimeType == other.runtimeType &&
+          voicePath == other.voicePath &&
+          callId == other.callId &&
           id == other.id &&
           sender == other.sender &&
           text == other.text &&

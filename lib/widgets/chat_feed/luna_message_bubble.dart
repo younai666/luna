@@ -442,7 +442,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     final LunaChatMessage message = widget.message;
     if (message.isSystemEvent) return _groupNotice(message.text);
     final bool isSelecting = widget.isSelecting;
-    final bool canSelect = !isSelecting && widget.onLongPressSelect != null;
+    final bool canSelect =
+        message.voicePath == null &&
+        !isSelecting &&
+        widget.onLongPressSelect != null;
     final double maxWidth = MediaQuery.sizeOf(context).width * 0.78;
     final Key bubbleKey = message.isUser
         ? LunaChatFeed.userBubbleKey(message.id)
@@ -479,7 +482,14 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
 
     Widget buildBubbleCapsule({Key? key}) {
       final Widget? textChild;
-      if (isSelecting) {
+      if (message.voicePath case final path?) {
+        textChild = VoiceBubble(
+          key: ValueKey(path),
+          path: path,
+          text: message.text,
+          style: textStyle,
+        );
+      } else if (isSelecting) {
         textChild = _AiInlineSelectableText(
           key: ValueKey<String>(
             'sel_${message.id}_${widget.selectionSessionId}',
@@ -491,6 +501,21 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           maxWidth: math.max(40.0, maxWidth - 32.0),
           onDismiss: widget.onDismissSelection,
           onReply: widget.onReply,
+        );
+      } else if (message.callId != null) {
+        textChild = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            LunaGlyph.handset(color: foreground, size: 16),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                message.text,
+                key: canSelect ? _textKey : null,
+                style: textStyle,
+              ),
+            ),
+          ],
         );
       } else if (message.hasText) {
         final ranges = message.groupMentionRanges;

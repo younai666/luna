@@ -427,6 +427,8 @@ class LunaChatStorage {
       id: id,
       sender: message.sender,
       text: message.text,
+      voicePath: message.voicePath,
+      callId: message.callId,
       photos: message.photos,
       sticker: message.sticker,
       senderCardId: message.senderCardId,
@@ -556,6 +558,45 @@ class LunaChatStorage {
     );
   }
 
+  static String voicePath(String owner, String id, {bool group = false}) {
+    final dir = _sanitizeSegment(owner);
+    final clip = _sanitizeSegment(id);
+    return group
+        ? '$_groupMediaSubdir/$dir/$clip/voice.wav'
+        : '$_mediaSubdir/$dir/voice_$clip.wav';
+  }
+
+  static Future<File> voiceFile(String path) async {
+    final parts = path.split('/');
+    if (!(parts.length == 3 &&
+                parts.first == _mediaSubdir &&
+                parts.last.startsWith('voice_') &&
+                parts.last.endsWith('.wav') ||
+            parts.length == 4 &&
+                parts.first == _groupMediaSubdir &&
+                parts.last == 'voice.wav') ||
+        parts.any((part) => part != _sanitizeSegment(part))) {
+      throw const FormatException('语音路径无效');
+    }
+    final root = await _resolveStorageDir();
+    if (root == null) throw StateError('语音存储不可用');
+    return File(_joinHistoryPath(root, path));
+  }
+
+  static Future<void> saveVoice(String path, Uint8List bytes) =>
+      _queueMediaOperation(() async {
+        final file = await voiceFile(path);
+        await file.parent.create(recursive: true);
+        final temp = File('${file.path}.tmp');
+        try {
+          await temp.writeAsBytes(bytes, flush: true);
+          await temp.rename(file.path);
+        } on FileSystemException {
+          if (await temp.exists()) await temp.delete();
+          rethrow;
+        }
+      });
+
   /// Copies local photos into the same group-owned directory as Rust stickers.
   static Future<List<LunaPickedPhoto>> persistGroupPhotos(
     String groupId,
@@ -618,7 +659,28 @@ class LunaChatStorage {
     ];
   }
 
-  static Future<void> discardGroupPhotos(
+  static Future<Map<String, String>> groupVoices(String groupId) async {
+    _requireGroupId(groupId);
+    final root = await _resolveStorageDir();
+    if (root == null) return {};
+    final directory = Directory('$root/$_groupMediaSubdir/$groupId');
+    if (!await directory.exists()) return {};
+    // Enumerate the media directory off the UI isolate instead of one
+    // platform round trip for every archived photo or sticker.
+    return Isolate.run(() {
+      final voices = <String, String>{};
+      for (final entry in directory.listSync(followLinks: false)) {
+        if (entry is! Directory) continue;
+        final id = entry.path.split(_pathSeparator).last;
+        if (File('${entry.path}/voice.wav').existsSync()) {
+          voices[id] = voicePath(groupId, id, group: true);
+        }
+      }
+      return voices;
+    });
+  }
+
+  static Future<void> discardGroupMedia(
     String groupId,
     String messageId,
   ) async {
@@ -1019,6 +1081,8 @@ class LunaChatStorage {
         'recall': {'text': recall.text, 'atMs': recall.atMs},
       if (m.reactionEmoji != null && m.reactionEmoji!.trim().isNotEmpty)
         'reactionEmoji': m.reactionEmoji,
+      'voicePath': ?m.voicePath,
+      'callId': ?m.callId,
       if (m.photos.isNotEmpty) 'photos': m.photos,
       if (m.sticker != null) 'sticker': m.sticker,
     },
@@ -1122,6 +1186,10 @@ class LunaChatStorage {
       id: id,
       sender: sender,
       text: recall == null && !groupRecalled ? text : '',
+      voicePath: groupRecalled || recall != null
+          ? null
+          : entry['voicePath'] as String?,
+      callId: entry['callId'] as String?,
       senderCardId: entry['senderCardId'] as String?,
       senderName: entry['senderName'] as String?,
       mentionedCardIds: switch (entry['mentionedCardIds']) {

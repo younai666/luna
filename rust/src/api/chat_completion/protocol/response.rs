@@ -52,42 +52,23 @@ pub(super) fn extract_anthropic_reply(root: &Value) -> Option<String> {
 
 pub(super) fn extract_usage(protocol: ApiProtocol, root: &Value) -> Option<PromptUsage> {
     match protocol {
-        ApiProtocol::OpenAiCompatible => {
-            let usage = root.get("usage")?;
-            let input = usage
-                .get("prompt_tokens")
-                .and_then(Value::as_u64)
-                .or_else(|| usage.get("input_tokens").and_then(Value::as_u64));
-            let cached = usage
-                .get("prompt_tokens_details")
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(Value::as_u64)
-                .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64));
-            PromptUsage::from_openai_fields(input, cached)
-        }
+        ApiProtocol::OpenAiCompatible => PromptUsage::openai(&root["usage"]),
         ApiProtocol::Anthropic => {
             let usage = root.get("usage")?;
-            let read = usage.get("cache_read_input_tokens").and_then(Value::as_u64);
-            let create = usage.get("cache_creation_input_tokens").and_then(Value::as_u64);
-            if read.is_none() && create.is_none() {
-                return None;
-            }
-            let input = usage.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
-                + read.unwrap_or(0)
-                + create.unwrap_or(0);
-            (input > 0).then_some(PromptUsage {
-                cached_tokens: read.unwrap_or(0),
-                input_tokens: input,
-            })
+            let read = usage["cache_read_input_tokens"].as_u64();
+            let created = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            let input = usage["input_tokens"]
+                .as_u64()?
+                .checked_add(read.unwrap_or(0))?
+                .checked_add(created)?;
+            PromptUsage::new(input, read)
         }
         ApiProtocol::Gemini => {
             let meta = root.get("usageMetadata")?;
-            let input = meta.get("promptTokenCount").and_then(Value::as_u64)?;
-            let cached = meta.get("cachedContentTokenCount").and_then(Value::as_u64)?;
-            (input > 0).then_some(PromptUsage {
-                cached_tokens: cached,
-                input_tokens: input,
-            })
+            PromptUsage::new(
+                meta["promptTokenCount"].as_u64()?,
+                meta["cachedContentTokenCount"].as_u64(),
+            )
         }
     }
 }

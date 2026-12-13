@@ -1,0 +1,893 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data' show Endian;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:luna/luna_chat_engine.dart';
+import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/voice_call_screen.dart';
+import 'package:luna/screens/model_config_controls.dart';
+import 'package:luna/screens/voice_model_screen.dart';
+import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_voice.dart';
+import 'package:luna/services/voice_socket.dart';
+import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/widgets/liquid_glass_input_bar.dart';
+import 'package:luna/widgets/luna_voice_widgets.dart';
+
+const _config = VoiceConfig(
+  'https://example.invalid/v1',
+  'fixture',
+  'speech',
+  'listen',
+  {'card': (voice: 'river', speed: 1.2)},
+);
+const _channel = MethodChannel('com.luna.luna/voice');
+Uint8List _wav() {
+  final bytes = Uint8List(32044);
+  final view = ByteData.sublistView(bytes);
+  for (final e in {0: 'RIFF', 8: 'WAVEfmt ', 36: 'data'}.entries) {
+    bytes.setAll(e.key, e.value.codeUnits);
+  }
+  for (final e in {4: 32036, 16: 16, 24: 16000, 28: 32000, 40: 32000}.entries) {
+    view.setUint32(e.key, e.value, Endian.little);
+  }
+  for (final e in {20: 1, 22: 1, 32: 2, 34: 16, 44: 30000}.entries) {
+    view.setUint16(e.key, e.value, Endian.little);
+  }
+  return bytes;
+}
+
+class _VoiceWire extends StreamView<dynamic> implements WebSocket {
+  _VoiceWire(super.stream);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Speech extends DeepSeekSpeech {
+  _Speech(this.success)
+    : super(
+        const VoiceConfig('https://api.deepseek.com', 'fixture', '', '', {}),
+        'a',
+      );
+  final bool success;
+  final wire = StreamController<dynamic>();
+  final sent = <String>[];
+  @override
+  Future<WebSocket> open() async => _VoiceWire(wire.stream);
+  @override
+  void send(Map<String, dynamic> event) {
+    sent.add(event['event'] as String);
+    if (event['event'] == 'text') {
+      wire.add(Uint8List(4800));
+    } else {
+      if (success) wire.add('{"event":"finish","code":"success"}');
+      wire.close();
+    }
+  }
+}
+
+class _Live extends LiveConversation {
+  _Live()
+    : super(
+        const VoiceConfig(
+          'https://api.openai.com',
+          'fixture',
+          '',
+          '',
+          {},
+          realtime: 'gpt-realtime',
+        ),
+        'card',
+        caption: (_) {},
+        save: (text, user) async => fail('unexpected transcript'),
+        onFailure: fail,
+        onOpeningRejected: () {},
+      );
+  final sent = <String>[];
+  @override
+  void send(Map<String, dynamic> event) => sent.add(event['type'] as String);
+}
+
+class _Api extends RustLibApi {
+  int transcripts = 0, answers = 0, syntheses = 0;
+  final openings = <bool>[];
+  final cancelled = <int>[];
+  late final first = Completer<String>();
+  String? heard;
+  @override
+  int crateApiLunaCoreStartLunaRequest() => answers + 1;
+  @override
+  void crateApiLunaCoreCancelLunaRequest({required int id}) =>
+      cancelled.add(id);
+  @override
+  Future<String> crateApiVoiceTranscribeVoice({
+    required String base,
+    required String key,
+    required String model,
+    required List<int> audio,
+  }) async => heard ?? '语音${++transcripts}';
+  @override
+  Future<Uint8List> crateApiVoiceSynthesizeVoice({
+    required String base,
+    required String key,
+    required String model,
+    required String voice,
+    required double speed,
+    required String text,
+  }) async {
+    expect(voice, 'river');
+    expect(speed, 1.2);
+    syntheses++;
+    return _wav();
+  }
+
+  @override
+  Stream<String> crateApiChatCompletionCallVoiceCallReply({
+    required String cardId,
+    String? conversationId,
+    required List<ChatTurnInput> messages,
+    required int retainedStart,
+    required String localTime,
+    int? requestId,
+    required bool opening,
+  }) async* {
+    openings.add(opening);
+    yield ++answers == 1 ? await first.future : '第二句';
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Conversation extends Fake implements LunaChatEngine {
+  final lines = <String>[];
+  @override
+  Future<void> appendCallLine(
+    String card,
+    String call,
+    String text, {
+    required bool user,
+  }) async {
+    lines.add(text);
+  }
+
+  @override
+  LunaConversationSummary? conversationForCard(String cardId) => null;
+  @override
+  ({List<ChatTurnInput> turns, int start}) callHistory(
+    String card,
+    String call,
+  ) => (turns: <ChatTurnInput>[], start: 0);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late _Api api;
+  late List<String> calls;
+  setUp(() {
+    calls = [];
+    api = _Api();
+    LunaVoice.config.value = _config;
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call.method);
+      return switch (call.method) {
+        'permission' || 'play' || 'pcmDrain' => true,
+        'pcmStop' => 180,
+        'finish' => _wav(),
+        _ => null,
+      };
+    });
+  });
+  tearDown(() {
+    LunaVoice.config.value = null;
+    messenger.setMockMethodCallHandler(_channel, null);
+  });
+  test(
+    'native services, role voice IDs and model filters stay independent',
+    () {
+      expect(
+        VoiceProvider.of('https://api.deepseek.com.invalid'),
+        VoiceProvider.compatible,
+      );
+      expect(
+        VoiceProvider.of('https://api.deepseek.com/v1'),
+        VoiceProvider.deepSeek,
+      );
+      expect(
+        VoiceProvider.of('https://work.cn-beijing.maas.aliyuncs.com'),
+        VoiceProvider.ali,
+      );
+      expect(VoiceProvider.miniMax.canHear, isFalse);
+      final silicon = VoiceProvider.silicon;
+      expect(
+        silicon.voiceId('claire', silicon.tts),
+        'FunAudioLLM/CosyVoice2-0.5B:claire',
+      );
+      for (final id in ['deepseek-flash', 'gpt-realtime', 'gpt-4o']) {
+        expect(VoiceProvider.matches(id, synthesis: true), isFalse);
+        expect(VoiceProvider.matches(id, synthesis: false), isFalse);
+      }
+      expect(VoiceProvider.matches('speech-to-text', synthesis: true), isFalse);
+      expect(VoiceProvider.matches('whisper-1', synthesis: false), isTrue);
+      expect(VoiceProvider.matches('gpt-4o-mini-tts', synthesis: true), isTrue);
+      final slow = VoiceWave.withSpeed(_wav(), .5);
+      expect(VoiceWave.playbackSpeed(slow), .5);
+      expect(VoiceWave.parse(slow).seconds, 2);
+      expect(VoiceWave.parse(slow).peaks.first, 1);
+    },
+  );
+  testWidgets('Voice picker keeps its surface while reversing and closing', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: VoiceModelScreen(cardId: 'card')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField).first,
+      'https://api.deepseek.com',
+    );
+    await tester.pumpAndSettle();
+    final row = find.text('角色音色');
+    final panel = find.byKey(LunaModelPicker.panelKey);
+    double height() => tester.getSize(panel).height;
+    double sliderY() => tester.getTopLeft(find.byType(Slider)).dy;
+    final base = sliderY();
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    final opening = height();
+    expect(opening, greaterThan(0));
+    expect(sliderY(), greaterThan(base));
+    await tester.pumpAndSettle();
+    final full = height();
+    expect(opening, lessThan(full));
+
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    final closing = height();
+    expect(closing, inExclusiveRange(0, full));
+    expect(find.text('暗潮'), findsOneWidget);
+    expect(
+      find.descendant(of: panel, matching: find.text('海星')).hitTestable(),
+      findsNothing,
+    );
+    await tester.tap(row);
+    await tester.pump();
+    expect(height(), closeTo(closing, .01));
+    await tester.pumpAndSettle();
+    expect(height(), full);
+
+    await tester.tap(find.text('暗潮'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(height(), inExclusiveRange(0, full));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(sliderY(), base);
+    expect(find.text('暗潮'), findsOneWidget);
+  });
+  testWidgets(
+    'DeepSeek hides irrelevant fields and clears stale credentials on provider switch',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: VoiceModelScreen(cardId: 'card')),
+      );
+      await tester.pumpAndSettle();
+      final address = find.byType(TextField).first;
+      await tester.enterText(address, 'https://api.deepseek.com/v1');
+      await tester.pumpAndSettle();
+      expect(find.text('合成模型'), findsNothing);
+      expect(find.text('识别模型'), findsNothing);
+      expect(find.text('获取模型'), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField).at(1)).controller!.text,
+        isEmpty,
+      );
+      await tester.tap(find.text('海星'));
+      await tester.pumpAndSettle();
+      final panel = find.byKey(LunaModelPicker.panelKey);
+      expect(panel, findsOneWidget);
+      expect(
+        tester.getTopLeft(panel).dy,
+        greaterThan(tester.getBottomLeft(find.text('角色音色')).dy),
+      );
+      expect(
+        tester.getBottomLeft(panel).dy,
+        lessThan(tester.getTopLeft(find.byType(Slider)).dy),
+      );
+      expect(find.byType(PopupMenuItem<String>), findsNothing);
+      await tester.tap(find.text('暗潮'));
+      await tester.pumpAndSettle();
+      expect(find.text('暗潮'), findsOneWidget);
+      expect(panel, findsNothing);
+      await tester.enterText(address, 'https://api.openai.com/v1');
+      await tester.pumpAndSettle();
+      expect(find.text('通话模型'), findsOneWidget);
+      expect(find.text('沿用文本模型'), findsOneWidget);
+      expect(find.text('暗潮'), findsNothing);
+      await tester.tap(find.text('通话模型'));
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-realtime'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(find.text('通话模型'), findsOneWidget);
+    },
+  );
+  test('DeepSeek keeps the configured origin; native sessions use separate wire formats', () {
+    const deep = VoiceConfig(
+      'https://api.deepseek.com/v1',
+      'fixture',
+      'deepseek-flash',
+      'deepseek-flash',
+      {'a': (voice: 'tide', speed: 1.3)},
+    );
+    expect(
+      voiceSocketUri(deep, 'a').toString(),
+      'wss://api.deepseek.com/v1/tools/tts?voice_id=tide&format=pcm',
+    );
+    expect(deep.style('b').voice, 'stella');
+    for (final host in ['api.openai.com', 'dashscope.aliyuncs.com']) {
+      final origin = 'https://$host';
+      final p = VoiceProvider.of(origin);
+      final config = VoiceConfig.decode(
+        VoiceConfig(
+          origin,
+          'fixture',
+          p.tts,
+          p.stt,
+          {},
+          realtime: p.realtime(origin).first,
+        ).encode(),
+      );
+      expect(config.live, isTrue);
+      final uri = voiceSocketUri(config, 'a');
+      expect(uri.host, host);
+      expect(uri.queryParameters['model'], p.realtime(origin).first);
+      final session = liveSession(config, 'a', '记忆')['session'];
+      expect(session['instructions'], '记忆');
+      expect(
+        session['audio']['input']['format'][p == VoiceProvider.ali
+            ? 'sample_rate'
+            : 'rate'],
+        p == VoiceProvider.ali ? 16000 : 24000,
+      );
+    }
+  });
+  test('realtime saves only played speech and ignores late deltas and closed sessions', () async {
+    const config = VoiceConfig(
+      'https://api.openai.com',
+      'fixture',
+      'tts-1',
+      'whisper-1',
+      {},
+      realtime: 'gpt-realtime',
+    );
+    final saved = <String>[];
+    final session = LiveConversation(
+      config,
+      'a',
+      caption: (_) {},
+      save: (text, user) async {
+        saved.add(text);
+      },
+      onFailure: fail,
+      onOpeningRejected: () => fail('unexpected rejection'),
+    );
+    session.handle({'type': 'session.updated'});
+    session.handle({'type': 'input_audio_buffer.committed', 'item_id': 'late'});
+    void reply(String id) {
+      session.handle({
+        'type': 'response.created',
+        'response': {'id': id},
+      });
+      session.handle({
+        'type': 'response.output_audio.delta',
+        'response_id': id,
+        'delta': 'AQI=',
+      });
+      session.handle({
+        'type': 'response.output_audio_transcript.done',
+        'response_id': id,
+        'transcript': id,
+      });
+    }
+
+    void done(String id) => session.handle({
+      'type': 'response.done',
+      'response': {'id': id, 'status': 'completed'},
+    });
+    reply('打断');
+    session.handle({'type': 'input_audio_buffer.speech_started'});
+    done('打断');
+    reply('听完');
+    done('听完');
+    await Future<void>.delayed(Duration.zero);
+    expect(saved, isEmpty);
+    session.handle({
+      'type': 'conversation.item.input_audio_transcription.completed',
+      'item_id': 'late',
+      'transcript': '你好',
+    });
+    session.handle({
+      'type': 'conversation.item.input_audio_transcription.completed',
+      'item_id': 'late',
+      'transcript': '你好',
+    });
+    session.handle({'type': 'input_audio_buffer.committed', 'item_id': 'late'});
+    await Future<void>.delayed(Duration.zero);
+    session.close();
+    reply('挂断后');
+    done('挂断后');
+    expect(saved, ['你好', '听完']);
+    expect(
+      calls,
+      containsAllInOrder([
+        'pcmStart',
+        'pcm',
+        'pcmStop',
+        'pcmStart',
+        'pcm',
+        'pcmDrain',
+      ]),
+    );
+  });
+  test(
+    'late clip reads never interrupt a newer clip or restart after stop',
+    () async {
+      final first = Completer<Uint8List>();
+      final late = LunaVoice.playClip('old', () => first.future);
+      expect(await LunaVoice.playClip('latest', () async => _wav()), isTrue);
+      first.complete(_wav());
+      expect(await late, isFalse);
+      final next = LunaVoice.playClip('pending', () async => _wav());
+      await LunaVoice.stop();
+      expect(await next, isFalse);
+      expect(calls, ['play', 'stop']);
+      expect(LunaVoice.playing.value, isNull);
+    },
+  );
+  test(
+    'hanging up while connecting does not reopen the audio output',
+    () async {
+      final speech = _Speech(true);
+      final reply = speech.play(Stream.value('晚到的回复'), (_) {});
+      speech.close();
+      await expectLater(reply, throwsA('通话已结束'));
+      expect(calls, isEmpty);
+      expect(speech.sent, isEmpty);
+    },
+  );
+  test('DeepSeek streams two clauses through one socket, requiring a finish event and drain', () async {
+    final speech = _Speech(true);
+    final text = await speech.play(
+      Stream.fromIterable(['早啊。', '出门了吗？']),
+      (_) {},
+    );
+    expect(text, '早啊。出门了吗？');
+    expect(speech.sent, ['text', 'text', 'finish_text']);
+    expect(calls, ['pcmStart', 'pcm', 'pcm', 'pcmDrain']);
+    await expectLater(
+      _Speech(false).play(Stream.value('没播完。'), (_) {}),
+      throwsA('语音流提前结束'),
+    );
+  });
+  test(
+    'voice styles persist independently and waveform reflects PCM samples',
+    () {
+      final decoded = VoiceConfig.decode(_config.encode());
+      expect(decoded.style('card'), (voice: 'river', speed: 1.2));
+      expect(decoded.style('other').speed, 1);
+      final wave = VoiceWave.parse(_wav());
+      expect(wave.seconds, 1);
+      expect(wave.peaks.first, 1);
+      expect(wave.peaks.last, 0);
+      expect(() => VoiceWave.parse(Uint8List(7)), throwsFormatException);
+    },
+  );
+  test(
+    'owned WAV and transcript survive group sync, copies and deletion',
+    () async {
+      final root = await Directory.systemTemp.createTemp('voice_test');
+      LunaChatStorage.storageDirOverride = root.path;
+      addTearDown(() async {
+        LunaChatStorage.resetForTest();
+        await root.delete(recursive: true);
+      });
+      final dm = LunaChatStorage.voicePath('chat_1', 'mic_1');
+      final saving = LunaChatStorage.saveVoice(dm, _wav());
+      await LunaChatStorage.flushForBackup();
+      expect(
+        await (await LunaChatStorage.voiceFile(dm)).length(),
+        _wav().length,
+      );
+      await saving;
+      await LunaChatStorage.deleteConversationMedia('chat_1');
+      expect(await (await LunaChatStorage.voiceFile(dm)).exists(), isFalse);
+      final path = LunaChatStorage.voicePath('group_a', 'gmsg_1', group: true);
+      final message = LunaChatMessage(
+        id: 'gmsg_1',
+        text: '早安',
+        sender: LunaMessageSender.ai,
+        voicePath: path,
+        groupPosition: 1,
+      );
+      await LunaChatStorage.saveVoice(path, _wav());
+      await LunaChatStorage.saveGroupMessages('group_a', [
+        message.copyWith(reactionEmoji: '👍'),
+      ]);
+      expect(
+        (await LunaChatStorage.loadGroupMessages('group_a')).single.voicePath,
+        path,
+      );
+      expect((await LunaChatStorage.groupVoices('group_a'))['gmsg_1'], path);
+      await expectLater(
+        LunaChatStorage.voiceFile('luna_chat_media/../voice_x.wav'),
+        throwsFormatException,
+      );
+      await LunaChatStorage.discardGroupMedia('group_a', 'gmsg_1');
+      expect(await LunaChatStorage.groupVoices('group_a'), isEmpty);
+    },
+  );
+  testWidgets('model page shows the active character speed and masks its key', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: VoiceModelScreen(cardId: 'card')),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('语音模型'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 1.2);
+    expect(
+      tester
+          .widgetList<TextField>(find.byType(TextField))
+          .where((e) => e.obscureText)
+          .single
+          .controller!
+          .text,
+      'fixture',
+    );
+    await tester.tap(find.text('试听'));
+    await tester.pump();
+    expect(api.syntheses, 1);
+    expect(api.transcripts, 0);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('测试识别'));
+    await tester.pump();
+    expect(api.transcripts, 1);
+    expect(api.syntheses, 1);
+  });
+  testWidgets(
+    'switching to hold preserves draft; cancel, preview and send recognize only once',
+    (tester) async {
+      final draft = TextEditingController(text: '半句草稿');
+      addTearDown(draft.dispose);
+      final sent = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            bottomNavigationBar: LiquidGlassInputBar(
+              controller: draft,
+              onVoice: (text, bytes) async {
+                sent.add(text);
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('wave')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('按住说话'), findsOneWidget);
+      Future<void> hold(Offset delta) async {
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byType(VoiceHold)),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await gesture.moveBy(delta);
+        await tester.pump();
+        await gesture.up();
+        await tester.pump();
+      }
+
+      await hold(const Offset(0, -85));
+      expect(api.transcripts, 0);
+      expect(calls, contains('finish'));
+      await hold(const Offset(-86, 0));
+      expect(api.transcripts, 0);
+      await tester.tap(find.text('试听'));
+      await tester.pump();
+      expect(calls, contains('play'));
+      await tester.tap(find.text('发送'));
+      await tester.pump();
+      expect(sent, ['语音1']);
+      await hold(Offset.zero);
+      expect(sent, ['语音1', '语音2']);
+      await tester.tap(find.byKey(const ValueKey('keyboard')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('半句草稿'), findsOneWidget);
+    },
+  );
+  test(
+    'call history preserves channel changes without inventing a user turn',
+    () {
+      const messages = [
+        LunaChatMessage(
+          id: 'a',
+          sender: LunaMessageSender.ai,
+          text: '之前的电话',
+          callId: 'old',
+        ),
+        LunaChatMessage(
+          id: 'b',
+          sender: LunaMessageSender.user,
+          text: '方便吗',
+          voicePath: 'clip',
+        ),
+        LunaChatMessage(
+          id: 'c',
+          sender: LunaMessageSender.ai,
+          text: '可以打来',
+          sentAtMs: 3600000,
+          sentAtOffsetMinutes: 480,
+        ),
+        LunaChatMessage(
+          id: 'd',
+          sender: LunaMessageSender.user,
+          text: '听得到吗',
+          callId: 'new',
+        ),
+        LunaChatMessage(
+          id: 'e',
+          sender: LunaMessageSender.ai,
+          text: '听到了',
+          callId: 'new',
+        ),
+      ];
+      final before = LunaChatEngine.callTurns(messages.take(3), 'new');
+      final after = LunaChatEngine.callTurns(messages, 'new');
+      expect(before.map((m) => m.content), after.take(3).map((m) => m.content));
+      expect(after.map((m) => m.content), [
+        '[此前通话] 之前的电话',
+        '[语音条] 方便吗',
+        '[文字 1970-01-01T09:00:00] 可以打来',
+        '[本次通话] 听得到吗',
+        '听到了',
+      ]);
+      expect(LunaChatEngine.callTurns([], 'new'), isEmpty);
+    },
+  );
+  test('call clock changes to hours at exactly one hour', () {
+    expect(callDuration(Duration.zero), '00:00');
+    expect(callDuration(const Duration(seconds: 3599)), '59:59');
+    expect(callDuration(const Duration(hours: 1)), '01:00:00');
+    expect(callDuration(const Duration(seconds: 86399)), '23:59:59');
+  });
+  testWidgets(
+    'mini call survives navigation, restores and ends without popping chat',
+    (tester) async {
+      final chat = _Conversation();
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => VoiceCallLayer(child: child!),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: [
+                  TextButton(
+                    onPressed: () => VoiceCallLayer.dial(context, chat, 'card'),
+                    child: const Text('拨打'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const Scaffold(body: Text('其他页面')),
+                      ),
+                    ),
+                    child: const Text('切换'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('拨打'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('最小化通话'));
+      await tester.pumpAndSettle();
+      final tile = find.byKey(const Key('luna_mini_call'));
+      expect(tile, findsOneWidget);
+      expect(
+        find.descendant(of: tile, matching: find.textContaining(':')),
+        findsOneWidget,
+      );
+      final initial = tester.getCenter(tile);
+      await tester.drag(tile, const Offset(-160, 100));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(tile).dx, lessThan(initial.dx));
+      await tester.tap(find.text('切换'));
+      await tester.pumpAndSettle();
+      expect(find.text('其他页面'), findsOneWidget);
+      expect(tile, findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('挂断'), findsOneWidget);
+      expect(calls.where((c) => c == 'call'), hasLength(1));
+      expect(calls, isNot(contains('end')));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tile, findsOneWidget);
+      LunaVoice.events.add(const MethodCall('ended'));
+      await tester.pumpAndSettle();
+      expect(tile, findsNothing);
+      expect(find.text('其他页面'), findsOneWidget);
+      expect(LunaVoice.activeCall, isNull);
+    },
+  );
+  test(
+    'realtime greeting yields to speech, rejects late audio and never retries',
+    () {
+      final early = _Live();
+      early.handle({'type': 'input_audio_buffer.speech_started'});
+      early.greet();
+      expect(early.sent, isEmpty);
+      early.close();
+      final live = _Live();
+      live.greet();
+      live.greet();
+      live.handle({'type': 'input_audio_buffer.speech_started'});
+      live.handle({
+        'type': 'response.created',
+        'response': {'id': 'late'},
+      });
+      live.handle({
+        'type': 'response.audio.delta',
+        'response_id': 'late',
+        'delta': 'AQI=',
+      });
+      expect(live.sent, ['response.create', 'response.cancel']);
+      expect(calls, isNot(contains('pcmStart')));
+      live.close();
+      final rejected = _Live();
+      rejected.greet();
+      rejected.handle({
+        'type': 'error',
+        'error': {'event_id': 'luna_opening'},
+      });
+      rejected.greet();
+      expect(rejected.closed, isFalse);
+      expect(rejected.sent, ['response.create']);
+      rejected.close();
+    },
+  );
+
+  Future<_Conversation> dial(WidgetTester tester) async {
+    final chat = _Conversation();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (_, child) => VoiceCallLayer(child: child!),
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => VoiceCallLayer.dial(context, chat, 'card'),
+            child: const Text('拨打'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('拨打'));
+    await tester.pumpAndSettle();
+    expect(calls, contains('call'));
+    return chat;
+  }
+
+  testWidgets(
+    'connected call greets once, overlay access and restore do not redial',
+    (tester) async {
+      final chat = await dial(tester);
+      expect(calls, isNot(contains('requestOverlay')));
+      await tester.tap(find.text('开启跨应用小窗'));
+      expect(calls, contains('requestOverlay'));
+      LunaVoice.events.add(const MethodCall('overlay', false));
+      await tester.pump();
+      expect(find.text('开启跨应用小窗'), findsOneWidget);
+      LunaVoice.events.add(const MethodCall('overlay', true));
+      await tester.pump(const Duration(seconds: 1));
+      api.first.complete('你到家了？');
+      await tester.pump();
+      expect(find.text('开启跨应用小窗'), findsNothing);
+      expect(api.openings, [true]);
+      expect(chat.lines, ['你到家了？']);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      LunaVoice.events.add(const MethodCall('expand'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.byTooltip('挂断'), findsOneWidget);
+      expect(api.openings, [true]);
+      expect(calls.where((c) => c == 'call'), hasLength(1));
+      await tester.tap(find.byTooltip('挂断'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'early speech cancels the pending greeting before ASR; hangup cancels timer',
+    (tester) async {
+      await dial(tester);
+      LunaVoice.events.add(const MethodCall('candidate'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.openings, isEmpty);
+      LunaVoice.events.add(const MethodCall('ended'));
+      await tester.pumpAndSettle();
+      await dial(tester);
+      LunaVoice.events.add(const MethodCall('ended'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.openings, isEmpty);
+    },
+  );
+
+  testWidgets('even brief speech cancels an opening still in generation', (
+    tester,
+  ) async {
+    final chat = await dial(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.openings, [true]);
+    LunaVoice.events.add(const MethodCall('candidate'));
+    LunaVoice.events.add(MethodCall('brief', _wav()));
+    api.first.complete('不应播放');
+    await tester.pump();
+    expect(api.openings, [true, false]);
+    expect(api.syntheses, 1);
+    expect(chat.lines, ['语音1', '第二句']);
+    LunaVoice.events.add(const MethodCall('ended'));
+    await tester.pumpAndSettle();
+  });
+  testWidgets(
+    'call interruption drops stale speech, notification hangup stops future turns',
+    (tester) async {
+      final chat = await dial(tester);
+      Future<void> speak() async {
+        LunaVoice.events.add(const MethodCall('speech'));
+        LunaVoice.events.add(MethodCall('utterance', _wav()));
+        await tester.pump();
+      }
+
+      await speak();
+      expect(api.answers, 1);
+      api.heard = '嗯。';
+      LunaVoice.events.add(const MethodCall('candidate'));
+      LunaVoice.events.add(MethodCall('brief', _wav()));
+      await tester.pump();
+      expect(api.cancelled, isEmpty);
+      expect(api.answers, 1);
+      api.heard = null;
+      await speak();
+      api.first.complete('晚到的旧回复');
+      await tester.pump();
+      expect(api.cancelled, contains(1));
+      expect(api.syntheses, 1);
+      expect(chat.lines, ['语音1', '嗯。', '语音2', '第二句']);
+      LunaVoice.events.add(const MethodCall('ended'));
+      await tester.pumpAndSettle();
+      await speak();
+      expect(api.transcripts, 2);
+      expect(find.text('拨打'), findsOneWidget);
+    },
+  );
+}

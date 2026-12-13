@@ -1,3 +1,5 @@
+import 'package:luna/screens/voice_model_screen.dart';
+import 'package:luna/services/luna_voice.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -134,6 +136,19 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                   icon: (color) => LunaGlyph.photo(size: 20, color: color),
                   page: ImageModelConfigScreen(cardId: _cardId),
                   rimAngle: 0.32,
+                ),
+                const SizedBox(height: 16),
+                ValueListenableBuilder(
+                  valueListenable: LunaVoice.config,
+                  builder: (context, config, _) => _modelEntry(
+                    key: const Key('luna_voice_model_entry'),
+                    title: '语音模型',
+                    model: config?.label ?? '',
+                    icon: (color) =>
+                        LunaGlyph.voiceWave(size: 20, color: color),
+                    page: VoiceModelScreen(cardId: _cardId),
+                    rimAngle: -.18,
+                  ),
                 ),
               ],
             );

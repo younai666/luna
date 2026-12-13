@@ -385,16 +385,11 @@ pub(crate) async fn tick(
     Ok(result)
 }
 
-fn relation_strength(impression: &str, age_ms: i64) -> u64 {
-    let fresh = (14 * DAY - age_ms.max(0)).max(0) as u64 * 100 / (14 * DAY) as u64;
-    let negative = ["回避", "不对付", "疏远", "反感", "不喜欢", "敌对", "不熟"]
-        .iter()
-        .any(|hint| impression.contains(hint));
-    if negative {
-        100 - fresh / 2
-    } else {
-        100 + fresh * 2
-    }
+// Familiarity is a small tie-breaker, never a sentiment score. Explicit
+// mentions and the current activity still carry the conversation.
+fn familiarity(age_ms: i64) -> u64 {
+    let day = DAY as u64;
+    105 + 20 * day / (day + age_ms.max(0) as u64)
 }
 
 fn peer_weights<'a>(
@@ -407,20 +402,16 @@ fn peer_weights<'a>(
     at: i64,
 ) -> DbResult<Vec<(&'a Candidate, u64)>> {
     let mut relation = db.prepare_cached(
-        "SELECT impression,updated_at_ms FROM group_member_relations
+        "SELECT updated_at_ms FROM group_member_relations
          WHERE group_id=?1 AND from_card_id=?2 AND to_card_id=?3",
     )?;
     let mut available = Vec::new();
     for candidate in pool.iter().filter(|item| !used.contains(&item.card.id)) {
         let card = &candidate.card.id;
         let score = relation
-            .query_row(params![group, card, previous], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
+            .query_row(params![group, card, previous], |row| row.get::<_, i64>(0))
             .optional()?
-            .map_or(100, |(impression, updated)| {
-                relation_strength(&impression, at - updated)
-            });
+            .map_or(100, |updated| familiarity(at.saturating_sub(updated)));
         let mention = if mentions.contains(card) { 4 } else { 1 };
         available.push((candidate, candidate.weight * score * mention));
     }

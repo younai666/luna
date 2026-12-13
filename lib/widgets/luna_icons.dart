@@ -136,6 +136,47 @@ abstract final class LunaGlyphs {
     ], role: prism_icons.GlyphRole.detail),
   ]);
 
+  static const play = prism_icons.Glyph([
+    prism_icons.GlyphPath(
+      'M6.5 5.6C6.5 4.2 7.6 3.8 8.8 4.5L19 10.8C20 11.4 20 12.6 19 13.2L8.8 19.5C7.6 20.2 6.5 19.8 6.5 18.4Z',
+    ),
+  ]);
+  static const stop = prism_icons.Glyph([
+    prism_icons.GlyphBox(5, 5, 19, 19, 3),
+  ]);
+  static const captions = prism_icons.Glyph([
+    prism_icons.GlyphBox(2.5, 5, 21.5, 19, 3.4),
+    prism_icons.GlyphPath(
+      'M6.5 10L10 10M13.5 10L17.5 10M6.5 14L17.5 14',
+      role: prism_icons.GlyphRole.detail,
+    ),
+  ]);
+  static const microphone = prism_icons.Glyph([
+    prism_icons.GlyphBox(8.6, 2.5, 15.4, 14, 3.4),
+    prism_icons.GlyphPath(
+      'M5.2 11C5.2 20.1 18.8 20.1 18.8 11M12 18L12 21.5',
+      role: prism_icons.GlyphRole.line,
+    ),
+  ]);
+  static const muted = prism_icons.Glyph([
+    prism_icons.GlyphPath(
+      'M9 5.6C9.5 1.5 15.4 1.5 15.4 6L15.4 11M5.2 11C5.2 16.4 11 19.6 16 16.5M12 18L12 21.5M3 3L21 21',
+      role: prism_icons.GlyphRole.line,
+    ),
+  ]);
+  static const speaker = prism_icons.Glyph([
+    prism_icons.GlyphPath('M3 9L7 9L12 4.5L12 19.5L7 15L3 15Z'),
+    prism_icons.GlyphPath(
+      'M15.5 8.5C17.5 10.4 17.5 13.6 15.5 15.5M18.5 5.5C22 9.3 22 14.7 18.5 18.5',
+      role: prism_icons.GlyphRole.line,
+    ),
+  ]);
+  static const hangup = prism_icons.Glyph([
+    prism_icons.GlyphPath(
+      'M2.6 15.8C1.3 13.5 2 11.2 4.2 10C8.5 7.4 15.5 7.4 19.8 10C22 11.2 22.7 13.5 21.4 15.8L16.8 14.8L16.2 12.8C13.5 12.1 10.5 12.1 7.8 12.8L7.2 14.8Z',
+    ),
+  ]);
+
   static const prism_icons.Glyph handset = prism_icons.Glyph([
     prism_icons.GlyphPath(
       'M6.6 3.9C5.5 3.6 4.2 4.4 3.8 5.6C2.6 10.6 13.4 21.4 18.4 20.2'

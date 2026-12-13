@@ -363,6 +363,8 @@ abstract final class LunaPrivateChatStorage {
         id: message.id,
         sender: message.isUser ? PrivateChatSender.user : PrivateChatSender.ai,
         text: message.text,
+        voicePath: message.voicePath,
+        callId: message.callId,
         photos: [
           for (final photo in message.photos)
             PrivateChatPhotoDto(path: photo.path, name: photo.name),
@@ -432,6 +434,8 @@ abstract final class LunaPrivateChatStorage {
       id: row.id,
       sender: isUser ? LunaMessageSender.user : LunaMessageSender.ai,
       text: row.recall == null ? row.text : '',
+      voicePath: row.recall == null ? row.voicePath : null,
+      callId: row.callId,
       photos: [
         for (final photo in row.photos)
           LunaPickedPhoto(path: photo.path, name: photo.name),

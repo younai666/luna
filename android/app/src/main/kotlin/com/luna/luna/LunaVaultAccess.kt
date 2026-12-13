@@ -36,6 +36,7 @@ internal object LunaVaultAccess {
     private const val VAULT_CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
     private const val VAULT_GCM_TAG_BITS = 128
     private const val VAULT_FILE_NAME = "luna_vault_api_key.bin"
+    private const val VAULT_VOICE_FILE_NAME = "luna_vault_voice_api_key.bin"
     private const val VAULT_IMAGE_FILE_NAME = "luna_vault_image_api_key.bin"
     private const val VAULT_FORMAT_VERSION: Byte = 1
     private const val VAULT_KEY_SET_VERSION: Byte = 2
@@ -165,6 +166,7 @@ internal object LunaVaultAccess {
                 val name = file.name
                 if (name.endsWith(".tmp") &&
                     (name.startsWith("$VAULT_FILE_NAME.") ||
+                        name.startsWith("$VAULT_VOICE_FILE_NAME.") ||
                         name.startsWith("$VAULT_IMAGE_FILE_NAME.") ||
                         name.startsWith(AGREEMENT_VERSION_FILE)) &&
                     file.isFile
@@ -236,6 +238,7 @@ internal object LunaVaultAccess {
         context.noBackupFilesDir,
         when (slot) {
             "text" -> VAULT_FILE_NAME
+            "voice" -> VAULT_VOICE_FILE_NAME
             "image" -> VAULT_IMAGE_FILE_NAME
             else -> throw IllegalArgumentException("Unknown API key slot.")
         }

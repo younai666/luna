@@ -67,12 +67,15 @@ impl DialogueContext {
     pub(crate) fn compact(&mut self) {
         let mut seen = BTreeSet::new();
         self.recent_background.retain(|line| seen.insert(line.clone()));
-        self.observations.retain(|note| {
-            !self.impression.lines().any(|line| line.trim() == note) &&
-            !self.recent_background.iter().any(|line| line == note ||
-                line.split_once(" · ").and_then(|(_,s)|s.split_once('：')).is_some_and(|(label,text)|
-                    matches!(label,"相处边界"|"共同经历"|"已结束，勿追问"|"尚未结束，结果未知"|"你的近况") && text == note))
-        });
+        seen.extend(self.impression.lines().map(|line| line.trim().to_owned()));
+        for line in &self.recent_background {
+            if let Some(("相处边界" | "共同经历" | "已结束，勿追问" | "尚未结束，结果未知" | "你的近况", text)) =
+                line.split_once(" · ").and_then(|(_, entry)| entry.split_once('：'))
+            {
+                seen.insert(text.to_owned());
+            }
+        }
+        self.observations.retain(|note| seen.insert(note.clone()));
     }
 
     pub(crate) fn background_is_empty(&self) -> bool {

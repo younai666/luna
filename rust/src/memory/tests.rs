@@ -3230,7 +3230,7 @@ fn compact_context_preserves_attribution_and_explicit_evidence() {
     let mut ctx = super::DialogueContext {
         impression: "不吃香菜".into(),
         recent_background: vec!["2026-12-05 · 已结束，勿追问：周五面试".into(); 2],
-        observations: vec!["不吃香菜".into(),"周五面试".into(),"她不吃香菜".into(),"你近期自述：周五面试".into()],
+        observations: vec!["不吃香菜".into(),"周五面试".into(),"她不吃香菜".into(),"你近期自述：周五面试".into(),"她不吃香菜".into()],
         earlier_user_words: vec!["周五面试".into()],..Default::default()
     };
     ctx.compact();
@@ -3347,4 +3347,25 @@ fn archive_replaces_only_grounded_continuations_and_keeps_questions_out_of_facts
         ]
     );
     assert_eq!(observed.threads[0].message_ids.len(), 2);
+}
+
+#[test]
+fn old_shared_experience_survives_chatter_but_not_a_correction_or_archive() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store.ensure_role(CARD).unwrap();
+    store.write_with(|db| {
+        db.execute_batch("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<48)
+            INSERT INTO memories(card_id,note_id,kind,origin,topic,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+            SELECT 'moon','n'||i,1,0,'t'||i,CASE i WHEN 1 THEN '一起画了纸灯' ELSE '晚饭'||i END,'note'||i,'',CASE i WHEN 1 THEN 5 ELSE 3 END,i,i,i,'2026-12-02','2026-12-02' FROM ids;
+            INSERT INTO note_context(card_id,note_id,phase) SELECT card_id,note_id,'bond' FROM memories;")?;
+        Ok(())
+    }).unwrap();
+    let lines=||store.context(CARD,None,0,"2026-12-03","今天呢").unwrap().recent_background.join(" ");
+    let before=lines();
+    assert!(before.contains("一起画了纸灯") && before.contains("晚饭48"),"{before}");
+    store.write_with(|tx| {tx.execute("UPDATE memories SET topic='t1' WHERE note_id='n48'",[])?;Ok(())}).unwrap();
+    assert!(!lines().contains("一起画了纸灯"));
+    store.write_with(|tx| {tx.execute_batch("UPDATE memories SET topic='t48' WHERE note_id='n48'; UPDATE memories SET archived=1 WHERE note_id='n1';")?;Ok(())}).unwrap();
+    assert!(!lines().contains("一起画了纸灯"));
 }

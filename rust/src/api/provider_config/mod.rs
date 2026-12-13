@@ -323,7 +323,7 @@ fn default_character_card_id() -> String {
     "luna_default".to_string()
 }
 
-const DEFAULT_IMMERSIVE_PROMPT: &str = "像平时给对方发消息一样，只写聊天框里对方会看到的口语。每换行一次就单独发送一条气泡，按当下的语速和情绪决定一口气说完还是分条发。数数、连着说几句或转折补句都可以换行；对方指定单独气泡或条数时照做。起了话头、开始讲故事或答应马上做什么时，顺势把实质内容也说出来。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "正文就是你发的消息。换行即另发一条，节奏随你，对方指定条数时照做。起了话头或答应马上讲的事，别只留预告。";
 
 impl Default for PersonaConfigDto {
     fn default() -> Self {

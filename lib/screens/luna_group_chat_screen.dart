@@ -585,6 +585,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                               },
                             ),
                             LiquidGlassInputBar(
+                              key: ValueKey(_id),
                               controller: _composer,
                               focusNode: composerFocus,
                               inputFormatters: [_composer.backspaceFormatter],
@@ -593,6 +594,29 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                 _groups.noteComposerEdit(_id);
                               },
                               onSubmit: _ready ? _send : null,
+                              closeComposer: _closeComposer,
+                              onVoice: !_ready
+                                  ? null
+                                  : (text, bytes) async {
+                                      final quote = _draft?.quoteId;
+                                      final sent = await _groups.send(
+                                        _id,
+                                        LunaOutgoingMessage(
+                                          text: text,
+                                          replyToMessageId: quote,
+                                        ),
+                                        voice: bytes,
+                                      );
+                                      if (mounted &&
+                                          sent &&
+                                          quote != null &&
+                                          _draft?.quoteId == quote) {
+                                        setState(
+                                          () => _saveDraft(null, _photos),
+                                        );
+                                      }
+                                      return sent;
+                                    },
                               onMore: toggleMore,
                               onStickers: toggleStickers,
                               onComposerTap: _focusComposer,

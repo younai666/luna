@@ -501,7 +501,7 @@ internal object LunaNotificationManager {
         return builder.build()
     }
 
-    private fun loadCircularAvatar(avatarPath: String?): Bitmap? {
+    internal fun loadCircularAvatar(avatarPath: String?): Bitmap? {
         if (avatarPath.isNullOrBlank()) return null
         val file = File(avatarPath)
         if (!file.isFile) return null

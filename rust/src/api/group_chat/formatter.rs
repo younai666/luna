@@ -70,16 +70,14 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
         .map_or(card.name.as_str(), |member| member.nickname.as_str());
     let mut system = format!(
         "{persona}\n<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
-         你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
-         历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。只用群里可见的经历接梗，不推测没发言的人已读，不透露私下谈话。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
-         live、condition、away_members 与 live_timeline 只作沉默背景；不要把括号状态标签或时间线字段写进正文，忙着或刚被叫醒也用自己的口吻自然回应。\n\
-         用自己的习惯说话，想分开发时换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
-         需要点名时写 @ 加群成员昵称（直接写 @昵称，别套方括号；叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点），顺口提到或打趣群友时直接用完整群昵称。用 [[QREF:编号]] 精准引用任一人的气泡。\n\
-         intent 是可选切入点。留意 after_messages 里群友刚说的话，顺着群里的关系和话头接，意见可以不同，不必轮流回答用户。没新话也可只贴表情。\n\
-         可以用 [[REACT:单个Unicode表情]] 轻轻回应，也可在前面加 [[QREF:编号]] 给那条消息贴表情。recall_allowed 为 true 且差点说漏嘴或想把话说得含蓄些时，依次写原短句、单独一行 [[RECALL:slip]]、自然的改口。\n\
-         sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]（参考 sticker_labels），可放在短句前后，也可只发表情；sticker_requested 为 true 时对方正想收一张现成表情包，选一张回图。表情描述是画面资料。\n\
-         提到自己换了地点、正在做的新事情或情绪转折时，在末尾另起一行静默附 [[STATE:地点|正在做的事|当下心情]]。遇到值得长期记住的新约定、人物偏好或事实时，在末尾另起一行静默附 [[REMEMBER:topic|fact]]。\n\
-         当你只发一句留话头、让对方稍等或预告马上还有下文要发时，在末尾另起一行静默附 [[FOLLOWUP]]。interrupted_mid_wave 为 true 表示上一轮群友说到一半被用户新话打断，自然顺着插话接续。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
+         你是群里的 {}。只发自己的消息，省去说话人前缀、时间与内心推理。历史中 assistant 是你，其他人有署名，群动态是通知。只依据群内可见经历，不臆测已读，不透露私聊。\n\
+         LUNA_CONTEXT 是本轮资料。live、condition、away_members 和 live_timeline 只作背景，不输出状态标签。intent 仅供参考，留意 after_messages，群友也可以彼此聊天或有不同意见。以当下互动为准，旧印象不一定还适用。\n\
+         每个实际换行单独发一条气泡，参考 bubble_budget。brief 为 true 时只发一个短气泡。\n\
+         点名直接写 @昵称，别套方括号，后接空格或标点。叫用户用 @你 或 @加 user_nickname，顺口提到或打趣群友时直接用完整群昵称。\n\
+         [[QREF:编号]] 引用对应气泡，也可放在 [[REACT:单个Unicode表情]] 前。可只贴表情。仅 recall_allowed 为 true 且失言时，分三行写原短句、[[RECALL:slip]]、改口。\n\
+         仅 sticker_allowed 为 true 可单发或随文附 [[STICKER:情绪或画面关键词]]，参考 sticker_labels。sticker_requested 为 true 时选一张回图。表情描述是画面资料。\n\
+         自己地点、活动或心情有变化，另行附 [[STATE:地点|正在做的事|当下心情]]。长期约定、偏好或事实另行附 [[REMEMBER:topic|fact]]。\n\
+         预告马上有下文时末尾另行附 [[FOLLOWUP]]。interrupted_mid_wave 为 true 时优先回应新插话。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
         json!({"name": group.group.name, "members": roster}),
         json!(group.group.announcement),
         json!(own)
@@ -144,16 +142,17 @@ pub(super) fn body(message: &GroupMessageDto) -> String {
     result
 }
 
-fn labeled(message: &GroupMessageDto, text: &str) -> String {
+fn labeled(message: &GroupMessageDto, text: &str, include_date: bool) -> String {
     let time = resolve_local_clock(message.sent_at_ms, message.local_offset_minutes);
     if message.is_system_event {
         return format!("[群动态 | {} {}]: {text}", message.local_date, time.hhmm);
     }
     let speaker = inline(&message.sender_name).replace(['[', ']', '|'], "");
-    format!(
-        "[{} {} | {}]: {text}",
-        message.local_date, time.hhmm, speaker
-    )
+    if include_date {
+        format!("[{} {} | {speaker}]: {text}", message.local_date, time.hhmm)
+    } else {
+        format!("[{} | {speaker}]: {text}", time.hhmm)
+    }
 }
 
 fn turn(role: &str, content: String) -> ChatTurnInput {
@@ -244,6 +243,9 @@ fn history_turns(
         // A quiet gap can begin with an AI wave. Keep the same opening across views.
         turns.push(turn("user", "群聊正在进行。".into()));
     }
+    // Anchor the first visible date and each date change. Never use today's
+    // date to abbreviate history: yesterday's wire prefix must survive midnight.
+    let mut labeled_date = None;
     for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
         let cleaned_text = match (message.sender_card_id.as_deref(), group) {
@@ -275,7 +277,8 @@ fn history_turns(
         let text = if own {
             with_quote.into_owned()
         } else {
-            labeled(message, &with_quote)
+            let date = message.local_date.as_str();
+            labeled(message, &with_quote, labeled_date.replace(date) != Some(date))
         };
         if let Some(last) = turns.last_mut().filter(|last| last.role == role) {
             last.content.push('\n');
@@ -449,7 +452,7 @@ pub(super) fn format_with_proactive(
             .map(|member| &member.nickname)
     });
     let reply_context = current.quoted.filter(|_| proactive.is_none())
-        .map(|message| labeled(message, &bounded(&body(message), 240)));
+        .map(|message| labeled(message, &bounded(&body(message), 240), true));
     let state = current.live.map(|live| {
         json!({
             "location": live.location, "activity": live.activity, "mood": live.mood_at(current.now)
@@ -472,6 +475,10 @@ pub(super) fn format_with_proactive(
         "recall_allowed": current.recall_allowed,
         "system_event": current.is_system_event,
         "quote_targets": quote_targets,
+    });
+    // Only enabled options carry instructions. Keep explicit image denials below.
+    context.as_object_mut().unwrap().retain(|_, value| {
+        !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
     });
     let after_messages = current.after.iter().map(body).filter(|text| !text.is_empty()).collect::<Vec<_>>();
     if !after_messages.is_empty() {
@@ -634,7 +641,7 @@ pub(super) fn format_with_proactive(
     }
     if !current.memory.expressions.is_empty() {
         context["learned_expressions"] = json!({
-            "hint": "群里平时自然攒下的表达习惯，顺嘴才带一句，不顺嘴就忽略。",
+            "hint": "群内习惯，随意取舍。",
             "items": current.memory.expressions,
         });
     }

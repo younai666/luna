@@ -11,4 +11,5 @@ pub mod proactive;
 pub mod provider_config;
 pub mod reply_delivery;
 pub mod stickers;
+pub mod voice;
 pub mod web_search;

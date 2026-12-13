@@ -11,11 +11,12 @@ fn units(text: &str) -> usize {
 // Never discard a directive, a quote, a boundary or a search result.
 pub(super) fn prepare<'a>(
     turns: &'a [ChatTurnInput],
+    retained_start: u32,
     capacity: usize,
     system: &str,
     note: &mut Option<String>,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
-    let original = fit(turns, capacity, system, note.as_deref());
+    let original = fit(turns, retained_start, capacity, system, note.as_deref());
     let kept = original.as_ref().map_or(0, |window| window.len());
     if kept == turns.len()
         || note.is_none()
@@ -48,7 +49,7 @@ pub(super) fn prepare<'a>(
     }
     if trimmed {
         let lean = super::encode_context(fields);
-        if let Ok(window) = fit(turns, capacity, system, lean.as_deref()) {
+        if let Ok(window) = fit(turns, retained_start, capacity, system, lean.as_deref()) {
             if window.len() > kept {
                 *note = lean;
                 return Ok(window);
@@ -58,8 +59,9 @@ pub(super) fn prepare<'a>(
     original
 }
 
-pub(super) fn fit<'a>(
+fn fit<'a>(
     turns: &'a [ChatTurnInput],
+    retained_start: u32,
     capacity: usize,
     system: &str,
     tail: Option<&str>,
@@ -67,7 +69,15 @@ pub(super) fn fit<'a>(
     let reserve = (capacity / 8).clamp(512, 8192);
     let mut left =
         capacity.saturating_sub(reserve + units(system) + units(tail.unwrap_or_default()) + 64);
-    let mut start = turns.len();
+    // Flutter may page out the oldest rows before this pass. Anchor to the
+    // absolute bubble position, not the index in the current slice. Allow
+    // either speaker to open each block; only start on a user boundary.
+    const BLOCK: usize = 8;
+    let bubbles = |t: &ChatTurnInput| t.message_times.as_ref().map_or(1, |v| v.len().max(1));
+    let mut position = retained_start as usize % BLOCK + turns.iter().map(bubbles).sum::<usize>();
+    let budget = left;
+    let mut anchor = None;
+    let mut first = None;
     for (i, turn) in turns.iter().enumerate().rev() {
         let quotes: usize = turn
             .reply_quotes
@@ -87,17 +97,33 @@ pub(super) fn fit<'a>(
             break;
         };
         left = rest;
+        position -= bubbles(turn);
         // Never start a truncated window midway through an exchange. A followup
         // needs its user anchor as well as the last assistant delivery.
         if i == 0 || turn.role == "user" && turns[i - 1].role != "user" {
-            start = i;
+            first = Some((i, budget - rest));
+            if turn.role == "user" && position % BLOCK < 2 && turns.len() - i >= 2 * BLOCK {
+                anchor = first;
+            }
         }
     }
-    if start == turns.len() {
+    let Some((mut start, used)) = first else {
         return Err((
             0,
             "本轮消息与角色上下文超出模型容量，请缩短消息、减少图片或调整上下文长度".into(),
         ));
+    };
+    // Spend at most 1/12 of the fitted history on prefix stability. Do not
+    // evict a quote or image which would otherwise have fit.
+    if let Some((cut, kept)) = anchor {
+        if start > 0
+            && used - kept <= used / 12
+            && turns[start..cut]
+                .iter()
+                .all(|t| t.images.is_empty() && t.reply_quotes.as_ref().is_none_or(Vec::is_empty))
+        {
+            start = cut;
+        }
     }
     Ok(&turns[start..])
 }
@@ -122,15 +148,15 @@ mod tests {
             fields.insert("quote_targets".into(), "引用".into());
         }));
         let before = note.clone();
-        assert_eq!(prepare(&turns, 8192, "", &mut note).unwrap(), turns);
+        assert_eq!(prepare(&turns, 0, 8192, "", &mut note).unwrap(), turns);
         assert_eq!(before, note);
-        assert_eq!(prepare(&turns, 4096, "", &mut note).unwrap(), turns);
+        assert_eq!(prepare(&turns, 0, 4096, "", &mut note).unwrap(), turns);
         let kept = note.as_deref().unwrap();
         assert!(!kept.contains("learned_expressions"));
         for field in ["搜索结果", "不要叫小名", "引用"] {
             assert!(kept.contains(field));
         }
-        assert!(prepare(&turns, 4096, &"月".repeat(3500), &mut note).is_err());
+        assert!(prepare(&turns, 0, 4096, &"月".repeat(3500), &mut note).is_err());
     }
 
     #[test]
@@ -145,7 +171,7 @@ mod tests {
                  "recent_background":["相处边界：别叫小名","用户发的朋友圈：贝壳"],"earlier_user_words":["蓝色"]}));
             fields.insert("short_followup".into(), serde_json::json!({"wrap_up":true}));
         }));
-        assert_eq!(prepare(&turns, 4096, "", &mut note).unwrap(), turns);
+        assert_eq!(prepare(&turns, 0, 4096, "", &mut note).unwrap(), turns);
         let tail = note.unwrap();
         assert!(!tail.contains("闲聊"));
         for cue in ["别叫小名", "贝壳", "蓝色", "wrap_up"] {
@@ -169,6 +195,65 @@ mod tests {
         assert!(super::super::repeated_habit(&turns).is_none());
     }
     #[test]
+    fn overflow_reuses_an_exchange_boundary_without_dropping_quotes() {
+        let mut turns: Vec<_> = (0..103)
+            .map(|i| turn(if i % 2 == 0 { "user" } else { "assistant" }, 48))
+            .collect();
+        // At 60 units per row, 4096 - 512 - 64 admits at most 58 rows.
+        let first = fit(&turns[..101], 0, 4096, "", None).unwrap();
+        let next = fit(&turns, 0, 4096, "", None).unwrap();
+        assert!(std::ptr::eq(&first[0], &next[0]));
+        assert_eq!(next[0].role, "user");
+        assert!(next.len() >= 53);
+        turns[44].reply_quotes = Some(
+            serde_json::from_value(serde_json::json!([
+                {"source":"user","after_bytes":3,"text":"旧约定","image_count":0}
+            ]))
+            .unwrap(),
+        );
+        assert!(fit(&turns[..101], 0, 4096, "", None).unwrap()[0]
+            .reply_quotes
+            .is_some());
+        assert_eq!(fit(&turns, 0, 8192, "", None).unwrap(), turns);
+    }
+
+    #[test]
+    fn rolling_history_keeps_the_same_prefix_across_paging_and_coalescing() {
+        let mut turns = Vec::new();
+        let mut last = 0;
+        let mut changes = 0;
+        for round in 0usize..500 {
+            let mut user = turn("user", 48);
+            user.content.push_str(&round.to_string());
+            if round % 3 == 0 {
+                user.message_times = Some(vec![
+                    super::super::ChatMessageTimeInput {
+                        after_bytes: 6,
+                        sent_at: None,
+                    },
+                    super::super::ChatMessageTimeInput {
+                        after_bytes: user.content.len() as u32,
+                        sent_at: None,
+                    },
+                ]);
+            }
+            turns.push(user);
+            let window = prepare(&turns, 0, 8192, "", &mut None).unwrap();
+            let start = turns.len() - window.len();
+            let skip = round.saturating_sub(70);
+            let offset = 2 * skip + skip.div_ceil(3);
+            let paged = prepare(&turns[2 * skip..], offset as u32, 8192, "", &mut None).unwrap();
+            assert!(std::ptr::eq(window, paged));
+            assert!(window.len() >= turns.len().min(99));
+            assert_eq!(window[0].role, "user");
+            changes += usize::from(start != last);
+            last = start;
+            turns.push(turn("assistant", 48));
+        }
+        assert!(changes < 200, "{changes} prefix changes in 500 turns");
+    }
+
+    #[test]
     fn keeps_whole_turns_and_rebudgets_for_search_and_followup() {
         let turns = [
             turn("user", 2100),
@@ -176,12 +261,12 @@ mod tests {
             turn("user", 450),
             turn("assistant", 100),
         ];
-        assert_eq!(fit(&turns, 4096, "", None).unwrap().len(), 4);
+        assert_eq!(fit(&turns, 0, 4096, "", None).unwrap().len(), 4);
         assert_eq!(
-            fit(&turns, 4096, "", Some(&"月".repeat(500))).unwrap(),
+            fit(&turns, 0, 4096, "", Some(&"月".repeat(500))).unwrap(),
             &turns[2..]
         );
-        assert!(fit(&turns, 4096, &"月".repeat(3000), None).is_err());
-        assert!(fit(&[turn("user", 5000)], 4096, "", None).is_err());
+        assert!(fit(&turns, 0, 4096, &"月".repeat(3000), None).is_err());
+        assert!(fit(&[turn("user", 5000)], 0, 4096, "", None).is_err());
     }
 }

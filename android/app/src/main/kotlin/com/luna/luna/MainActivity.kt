@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val tasks = LunaChannelTasks(this)
+    private val voice = LunaVoiceBridge(this, tasks)
     private val backup = LunaBackupBridge(this, tasks)
     private val media = LunaMediaBridge(this, tasks)
     private val vault = LunaVaultBridge(this, tasks, media)
@@ -48,6 +49,7 @@ class MainActivity : FlutterActivity() {
             providerVpnObserver = ProviderVpnObserver(applicationContext)
         }
         updates.configure(flutterEngine)
+        voice.configure(flutterEngine)
         media.configure(flutterEngine)
         backup.configure(flutterEngine)
         vault.configure(flutterEngine)
@@ -72,6 +74,7 @@ class MainActivity : FlutterActivity() {
     override fun onStart() {
         super.onStart()
         LunaForegroundState.isAppInForeground = true
+        voice.hideWindow()
         // Silent, zero-jank background cache hygiene on launch/foreground.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
     }
@@ -79,6 +82,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         LunaForegroundState.isAppInForeground = true
+        voice.foreground()
         LunaForegroundState.activeRoleCardId?.let { activeId ->
             LunaNotificationManager.clearRoleNotification(this, activeId)
         }
@@ -89,6 +93,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         LunaForegroundState.isAppInForeground = false
+        voice.background()
         super.onStop()
         // Reclaim stale temporary images/tmp artifacts silently when backgrounded.
         media.scheduleSilentCacheMaintenance(vault::pruneTemporaryFiles)
@@ -109,6 +114,7 @@ class MainActivity : FlutterActivity() {
         providerVpnObserver?.close()
         providerVpnObserver = null
         tasks.isActivityDestroyed = true
+        voice.close()
         background.close()
         media.interruptPicker()
         updates.close()
@@ -121,6 +127,7 @@ class MainActivity : FlutterActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (voice.permissions(requestCode)) return
         if (requestCode == LunaBackgroundBridge.REQ_NOTIFICATION_PERMISSION) {
             background.onRequestPermissionsResult(requestCode, grantResults)
         } else {
@@ -140,6 +147,11 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent?, isWarmLaunch: Boolean) {
+        if (intent?.action == LunaCallService.OPEN) {
+            voice.expand()
+            setIntent(Intent(Intent.ACTION_MAIN))
+            return
+        }
         if (intent != null && media.acceptShareIntent(intent)) {
             // The bridge owns the URI references until the destination is chosen.
             // Consuming the activity intent prevents opening the picker again on recreation.

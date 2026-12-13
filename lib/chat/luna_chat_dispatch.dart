@@ -173,7 +173,12 @@ extension _LunaChatDispatch on LunaChatEngine {
         _ => '',
       };
       final body = [
-        if (text.isNotEmpty) text,
+        if (text.isNotEmpty)
+          msg.voicePath != null
+              ? '[语音] $text'
+              : msg.callId != null
+              ? '[通话] $text'
+              : text,
         if (msg.sticker case final sticker? when !msg.isRecalled)
           caption(sticker),
       ].join('\n');
@@ -456,9 +461,22 @@ extension _LunaChatDispatch on LunaChatEngine {
       });
       if (!_isCurrentReply(turn)) return;
     }
+    String? voice;
+    if (live.voiceRequested == true && segments.isNotEmpty) {
+      voice = await LunaVoice.render(
+        conversationId,
+        turn.id,
+        card.id,
+        segments.first.text,
+        current: () => _isCurrentReply(turn),
+      );
+      if (!_isCurrentReply(turn)) return;
+      if (voice == null) onToast?.call('语音合成失败，已保留原文', isError: true);
+    }
     _stageReply(
       turn,
       segments,
+      voicePath: voice,
       recall: recall,
       imageQuoteId: imageQuoteId,
       reactionEmoji: reaction,

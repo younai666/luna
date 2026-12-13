@@ -729,6 +729,7 @@ pub(super) async fn prepare_followup(
 
 fn finished_draft(result: GroupReplyResultDto) -> GroupPreparedReplyDto {
     GroupPreparedReplyDto {
+        voice_requested: None,
         next_message_index: result.messages.len() as u32,
         status: result.status,
         messages: result.messages,
@@ -985,7 +986,7 @@ async fn prepare_current(
         })
         .take(6)
         .collect();
-    let memory = {
+    let mut memory = {
         let store = store.clone();
         let group = group.to_owned();
         let card = card.to_owned();
@@ -1024,7 +1025,13 @@ async fn prepare_current(
         request.is_some(),
         plan_ref.image_attempts.as_deref().unwrap_or_default(),
     );
-    let prompt = formatter::format(
+    if crate::api::voice::available() {
+        let media = store.data_dir().with_file_name("luna_group_media").join(group);
+        memory.recent_voice_senders = window.messages.iter().rev().take(8)
+            .filter(|row| !row.recalled && media.join(&row.message_id).join("voice.wav").is_file())
+            .map(|row| row.sender_name.clone()).collect();
+    }
+    let mut prompt = formatter::format(
         &persona,
         &context.details,
         &window.messages,
@@ -1054,6 +1061,7 @@ async fn prepare_current(
             self_followup: plan_ref.self_followup,
         },
     );
+    let voice_enabled = crate::api::voice::guide(&mut prompt.system);
     let Some(raw) = provider
         .reply(group, card, &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
         .await
@@ -1068,6 +1076,7 @@ async fn prepare_current(
             GroupReplyStatus::Failed,
         );
     };
+    let (voice, raw) = crate::api::voice::choice(&raw, voice_enabled);
     let persona_reply = formatter::clean_reply(&raw, &persona, &context.details);
     let mut parsed = group_directive_draft(&persona_reply);
     let state_update = parsed.take_state_update();
@@ -1141,10 +1150,12 @@ async fn prepare_current(
             }
             !piece.is_text() || !piece.content.is_empty()
         });
-        pace_group_bubbles(&mut pieces, |text| {
-            social::mention_ranges(text, card, &context.details)
-        });
-        if !plan.self_followup
+        if !voice {
+            pace_group_bubbles(&mut pieces, |text| {
+                social::mention_ranges(text, card, &context.details)
+            });
+        }
+        if !voice && !plan.self_followup
             && !context.user.is_system_event
             && !pieces.iter().any(|piece| piece.recalled)
         {
@@ -1230,6 +1241,7 @@ async fn prepare_current(
             .collect();
         let followup = !plan.self_followup && !messages.is_empty() && requested_followup;
         let draft = GroupPreparedReplyDto {
+            voice_requested: (voice && messages.first().is_some_and(|r| !r.recalled && !r.content.is_empty())).then_some(true),
             status: GroupReplyStatus::Sent,
             messages,
             next_message_index: 0,

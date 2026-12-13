@@ -107,7 +107,7 @@ void main() {
     const prefs = {_groupId: (pinned: true, readThrough: 'msg_81')};
     await LunaChatStorage.saveGroupListPreferences(prefs);
     expect(await LunaChatStorage.loadGroupListPreferences(), prefs);
-    await LunaChatStorage.discardGroupPhotos(_groupId, 'gmsg_camera');
+    await LunaChatStorage.discardGroupMedia(_groupId, 'gmsg_camera');
     expect(
       await LunaChatStorage.loadGroupPhotos(_groupId, 'gmsg_camera'),
       isEmpty,

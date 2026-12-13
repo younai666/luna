@@ -22,7 +22,7 @@ pub(super) fn runtime_context(
         context.insert(
             "learned_expressions".into(),
             serde_json::json!({
-                "hint": "平时顺手积累的说话习惯，这轮顺嘴才自然带一句，不顺嘴直接忽略。",
+                "hint": "过往习惯，随意取舍。",
                 "items": memory.learned_expressions,
             }),
         );

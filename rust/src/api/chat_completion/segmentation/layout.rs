@@ -307,9 +307,18 @@ pub(in super::super) fn group_clause_cut(
     natural_cut(text, 51, &mention_ranges(text))
 }
 
+pub(super) const LONG_BUBBLE: usize = 42;
+
+pub(super) fn is_overlong(text: &str) -> bool {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .nth(LONG_BUBBLE - 1)
+        .is_some()
+}
+
 /// Local fallback split for overlong single-line non-protected bubbles.
 pub(super) fn overlong_split(text: &str) -> Option<Vec<String>> {
-    if protected(text) || text.chars().filter(|c| !c.is_whitespace()).count() < 42 {
+    if protected(text) || !is_overlong(text) {
         return None;
     }
     const MAX_PARTS: usize = 8;
@@ -317,11 +326,11 @@ pub(super) fn overlong_split(text: &str) -> Option<Vec<String>> {
     while parts.len() < MAX_PARTS {
         let Some(index) = parts
             .iter()
-            .position(|part| natural_cut(part, 42, &[]).is_some())
+            .position(|part| natural_cut(part, LONG_BUBBLE, &[]).is_some())
         else {
             break;
         };
-        let cut = natural_cut(&parts[index], 42, &[])?;
+        let cut = natural_cut(&parts[index], LONG_BUBBLE, &[])?;
         let left = parts[index][..cut].trim().to_owned();
         let right = parts[index][cut..].trim().to_owned();
         if left.is_empty() || right.is_empty() {

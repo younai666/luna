@@ -1,0 +1,532 @@
+//! One configured origin serves clips and calls. No audio
+//! history, provider keys or raw upstream errors are retained here.
+use super::provider_config::{normalize_and_validate_endpoint, provider_http_client, ApiProtocol};
+use serde_json::{json, Value};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use zeroize::Zeroizing;
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+const MARKER: &str = "[[VOICE]]";
+const LIMIT: usize = 8 * 1024 * 1024;
+
+pub fn set_voice_available(available: bool) {
+    ENABLED.store(available, Ordering::Relaxed);
+}
+
+pub(crate) fn available() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn guide(system: &mut String) -> bool {
+    let enabled = available();
+    if enabled {
+        system.push_str("\n通常用文字。按你的习惯、当下情境和对方意愿，想亲口说时在回复开头加 [[VOICE]]。仅第一条按原文读出，后续为文字。");
+    }
+    enabled
+}
+
+pub(crate) fn choice(text: &str, enabled: bool) -> (bool, String) {
+    let spoken = enabled && text.trim_start().starts_with(MARKER);
+    (spoken, text.replace(MARKER, ""))
+}
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::RequestBuilder;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Provider {
+    Compatible,
+    DeepSeek,
+    Ali,
+    Volcano,
+    MiniMax,
+    Eleven,
+}
+struct Service {
+    provider: Provider,
+    root: String,
+    key: Zeroizing<String>,
+}
+impl Service {
+    fn new(base: String, key: String) -> Result<Self, String> {
+        let key = Zeroizing::new(key);
+        if key.trim().is_empty() {
+            return Err("请输入语音密钥".into());
+        }
+        let ep = normalize_and_validate_endpoint(ApiProtocol::OpenAiCompatible, base);
+        if !ep.is_valid {
+            return Err(ep.error_message);
+        }
+        let url = url::Url::parse(&ep.normalized_base_url).map_err(|_| "语音地址无效")?;
+        if !ep.is_loopback && url.scheme() != "https" {
+            return Err("语音服务需要 HTTPS".into());
+        }
+        let provider = match url.host_str().unwrap_or_default() {
+            "api.deepseek.com" => Provider::DeepSeek,
+            "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => Provider::Ali,
+            h if h.ends_with(".maas.aliyuncs.com") => Provider::Ali,
+            "openspeech.bytedance.com" => Provider::Volcano,
+            "api.minimaxi.com" | "api.minimax.io" => Provider::MiniMax,
+            "api.elevenlabs.io" => Provider::Eleven,
+            _ => Provider::Compatible,
+        };
+        let root = if provider == Provider::Compatible {
+            ep.models_endpoint
+                .strip_suffix("/models")
+                .ok_or("语音地址无效")?
+                .to_owned()
+        } else {
+            url.origin().ascii_serialization()
+        };
+        Ok(Self {
+            provider,
+            root,
+            key,
+        })
+    }
+    fn request(&self, path: &str) -> Result<RequestBuilder, String> {
+        let client = provider_http_client()?;
+        let url = format!("{}/{path}", self.root);
+        let req = if path == "models" {
+            client.get(url)
+        } else {
+            client.post(url)
+        }
+        .timeout(Duration::from_secs(35));
+        let key = self.key.trim();
+        Ok(match self.provider {
+            Provider::Eleven => req.header("xi-api-key", key),
+            Provider::Volcano => req.header("X-Api-Key", key).header(
+                "X-Api-Request-Id",
+                crate::background_inbox::unique_id("voice"),
+            ),
+            _ => req.bearer_auth(key),
+        })
+    }
+}
+
+async fn receive(req: reqwest::RequestBuilder) -> Result<Vec<u8>, String> {
+    let mut response = req.send().await.map_err(|error| {
+        if error.is_timeout() {
+            "语音请求超时"
+        } else {
+            "无法连接语音服务"
+        }
+    })?;
+    if !response.status().is_success() {
+        return Err(match response.status().as_u16() {
+            401 | 403 => "请检查语音密钥和模型权限".into(),
+            404 => "请检查语音地址和模型名称".into(),
+            429 => "语音服务受限，请检查额度或稍后再试".into(),
+            status => format!("语音服务 HTTP {status}"),
+        });
+    }
+    super::provider_config::read_bounded_bytes(&mut response, 2 * LIMIT + 4096)
+        .await
+        .map_err(|reason| {
+            if reason == "size_limit" {
+                "语音响应过大"
+            } else {
+                "语音传输中断"
+            }
+            .to_owned()
+        })
+}
+
+pub async fn voice_models(base: String, key: String) -> Result<Vec<String>, String> {
+    let raw = receive(Service::new(base, key)?.request("models")?).await?;
+    let root: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无效")?;
+    let mut ids: Vec<_> = root["data"]
+        .as_array()
+        .ok_or("模型列表无效")?
+        .iter()
+        .filter_map(|v| v["id"].as_str().map(str::to_owned))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+fn pcm_wav(pcm: &[u8]) -> Result<Vec<u8>, String> {
+    if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() + 44 > LIMIT {
+        return Err("无效语音数据".into());
+    }
+    let mut wav =
+        b"RIFF0000WAVEfmt \x10\0\0\0\x01\0\x01\0\xc0\x5d\0\0\x80\xbb\0\0\x02\0\x10\0data".to_vec();
+    wav[4..8].copy_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    wav.extend((pcm.len() as u32).to_le_bytes());
+    wav.extend(pcm);
+    Ok(wav)
+}
+fn frames(raw: &[u8], ali: bool) -> Result<Vec<u8>, String> {
+    let mut pcm = Vec::new();
+    let mut done = false;
+    for line in std::str::from_utf8(raw)
+        .map_err(|_| "语音流损坏")?
+        .lines()
+        .map(str::trim)
+    {
+        let data = line.strip_prefix("data:").unwrap_or(line).trim();
+        if data.is_empty()
+            || data == "[DONE]"
+            || data.starts_with(':')
+            || data.starts_with("event:")
+            || data.starts_with("id:")
+        {
+            continue;
+        }
+        let v: Value = serde_json::from_str(data).map_err(|_| "语音流无效")?;
+        let frame = if ali {
+            if v.get("output").is_none() {
+                return Err("百炼合成失败".into());
+            }
+            done |= v["output"]["finish_reason"] == "stop";
+            &v["output"]["audio"]["data"]
+        } else {
+            match v["code"].as_i64() {
+                Some(0) => (),
+                Some(20000000) => done = true,
+                _ => return Err("豆包合成失败".into()),
+            };
+            &v["data"]
+        };
+        if let Some(part) = frame.as_str() {
+            STANDARD
+                .decode_vec(part, &mut pcm)
+                .map_err(|_| "语音数据损坏")?;
+        }
+    }
+    if !done {
+        return Err("语音流提前结束".into());
+    }
+    pcm_wav(&pcm)
+}
+
+pub async fn synthesize_voice(
+    base: String,
+    key: String,
+    model: String,
+    voice: String,
+    speed: f64,
+    text: String,
+) -> Result<Vec<u8>, String> {
+    let service = Service::new(base, key)?;
+    let p = service.provider;
+    if !(0.5..=2.).contains(&speed)
+        || (model.trim().is_empty() && p != Provider::DeepSeek)
+        || voice.trim().is_empty()
+        || text.trim().is_empty()
+        || text.chars().count() > 4096
+    {
+        return Err("检查音色、语速或文字长度".into());
+    }
+    let req = synthesis_request(&service, &model, &voice, speed, &text)?;
+    let raw = receive(req).await?;
+    decode_speech(p, raw)
+}
+fn synthesis_request(
+    service: &Service,
+    model: &str,
+    voice: &str,
+    speed: f64,
+    text: &str,
+) -> Result<RequestBuilder, String> {
+    let req = match service.provider {
+        Provider::Compatible => service.request("audio/speech")?.json(&json!({
+            "model":model, "voice":voice, "speed":speed, "input":text, "response_format":"wav"
+        })),
+        Provider::DeepSeek => service.request("v1/tools/tts")?.json(&json!({
+            "text":text, "voice_id":voice, "format":"pcm"
+        })),
+        Provider::Ali => service.request("api/v1/services/aigc/multimodal-generation/generation")?
+            .header("X-DashScope-SSE", "enable").json(&json!({
+                "model":model, "input":{"text":text, "voice":voice, "language_type":"Auto"}
+            })),
+        Provider::Volcano => service.request("api/v3/tts/unidirectional/sse")?
+            .header("X-Api-Resource-Id",model).json(&json!({
+                "user":{"uid":"luna"}, "req_params":{"text":text,"speaker":voice,
+                "audio_params":{"format":"pcm","sample_rate":24000,"speech_rate":((speed-1.0)*100.0).round() as i32}}
+            })),
+        Provider::MiniMax => service.request("v1/t2a_v2")?.json(&json!({
+            "model":model, "text":text, "stream":false, "output_format":"hex",
+            "voice_setting":{"voice_id":voice,"speed":speed},
+            "audio_setting":{"format":"wav","channel":1,"sample_rate":24000}
+        })),
+        Provider::Eleven => {
+            if !voice.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'_' || c==b'-') {
+                return Err("请填写有效的音色 ID".into());
+            }
+            service.request(&format!("v1/text-to-speech/{voice}?output_format=pcm_24000"))?
+                .json(&json!({"model_id":model,"text":text}))
+        }
+    };
+    Ok(req)
+}
+
+fn decode_speech(p: Provider, raw: Vec<u8>) -> Result<Vec<u8>, String> {
+    let bytes = match p {
+        Provider::Ali | Provider::Volcano => return frames(&raw, p == Provider::Ali),
+        // A streamed WAV may have unknown chunk sizes. Android's extractor needs a
+        // finalized file, so build its RIFF header after receiving all PCM frames.
+        Provider::DeepSeek | Provider::Eleven => return pcm_wav(&raw),
+        Provider::MiniMax => {
+            let v: Value = serde_json::from_slice(&raw).map_err(|_| "合成响应无效")?;
+            let hex = v["data"]["audio"]
+                .as_str()
+                .filter(|s| s.is_ascii() && s.len() % 2 == 0)
+                .ok_or("MiniMax 合成失败")?;
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<u8>, _>>()
+                .map_err(|_| "合成音频损坏")?
+        }
+        _ => raw,
+    };
+    if bytes.len() > LIMIT || !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
+        return Err("语音服务未返回有效 WAV".into());
+    }
+    Ok(bytes)
+}
+
+pub async fn transcribe_voice(
+    base: String,
+    key: String,
+    model: String,
+    audio: Vec<u8>,
+) -> Result<String, String> {
+    let service = Service::new(base, key)?;
+    let p = service.provider;
+    if audio.len() > LIMIT
+        || (model.trim().is_empty() && p != Provider::DeepSeek)
+        || !audio.starts_with(b"RIFF")
+        || audio.get(8..12) != Some(b"WAVE")
+        || model.contains(['\r', '\n'])
+    {
+        return Err("无效录音或模型".into());
+    }
+    let req = recognition_request(&service, &model, audio)?;
+    let raw = receive(req).await?;
+    let root: Value = serde_json::from_slice(&raw).map_err(|_| "转写接口响应无效")?;
+    let text = match p {
+        Provider::Ali => &root["choices"][0]["message"]["content"],
+        Provider::Volcano => &root["result"]["text"],
+        _ => &root["text"],
+    }
+    .as_str()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .ok_or("未识别到语音")?;
+    if text.chars().count() > 8000 {
+        return Err("转写文字过长".into());
+    }
+    Ok(text.to_owned())
+}
+
+fn recognition_request(
+    service: &Service,
+    model: &str,
+    audio: Vec<u8>,
+) -> Result<RequestBuilder, String> {
+    let req = match service.provider {
+        Provider::MiniMax => return Err("该服务仅支持语音合成".into()),
+        Provider::Ali => service.request("compatible-mode/v1/chat/completions")?.json(&json!({
+            "model":model, "messages":[{"role":"user","content":[{"type":"input_audio",
+            "input_audio":{"data":format!("data:audio/wav;base64,{}",STANDARD.encode(audio))}}]}]
+        })),
+        Provider::Volcano => service.request("api/v3/auc/bigmodel/flash")?
+            .header("X-Api-Resource-Id",model).header("X-Api-Sequence","-1").json(&json!({
+                "user":{"uid":"luna"}, "audio":{"data":STANDARD.encode(audio)}, "request":{"model_name":"bigmodel"}
+            })),
+        _ => {
+            let (route,field)=match service.provider {
+                Provider::Eleven => ("v1/speech-to-text","model_id"),
+                Provider::DeepSeek => ("v1/tools/asr",""),
+                _ => ("audio/transcriptions","model"),
+            };
+            let boundary=crate::background_inbox::unique_id("luna");
+            let mut body=Vec::new();
+            if !field.is_empty() {
+                body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{model}\r\n").bytes());
+            }
+            body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n").bytes());
+            body.extend(audio);
+            body.extend(format!("\r\n--{boundary}--\r\n").bytes());
+            service.request(route)?.header("Content-Type",format!("multipart/form-data; boundary={boundary}")).body(body)
+        }
+    };
+    Ok(req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn voice_choice_is_explicit_and_never_leaks_into_text() {
+        assert_eq!(
+            choice(" [[VOICE]]在路上\n快到了", true),
+            (true, " 在路上\n快到了".into())
+        );
+        assert_eq!(choice("[[VOICE]]你好", false), (false, "你好".into()));
+        assert!(!choice("我想听语音", true).0);
+    }
+
+    #[test]
+    fn deepseek_uses_tools_without_text_models_or_speed() {
+        let service =
+            Service::new("https://api.deepseek.com/v1/".into(), "fixture".into()).unwrap();
+        let tts = synthesis_request(&service, "deepseek-flash", "tide", 1.2, "早安")
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(tts.url().as_str(), "https://api.deepseek.com/v1/tools/tts");
+        assert_eq!(
+            serde_json::from_slice::<Value>(tts.body().unwrap().as_bytes().unwrap()).unwrap(),
+            json!({"text":"早安","voice_id":"tide","format":"pcm"})
+        );
+        let wav = decode_speech(service.provider, vec![1, 2, 3, 4]).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[4..8], &40u32.to_le_bytes());
+        assert_eq!(&wav[24..28], &24000u32.to_le_bytes());
+        assert_eq!(&wav[40..44], &4u32.to_le_bytes());
+        assert_eq!(&wav[44..], &[1, 2, 3, 4]);
+        let asr = recognition_request(&service, "deepseek-flash", b"RIFF0000WAVE".to_vec())
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(asr.url().path(), "/v1/tools/asr");
+        let form = std::str::from_utf8(asr.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert!(
+            form.contains("name=\"file\"")
+                && !form.contains("model")
+                && !form.contains("deepseek-flash")
+        );
+    }
+    #[test]
+    fn native_requests_keep_their_origin_and_auth() {
+        for (host, path, auth) in [
+            (
+                "dashscope.aliyuncs.com",
+                "/api/v1/services/aigc/multimodal-generation/generation",
+                "authorization",
+            ),
+            (
+                "openspeech.bytedance.com",
+                "/api/v3/tts/unidirectional/sse",
+                "x-api-key",
+            ),
+            (
+                "api.elevenlabs.io",
+                "/v1/text-to-speech/voice",
+                "xi-api-key",
+            ),
+            ("api.minimaxi.com", "/v1/t2a_v2", "authorization"),
+            (
+                "api.deepseek.com.example.org",
+                "/v1/audio/speech",
+                "authorization",
+            ),
+        ] {
+            let service = Service::new(format!("https://{host}"), "fixture".into()).unwrap();
+            let request = synthesis_request(&service, "model", "voice", 1.0, "hi")
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(request.url().host_str(), Some(host));
+            assert_eq!(request.url().path(), path);
+            assert!(request.headers().contains_key(auth));
+            assert_eq!(
+                request.headers().contains_key("authorization"),
+                auth == "authorization"
+            );
+        }
+    }
+    #[test]
+    fn pcm_frames_require_terminal_success_and_even_samples() {
+        for (ali, data, done) in [
+            (
+                true,
+                "data: {\"output\":{\"audio\":{\"data\":\"AQI=\"}}}",
+                "data: {\"output\":{\"finish_reason\":\"stop\"}}",
+            ),
+            (
+                false,
+                "{\"code\":0,\"data\":\"AQI=\"}",
+                "{\"code\":20000000}",
+            ),
+        ] {
+            assert!(frames(data.as_bytes(), ali).is_err());
+            let wav = frames(format!("{data}\n{data}\n{done}\n").as_bytes(), ali).unwrap();
+            assert_eq!(&wav[44..], &[1, 2, 1, 2]);
+            assert_eq!(&wav[24..28], &24000u32.to_le_bytes());
+        }
+        assert!(pcm_wav(&[0]).is_err());
+    }
+    #[tokio::test]
+    async fn speech_and_recognition_share_one_endpoint_without_a_catalog_request() {
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", server.local_addr().unwrap());
+        let worker = tokio::spawn(async move {
+            for (route, response) in [
+                ("speech", "RIFF0000WAVE"),
+                ("transcriptions", r#"{"text":" 早安 "}"#),
+            ] {
+                let mut socket = BufReader::new(server.accept().await.unwrap().0);
+                let mut header = String::new();
+                while !header.ends_with("\r\n\r\n") {
+                    assert_ne!(socket.read_line(&mut header).await.unwrap(), 0);
+                }
+                assert!(header.starts_with(&format!("POST /v1/audio/{route} ")));
+                let lower = header.to_ascii_lowercase();
+                assert!(lower.contains("authorization: bearer fixture"));
+                let length = lower
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut body = vec![0; length];
+                socket.read_exact(&mut body).await.unwrap();
+                if route == "speech" {
+                    let data: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(
+                        data,
+                        json!({"input":"早安","model":"speak","voice":"soft","speed":1.25,"response_format":"wav"})
+                    );
+                } else {
+                    let form = String::from_utf8(body).unwrap();
+                    assert!(
+                        lower.contains("multipart/form-data; boundary=")
+                            && form.contains("\r\n\r\nlisten\r\n")
+                            && form.contains("RIFF0000WAVE")
+                    );
+                }
+                socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let wav = synthesize_voice(
+            base.clone(),
+            "fixture".into(),
+            "speak".into(),
+            "soft".into(),
+            1.25,
+            "早安".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            transcribe_voice(base, "fixture".into(), "listen".into(), wav)
+                .await
+                .unwrap(),
+            "早安"
+        );
+        worker.await.unwrap();
+    }
+}

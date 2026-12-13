@@ -107,6 +107,8 @@ class LunaChatMessage {
     this.text = '',
     this.photos = const <LunaPickedPhoto>[],
     this.sticker,
+    this.voicePath,
+    this.callId,
     this.senderCardId,
     this.senderName,
     this.mentionedCardIds = const [],
@@ -139,6 +141,8 @@ class LunaChatMessage {
 
   /// Group history keeps the sender's name even after a card is removed.
   final String? senderCardId;
+  final String? voicePath;
+  final String? callId;
   final String? senderName;
   final List<String> mentionedCardIds;
   final bool isMentionAll;
@@ -227,6 +231,8 @@ class LunaChatMessage {
       id: id,
       sender: sender,
       text: text ?? this.text,
+      voicePath: voicePath,
+      callId: callId,
       photos: photos ?? this.photos,
       sticker: sticker,
       senderCardId: senderCardId ?? this.senderCardId,

@@ -197,6 +197,7 @@ pub struct GroupReplyResultDto {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupPreparedReplyDto {
+    pub voice_requested: Option<bool>,
     pub status: GroupReplyStatus,
     pub messages: Vec<GroupMessageDto>,
     pub next_message_index: u32,

@@ -299,6 +299,7 @@ pub struct ReplySegmentQuoteDto {
 /// Live chat completion result returned to Flutter UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatReplyResultDto {
+    pub voice_requested: Option<bool>,
     /// Exact visible bubble reserved for delivery-time event acknowledgement.
     pub checkin_delivery: Option<String>,
     pub followup_delay_sec: Option<u32>,
@@ -545,7 +546,7 @@ pub(crate) async fn complete_chat_internal(
         Ok(Ok(Ok(data))) => data,
         _ => { memory_unavailable = true; (false, Vec::new()) }
     };
-    let full_system = chat_system_with_stickers(
+    let mut full_system = chat_system_with_stickers(
         &system_persona,
         is_image_provider_ready_internal(&card_id),
         sticker_ready,
@@ -563,6 +564,8 @@ pub(crate) async fn complete_chat_internal(
     );
     let quote_catalog = reply_targets.catalog(&clean_turns);
     let memory_command = forget_request.is_some() || remember_request;
+    let social = followup.is_none() && !memory_command && !history_recall;
+    let voice_enabled = social && super::voice::guide(&mut full_system);
     let lookup = (followup.is_none() && !memory_command)
         .then(|| search_grounding::plan(&clean_turns, query))
         .flatten();
@@ -679,7 +682,7 @@ pub(crate) async fn complete_chat_internal(
     let unavailable = &mut memory_unavailable;
     let (result, searched) = if let Some(state) = followup {
         let mut tail = Some(short_followup_tail(state, fields));
-        let result = match window::prepare(turns, context_length, system, &mut tail) {
+        let result = match window::prepare(turns, retained_start, context_length, system, &mut tail) {
             Ok(window) => {
                 chat.complete_followup_with_usage(system, window, tail.as_deref().expect("short_followup is required"))
                     .await
@@ -706,7 +709,7 @@ pub(crate) async fn complete_chat_internal(
                 }
             }),
             move |mut note: Option<String>| async move {
-                let window = window::prepare(turns, context_length, system, &mut note)?;
+                let window = window::prepare(turns, retained_start, context_length, system, &mut note)?;
                 chat.complete_with_usage(system, window, note.as_deref())
                     .await
             },
@@ -719,10 +722,11 @@ pub(crate) async fn complete_chat_internal(
         Ok((status_code, raw_text, usage)) => {
             let (cached_input_tokens, total_input_tokens) = usage.map_or((None, None), |usage| {
                 (
-                    Some(usage.cached_tokens.min(u32::MAX as u64) as u32),
+                    usage.cached_tokens.map(|count| count.min(u32::MAX as u64) as u32),
                     Some(usage.input_tokens.min(u32::MAX as u64) as u32),
                 )
             });
+            let (voice, raw_text) = super::voice::choice(&raw_text, voice_enabled);
             let mut parsed = parse_model_reply(&raw_text);
             if closing { parsed.followup = None; }
             let requested_sticker = parsed.sticker_keyword.is_some();
@@ -777,7 +781,6 @@ pub(crate) async fn complete_chat_internal(
                 reply.memory_unavailable = memory_unavailable;
                 return reply;
             }
-            let social = followup.is_none() && !memory_command && !history_recall;
             let sent_sticker = !current_stickers.is_empty();
             if social {
                 if let (Some(id), Some(message)) = (
@@ -823,26 +826,32 @@ pub(crate) async fn complete_chat_internal(
                     memory_unavailable |= !matches!(committed, Ok(Ok(())));
                 }
             let image_gen_request = parsed.image_gen_request;
-            let mut plan = segmentation::ReplyPlan::new(
+            // Authored line breaks separate a recording from a text follow-up.
+            // A spoken sentence should never be split on a comma or given a typo.
+            let make_plan = if voice { segmentation::ReplyPlan::authored } else { segmentation::ReplyPlan::new };
+            let mut plan = make_plan(
                 parsed.visible,
                 parsed.post_image,
                 parsed.image_quote_slot,
                 image_gen_request.is_some() || sticker.is_some(),
                 parsed.recall.filter(|_| allow_recall && !searched),
             );
-            plan.refine(request_id, |input| async move {
-                chat.complete_json_once(
-                    segmentation::SYSTEM,
-                    &input,
-                    segmentation::MAX_OUTPUT_TOKENS,
-                ).await
-            }).await;
+            if !voice {
+                plan.refine(request_id, |input| async move {
+                    chat.complete_json_once(
+                        segmentation::SYSTEM,
+                        &input,
+                        segmentation::MAX_OUTPUT_TOKENS,
+                    ).await
+                }).await;
+            }
             let mut delivery = plan.finish(&reply_targets);
             if followup.is_none()
                 && !memory_command
                 && !history_recall
                 && !searched
                 && !closing
+                && !voice
                 && !careful
                 && delivery.recall_directive.is_none()
             {
@@ -932,6 +941,7 @@ pub(crate) async fn complete_chat_internal(
                 });
             }
             ChatReplyResultDto {
+                voice_requested: (voice && recall_directive.is_none() && !segments.is_empty()).then_some(true),
                 checkin_delivery,
                 followup_delay_sec,
                 followup_sustain: parsed.followup.map(|command| command.sustain),
@@ -1065,21 +1075,21 @@ fn chat_system_with_stickers(
 fn stable_chat_system(base: &str, image_ready: bool) -> String {
     const IMAGE: &str = r#"
 <image_gen>
-对方要自拍、发图、改图或重发，或你答应拍照、自拍、发图时，就在同一轮直接附上 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]。动图用 [[GEN_GIF:{"prompt":"英文连贯动作描述","img2img":false}]]。画面贴合角色外貌和要求，有参考图要沿用时设 img2img 为 true。图片由指令实际投递，前面可以接一句，后面的话等图发出再送。
+对方要图、自拍、改图、重发图片或你答应发图时，当轮附 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]；动图用 [[GEN_GIF:{"prompt":"英文连贯动作描述","img2img":false}]]。符合人设和要求，沿用参考图设 img2img 为 true。指令处投递，后文随图发出。
 </image_gen>"#;
 
     format!(r#"{base}
 
 <system_protocols>
-所有 [[...]] 和 LUNA_CONTEXT 都是内部协议；对方看到的正文只有角色自然发出的聊天文字。
+[[...]] 和 LUNA_CONTEXT 是内部协议，不写进正文。
 <react>
-想给对方这条消息贴表情时用 [[REACT:单个Unicode表情]]，可搭配正文，也可只贴表情。互道晚安或告别后，或你已经收尾、对方只是应声时，可以只贴一个表情或只发 [[SILENT]]。若 last_reply_reacted 为真且对方只是应声，或对方明确让你不用回，优先静默。有新话题就接话。
+[[REACT:单个Unicode表情]] 可单发或配文字。告别或收尾后的应声可只贴表情或 [[SILENT]]；若 last_reply_reacted 为真且只是应声，或对方明确不用回，优先静默。新话题照常聊。
 </react>
 {WEB_SEARCH_GUIDANCE}{image}
 <memory_and_context>
 {context}
 {quotes}
-平时直接聊。确实聊过的旧事缺了关键细节时，可单独发一次 [[MEM_SEARCH:一两个具体关键词]] 翻本地原话。可换近义词，或用 [[MEM_SEARCH:关键词|起始日期|结束日期]] 限定范围（YYYY-MM-DD，只按日期查时关键词留空）。有 memory_search_done 就直接接话，想不起来也可以照实说。续发和记忆管理轮跳过回查。
+确实聊过的旧事缺细节时，可单发一次 [[MEM_SEARCH:关键词]] 查本地原话，也可用 [[MEM_SEARCH:关键词|起始日期|结束日期]]（YYYY-MM-DD，仅查日期时关键词留空）。有 memory_search_done、续发或管理记忆时不再查。不确定就直说。
 {remember}
 {checkin}
 </memory_and_context>
@@ -1092,9 +1102,9 @@ fn stable_chat_system(base: &str, image_ready: bool) -> String {
 <time_and_pace>
 {local_time}
 {timeline}
-状态、日程和 live_timeline 仅作背景，正文不写字段或状态标签。顺着眼前的话和自己的性格回应，长短随意，不必每次都安慰、给建议或反问。按自己的习惯换行分气泡，短句不硬拆。
-确有下一步、需要隔一会儿再说时，末尾附 [[FOLLOWUP]]。对方要你持续说或剧情连续推进时，可附 [[FOLLOWUP:sustain]]。short_followup 表示接着自己刚才的话往下说，wrap_up 为真就自然收尾。
-live_timeline 是你此刻的生活状态。正常聊天中你确实换了地方、改了安排或心情明显转折时，在正文后另起一行写 [[STATE:地点|正在做的事|当下心情]]（有明显变化时可在末尾追加 |忙闲|精力|情绪走向 三项，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset），只记自己的变化。若有 turn_override，在沿用角色身份、口吻与边界的前提下遵照该轮补充要求。
+live_timeline 只作背景，不输出状态标签。turn_override 是本轮补充，以人设和边界为准。
+确有下文要稍后说，末尾附 [[FOLLOWUP]]；应要求持续说或剧情连续时用 [[FOLLOWUP:sustain]]。short_followup 接着自己上句说，wrap_up 为真时收尾。
+自己换地点、改安排或心情明显转折才另起一行附 [[STATE:地点|正在做的事|当下心情]]。可追加 |忙闲|精力|情绪走向，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset。
 </time_and_pace>
 </system_protocols>"#,
         image = if image_ready { IMAGE } else { "" },
@@ -1411,6 +1421,7 @@ fn err_reply(
     reasoning_effort: ReasoningEffort,
 ) -> ChatReplyResultDto {
     ChatReplyResultDto {
+        voice_requested: None,
         checkin_delivery: None,
         followup_delay_sec: None,
         followup_sustain: None,
@@ -1439,3 +1450,5 @@ fn err_reply(
 
 #[cfg(test)]
 mod tests;
+
+pub mod call;
