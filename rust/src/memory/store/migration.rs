@@ -27,7 +27,9 @@ const MEMORY_CONTEXT_VERSION: i64 = STICKER_HISTORY_VERSION + 1;
 const GROUP_PHOTO_DESC_VERSION: i64 = MEMORY_CONTEXT_VERSION + 1;
 const GROUP_HISTORY_CUT_VERSION: i64 = GROUP_PHOTO_DESC_VERSION + 1;
 const EXPRESSION_VERSION: i64 = GROUP_HISTORY_CUT_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = EXPRESSION_VERSION + 1;
+const CONTINUITY_VERSION: i64 = EXPRESSION_VERSION + 1;
+const CONTINUITY_INDEX_VERSION: i64 = CONTINUITY_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = CONTINUITY_INDEX_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -306,6 +308,11 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
         }
     }
     tx.execute_batch(include_str!("continuity.sql"))?;
+    // v23 indexes and v24 Moments tables add no executable schema.
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS memories_dm_recent ON memories(card_id,source_at_ms DESC,row_id DESC)
+        WHERE retired=0 AND archived=0 AND source_scope='dm';
+        CREATE INDEX IF NOT EXISTS context_phase ON note_context(card_id,phase,note_id);
+        CREATE INDEX IF NOT EXISTS moments_author ON moments(author,id DESC);")?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -330,6 +337,7 @@ pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<(
          DROP TABLE IF EXISTS note_context;
          DROP VIEW hidden_group_memory_sources;
          DROP INDEX group_messages_own_recent;
+         DROP INDEX memories_dm_recent;
          DROP INDEX memories_group_daily;
          DROP TABLE group_member_relations;
          DROP TABLE group_lore;

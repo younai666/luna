@@ -220,7 +220,8 @@ fn cached_private_plan_controls_timing_but_its_text_stays_out_of_the_group_promp
     store.write_with(|db| {
         seed(db)?;
         let date = resolve_local_clock(now, 0).local_date;
-        let mut slot = group_wake_plan(db, card, now, 0)?.slots[1].clone();
+        let base = group_wake_plan(db, card, now, 0)?;
+        let mut slot = base.slots[find_slot_index(&base.slots, 18 * 60)].clone();
         slot.start_minute = 0;
         slot.end_minute = 1440;
         slot.condition.availability = Availability::Available;
@@ -295,7 +296,7 @@ fn relationships_and_peer_mentions_weight_awake_followups() {
                 cached_plan: false, weight: 100,
             })
         }).collect::<DbResult<Vec<_>>>()?;
-        db.execute("INSERT INTO group_member_relations VALUES(?1,'card_0','first','总能接住对方的梗',?2)", params![GROUP, now])?;
+        db.execute("INSERT INTO group_member_relations VALUES(?1,'card_0','first','总能听懂对方的梗',?2)", params![GROUP, now])?;
         let plain = peer_weights(db, GROUP, &pool, "first", &HashSet::new(), &[], now)?;
         assert_eq!((plain[0].1, plain[1].1), (30_000, 10_000));
         let ping = peer_weights(db, GROUP, &pool, "first", &HashSet::new(), &["card_1".into()], now)?;

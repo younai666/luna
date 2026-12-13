@@ -64,9 +64,12 @@ pub(crate) fn group_dialogue_context(
     };
     let group_scope = format!("group:{group_id}");
     let before = query.before_ms;
-    let active = "m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+    let current = super::current_state(":before");
+    let active = format!(
+        "m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
          AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
-         AND m.source_at_ms<:before";
+         AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {current})"
+    );
     let group_fact = format!(
         "m.source_scope<>'dm' AND (m.source_scope=:group_scope OR (m.kind=0 AND m.emotion<4))
          AND {UNWITHDRAWN_GROUP_NOTE}"
@@ -249,9 +252,10 @@ fn add_group_memory(
 pub(super) fn recent_group_updates(
     db: &Connection,
     card: &str,
-    before: i64,
+    query: &RecallQuery,
     cutoff: i64,
-) -> DbResult<Vec<String>> {
+) -> DbResult<(Vec<String>, Vec<String>)> {
+    let before = query.before_ms;
     let mut statement = db.prepare_cached(
         "SELECT m.group_id,g.name,m.turn_id,substr(m.content,1,1200), (
              SELECT substr(t.content,1,1200) FROM group_messages t
@@ -283,32 +287,50 @@ pub(super) fn recent_group_updates(
         ))
     })?;
     let mut seen_turns = BTreeSet::new();
-    let mut counts = BTreeMap::<_, usize>::new();
-    let mut updates = Vec::new();
+    let mut candidates = Vec::new();
     for row in rows {
         let (id, name, turn, own, topic) = row?;
         let Some(own) = group_excerpt(&own, 100) else {
             continue;
         };
-        let count = counts.entry(id.clone()).or_default();
-        if *count == 3 || !seen_turns.insert((id, turn)) {
-            continue;
-        }
-        *count += 1;
         let label = group_citation(&name);
         let detail = topic
             .as_deref()
             .filter(|topic| ForgetTarget::from_request(topic).is_none())
             .and_then(|topic| group_excerpt(topic, 60));
-        updates.push(match detail {
+        let line = match detail {
             Some(detail) => format!("{label} 对方聊到「{detail}」，你说「{own}」"),
             None => format!("{label} 你说「{own}」"),
-        });
+        };
+        let hit = query.keywords.grade(&line, false);
+        let score = if hit.precise { hit.relevance } else { 0.0 };
+        candidates.push((hit.precise, score, id, turn, line));
+    }
+    // Stable sort keeps recency on ties; apply per-group limits after ranking.
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+    let mut counts = BTreeMap::<_, usize>::new();
+    let mut updates = Vec::new();
+    let mut ambient = Vec::new();
+    let explicit = query.raw_text.contains("群里") || query.raw_text.contains("群聊");
+    for (precise, _, id, turn, line) in candidates {
+        let count = counts.entry(id.clone()).or_default();
+        if *count == 3 || !seen_turns.insert((id, turn)) {
+            continue;
+        }
+        *count += 1;
+        if explicit || precise {
+            updates.push(line);
+        } else if updates.is_empty() {
+            ambient.push(line);
+            break;
+        } else {
+            break;
+        }
         if updates.len() == MAX_RECALL {
             break;
         }
     }
-    Ok(updates)
+    Ok((updates, ambient))
 }
 
 pub(in crate::memory) fn group_excerpt(raw: &str, limit: usize) -> Option<String> {

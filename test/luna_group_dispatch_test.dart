@@ -664,6 +664,7 @@ void main() {
         await tester.tap(find.byKey(LunaGroupMentionPicker.everyoneKey));
         await tester.pump(const Duration(milliseconds: 16));
         await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+        final positions = <double>[];
         for (var frame = 0; frame < 24; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           expect(tester.takeException(), isNull);
@@ -671,8 +672,23 @@ void main() {
           expect(tester.state<ScrollableState>(scrollable), same(initial));
           expect(controller.positions, hasLength(1));
           expect(tester.testTextInput.isVisible, isTrue);
+          if (api.history(_oak).length > i) {
+            final sent = find.byKey(
+              LunaChatFeed.userBubbleKey(api.history(_oak)[i].messageId),
+            );
+            if (sent.evaluate().isNotEmpty) {
+              positions.add(tester.getTopLeft(sent).dx);
+            }
+          }
         }
+        expect(positions.length, greaterThan(2));
+        expect(
+          positions.first,
+          greaterThan(positions.last + 5),
+          reason: 'send $i: $positions',
+        );
         expect(api.history(_oak), hasLength(i + 1));
+        expect(chats.lastLocalSendFor(_oak), api.history(_oak).last.messageId);
         expect(api.history(_oak).last.content, '@所有人');
         expect(
           find.byKey(
@@ -701,8 +717,7 @@ void main() {
         accentColor: accent.toARGB32(),
         settingsBgColor: canvas.toARGB32(),
         settingsBgImagePath: '',
-        customColorMask:
-            LunaCustomColorBit.accent | LunaCustomColorBit.homeBg,
+        customColorMask: LunaCustomColorBit.accent | LunaCustomColorBit.homeBg,
       );
       await tester.pumpWidget(
         MaterialApp(

@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allowed`, `check`, `executable_schema`, `export`, `media_files`, `media_path`, `media_target`, `new`, `next`, `open`, `relocate`, `restore`, `scratch`, `seal`, `transfer`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Scratch`, `Stream`
+// These functions are ignored because they are not marked as `pub`: `allowed`, `check`, `check`, `executable_schema`, `export`, `media_files`, `media_path`, `new`, `next`, `open`, `path`, `photos`, `relocate`, `restore`, `scratch`, `seal`, `transfer`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `RestoreMedia`, `Scratch`, `Stream`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `drop`
 
 Future<String> prepareLocalBackup({

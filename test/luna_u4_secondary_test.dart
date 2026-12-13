@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,7 +13,7 @@ import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/moments.dart';
-import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/src/rust/api/provider_config.dart' show PersonaLibraryDto;
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_prism_localizations.dart';
@@ -21,6 +22,8 @@ import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_glass_text_editor.dart';
 import 'package:luna/widgets/luna_surface.dart';
+
+import 'support/moment_drafts_fixture.dart';
 
 Widget _wrap(Widget child) {
   final resolved = LunaThemeResolver.resolve(
@@ -37,8 +40,11 @@ Widget _wrap(Widget child) {
   );
 }
 
-class _MomentsApi extends RustLibApi {
+class _MomentsApi extends MomentDraftsFixture {
   Completer<List<MomentDto>>? firstPage;
+  Completer<void>? pending;
+  bool failPublish = false;
+  MomentDto? published;
   bool liked = false;
   final requests = <int?>[];
   @override
@@ -46,6 +52,7 @@ class _MomentsApi extends RustLibApi {
     requests.add(before);
     if (firstPage case final pending?) return pending.future;
     return [
+      if (before == null) ?published,
       for (var id in [8, 5])
         if (before == null || id < before)
           MomentDto(
@@ -61,17 +68,53 @@ class _MomentsApi extends RustLibApi {
   }
 
   @override
-  Future<void> crateApiMomentsChangeMoment({
+  Future<MomentDto?> crateApiMomentsChangeMoment({
     required int id,
     required bool delete,
   }) async {
     expect(id, 5);
     expect(delete, isFalse);
+    await pending?.future;
     liked = !liked;
+    return MomentDto(
+      id: id,
+      author: '',
+      body: '动态$id',
+      hasPhoto: false,
+      createdMs: 1000,
+      liked: liked,
+      comments: const [],
+    );
   }
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Future<MomentDto> crateApiMomentsPublishMoment({
+    required String body,
+    Uint8List? photo,
+  }) async {
+    if (failPublish) throw StateError('test write failure');
+    drafts.remove((null, null, photo != null));
+    return published = MomentDto(
+      id: 9,
+      author: '',
+      body: body,
+      hasPhoto: false,
+      createdMs: 2000,
+      liked: false,
+      comments: const [],
+    );
+  }
+}
+
+class _UnavailableMomentsApi extends _MomentsApi {
+  @override
+  Future<List<MomentDto>> crateApiMomentsMomentsBefore({int? before}) {
+    if (requests.isEmpty) {
+      requests.add(before);
+      throw StateError('storage not ready');
+    }
+    return super.crateApiMomentsMomentsBefore(before: before);
+  }
 }
 
 void main() {
@@ -82,6 +125,21 @@ void main() {
       settingsBgImagePath: '',
     );
   });
+
+  testWidgets(
+    'a synchronous first read failure allows retry without a toast during init',
+    (tester) async {
+      final api = _UnavailableMomentsApi();
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(_wrap(const MomentsScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('分享第一条动态'), findsNothing);
+      await tester.tap(find.text('重新加载'));
+      await tester.pumpAndSettle();
+      expect(find.text('动态8'), findsOneWidget);
+      expect(api.requests, [null, null]);
+    },
+  );
 
   testWidgets('Moments waits for a confirmed empty first page', (tester) async {
     final page = Completer<List<MomentDto>>();
@@ -125,7 +183,7 @@ void main() {
     expect(api.requests, [null]);
   });
 
-  testWidgets('Like reloads only the touched portion of the local timeline', (
+  testWidgets('Like uses the committed row without re-reading the timeline', (
     tester,
   ) async {
     final api = _MomentsApi();
@@ -135,10 +193,137 @@ void main() {
     expect(find.text('动态8'), findsOneWidget);
     await tester.tap(find.byTooltip('喜欢').last);
     await tester.pumpAndSettle();
-    expect(api.requests, [null, 6]);
+    expect(api.requests, [null]);
     expect(find.byTooltip('取消喜欢'), findsOneWidget);
     expect(find.text('动态8'), findsOneWidget);
   });
+
+  testWidgets('Pending likes are scoped and roll back on a failed write', (
+    tester,
+  ) async {
+    final api = _MomentsApi()..pending = Completer<void>();
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+    await tester.pumpWidget(_wrap(const MomentsScreen()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('喜欢').last);
+    await tester.pump();
+    expect(find.byTooltip('取消喜欢'), findsOneWidget);
+    final buttons = tester.widgetList<IconButton>(find.byType(IconButton));
+    expect(buttons.singleWhere((b) => b.tooltip == '喜欢').onPressed, isNotNull);
+    expect(buttons.singleWhere((b) => b.tooltip == '取消喜欢').onPressed, isNull);
+    api.pending!.completeError(StateError('test rollback'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('喜欢'), findsNWidgets(2));
+    expect(api.requests, [null]);
+  });
+
+  testWidgets(
+    'an old refresh cannot erase a post submitted from an open editor',
+    (tester) async {
+      final api = _MomentsApi();
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(_wrap(const MomentsScreen()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('发布动态'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('发文字'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '刷新时提交');
+      final library = LunaRustBridge.personaLibrary;
+      final old = library.value;
+      addTearDown(() => library.value = old);
+      final stale = api.firstPage = Completer<List<MomentDto>>();
+      library.value = PersonaLibraryDto(
+        activeCardId: old.activeCardId,
+        cards: [...old.cards],
+      );
+      await tester.pump();
+      expect(api.requests, [null, null]);
+      await tester.tap(find.text('发布'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump();
+      expect(api.published, isNotNull);
+      api.firstPage = null;
+      stale.complete([]);
+      await tester.pumpAndSettle();
+      expect(find.text('刷新时提交'), findsOneWidget);
+      expect(find.text('动态8'), findsOneWidget);
+      expect(api.requests, [null, null, null]);
+    },
+  );
+
+  testWidgets(
+    'Moments flushes on pause and restores drafts across screen disposal',
+    (tester) async {
+      final api = _MomentsApi();
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      Future<void> open() async {
+        await tester.pumpWidget(_wrap(const MomentsScreen()));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('发布动态'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('发文字'));
+        await tester.pumpAndSettle();
+      }
+
+      await open();
+      await tester.enterText(find.byType(TextField), '明天见');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(api.drafts[(null, null, false)]?.body, '明天见');
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.enterText(find.byType(TextField), '明天见呀');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await open();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '明天见呀',
+      );
+      await tester.tap(find.text('发布'));
+      await tester.pumpAndSettle();
+      expect(api.drafts, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Failed publish keeps the draft, success clears it without a page fetch',
+    (tester) async {
+      final api = _MomentsApi()..failPublish = true;
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(_wrap(const MomentsScreen()));
+      await tester.pumpAndSettle();
+      Future<void> compose() async {
+        await tester.tap(find.byTooltip('发布动态'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('发文字'));
+        await tester.pumpAndSettle();
+      }
+
+      await compose();
+      await tester.enterText(find.byType(TextField), '下雨啦');
+      await tester.pump();
+      await tester.tap(find.text('发布'));
+      await tester.pumpAndSettle();
+      api.failPublish = false;
+      await compose();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '下雨啦',
+      );
+      await tester.tap(find.text('发布'));
+      await tester.pumpAndSettle();
+      expect(find.text('下雨啦'), findsOneWidget);
+      expect(api.requests, [null]);
+      await compose();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+    },
+  );
 
   testWidgets(
     'U4 secondary screens render zero LiquidGlassBackdrop in standard Material You mode',

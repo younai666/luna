@@ -353,6 +353,84 @@ void main() {
   );
 
   testWidgets(
+    'detached reply finds its owner behind the first page before ack',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('luna_late_inbox_');
+      LunaChatStorage.storageDirOverride = dir.path;
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final card = LunaRustBridge.defaultCharacterCardId;
+      const chat = 'chat_1';
+      const count = 250;
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: chat,
+                title: '历史',
+                characterCardId: card,
+              ),
+            ],
+            messagesByConversation: {
+              chat: [
+                for (var i = 1; i <= count; i++)
+                  LunaChatMessage(
+                    id: 'msg_$i',
+                    sender: LunaMessageSender.user,
+                    text: '消息$i',
+                    sentAtMs: 1000 + i,
+                    replyTurnId: i == 2 ? 'msg_2' : null,
+                    replyState: i == 2 ? LunaReplyState.pending : null,
+                  ),
+              ],
+            },
+            activeConversationId: null,
+            conversationSeq: 1,
+            messageSeq: count,
+          ),
+        ),
+      );
+      final events = [
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'late',
+          kind: 'detached_reply',
+          cardId: card,
+          conversationId: chat,
+          replyTurnId: 'msg_2',
+          aiSegments: const ['补回的回复'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          replyToMessageId: 'msg_1',
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: 3000,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      ];
+      final db = privateChatFixture(dir.path);
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.listActiveDetachedJobsOverrideForTest = () async =>
+          const [];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async {
+        expect(ids, ['late']);
+        expect(db.messages[chat]![2].text, '补回的回复');
+        events.clear();
+      };
+      messenger.setMockMethodCallHandler(bgChannel, (call) async => null);
+      await _mountAppWithStorage(tester);
+      await pumpUntilIo(tester, () => events.isEmpty);
+      final rows = db.messages[chat]!;
+      expect(rows, hasLength(count + 1));
+      expect(rows[1].replyState, isNull);
+      expect(rows[2].replyToMessageId, 'msg_1');
+      expect(rows.last.id, 'msg_250');
+    },
+  );
+
+  testWidgets(
     'Inbox events stay pending when the single-chat transaction fails',
     (tester) async {
       final tempDir = Directory.systemTemp.createTempSync('luna_ack_guard_');
@@ -1149,7 +1227,8 @@ void main() {
       await pumpUntilIo(tester, () => engine.historyHydrated);
       await engine.enterRoleChat(card);
 
-      final imgFile = File('${temp.path}/ok.png')..writeAsBytesSync(const [1, 2, 3]);
+      final imgFile = File('${temp.path}/ok.png')
+        ..writeAsBytesSync(const [1, 2, 3]);
       final now = clock.now().millisecondsSinceEpoch;
       events.addAll([
         BackgroundInboxEventDto(
@@ -1195,11 +1274,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        LunaDiagnostics.entries.value.where((e) => e.event == LunaEvent.imageReady),
+        LunaDiagnostics.entries.value.where(
+          (e) => e.event == LunaEvent.imageReady,
+        ),
         hasLength(1),
       );
       expect(
-        LunaDiagnostics.entries.value.where((e) => e.event == LunaEvent.imageFailed),
+        LunaDiagnostics.entries.value.where(
+          (e) => e.event == LunaEvent.imageFailed,
+        ),
         hasLength(1),
       );
       expect(toasts, [(message: '图片生成失败，请稍后重试', isError: true)]);
@@ -1215,7 +1298,9 @@ void main() {
   testWidgets(
     'detached_reply preserves followupDelay and sustain when localTurn was reconstructed',
     (tester) async {
-      final temp = Directory.systemTemp.createTempSync('luna_detached_followup_');
+      final temp = Directory.systemTemp.createTempSync(
+        'luna_detached_followup_',
+      );
       LunaChatStorage.storageDirOverride = temp.path;
       addTearDown(() => temp.deleteSync(recursive: true));
       await tester.runAsync(LunaDiagnostics.clear);
@@ -1230,32 +1315,33 @@ void main() {
 
       final followupCalls = <ShortFollowupDto?>[];
       final engine = LunaChatEngine(
-        chatCompletion: ({
-          required List<ChatTurnInput> messages,
-          required String conversationId,
-          required int retainedStart,
-          required String cardId,
-          required int? requestId,
-          required ChatInteractionContextDto interactionContext,
-          ChatTimeContextDto? timeContext,
-          String? systemPromptOverride,
-        }) async {
-          followupCalls.add(interactionContext.shortFollowup);
-          return ChatReplyResultDto(
-            ok: true,
-            statusCode: 200,
-            latencyMs: 10,
-            replyText: '接着刚才的话往下说',
-            segments: const ['接着刚才的话往下说'],
-            postImageSegments: const [],
-            silentCompletion: false,
-            typingRhythm: ReplyTypingRhythm.steady,
-            memoryUnavailable: false,
-            errorMessage: '',
-            usedModel: 'fixture',
-            reasoningEffort: ReasoningEffort.off,
-          );
-        },
+        chatCompletion:
+            ({
+              required List<ChatTurnInput> messages,
+              required String conversationId,
+              required int retainedStart,
+              required String cardId,
+              required int? requestId,
+              required ChatInteractionContextDto interactionContext,
+              ChatTimeContextDto? timeContext,
+              String? systemPromptOverride,
+            }) async {
+              followupCalls.add(interactionContext.shortFollowup);
+              return ChatReplyResultDto(
+                ok: true,
+                statusCode: 200,
+                latencyMs: 10,
+                replyText: '接着刚才的话往下说',
+                segments: const ['接着刚才的话往下说'],
+                postImageSegments: const [],
+                silentCompletion: false,
+                typingRhythm: ReplyTypingRhythm.steady,
+                memoryUnavailable: false,
+                errorMessage: '',
+                usedModel: 'fixture',
+                reasoningEffort: ReasoningEffort.off,
+              );
+            },
       );
       addTearDown(engine.dispose);
       await pumpUntilIo(tester, () => engine.historyHydrated);
@@ -1290,10 +1376,10 @@ void main() {
 
       expect(followupCalls, hasLength(1));
       expect(followupCalls.single?.sustain, isTrue);
-      expect(
-        engine.visibleMessagesForCard(card).map((m) => m.text),
-        ['等一下，我还有句话要说', '接着刚才的话往下说'],
-      );
+      expect(engine.visibleMessagesForCard(card).map((m) => m.text), [
+        '等一下，我还有句话要说',
+        '接着刚才的话往下说',
+      ]);
       await tester.pumpWidget(const SizedBox.shrink());
       await _drainDiskIo(tester);
     },

@@ -17,6 +17,7 @@ import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_glass_text_editor.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
+import 'package:luna/widgets/luna_photo_viewer.dart';
 
 class MomentsScreen extends StatefulWidget {
   const MomentsScreen({super.key});
@@ -30,6 +31,10 @@ enum _Action { write, photo, invite, mute, delete }
 class _MomentsState extends State<MomentsScreen> {
   final _scroll = ScrollController();
   final _posts = <MomentDto>[];
+  final _pending = <int?, bool>{}; // null = new post, true = optimistic like
+  bool _editing = false;
+  bool _refreshPending = false;
+  bool _visibilityChanged = false;
   bool _more = false, _busy = false, _failed = false;
 
   @override
@@ -49,17 +54,16 @@ class _MomentsState extends State<MomentsScreen> {
   }
 
   void _refresh() {
-    if (Platform.isAndroid || LunaRustBridge.hasMemoryStorage) {
-      unawaited(_run());
+    if (!Platform.isAndroid && !LunaRustBridge.hasMemoryStorage) return;
+    if (_busy || _pending.isNotEmpty) {
+      _refreshPending = true;
+      return;
     }
+    _refreshPending = false;
+    unawaited(_load());
   }
 
-  Future<void> _run({
-    Future<void> Function()? write,
-    int? changed,
-    bool append = false,
-    bool top = false,
-  }) async {
+  Future<void> _load({bool append = false}) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
@@ -70,50 +74,78 @@ class _MomentsState extends State<MomentsScreen> {
           throw StateError('Moments storage unavailable');
         }
       }
-      await write?.call();
-      if (!mounted) return;
-      if (changed != null) {
-        final page = await momentsBefore(before: changed + 1);
-        if (!mounted) return;
-        final index = _posts.indexWhere((p) => p.id == changed);
-        if (index >= 0) {
-          if (page.firstOrNull?.id == changed) {
-            _posts[index] = page.first;
-          } else {
-            _posts.removeAt(index);
-          }
-        }
-        return;
-      }
-      final rows = append ? [..._posts] : <MomentDto>[];
-      final target = append
-          ? rows.length + 1
-          : top
-          ? 1
-          : _posts.length;
+      final rows = <MomentDto>[];
+      int? cursor = append ? _posts.lastOrNull?.id : null;
       bool more;
       do {
-        final page = await momentsBefore(before: rows.lastOrNull?.id);
+        final page = await momentsBefore(before: cursor);
+        // An editor may have submitted a newer row while this read was in flight.
+        if (!mounted || _refreshPending) return;
         rows.addAll(page);
         more = page.length == 30;
-      } while (more && rows.length < target && mounted);
-      if (!mounted) return;
-      _posts
-        ..clear()
-        ..addAll(rows);
+        cursor = page.lastOrNull?.id;
+      } while (!append && more && rows.length < _posts.length);
+      if (!append) _posts.clear();
+      _posts.addAll(rows);
       _more = more;
       _failed = false;
-      if (top && _scroll.hasClients) _scroll.jumpTo(0);
+      _visibilityChanged = false;
     } catch (_) {
-      if (!mounted) return;
-      if (write == null) _failed = true;
-      showLunaToast(
-        context,
-        write == null ? '动态加载失败' : '操作未完成，请稍后重试',
-        isError: true,
-      );
+      if (!mounted || _refreshPending) return;
+      _failed = true;
+      // Never leave newly hidden posts or comments visible after a failed reload.
+      if (_visibilityChanged) _posts.clear();
+      if (_posts.isNotEmpty) showLunaToast(context, '动态加载失败', isError: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_refreshPending) _refresh();
+      }
+    }
+  }
+
+  Future<bool> _mutate(
+    int? id,
+    Future<MomentDto?> Function() write, {
+    bool like = false,
+  }) => _write(id, like, () async {
+    final updated = await write();
+    if (!mounted) return;
+    if (id == null) {
+      _posts.insert(0, updated!);
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    } else {
+      final index = _posts.indexWhere((p) => p.id == id);
+      if (index >= 0) {
+        if (updated == null) {
+          _posts.removeAt(index);
+          if (_posts.isEmpty && _more) _refreshPending = true;
+        } else {
+          _posts[index] = updated;
+        }
+      }
+    }
+  });
+
+  Future<bool> _write(
+    int? id,
+    bool like,
+    Future<void> Function() commit,
+  ) async {
+    if (_pending.containsKey(id)) return false;
+    if (_busy) _refreshPending = true;
+    setState(() => _pending[id] = like);
+    try {
+      await commit();
+      return true;
+    } catch (_) {
+      if (mounted) showLunaToast(context, '操作未完成，请稍后重试', isError: true);
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() => _pending.remove(id));
+        if (_refreshPending) _refresh();
+      }
     }
   }
 
@@ -132,56 +164,154 @@ class _MomentsState extends State<MomentsScreen> {
     avatarPath: LunaRustBridge.characterCard(id)?.avatarPath ?? '',
   );
 
-  Future<void> _compose({bool photo = false, MomentDto? post}) async {
-    Uint8List? bytes;
-    if (photo) {
-      try {
-        final picked = await LunaPhotoPicker.pickPhoto();
-        if (picked == null || !mounted) return;
-        final file = File(picked.path);
-        if (await file.length() > 12 * 1024 * 1024) {
-          if (mounted) showLunaToast(context, '图片不能超过 12 MB', isError: true);
-          return;
-        }
-        bytes = await file.readAsBytes();
-      } catch (_) {
-        if (mounted) showLunaToast(context, '无法读取图片', isError: true);
-        return;
+  Future<Uint8List?> _pick() async {
+    try {
+      final picked = await LunaPhotoPicker.pickPhoto();
+      if (picked == null || !mounted) return null;
+      final file = File(picked.path);
+      if (await file.length() > 12 * 1024 * 1024) {
+        if (mounted) showLunaToast(context, '图片不能超过 12 MB', isError: true);
+        return null;
       }
+      return await file.readAsBytes();
+    } catch (_) {
+      if (mounted) showLunaToast(context, '无法读取图片', isError: true);
+      return null;
+    }
+  }
+
+  Future<void> _compose({
+    bool photo = false,
+    MomentDto? post,
+    MomentCommentDto? reply,
+  }) async {
+    if (_editing || _pending.containsKey(post?.id)) return;
+    _editing = true;
+    try {
+      await _edit(post?.id, reply, photo);
+    } finally {
+      _editing = false;
+    }
+  }
+
+  Future<void> _edit(int? id, MomentCommentDto? reply, bool photo) async {
+    final MomentDraftDto? draft;
+    try {
+      draft = await momentDraft(post: id, replyTo: reply?.id, withPhoto: photo);
+    } catch (_) {
+      if (mounted) showLunaToast(context, '草稿读取失败', isError: true);
+      return;
     }
     if (!mounted) return;
-    final text = await showLunaGlassTextEditor(
-      context,
-      title: post != null
-          ? '评论'
-          : photo
-          ? '配上文字'
-          : '分享这一刻',
-      initialText: '',
-      limit: 1200,
-      maxLines: 6,
-      allowEmpty: photo,
-      preview: bytes == null
-          ? null
-          : ClipRRect(
-              borderRadius: BorderRadius.circular(prism.AppCorner.md),
-              child: Image.memory(
-                bytes,
-                height: 96,
-                cacheHeight: 288,
-                fit: BoxFit.contain,
+    var attachment = draft?.photo;
+    if (photo && attachment == null) {
+      attachment = await _pick();
+      if (!mounted || attachment == null) return;
+    }
+    var body = draft?.body ?? '';
+    var saved = draft ?? const MomentDraftDto(body: '');
+    Timer? debounce;
+    var pending = Future<void>.value();
+    // Serialize updates, including photo replacements. Publishing waits for
+    // the last write so a delayed save cannot resurrect a published draft.
+    void flush() {
+      debounce?.cancel();
+      final next = MomentDraftDto(body: body, photo: attachment);
+      pending = pending.then((_) async {
+        if (saved == next) return;
+        try {
+          await saveMomentDraft(
+            post: id,
+            replyTo: reply?.id,
+            withPhoto: photo,
+            body: next.body,
+            photo: identical(saved.photo, next.photo) ? null : next.photo,
+          );
+          saved = next;
+        } catch (_) {
+          if (mounted) showLunaToast(context, '草稿保存失败', isError: true);
+        }
+      });
+    }
+
+    if (photo) flush();
+    final lifecycle = AppLifecycleListener(onInactive: flush);
+    final String? text;
+    try {
+      text = await showLunaGlassTextEditor(
+        context,
+        title: id != null
+            ? (reply == null ? '评论' : '回复 ${_name(reply.author)}')
+            : photo
+            ? '配上文字'
+            : '分享这一刻',
+        initialText: body,
+        onChanged: (value) {
+          body = value;
+          debounce?.cancel();
+          debounce = Timer(const Duration(milliseconds: 300), flush);
+        },
+        limit: 1200,
+        maxLines: 6,
+        allowEmpty: photo,
+        preview: !photo
+            ? null
+            : StatefulBuilder(
+                builder: (context, update) => GestureDetector(
+                  onTap: () async {
+                    final next = await _pick();
+                    if (next != null && mounted && context.mounted) {
+                      update(() => attachment = next);
+                      flush();
+                    }
+                  },
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(prism.AppCorner.md),
+                    child: Image(
+                      image: _thumbnail(context, MemoryImage(attachment!), 96),
+                      height: 96,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                ),
               ),
-            ),
-      confirmLabel: post == null ? '发布' : '发送',
+        confirmLabel: id == null ? '发布' : '发送',
+      );
+    } finally {
+      lifecycle.dispose();
+      flush();
+      await pending;
+    }
+    final submitted = text;
+    if (!mounted || submitted == null) return;
+    await _mutate(
+      id,
+      () => id == null
+          ? publishMoment(body: submitted, photo: attachment)
+          : commentMoment(id: id, replyTo: reply?.id, body: submitted),
     );
-    if (!mounted || text == null) return;
-    await _run(
-      top: post == null,
-      changed: post?.id,
-      write: () => post == null
-          ? publishMoment(body: text, photo: bytes)
-          : commentMoment(id: post.id, body: text),
-    );
+  }
+
+  String _commentLine(MomentCommentDto comment) {
+    final target = comment.replyAuthor;
+    final prefix = target == null ? '' : '回复 ${_name(target)}：';
+    return '${_name(comment.author)}：$prefix${comment.body}';
+  }
+
+  Future<void> _comment(MomentDto post, MomentCommentDto comment) async {
+    if (comment.author.isNotEmpty) {
+      await _compose(post: post, reply: comment);
+    } else if (await showLunaDestructiveConfirmation(
+          context,
+          title: '删除这条评论？',
+          confirmLabel: '删除',
+        ) &&
+        mounted) {
+      await _mutate(
+        post.id,
+        () => deleteMomentComment(post: post.id, id: comment.id),
+      );
+    }
   }
 
   Future<void> _roles({MomentDto? post, bool manage = false}) async {
@@ -215,17 +345,22 @@ class _MomentsState extends State<MomentsScreen> {
           : '分享这条正文并邀请评论',
     );
     if (!mounted || id == null) return;
-    await _run(
-      top: post == null,
-      changed: post?.id,
-      write: () => manage
-          ? muteMomentAuthor(cardId: id, muted: !muted.contains(id))
-          : inviteMomentAuthor(
-              cardId: id,
-              post: post?.id,
-              localOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
-            ),
-    );
+    if (manage) {
+      await _write(null, false, () async {
+        await muteMomentAuthor(cardId: id, muted: !muted.contains(id));
+        _visibilityChanged = true;
+        _refreshPending = true;
+      });
+    } else {
+      await _mutate(
+        post?.id,
+        () => inviteMomentAuthor(
+          cardId: id,
+          post: post?.id,
+          localOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+        ),
+      );
+    }
   }
 
   Future<void> _actions([MomentDto? post]) async {
@@ -233,11 +368,12 @@ class _MomentsState extends State<MomentsScreen> {
       if (post == null) ...[
         (_Action.write, '发文字', (c) => LunaGlyph.rename(color: c)),
         (_Action.photo, '发图片', (c) => LunaGlyph.photo(color: c)),
-        (
-          _Action.mute,
-          '管理可见角色',
-          (c) => LunaGlyph.eye(color: c, obscured: false),
-        ),
+        if (_pending.isEmpty)
+          (
+            _Action.mute,
+            '管理可见角色',
+            (c) => LunaGlyph.eye(color: c, obscured: false),
+          ),
       ],
       if (post == null || post.body.isNotEmpty)
         (
@@ -265,15 +401,17 @@ class _MomentsState extends State<MomentsScreen> {
               confirmLabel: '删除',
             ) &&
             mounted) {
-          await _run(
-            changed: post!.id,
-            write: () => changeMoment(id: post.id, delete: true),
+          await _mutate(
+            post!.id,
+            () => changeMoment(id: post.id, delete: true),
           );
         }
     }
   }
 
   Widget _card(BuildContext context, MomentDto post) {
+    final busy = _busy || _pending.containsKey(post.id);
+    final liked = (_pending[post.id] ?? false) != post.liked;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final date = DateTime.fromMillisecondsSinceEpoch(post.createdMs);
     final time = TimeOfDay.fromDateTime(date).format(context);
@@ -315,7 +453,7 @@ class _MomentsState extends State<MomentsScreen> {
                 ),
                 IconButton(
                   tooltip: '更多操作',
-                  onPressed: _busy ? null : () => _actions(post),
+                  onPressed: busy ? null : () => _actions(post),
                   icon: LunaGlyph.more(color: ink),
                 ),
               ],
@@ -323,7 +461,7 @@ class _MomentsState extends State<MomentsScreen> {
             if (post.body.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(0, 6, 6, 6),
-                child: Text(post.body),
+                child: _PostText(post.body),
               ),
             if (post.hasPhoto) _Photo(key: ValueKey(post.id), id: post.id),
             Row(
@@ -338,23 +476,24 @@ class _MomentsState extends State<MomentsScreen> {
                   ),
                 ),
                 IconButton(
-                  tooltip: post.liked ? '取消喜欢' : '喜欢',
-                  onPressed: _busy
+                  tooltip: liked ? '取消喜欢' : '喜欢',
+                  onPressed: busy
                       ? null
-                      : () => _run(
-                          changed: post.id,
-                          write: () => changeMoment(id: post.id, delete: false),
+                      : () => _mutate(
+                          post.id,
+                          () => changeMoment(id: post.id, delete: false),
+                          like: true,
                         ),
                   icon: LunaGlyph.sparkleStar(
-                    color: post.liked
+                    color: liked
                         ? prism.Theme.of(context).colorScheme.primary
                         : ink,
-                    filled: post.liked,
+                    filled: liked,
                   ),
                 ),
                 IconButton(
                   tooltip: '评论',
-                  onPressed: _busy ? null : () => _compose(post: post),
+                  onPressed: busy ? null : () => _compose(post: post),
                   icon: LunaGlyph.reply(color: ink),
                 ),
               ],
@@ -362,7 +501,11 @@ class _MomentsState extends State<MomentsScreen> {
             for (final comment in post.comments)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6, right: 6),
-                child: Text('${_name(comment.author)}：${comment.body}'),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: busy ? null : () => _comment(post, comment),
+                  child: Text(_commentLine(comment)),
+                ),
               ),
           ],
         ),
@@ -402,7 +545,7 @@ class _MomentsState extends State<MomentsScreen> {
                           ),
                         ),
                       ),
-                      if (_busy)
+                      if (_busy || _pending.containsKey(null))
                         const Padding(
                           padding: EdgeInsets.all(14),
                           child: SizedBox.square(
@@ -421,7 +564,7 @@ class _MomentsState extends State<MomentsScreen> {
                   ),
                 ),
                 Expanded(
-                  child: _posts.isEmpty && _busy
+                  child: _posts.isEmpty && (_busy || _pending.containsKey(null))
                       ? const SizedBox.shrink()
                       : _posts.isEmpty
                       ? Center(
@@ -457,9 +600,9 @@ class _MomentsState extends State<MomentsScreen> {
                               : Center(
                                   child: IconButton(
                                     tooltip: '加载更多',
-                                    onPressed: _busy
+                                    onPressed: _busy || _pending.isNotEmpty
                                         ? null
-                                        : () => _run(append: true),
+                                        : () => _load(append: true),
                                     icon: LunaGlyph.downArrow(color: ink),
                                   ),
                                 ),
@@ -471,6 +614,16 @@ class _MomentsState extends State<MomentsScreen> {
         },
       ),
     ),
+  );
+}
+
+ResizeImage _thumbnail(BuildContext context, MemoryImage image, double height) {
+  final scale = MediaQuery.devicePixelRatioOf(context);
+  return ResizeImage(
+    image,
+    width: (MediaQuery.sizeOf(context).width * scale).ceil(),
+    height: (height * scale).ceil(),
+    policy: ResizeImagePolicy.fit,
   );
 }
 
@@ -489,18 +642,50 @@ class _PhotoState extends State<_Photo> {
     builder: (context, snapshot) {
       if (snapshot.hasError) return const Text('图片加载失败');
       if (snapshot.data case final bytes?) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-          child: Image.memory(
-            bytes,
-            cacheWidth: 1080,
-            fit: BoxFit.contain,
-            height: 236,
-            errorBuilder: (_, _, _) => const Text('图片加载失败'),
+        final tag = 'moment:${widget.id}';
+        final image = MemoryImage(bytes);
+        return GestureDetector(
+          onTap: () => showLunaMemoryPhoto(context, image, tag),
+          child: Hero(
+            tag: tag,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+              child: Image(
+                image: _thumbnail(context, image, 236),
+                fit: BoxFit.contain,
+                height: 236,
+                errorBuilder: (_, _, _) => const Text('图片加载失败'),
+              ),
+            ),
           ),
         );
       }
       return const SizedBox(height: 236);
     },
   );
+}
+
+class _PostText extends StatefulWidget {
+  const _PostText(this.text);
+  final String text;
+  @override
+  State<_PostText> createState() => _PostTextState();
+}
+
+class _PostTextState extends State<_PostText> {
+  bool expanded = false;
+  @override
+  Widget build(BuildContext context) {
+    if (widget.text.length < 160 && '\n'.allMatches(widget.text).length < 6) {
+      return Text(widget.text);
+    }
+    return GestureDetector(
+      onTap: () => setState(() => expanded = !expanded),
+      child: Text(
+        widget.text,
+        maxLines: expanded ? null : 6,
+        overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
+      ),
+    );
+  }
 }

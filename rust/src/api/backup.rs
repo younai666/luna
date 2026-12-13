@@ -12,7 +12,10 @@ use std::{
     io::{Read, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use zeroize::Zeroizing;
 
@@ -232,7 +235,10 @@ fn executable_schema(db: &Connection) -> DbResult<Vec<String>> {
 }
 fn check(path: &Path, version: i64, expected: &[String]) -> DbResult<Connection> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != version {
+    let actual = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
+    // Only additive tables/indexes since v22. Still check every trigger and view.
+    let upgrade = matches!((actual, version), (22 | 23, 24));
+    if actual != version && !upgrade {
         return Err("备份数据库版本不兼容".into());
     }
     if executable_schema(&db)? != expected {
@@ -244,56 +250,100 @@ fn check(path: &Path, version: i64, expected: &[String]) -> DbResult<Connection>
     {
         return Err("备份完整性校验失败".into());
     }
+    if upgrade {
+        // Never migrate a live DB or an unchecked snapshot. Re-open and check
+        // the staged copy after running the normal transactional migration.
+        drop(db);
+        let directory = path.parent().ok_or("备份路径无效")?;
+        drop(Store::at(directory)?);
+        let upgraded = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        if upgraded.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != version
+            || executable_schema(&upgraded)? != expected
+        {
+            return Err("备份迁移校验失败".into());
+        }
+        upgraded.execute_batch("PRAGMA foreign_keys=ON")?;
+        return Ok(upgraded);
+    }
     Ok(db)
 }
-fn media_target(path: &str, from: &str, to: &str) -> DbResult<String> {
-    if path.is_empty() {
-        return Ok(String::new());
-    }
-    let leaf = path.strip_prefix(from).ok_or("备份媒体路径不属于 Luna")?;
-    if !media_path(&format!("luna_{leaf}")) {
-        return Err("媒体路径无效".into());
-    }
-    Ok(format!("{to}{leaf}"))
+// Check references against the staged archive, never the running install.
+// Missing media should not block recovery of the remaining conversation.
+struct RestoreMedia {
+    stage: PathBuf,
+    from: String,
+    to: String,
+    missing: AtomicBool,
 }
-fn relocate(raw: &str, from: &str, to: &str) -> DbResult<String> {
-    use serde_json::Value;
-    fn visit(value: &mut Value, from: &str, to: &str) -> DbResult<()> {
-        match value {
-            Value::Object(map) => {
-                for (name, v) in map {
-                    if matches!(
-                        name.as_str(),
-                        "path"
-                            | "filePath"
-                            | "thumbPath"
-                            | "file_path"
-                            | "thumb_path"
-                            | "generated_image_path"
-                            | "avatar_path"
-                            | "chat_bg_image_path"
-                            | "settings_bg_image_path"
-                    ) {
-                        if let Value::String(path) = v {
-                            *path = media_target(path, from, to)?;
-                        }
-                    } else {
-                        visit(v, from, to)?;
-                    }
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    visit(item, from, to)?;
-                }
-            }
-            _ => {}
+impl RestoreMedia {
+    fn check(&self, relative: &str) -> DbResult<()> {
+        if !media_path(relative) {
+            return Err("媒体路径无效".into());
+        }
+        if !self.stage.join(relative).is_file() {
+            self.missing.store(true, Ordering::Relaxed);
         }
         Ok(())
     }
-    let mut value = serde_json::from_str(raw)?;
-    visit(&mut value, from, to)?;
-    Ok(serde_json::to_string(&value)?)
+    fn path(&self, path: &str) -> DbResult<String> {
+        if path.is_empty() {
+            return Ok(String::new());
+        }
+        let leaf = path
+            .strip_prefix(&self.from)
+            .ok_or("备份媒体路径不属于 Luna")?;
+        self.check(&format!("luna_{leaf}"))?;
+        Ok(format!("{}{leaf}", self.to))
+    }
+    fn photos(&self, photos: &serde_json::Value, dir: &str, key: &str) -> DbResult<()> {
+        for item in photos.as_array().into_iter().flatten() {
+            let leaf = item[key].as_str().ok_or("备份图片索引无效")?;
+            if leaf.contains('/') {
+                return Err("备份图片路径无效".into());
+            }
+            self.check(&format!("{dir}/{leaf}"))?;
+        }
+        Ok(())
+    }
+    fn relocate(&self, raw: &str) -> DbResult<String> {
+        use serde_json::Value;
+        fn visit(value: &mut Value, media: &RestoreMedia) -> DbResult<()> {
+            match value {
+                Value::Object(map) => {
+                    for (name, v) in map {
+                        if matches!(
+                            name.as_str(),
+                            "path"
+                                | "filePath"
+                                | "thumbPath"
+                                | "file_path"
+                                | "thumb_path"
+                                | "generated_image_path"
+                                | "avatar_path"
+                                | "chat_bg_image_path"
+                                | "settings_bg_image_path"
+                        ) {
+                            if let Value::String(path) = v {
+                                *path = media.path(path)?;
+                            }
+                        } else {
+                            visit(v, media)?;
+                        }
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        visit(item, media)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        let mut value = serde_json::from_str(raw)?;
+        visit(&mut value, self)?;
+        Ok(serde_json::to_string(&value)?)
+    }
 }
 fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
     let prepared = cache.join("prepared");
@@ -314,10 +364,20 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
     if source.is_empty() || !(3..=500_000).contains(&count) {
         return Err("备份目录无效".into());
     }
+    let media = Arc::new(RestoreMedia {
+        stage: stage.0.clone(),
+        from: format!("{source}/luna_"),
+        to: format!("{}/luna_", root.to_str().ok_or("路径无效")?),
+        missing: AtomicBool::new(false),
+    });
+    let mut manifests = Vec::new();
     for _ in 0..count {
         let (name, mut len): (String, u64) = serde_json::from_slice(&stream.open(&mut input)?)?;
         if !allowed(&name) || (name == CONFIG && len > 32 * 1024 * 1024) {
             return Err("备份文件无效".into());
+        }
+        if name.starts_with("luna_group_media/") && name.ends_with("/photos.json") {
+            manifests.push(name.clone());
         }
         let path = stage.0.join(name);
         fs::create_dir_all(path.parent().ok_or("路径无效")?)?;
@@ -336,10 +396,20 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
         return Err("备份结尾无效".into());
     }
     let config = stage.0.join(CONFIG);
-    let target = root.to_str().ok_or("路径无效")?;
-    let from = format!("{source}/luna_");
-    let to = format!("{target}/luna_");
-    let raw = relocate(&fs::read_to_string(&config)?, &from, &to)?;
+    for name in manifests {
+        let photos = serde_json::from_reader(File::open(stage.0.join(&name))?)?;
+        media.photos(&photos, name.trim_end_matches("/photos.json"), "file")?;
+    }
+    const DRAFTS: &str = "luna_chat_media/@composer";
+    let drafts = stage.0.join("luna_core/composer_drafts.json");
+    if drafts.try_exists()? {
+        let entries: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_reader(File::open(drafts)?)?;
+        for entry in entries.values() {
+            media.photos(&entry["photos"], DRAFTS, "file")?;
+        }
+    }
+    let raw = media.relocate(&fs::read_to_string(&config)?)?;
     let mut history = Vec::new();
     media_files(
         &stage.0,
@@ -347,7 +417,7 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
         &mut history,
     )?;
     for (_, path) in history {
-        let data = relocate(&fs::read_to_string(&path)?, &from, &to)?;
+        let data = media.relocate(&fs::read_to_string(&path)?)?;
         fs::write(path, data)?;
     }
     let (state, roles) = backup_state(Some(raw.as_bytes()))?;
@@ -356,6 +426,11 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
     let schema = Store::at(&reference.0)?.read_with(executable_schema)?;
     let memory = check(&stage.0.join(DB[0].0), DB[0].1, &schema)?;
     let chat = check(&stage.0.join(DB[1].0), DB[1].1, &[])?;
+    let mut drafts = chat.prepare("SELECT photos FROM private_chat_composer_drafts")?;
+    for raw in drafts.query_map([], |row| row.get::<_, String>(0))? {
+        media.photos(&serde_json::from_str(&raw?)?, DRAFTS, "path")?;
+    }
+    drop(drafts);
     let posts: i64 = memory.query_row("SELECT count(*) FROM moments", [], |r| r.get(0))?;
     let messages: i64 = chat.query_row("SELECT count(*) FROM private_chat_messages", [], |r| {
         r.get(0)
@@ -373,21 +448,23 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
         1,
         rusqlite::functions::FunctionFlags::SQLITE_DIRECTONLY,
         {
-            let (from, to) = (from.clone(), to.clone());
+            let media = Arc::clone(&media);
             move |ctx| {
-                media_target(&ctx.get::<String>(0)?, &from, &to)
+                media
+                    .path(&ctx.get::<String>(0)?)
                     .map_err(|_| rusqlite::Error::InvalidQuery)
             }
         },
     )?;
     for db in [&memory, &chat] {
-        let (from, to) = (from.clone(), to.clone());
+        let media = Arc::clone(&media);
         db.create_scalar_function(
             "relocate_media",
             1,
             rusqlite::functions::FunctionFlags::SQLITE_DIRECTONLY,
             move |ctx| {
-                relocate(&ctx.get::<String>(0)?, &from, &to)
+                media
+                    .relocate(&ctx.get::<String>(0)?)
                     .map_err(|_| rusqlite::Error::InvalidQuery)
             },
         )?;
@@ -401,8 +478,13 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
     drop(chat);
     // Nothing is installed until Android receives a separate confirmation.
     fs::rename(&stage.0, prepared)?;
+    let warning = if media.missing.load(Ordering::Relaxed) {
+        "\n部分媒体文件缺失，无法随备份恢复。"
+    } else {
+        ""
+    };
     Ok(format!(
-        "{roles} 个角色 · {groups} 个群聊 · {messages} 条私聊消息 · {posts} 条动态"
+        "{roles} 个角色 · {groups} 个群聊 · {messages} 条私聊消息 · {posts} 条动态{warning}"
     ))
 }
 fn transfer(password: String, import: bool) -> DbResult<String> {
@@ -474,11 +556,40 @@ mod tests {
             br#"{"character_cards":[{}],"text_key_slot":"NOT_FOR_EXPORT"}"#,
         ))?;
         assert!(!String::from_utf8_lossy(&state).contains("NOT_FOR_EXPORT"));
+        let destination = temp.0.join("new_device/files");
+        chat.execute(r#"INSERT INTO private_chat_composer_drafts VALUES('chat',1,'text',NULL,'[{"path":"lost.jpg"}]')"#,[])?;
+        export(&root, &cache, "test password", &state)?;
+        assert!(restore(&destination, &cache, "test password")?.contains("媒体文件缺失"));
+        chat.execute("DELETE FROM private_chat_composer_drafts", [])?;
+        db.execute_batch("DROP TABLE moment_draft_photo; DROP TABLE moment_drafts; DROP TABLE moment_comment_links;
+            DROP INDEX moments_recent; PRAGMA user_version=23;
+            INSERT INTO moments(author,body,created_ms) VALUES('','旧动态',1);
+            INSERT INTO moment_comments(post,author,body,created_ms) VALUES(1,'','回复 旧昵称：早安',2);")?;
+        export(&root, &cache, "test password", &state)?;
+        restore(&destination, &cache, "test password")?;
+        {
+            let upgraded = Connection::open(cache.join("prepared").join(DB[0].0))?;
+            assert_eq!(upgraded.query_row("SELECT body FROM moment_comments", [], |r|r.get::<_,String>(0))?,"回复 旧昵称：早安");
+            assert!(!upgraded.prepare("SELECT 1 FROM moment_drafts")?.exists([])?);
+        }
+        db.execute_batch("DROP INDEX context_phase; DROP INDEX moments_author; DROP INDEX memories_dm_recent; PRAGMA user_version=22;")?;
         export(&root, &cache, "test password", &state)?;
         assert!(restore(&root, &cache, "wrong password").is_err());
-        let destination = temp.0.join("new_device/files");
-        restore(&destination, &cache, "test password")?;
+        assert!(!restore(&destination, &cache, "test password")?.contains("媒体文件缺失"));
         let prepared = cache.join("prepared");
+        let migrated = Connection::open(prepared.join(DB[0].0))?;
+        assert_eq!(
+            migrated.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+            22
+        );
+        assert!(migrated
+            .prepare("SELECT 1 FROM sqlite_master WHERE name='memories_dm_recent'")?
+            .exists([])?);
+        drop(migrated);
         let restored: String = Connection::open(prepared.join(DB[1].0))?.query_row(
             "SELECT payload FROM private_chat_messages",
             [],
@@ -527,23 +638,21 @@ mod tests {
             !allowed("luna_avatars/../secret")
                 && !allowed("luna_core/group_history/group_../a.json")
         );
-        assert!(media_target(
-            "/old/luna_config/luna_state_v1.json",
-            "/old/luna_",
-            "/new/luna_"
-        )
-        .is_err());
-        assert!(media_target("/old/luna_avatars/../secret", "/old/luna_", "/new/luna_").is_err());
+        let media = RestoreMedia {
+            stage: prepared,
+            from: "/old/luna_".into(),
+            to: "/new/luna_".into(),
+            missing: AtomicBool::new(false),
+        };
+        assert!(media.path("/old/luna_config/luna_state_v1.json").is_err());
+        assert!(media.path("/old/luna_avatars/../secret").is_err());
         let expected = executable_schema(&db)?;
         db.execute_batch(
             "CREATE TRIGGER unrecognized AFTER DELETE ON moments BEGIN SELECT 1; END;",
         )?;
         assert!(check(&root.join(DB[0].0), DB[0].1, &expected).is_err());
         let raw = r#"{"path":"/old/luna_avatars/a","text":"/old/luna_avatars/a"}"#;
-        assert_eq!(
-            relocate(raw, "/old/luna_", "/new/luna_")?,
-            raw.replacen("old", "new", 1)
-        );
+        assert_eq!(media.relocate(raw)?, raw.replacen("old", "new", 1));
         Ok(())
     }
 }

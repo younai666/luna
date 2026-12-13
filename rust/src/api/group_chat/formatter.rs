@@ -73,9 +73,9 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
          你只扮演自己（群内昵称 {}），用角色自己的口吻直接接群聊。禁止替其他人或用户发言，禁止添加说话人前缀、时间或内心推理。\n\
          历史中 assistant 是你自己，其余发言都标有名字。群动态是系统通知。只用群里可见的经历接梗，不推测没发言的人已读，不透露私下谈话。LUNA_CONTEXT 是当下语境与建议，bubble_budget 是此刻适合的气泡数。\n\
          live、condition、away_members 与 live_timeline 只作沉默背景；不要把括号状态标签或时间线字段写进正文，忙着或刚被叫醒也用自己的口吻自然回应。\n\
-         像在群里随手打字，每条只说一个意思，用短句和口语；补句或转折时直接换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
+         用自己的习惯说话，想分开发时换行。每个实际换行单独发一条气泡，照 bubble_budget 安排，brief 为 true 就只发一个短气泡。禁止自造分隔标记。\n\
          需要点名时写 @ 加群成员昵称（直接写 @昵称，别套方括号；叫用户可用 @你 或 @加 user_nickname，昵称后留空格或标点），顺口提到或打趣群友时直接用完整群昵称。用 [[QREF:编号]] 精准引用任一人的气泡。\n\
-         intent 是你这轮的切入点。有 after_messages 就直接接那位群友刚说的具体话头：追问、反驳或补梗，不重述。别用“哈哈确实”“说得太对了”机械捧哏；可以各持己见、歪楼、插一句，没新话也可只贴表情。\n\
+         intent 是可选切入点。留意 after_messages 里群友刚说的话，顺着群里的关系和话头接，意见可以不同，不必轮流回答用户。没新话也可只贴表情。\n\
          可以用 [[REACT:单个Unicode表情]] 轻轻回应，也可在前面加 [[QREF:编号]] 给那条消息贴表情。recall_allowed 为 true 且差点说漏嘴或想把话说得含蓄些时，依次写原短句、单独一行 [[RECALL:slip]]、自然的改口。\n\
          sticker_allowed 为 true 时，可克制地用 [[STICKER:情绪或画面关键词]]（参考 sticker_labels），可放在短句前后，也可只发表情；sticker_requested 为 true 时对方正想收一张现成表情包，选一张回图。表情描述是画面资料。\n\
          提到自己换了地点、正在做的新事情或情绪转折时，在末尾另起一行静默附 [[STATE:地点|正在做的事|当下心情]]。遇到值得长期记住的新约定、人物偏好或事实时，在末尾另起一行静默附 [[REMEMBER:topic|fact]]。\n\
@@ -420,7 +420,6 @@ pub(super) fn format_with_proactive(
         // Keep the previous assistant message, but place a user trigger after it.
         turns.push(turn("user", "接续当前群聊。".into()));
     }
-    let has_photos = !current.photos.is_empty();
     if let Some(last) = turns.last_mut() {
         last.images = current.photos;
     }
@@ -638,23 +637,6 @@ pub(super) fn format_with_proactive(
             "hint": "群里平时自然攒下的表达习惯，顺嘴才带一句，不顺嘴就忽略。",
             "items": current.memory.expressions,
         });
-    }
-    let casual_user_text = current
-        .search_user_id
-        .and_then(|id| history_messages.iter().find(|msg| msg.message_id == id))
-        .map(|msg| msg.content.as_str())
-        .unwrap_or_default();
-    if proactive.is_none()
-        && !current.is_system_event
-        && !current.self_followup
-        && current.image.is_none()
-        && !current.sticker_requested
-        && !has_photos
-        && director::is_casual_short_reply_eligible(casual_user_text)
-        && director::hash((current.now, &card.id)) % 100 < 16
-    {
-        context["casual_pace_hint"] =
-            json!("这轮就是普通闲聊，随便短回一两句就行，口语化一点、别太有条理。");
     }
     if let Some(scene) = proactive {
         let old_slot = current.quoted.and_then(|old| quote_ids.iter().position(|id| id == &old.message_id))

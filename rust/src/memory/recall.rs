@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::chat_time::{MessageGap, MessageTime};
 use crate::request_tasks;
 
+use super::continuity::current_state;
 use super::input::{meta, prompt_text, signal, Signal};
 use super::lifecycle::{Event, Phase};
 use super::store::{
@@ -24,17 +25,23 @@ const MAX_RECALL: usize = 5;
 const GAP: TimeDelta = TimeDelta::hours(3);
 
 mod group;
+mod social;
 pub(super) use group::group_excerpt;
 use group::recent_group_updates;
 pub(crate) use group::{group_dialogue_context, GroupDialogueContext};
 
 // Saved notes survive a history clear. A matching, explicitly recalled source
 // withdraws a group note. Join on both scope and message ID.
-pub(super) const UNWITHDRAWN_GROUP_NOTE: &str = "(m.source_scope='dm' OR NOT EXISTS(
+const UNWITHDRAWN_GROUP_NOTE: &str = "(m.source_scope='dm' OR NOT EXISTS(
     SELECT 1 FROM memory_evidence e JOIN group_messages s
         ON s.group_id=e.conversation_id AND s.message_id=e.message_id
     WHERE e.card_id=m.card_id AND e.note_id=m.note_id
         AND m.source_scope='group:'||e.conversation_id AND s.recalled=1))";
+
+pub(super) fn visible_note(before: &str) -> String {
+    let current = current_state(before);
+    format!("m.source_at_ms<{before} AND {UNWITHDRAWN_GROUP_NOTE} AND (m.source_scope<>'dm' OR {current})")
+}
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct DialogueContext {
@@ -42,6 +49,8 @@ pub(crate) struct DialogueContext {
     pub impression: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_background: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambient_group: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -53,9 +62,23 @@ pub(crate) struct DialogueContext {
 }
 
 impl DialogueContext {
+    // Keep the dated, attributed version when a note has also matched FTS.
+    // Never collapse similar wording, quoted evidence or different speakers.
+    pub(crate) fn compact(&mut self) {
+        let mut seen = BTreeSet::new();
+        self.recent_background.retain(|line| seen.insert(line.clone()));
+        self.observations.retain(|note| {
+            !self.impression.lines().any(|line| line.trim() == note) &&
+            !self.recent_background.iter().any(|line| line == note ||
+                line.split_once(" · ").and_then(|(_,s)|s.split_once('：')).is_some_and(|(label,text)|
+                    matches!(label,"相处边界"|"共同经历"|"已结束，勿追问"|"尚未结束，结果未知"|"你的近况") && text == note))
+        });
+    }
+
     pub(crate) fn background_is_empty(&self) -> bool {
         self.impression.is_empty()
             && self.recent_background.is_empty()
+            && self.ambient_group.is_empty()
             && self.observations.is_empty()
             && self.earlier_user_words.is_empty()
     }
@@ -141,6 +164,7 @@ pub(crate) fn dialogue_context(
 }
 
 struct Scope<'a> {
+    represented: &'a BTreeSet<String>,
     card: &'a str,
     conversation: &'a str,
     today: &'a str,
@@ -169,51 +193,23 @@ impl Store {
         if role.is_some_and(|(_, _, deleted)| deleted) {
             return Ok(DialogueContext::default());
         }
-        let mut recent_group = recent_group_updates(
-            &tx,
-            card,
-            query.before_ms,
-            role.map_or(0, |(cutoff, _, _)| cutoff),
-        )?;
         let cutoff = role.map_or(0, |(cutoff, _, _)| cutoff);
-        // Only posts this exact role authored or was explicitly invited to see.
-        let mut posts = tx.prepare_cached("SELECT body,author=?1 FROM moments m WHERE created_ms>?2 AND created_ms<?3
-            AND body<>'' AND (author=?1 OR (author='' AND EXISTS(SELECT 1 FROM moment_comments c WHERE c.post=m.id AND c.author=?1)))
-            ORDER BY id DESC LIMIT 2")?;
-        for row in posts.query_map(
-            params![
-                card,
-                cutoff.max(query.before_ms.saturating_sub(259_200_000)),
-                query.before_ms
-            ],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-        )? {
-            let (body, own) = row?;
-            if query.raw_text.contains("朋友圈") || query.keywords.grade(&body, false).precise {
-                recent_group.push(format!(
-                    "{}发的朋友圈：{}",
-                    if own { "你" } else { "用户" },
-                    clean(&body, 140)
-                ));
-            }
-        }
-        drop(posts);
+        let (mut recent_group, ambient_group) = recent_group_updates(&tx, card, query, cutoff)?;
+        recent_group.extend(social::moments(&tx, card, query, cutoff)?);
         let Some((cutoff, epoch, _)) = role else {
             return Ok(DialogueContext {
                 recent_background: recent_group,
+                ambient_group,
                 ..DialogueContext::default()
             });
         };
         let activity = Activity::read(&tx, card, today)?;
+        let mut continuity =
+            super::continuity::current(&tx, card, today, query.before_ms, &activity)?;
+        let represented = std::mem::take(&mut continuity.note_ids);
         let mut output = DialogueContext {
-            recent_background: super::continuity::current(
-                &tx,
-                card,
-                today,
-                query.before_ms,
-                &activity,
-            )?
-            .lines(),
+            recent_background: continuity.lines(),
+            ambient_group,
             impression: clean(&impression(&tx, card, today, &activity)?, IMPRESSION_LIMIT),
             learned_expressions: if !query.explicit {
                 self.select_expressions(&tx, super::ExpressionScope::Dm, card, &query.raw_text)?
@@ -231,6 +227,7 @@ impl Store {
         )?);
         let conversation = conversation.unwrap_or("");
         let scope = Scope {
+            represented: &represented,
             card,
             conversation,
             today,
@@ -287,22 +284,33 @@ impl Store {
                 .map_or(0, |quotes| quotes.lines.len());
         let mut seen = BTreeSet::new();
         let expression = query.keywords.expression();
+        let visible = visible_note("?3");
         if !query.explicit {
             let mut pins = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
                 WHERE card_id=?1 AND pinned=1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
-                AND {UNWITHDRAWN_GROUP_NOTE}
-                ORDER BY importance DESC,updated_at_ms DESC LIMIT ?3"))?;
+                AND {visible}
+                ORDER BY importance DESC,updated_at_ms DESC LIMIT ?4"))?;
             let pin_count = if expression.is_empty() {
                 slots
             } else {
                 slots.saturating_sub(2)
             };
-            for row in pins.query_map(params![card, today, pin_count], Memory::read)? {
+            for row in pins.query_map(
+                params![card, today, query.before_ms, pin_count + represented.len()],
+                Memory::read,
+            )? {
+                if output.observations.len() >= pin_count {
+                    break;
+                }
+                let note = row?;
+                if represented.contains(&note.id) {
+                    continue;
+                }
                 add_dm_memory(
                     &tx,
                     &mut output.observations,
                     &mut seen,
-                    &row?,
+                    &note,
                     &activity,
                     today,
                 )?;
@@ -340,7 +348,7 @@ impl Store {
             let score_floor = ranked.first().map_or(0.0, |rank| rank.score * 0.56);
             let seed = ranked.first().map(|hit| &hit.note);
             for hit in ranked.iter().take_while(|hit| hit.score >= score_floor) {
-                if !add_dm_memory(
+                if represented.contains(&hit.note.id) || !add_dm_memory(
                     &tx,
                     &mut output.observations,
                     &mut seen,
@@ -355,7 +363,7 @@ impl Store {
                 }
             }
             if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
-                if let Some(note) = associated(&tx, &scope, seed, &activity, &seen)? {
+                if let Some(note) = associated(&tx, &scope, seed, &activity, &seen, query)? {
                     if self.allow_association(card, epoch, &seed.topic) {
                         add_dm_memory(
                             &tx,
@@ -372,17 +380,25 @@ impl Store {
         if output.observations.len() == prior && query.recent {
             let mut recent = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
                 WHERE card_id=?1 AND (origin=2 OR kind=2) AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
-                AND {UNWITHDRAWN_GROUP_NOTE}
-                ORDER BY updated_at_ms DESC LIMIT ?3"))?;
+                AND {visible}
+                ORDER BY updated_at_ms DESC LIMIT ?4"))?;
+            let remaining = limit.saturating_sub(prior).min(2);
             for row in recent.query_map(
-                params![card, today, limit.saturating_sub(prior).min(2)],
+                params![card, today, query.before_ms, remaining + represented.len()],
                 Memory::read,
             )? {
+                if output.observations.len() - prior >= remaining {
+                    break;
+                }
+                let note = row?;
+                if represented.contains(&note.id) {
+                    continue;
+                }
                 add_dm_memory(
                     &tx,
                     &mut output.observations,
                     &mut seen,
-                    &row?,
+                    &note,
                     &activity,
                     today,
                 )?;
@@ -419,16 +435,20 @@ fn direct(
     query: &RecallQuery,
     activity: &Activity,
 ) -> DbResult<Vec<Hit>> {
+    let visible = visible_note("?3");
     let mut statement = conn.prepare_cached(&format!(
         "SELECT {ROW_FIELDS}
         FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
         WHERE memory_fts MATCH ?1 AND m.card_id=?2 AND m.retired=0 AND m.archived=0
-        AND (m.expires_on IS NULL OR m.expires_on>=?3) AND {UNWITHDRAWN_GROUP_NOTE}
+        AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
         ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
     ))?;
     let mut hits = Vec::new();
     let current = Keywords::new([query.raw_text.chars().take(950).collect()]);
-    for row in statement.query_map(params![expression, scope.card, scope.today], Memory::read)? {
+    for row in statement.query_map(
+        params![expression, scope.card, query.before_ms, scope.today],
+        Memory::read,
+    )? {
         let note = row?;
         let matched = query.keywords.grade_indexed(
             &note.normalized,
@@ -550,22 +570,36 @@ fn associated(
     seed: &Memory,
     activity: &Activity,
     seen: &BTreeSet<String>,
+    query: &RecallQuery,
 ) -> DbResult<Option<Memory>> {
-    let kind_filter = if seed.kind == 2 { "" } else { "AND m.kind IN (0,1)" };
+    let visible = visible_note("?3");
+    let kind_filter = if seed.kind == 2 {
+        ""
+    } else {
+        "AND m.kind IN (0,1)"
+    };
     let mut related = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
         AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 {kind_filter} AND (m.expires_on IS NULL OR m.expires_on>=?4)
-        AND {UNWITHDRAWN_GROUP_NOTE}
-        AND (m.topic=?3 OR m.note_id IN (
+        AND {visible}
+        AND (m.topic=?5 OR m.note_id IN (
             SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
             WHERE a.card_id=?1 AND a.note_id=?2))
         ORDER BY m.importance+m.emotion DESC,m.updated_at_ms DESC LIMIT 8"))?;
     for row in related.query_map(
-        params![scope.card, seed.id, seed.topic, scope.today],
+        params![
+            scope.card,
+            seed.id,
+            query.before_ms,
+            scope.today,
+            seed.topic
+        ],
         Memory::read,
     )? {
         let note = row?;
         let text = note.wire_text();
-        if note.state(activity).phase() == Phase::Active
+        if !scope.represented.contains(&note.id)
+            && note.state(activity).phase() == Phase::Active
+            && (query.explicit || note.pinned || note.state.cooled(query.before_ms))
             && !seen.contains(&normalize(&clean(&text, 180)))
         {
             return Ok(Some(note));
@@ -592,11 +626,12 @@ pub(super) fn delivered_access(
     if expression.is_empty() {
         return Ok(());
     }
+    let visible = visible_note("?3");
     let mut stmt = db.prepare_cached(&format!(
         "SELECT {ROW_FIELDS} FROM memory_fts
         JOIN memories m ON m.row_id=memory_fts.rowid WHERE memory_fts MATCH ?1
         AND m.card_id=?2 AND m.updated_at_ms<?3 AND m.pinned=0 AND m.retired=0 AND m.archived=0
-        AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {UNWITHDRAWN_GROUP_NOTE}
+        AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
         ORDER BY rank LIMIT 8"
     ))?;
     let rows = stmt.query_map(params![expression, card, at, today], Memory::read)?;
@@ -638,7 +673,7 @@ fn earlier_words(
         return Ok(());
     }
     let mut statement = conn.prepare_cached("SELECT position,substr(content,1,501),searchable FROM chat_messages m
-        WHERE conversation_id=?1 AND position>=?2 AND position<?3 AND is_user=1 AND recalled=0
+        WHERE conversation_id=?1 AND position>=?2 AND position<?3 AND is_user=1 AND recalled=0 AND sent_at_ms<?6
         AND (expires_on IS NULL OR expires_on>=?4) AND (?5=0 OR sent_at_ms>?5)
         AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h WHERE h.conversation_id=m.conversation_id
             AND h.message_id=m.message_id) ORDER BY position")?;
@@ -650,7 +685,8 @@ fn earlier_words(
             end.saturating_sub(240),
             end,
             scope.today,
-            scope.cutoff
+            scope.cutoff,
+            query.before_ms
         ],
         |r| {
             Ok((
@@ -661,14 +697,15 @@ fn earlier_words(
         },
     )? {
         let (position, text, searchable) = row?;
-        if text.chars().nth(500).is_some() || meta(&text) || signal(&text) == Some(Signal::Moment) {
+        let text = crate::stickers::without_captions(&text);
+        if text.trim().is_empty() || text.chars().nth(500).is_some() || meta(&text) || signal(&text) == Some(Signal::Moment) {
             continue;
         }
         let matched = query.keywords.grade(&searchable, true);
         if matched.relevance > 0.0 && best.is_none_or(|(score, _)| matched.relevance >= score) {
             best = Some((matched.relevance, position));
         }
-        excerpts.push((position, text));
+        excerpts.push((position, text.into_owned()));
     }
     if let Some((_, position)) = best {
         for (_, text) in excerpts.into_iter().filter(|(near, _)| {
@@ -698,7 +735,7 @@ fn search_history(
         JOIN conversations c USING(conversation_id) WHERE chat_fts MATCH ?1 AND c.card_id=?2 AND c.deleted=0
         AND m.recalled=0 AND m.is_user=1 AND m.position<c.ready_count AND
         (c.conversation_id<>?3 OR m.position<?4) AND (m.expires_on IS NULL OR m.expires_on>=?5)
-        AND (?6=0 OR m.sent_at_ms>?6) AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h
+        AND (?6=0 OR m.sent_at_ms>?6) AND m.sent_at_ms<?7 AND NOT EXISTS(SELECT 1 FROM hidden_memory_sources h
             WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id)
         ORDER BY bm25(chat_fts),m.sent_at_ms DESC LIMIT 14")?;
     let mut ranked = Vec::new();
@@ -709,7 +746,8 @@ fn search_history(
             scope.conversation,
             scope.start,
             scope.today,
-            scope.cutoff
+            scope.cutoff,
+            query.before_ms
         ],
         |row| row.get::<_, String>(0),
     )? {

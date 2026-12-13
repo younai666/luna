@@ -161,6 +161,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MomentDraftDto dco_decode_box_autoadd_moment_draft_dto(dynamic raw);
+
+  @protected
+  MomentDto dco_decode_box_autoadd_moment_dto(dynamic raw);
+
+  @protected
   PersonaDraftRequestDto dco_decode_box_autoadd_persona_draft_request_dto(
     dynamic raw,
   );
@@ -543,6 +549,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MomentCommentDto dco_decode_moment_comment_dto(dynamic raw);
 
   @protected
+  MomentDraftDto dco_decode_moment_draft_dto(dynamic raw);
+
+  @protected
   MomentDto dco_decode_moment_dto(dynamic raw);
 
   @protected
@@ -616,6 +625,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MemoryCheckpointDto? dco_decode_opt_box_autoadd_memory_checkpoint_dto(
     dynamic raw,
   );
+
+  @protected
+  MomentDraftDto? dco_decode_opt_box_autoadd_moment_draft_dto(dynamic raw);
+
+  @protected
+  MomentDto? dco_decode_opt_box_autoadd_moment_dto(dynamic raw);
 
   @protected
   PrivateChatMessageDto? dco_decode_opt_box_autoadd_private_chat_message_dto(
@@ -747,6 +762,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PrivateChatPhotoDto dco_decode_private_chat_photo_dto(dynamic raw);
+
+  @protected
+  PrivateChatPrefixDto dco_decode_private_chat_prefix_dto(dynamic raw);
 
   @protected
   PrivateChatRecallDto dco_decode_private_chat_recall_dto(dynamic raw);
@@ -992,6 +1010,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MemoryHistorySyncDto sse_decode_box_autoadd_memory_history_sync_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MomentDraftDto sse_decode_box_autoadd_moment_draft_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MomentDto sse_decode_box_autoadd_moment_dto(SseDeserializer deserializer);
 
   @protected
   PersonaDraftRequestDto sse_decode_box_autoadd_persona_draft_request_dto(
@@ -1484,6 +1510,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MomentCommentDto sse_decode_moment_comment_dto(SseDeserializer deserializer);
 
   @protected
+  MomentDraftDto sse_decode_moment_draft_dto(SseDeserializer deserializer);
+
+  @protected
   MomentDto sse_decode_moment_dto(SseDeserializer deserializer);
 
   @protected
@@ -1567,6 +1596,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryCheckpointDto? sse_decode_opt_box_autoadd_memory_checkpoint_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MomentDraftDto? sse_decode_opt_box_autoadd_moment_draft_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MomentDto? sse_decode_opt_box_autoadd_moment_dto(
     SseDeserializer deserializer,
   );
 
@@ -1734,6 +1773,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PrivateChatPhotoDto sse_decode_private_chat_photo_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatPrefixDto sse_decode_private_chat_prefix_dto(
     SseDeserializer deserializer,
   );
 
@@ -2048,6 +2092,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_memory_history_sync_dto(
     MemoryHistorySyncDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_moment_draft_dto(
+    MomentDraftDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_moment_dto(
+    MomentDto self,
     SseSerializer serializer,
   );
 
@@ -2691,6 +2747,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_moment_draft_dto(
+    MomentDraftDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_moment_dto(MomentDto self, SseSerializer serializer);
 
   @protected
@@ -2792,6 +2854,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_memory_checkpoint_dto(
     MemoryCheckpointDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_moment_draft_dto(
+    MomentDraftDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_moment_dto(
+    MomentDto? self,
     SseSerializer serializer,
   );
 
@@ -2996,6 +3070,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_private_chat_photo_dto(
     PrivateChatPhotoDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_prefix_dto(
+    PrivateChatPrefixDto self,
     SseSerializer serializer,
   );
 

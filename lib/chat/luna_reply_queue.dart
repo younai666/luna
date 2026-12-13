@@ -8,8 +8,12 @@ class _LunaReplySession {
   final LunaTypingRhythm inboxTyping;
   final queue = <_LunaReplyTurn>[];
   final inboxQueue = <_LunaReplyTurn>[];
-  _LunaReplyTurn? active;
-  _LunaReplyTurn? activeInbox;
+  // Reading a merged send may overlap a native notification, but only one
+  // turn may own previews and deliver bubbles for this conversation.
+  _LunaReplyTurn? current;
+  _LunaReplyTurn? get active => current?.fromInbox == false ? current : null;
+  _LunaReplyTurn? get activeInbox =>
+      current?.fromInbox == true ? current : null;
   _LunaReplyTurn? merging;
   bool observingNativeJob = false;
   Timer? mergeSendTimer;
@@ -78,11 +82,8 @@ class _LunaReplyFailure implements Exception {
 extension _LunaReplyQueue on LunaChatEngine {
   void _stopActiveReply(_LunaReplyTurn turn) {
     final session = turn.session;
-    if (turn.fromInbox) {
-      session.activeInbox = null;
-    } else {
-      session.active = null;
-    }
+    assert(identical(session.current, turn));
+    session.current = null;
     turn.deadlineTimer?.cancel();
     if (turn.detachedJobId == null) {
       LunaRustBridge.cancelRequest(turn.requestId);
@@ -157,7 +158,10 @@ extension _LunaReplyQueue on LunaChatEngine {
     String? previousAiStickerId;
     // Only the immediately preceding reply can earn feedback. A later
     // unrelated conversation about likes or dislikes cannot affect its image.
-    for (final message in history.reversed) {
+    for (final message
+        in turn.followup == null
+            ? history.reversed
+            : const <LunaChatMessage>[]) {
       if (message.replyTurnId == turn.id && message.isUser) {
         feedbackMessageId ??= message.id;
         continue;
@@ -194,7 +198,11 @@ extension _LunaReplyQueue on LunaChatEngine {
         if (message.hasReaction) consecutiveReactions++;
         countReactions = message.hasReaction && consecutiveReactions < 2;
       }
-      if (lastRecall != null && !countReactions) break;
+      // Rust's maximum recall cooldown is 18 user turns. Earlier history
+      // cannot change eligibility, even in a conversation with no recalls.
+      if ((lastRecall != null || turnsSinceRecall >= 18) && !countReactions) {
+        break;
+      }
     }
     final recentReactions = <ChatRecentReactionDto>[];
     for (final message in history.reversed.take(10)) {
@@ -204,9 +212,7 @@ extension _LunaReplyQueue on LunaChatEngine {
       final rawText = message.text.trim();
       final excerptSource = rawText.isNotEmpty
           ? rawText
-          : (message.hasSticker
-                ? '[表情包]'
-                : (message.hasPhotos ? '[图片]' : ''));
+          : (message.hasSticker ? '[表情包]' : (message.hasPhotos ? '[图片]' : ''));
       final normalized = excerptSource.replaceAll(RegExp(r'\s+'), ' ');
       final runes = normalized.runes;
       final excerpt = runes.length > 28
@@ -245,7 +251,7 @@ extension _LunaReplyQueue on LunaChatEngine {
     _LunaReplySession session,
     List<LunaChatMessage> history,
   ) {
-    final active = session.active ?? session.activeInbox;
+    final active = session.current;
     if (active == null) return (const <String>{}, null, null);
 
     final imminent = active.typing.bubbleImminent;
@@ -306,30 +312,19 @@ extension _LunaReplyQueue on LunaChatEngine {
   }
 
   void _drainReplyQueue(_LunaReplySession session) {
-    if (_disposed ||
-        !_historyHydrated ||
-        session.activeInbox != null ||
-        session.active != null ||
-        session.queue.isEmpty ||
-        identical(session.queue.first, session.merging)) {
+    if (_disposed || !_historyHydrated) return;
+    final incoming = session.inboxQueue.isNotEmpty;
+    if (session.current != null) {
+      if (incoming && session.current!.followup != null) {
+        // Finishing the optional continuation re-enters this method.
+        _invalidateFollowupView(session.cardId);
+      }
       return;
     }
-    final turn = session.active = session.queue.removeAt(0);
-    unawaited(_runReply(turn));
-  }
-
-  void _drainInboxQueue(_LunaReplySession session) {
-    if (_disposed ||
-        !_historyHydrated ||
-        session.activeInbox != null ||
-        session.inboxQueue.isEmpty) {
-      return;
-    }
-    final turn = session.activeInbox = session.inboxQueue.removeAt(0);
-    if (session.active?.followup != null) {
-      _invalidateFollowupView(session.cardId);
-    }
-    _refreshTopPillForCurrentRole();
+    final queue = incoming ? session.inboxQueue : session.queue;
+    if (queue.isEmpty || identical(queue.first, session.merging)) return;
+    final turn = session.current = queue.removeAt(0);
+    if (incoming) _refreshTopPillForCurrentRole();
     unawaited(_runReply(turn));
   }
 
@@ -339,13 +334,13 @@ extension _LunaReplyQueue on LunaChatEngine {
     try {
       final cardId = turn.session.cardId;
       final history = _messagesByConversation[conversationId]!;
-      final isStaged = history.any(
-        (message) => !message.isUser && message.replyTurnId == turn.id,
-      );
-      if (!isStaged && !turn.stagedFromInbox) {
+      if (!turn.stagedFromInbox) {
         final owner = history.lastIndexWhere(
           (message) => message.isUser && message.replyTurnId == turn.id,
         );
+        if (owner < 0 && turn.followup == null) {
+          throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
+        }
         if (turn.useLiveApi) {
           final card = LunaRustBridge.characterCard(cardId);
           if (card == null) {
@@ -354,15 +349,18 @@ extension _LunaReplyQueue on LunaChatEngine {
           final throughUser = turn.followup == null
               ? history.take(owner + 1)
               : history;
-          final first = history.indexWhere(
-            (message) => message.isUser && message.replyTurnId == turn.id,
-          );
-          final previous = first < 0
-              ? null
-              : history
-                    .take(first)
-                    .where((message) => !message.replyDeferred)
-                    .lastOrNull;
+          final first = owner < 0
+              ? -1
+              : history.indexWhere(
+                  (message) => message.isUser && message.replyTurnId == turn.id,
+                );
+          final preceding = first <= 0
+              ? -1
+              : history.lastIndexWhere(
+                  (message) => !message.replyDeferred,
+                  first - 1,
+                );
+          final previous = preceding < 0 ? null : history[preceding];
           final timeContext = first < 0
               ? null
               : ChatTimeContextDto(
@@ -384,8 +382,7 @@ extension _LunaReplyQueue on LunaChatEngine {
             allMessages: [
               for (final message in throughUser)
                 if (message.replyTurnId == turn.id ||
-                    (message.replyTurnId == null &&
-                        message.replyState != LunaReplyState.failed))
+                    message.replyTurnId == null)
                   message,
             ],
           );
@@ -425,26 +422,29 @@ extension _LunaReplyQueue on LunaChatEngine {
     final conversationId = turn.conversationId;
     _stopActiveReply(turn);
     final current = _messagesByConversation[conversationId]!;
-    final saved = _saveReplyMessages(conversationId, [
-      for (final message in current)
-        if (message.replyTurnId != turn.id)
-          message
-        else if (failure == null)
-          message.copyWith(completeReply: true, replyGroupId: turn.id)
-        else if (message.isUser)
-          message.markReplyFailed()
-        else
-          message,
-    ]);
+    final completed = <LunaChatMessage>[];
+    var delivered = false;
+    for (final message in current) {
+      // A native result may already have been acknowledged after staging.
+      // Keep its schedule intact for recovery rather than exposing or losing it.
+      if (message.replyTurnId != turn.id ||
+          (failure != null && turn.stagedFromInbox)) {
+        completed.add(message);
+      } else if (!message.replyDeferred) {
+        // A failed or interrupted turn must never expose an undelivered draft.
+        delivered |= !message.isUser;
+        completed.add(
+          failure != null && message.isUser
+              ? message.markReplyFailed()
+              : message.copyWith(completeReply: true, replyGroupId: turn.id),
+        );
+      }
+    }
+    final saved = _saveReplyMessages(conversationId, completed);
     _recordReplyOutcome(turn, failure, saved);
-    if (failure == null &&
-        !turn.stopAfterBubble &&
-        current.any(
-          (m) => !m.isUser && !m.replyDeferred && m.replyTurnId == turn.id,
-        )) {
+    if (failure == null && !turn.stopAfterBubble && delivered) {
       _scheduleFollowup(turn);
     }
-    _drainInboxQueue(turn.session);
     _drainReplyQueue(turn.session);
   }
 

@@ -2,11 +2,7 @@ part of '../luna_chat_engine.dart';
 
 extension _LunaReplyDelivery on LunaChatEngine {
   bool _isCurrentReply(_LunaReplyTurn turn) =>
-      !_disposed &&
-      identical(
-        turn.fromInbox ? turn.session.activeInbox : turn.session.active,
-        turn,
-      );
+      !_disposed && identical(turn.session.current, turn);
 
   Future<bool> _waitForReplySegment(_LunaReplyTurn turn, int ms) async {
     final pending = turn.segmentWait = Completer<void>();
@@ -229,13 +225,16 @@ extension _LunaReplyDelivery on LunaChatEngine {
               .timeZoneOffset
               .inMinutes;
       final current = [..._messagesByConversation[conversationId]!];
-      var index = current.indexWhere((entry) => entry.id == message.id);
+      int index;
       if (turn.followup != null) {
         index = current.indexWhere(
           (m) => m.interjectedDuringReplyId == turn.id,
         );
         if (index < 0) index = current.length;
         current.insert(index, message);
+      } else {
+        index = current.lastIndexWhere((entry) => entry.id == message.id);
+        if (index < 0) throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
       }
       if (message.reactionEmoji case final reaction?) {
         final owner = current.lastIndexWhere(

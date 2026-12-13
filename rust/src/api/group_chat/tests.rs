@@ -9,6 +9,14 @@ use crate::background_inbox::unique_id;
 use crate::living_timeline::{Availability, CharacterCondition, Energy};
 use crate::memory::{now_ms, SCHEMA_VERSION};
 
+fn drowsy() -> CharacterCondition {
+    CharacterCondition {
+        availability: Availability::Distracted,
+        energy: Energy::Low,
+        tone: crate::living_timeline::MoodTone::Reflective,
+    }
+}
+
 fn members() -> Vec<GroupMemberDto> {
     (0..10)
         .map(|index| GroupMemberDto {
@@ -226,6 +234,52 @@ async fn director_angles_keep_distinct_intents_and_ground_after_in_recent_contex
 }
 
 #[tokio::test]
+async fn offline_user_turns_have_one_delayed_lead_but_closings_and_events_do_not_wake_people() {
+    let members = members();
+    for (text, everyone, busy, event, configured, expect_reply) in [
+        ("有人在吗？", false, 0, None, true, true),
+        ("笑死，刚发生了一件事", false, 0, None, true, true),
+        ("大家还醒着吗", true, 0, None, true, true),
+        ("hi", false, 0, None, true, true),
+        ("明天几点走", false, 1, None, true, true),
+        ("集合", true, 3, None, true, true),
+        ("晚安", false, 0, None, true, false),
+        ("收到", false, 3, None, true, false),
+        ("群公告变更", false, 0, Some(social::Event::Settings), true, false),
+        ("集合", true, 0, None, false, false),
+    ] {
+        let mut user = message("offline", None, "我", text);
+        user.is_mention_all = everyone;
+        let selection = director::Preselection::new(
+            director::TurnContext {
+                turn_id: "offline", user: &user, quote: None, history: &[], relations: &[],
+                now: user.sent_at_ms, minute: if busy > 0 { 840 } else { 90 }, density: 0,
+                event, sticker_requested: false,
+            },
+            members.iter().take(3).enumerate().map(|(i, member)| director::Eligible {
+                member, awake: i < busy, configured, social_weight: 0, can_image: false,
+                condition: CharacterCondition {
+                    availability: if i < busy { Availability::Busy } else { Availability::Available },
+                    ..Default::default()
+                },
+            }),
+        );
+        let plan = selection.schedule(director::DEADLINE, async |_, _| panic!("offline director")).await;
+        assert!(plan.reactions.is_empty() && plan.late_lurker.is_none());
+        assert_eq!(plan.speakers.len(), usize::from(expect_reply), "{text}");
+        if expect_reply {
+            let lead = &plan.speakers[0];
+            assert_eq!(plan.mode, GroupTurnMode::Respond);
+            assert_eq!(lead.wave, GroupReplyWave::First);
+            assert!(lead.not_before_ms >= user.sent_at_ms + 7_000);
+            if busy == 1 { assert_eq!(lead.card_id, "card_0"); }
+        } else {
+            assert_eq!(plan.mode, GroupTurnMode::Silent);
+        }
+    }
+}
+
+#[tokio::test]
 async fn asleep_distracted_member_cannot_speak_react_or_lurk() {
     let members = members();
     let mut user = message("everyone", None, "我", "大家都来聊聊");
@@ -236,7 +290,7 @@ async fn asleep_distracted_member_cannot_speak_react_or_lurk() {
             now: user.sent_at_ms, minute: 90, density: 1, event: None, sticker_requested: false,
         },
         members.iter().take(2).enumerate().map(|(i, member)| director::Eligible {
-            member, awake: i == 1, configured: true, condition: director::clock_condition(90),
+            member, awake: i == 1, configured: true, condition: drowsy(),
             social_weight: 0, can_image: false,
         }),
     );
@@ -458,7 +512,7 @@ async fn deep_night_goes_quiet_and_bad_json_or_timeout_falls_back() {
         &members,
         100,
         0,
-        |_| director::clock_condition(100),
+        |_| drowsy(),
         |_| true,
     )
     .schedule(director::DEADLINE, async |_, _| {
@@ -808,7 +862,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
                 quoted: None, after: &[],
                 now,
                 live: None,
-                condition: director::clock_condition(if sticker_allowed { 12 } else { 800 }),
+                condition: if sticker_allowed { drowsy() } else { CharacterCondition::default() },
                 sticker_allowed,
                 sticker_labels: &["惊讶".into(), "偷笑".into()],
                 sticker_requested: sticker_allowed,
@@ -2926,4 +2980,18 @@ fn group_prompt_removes_model_typo_and_keeps_dynamic_hints_in_luna_context_only(
     assert!(!prompt.system.contains("走起"));
     assert!(prompt.tail.contains("learned_expressions"));
     assert!(prompt.tail.contains("走起"));
+}
+
+#[test]
+fn only_standalone_farewells_end_the_exchange() {
+    for end in ["晚安", "我去睡了", "明天见", "先不聊了", "Good Night", "Bye", "不用回了", "我先去忙了"] {
+        for tail in ["", "。", "～", "…", "！", "👋", "😴"] {
+            let line = format!(" {end}{tail} ");
+            assert!(director::is_farewell(&line) && director::quiet_text(&line));
+        }
+        for tail in ["？", "?", "，还有件事", "\n明天几点？", "是什么意思", "了吗", "我说着玩的"] {
+            assert!(!director::is_farewell(&format!("{end}{tail}")));
+        }
+    }
+    assert!(!director::quiet_text("好？"));
 }

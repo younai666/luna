@@ -359,9 +359,15 @@ fn dm_group_activity_and_explicit_quotes_only_include_participated_turns() {
         })
         .unwrap();
 
+    let ambient = store.context_for_query(CARD,None,0,TODAY,&query("你好"),None).unwrap();
+    assert!(ambient.recent_background.is_empty());
+    assert_eq!(ambient.ambient_group.len(),1);
+    let focused = store.context_for_query(CARD,None,0,TODAY,&query("河畔竹筏"),None).unwrap();
+    assert_eq!(focused.recent_background.len(),1);
+    assert!(focused.recent_background[0].contains("河畔竹筏"));
     let dm = || {
         store
-            .context_for_query(CARD, None, 0, TODAY, &query("你好"), None)
+            .context_for_query(CARD, None, 0, TODAY, &query("群里聊什么了"), None)
             .unwrap()
     };
     // A character with group activity alone has no role_memory row yet.

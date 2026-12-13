@@ -1,7 +1,9 @@
 // Set LUNA_SQLITE_BENCH_LIB to the Cargo-built Luna shared library, then run:
 // flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
 // Synthetic workload. This reports metrics rather than enforcing timing limits.
-// This opt-in Flutter test lives outside the default test suite.
+// This opt-in Flutter test lives outside test/, so the analyzer cannot infer
+// that the temporary storage overrides below are used only by a test.
+// ignore_for_file: invalid_use_of_visible_for_testing_member
 
 import 'dart:async';
 import 'dart:convert';
@@ -58,7 +60,11 @@ void main() {
       }
       await RustLib.init(externalLibrary: ExternalLibrary.open(library));
       final db = await openPrivateChatDatabase(dataDir: folder.path);
+      LunaChatStorage.storageDirOverride = folder.path;
+      LunaChatStorage.openPrivateChatForTest = (_) async => db;
       addTearDown(() async {
+        LunaChatStorage.resetForTest();
+        LunaChatStorage.openPrivateChatForTest = null;
         db.dispose();
         RustLib.dispose();
         await folder.delete(recursive: true);
@@ -162,10 +168,70 @@ void main() {
         last = next;
         writeBytes.add(await wal.length() - before);
       }
+      // A single long DM through the production Dart decoder and Rust bridge.
+      const longId = 'long_dm';
+      const count = int.fromEnvironment('LUNA_BENCH_ROWS', defaultValue: 20000);
+      expect(count, greaterThan(10 * LunaPrivateChatStorage.pageSize));
+      final rows = [
+        for (var i = 0; i < count; i++)
+          LunaChatMessage(
+            id: 'long_$i',
+            sender: i.isEven ? LunaMessageSender.user : LunaMessageSender.ai,
+            text: body,
+            replyToMessageId: i == count - 1 ? 'long_0' : null,
+          ),
+      ];
+      await db.commit(
+        batch: PrivateChatBatchDto(
+          conversations: [
+            LunaPrivateChatStorage.conversationDto(
+              const LunaConversationSummary(id: longId, title: 'Long DM'),
+            ),
+          ],
+          deletedIds: const [],
+          edits: [LunaPrivateChatStorage.messageEdit(longId, const [], rows)!],
+          state: LunaPrivateChatStorage.stateDto(
+            longId,
+            conversationCount + 1,
+            seq + count,
+          ),
+          drafts: const [],
+        ),
+      );
+      final tail = await _measure(() async {
+        final page = await LunaPrivateChatStorage.loadPage(longId);
+        expect(page.messages.length, LunaPrivateChatStorage.pageSize);
+        expect(page.prefix!.count, count - page.messages.length);
+        expect(page.prefix!.sources['long_0']?.text, body);
+      });
+      final scroll = await _measure(() async {
+        LunaHistoryPrefix? cursor;
+        for (var i = 1; i <= 10; i++) {
+          final page = await LunaPrivateChatStorage.loadPage(
+            longId,
+            previous: cursor,
+          );
+          cursor = page.prefix!;
+          final first = count - i * LunaPrivateChatStorage.pageSize;
+          expect(page.messages.first.id, 'long_$first');
+          expect(cursor.count, first);
+          expect(cursor.sources['long_0']?.text, body);
+        }
+      });
+      final full = await _measure(() async {
+        expect(
+          await LunaPrivateChatStorage.loadMessages(longId),
+          hasLength(count),
+        );
+      });
       // The test runner includes print output in its report.
       // ignore: avoid_print
       print(
         jsonEncode({
+          'long_dm_rows': count,
+          'long_dm_tail': tail,
+          'long_dm_10_pages': scroll,
+          'long_dm_full': full,
           'committed_bytes': (committedFiles()).values.fold(
             0,
             (total, file) => total + file.bytes,

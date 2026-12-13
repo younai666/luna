@@ -213,6 +213,34 @@ extension _LunaBackgroundSync on LunaChatEngine {
     for (final card in relevantCards) {
       if (conversationForCard(card) case final chat?) {
         await _ensureConversationHistory(chat.id);
+        // A detached job can complete long after its owner scrolled out of
+        // the resident page. Do not acknowledge it as missing on that basis.
+        final jobs = {
+          for (final job in activeJobs)
+            if (job.isRunning && job.cardId == card) ?job.replyTurnId,
+        };
+        while (!_disposed && _prefixes.containsKey(chat.id)) {
+          final rows = _messagesByConversation[chat.id]!;
+          if (!events.any(
+                (e) => e.cardId == card && _missingDetachedOwner(e),
+              ) &&
+              jobs.every(
+                (id) =>
+                    rows.any((m) => (m.replyTurnId ?? m.replyGroupId) == id),
+              )) {
+            break;
+          }
+          await _loadOlder(chat.id);
+        }
+        if (!_disposed && _prefixes.containsKey(chat.id)) {
+          await _resolveReplyQuotes(chat.id, {
+            for (final e in events)
+              if (e.cardId == card && e.kind != 'group_proactive') ...[
+                ?e.replyToMessageId,
+                for (final quote in e.segmentQuotes) quote.messageId,
+              ],
+          });
+        }
         if (_disposed) return;
       }
     }
@@ -429,7 +457,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           )..stagedFromInbox = true,
         );
       }
-      _drainInboxQueue(session);
+      _drainReplyQueue(session);
     }
     if (_pendingHistoryEdits.isNotEmpty) unawaited(_persistChatChanges());
   }
@@ -716,7 +744,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
       _signalDetachedResult(localTurn.detachedJobId!);
     } else {
       session.inboxQueue.add(turn);
-      _drainInboxQueue(session);
+      _drainReplyQueue(session);
     }
     return true;
   }

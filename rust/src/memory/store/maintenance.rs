@@ -557,6 +557,7 @@ fn persist(
         VALUES(?1,?2,?3,0,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?13,?15,?15,1,?16,?17,?18,?19,?20,?21)",
         params![plan.card,id,note.kind as u8,note.topic,note.subject,note.text,key,note.terms,note.tags,note.importance,note.emotion,
             note.expires_on,note.at,at,note.day,note.role_quote,note.role_first,note.event_on,is_private,group_summary,note.self_contained])?;
+    let row_id = conn.last_insert_rowid();
     if review {
         conn.execute(
             "UPDATE memories SET archived=1,pending=0 WHERE card_id=?1 AND note_id=?2",
@@ -575,10 +576,20 @@ fn persist(
             "INSERT INTO note_context(card_id,note_id,phase,previous_id) VALUES(?1,?2,?3,?4)",
             params![plan.card, id, phase, note.replaces],
         )?;
-        if phase == "closed" {
-            conn.execute("UPDATE memories SET followed_up_at_ms=?4,checkin_delivery=NULL,checkin_lease_ms=NULL
-                WHERE card_id=?1 AND subject=?2 AND topic=?3 AND source_at_ms<=?5 AND kind=?6 AND source_scope='dm'",
-                params![plan.card,note.subject,note.topic,at,note.at,note.kind as u8])?;
+        if matches!(phase, "open" | "closed" | "boundary") {
+            conn.execute(
+                "UPDATE memories SET checkin_delivery=NULL,checkin_lease_ms=NULL
+                WHERE card_id=?1 AND subject=?2 AND topic=?3 AND kind=?4 AND source_scope='dm'
+                AND checkin_lease_ms IS NOT NULL AND (source_at_ms,row_id)<(?5,?6)",
+                params![
+                    plan.card,
+                    note.subject,
+                    note.topic,
+                    note.kind as u8,
+                    note.at,
+                    row_id
+                ],
+            )?;
         }
     }
     if !note.user_id.is_empty() {

@@ -64,6 +64,7 @@ class LunaGroupChats extends ChangeNotifier {
   String? _visibleGroup;
   String? _readableGroup;
   String? _entryUnreadMessage;
+  String? _lastLocalSend;
   bool _disposed = false;
   int _listRevision = 0;
 
@@ -86,6 +87,8 @@ class LunaGroupChats extends ChangeNotifier {
   List<LunaChatMessage> messagesFor(String id) => _feeds[id] ?? const [];
   bool isReady(String id) => _ready.contains(id) && !_resetting.contains(id);
   bool get hasOpenGroup => _openGroup != null;
+  String? lastLocalSendFor(String id) =>
+      _openGroup == id ? _lastLocalSend : null;
   String? entryUnreadMessageFor(String id) =>
       _openGroup == id ? _entryUnreadMessage : null;
 
@@ -169,6 +172,7 @@ class LunaGroupChats extends ChangeNotifier {
   }
 
   Future<void> open(String id, {ValueChanged<String>? onImageFailure}) async {
+    _lastLocalSend = null;
     _openGroup = id;
     _onImageFailure = onImageFailure;
     setVisible(id, true);
@@ -579,6 +583,7 @@ class LunaGroupChats extends ChangeNotifier {
       if (submitted == null) return false;
       _syncProactiveSchedule(id);
       if (!_dispatch.current(turn)) return true;
+      if (_openGroup == id) _lastLocalSend = submitted.message.id;
       _publish(id, submitted.row, [submitted.message]);
       _dispatch.accept(turn, submitted.message);
       return true;

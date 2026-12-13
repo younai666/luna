@@ -1,0 +1,1187 @@
+use super::protocol::{build_anthropic_message, build_gemini_content, build_openai_message};
+use super::routing::*;
+use super::*;
+use crate::api::provider_config::ApiProtocol;
+
+#[test]
+fn sticker_availability_changes_only_the_static_rule_and_exchange_lives_at_the_tail() {
+    let original = chat_system_with_stickers("这是角色设定", false, false);
+    let ready = chat_system_with_stickers("这是角色设定", false, true);
+    assert_eq!(
+        ready.strip_suffix(directives::STICKER_GUIDANCE),
+        Some(original.as_str())
+    );
+    let tail = update_runtime_context(None, |context| {
+        context.insert("sticker_exchange".into(), true.into());
+    });
+    assert_eq!(tail, r#"[[LUNA_CONTEXT:{"sticker_exchange":true}]]"#);
+    assert!(ready.contains("sticker_exchange 为 true"));
+    assert!(!original.contains("sticker_exchange"));
+}
+
+#[test]
+fn private_replies_use_localized_stickers_and_preserve_unsent_text_including_proactive() {
+    let raw = "我也[表情包: 猫咪]来\n下一句";
+    for matched in [true, false] {
+        let mut parsed = parse_model_reply(raw);
+        let query = parsed.take_sticker_query().unwrap();
+        assert_eq!(query.keyword, "猫咪");
+        if !matched {
+            parsed.discard_localized_sticker_boundary();
+        }
+        let reply = segmentation::ReplyPlan::new(
+            parsed.visible,
+            parsed.post_image,
+            parsed.image_quote_slot,
+            matched,
+            None,
+        )
+        .finish(&ReplyTargets::new(&[], None));
+        if matched {
+            assert_eq!(reply.segments, ["我也"]);
+            assert_eq!(reply.post_image_segments, ["来", "下一句"]);
+        } else {
+            assert_eq!(reply.segments, ["我也来", "下一句"]);
+            assert!(reply.post_image_segments.is_empty());
+        }
+    }
+    assert_eq!(proactive_reply_body(raw).0, "我也来\n下一句");
+    assert_eq!(clean_assistant_display(raw), "我也来\n下一句");
+}
+
+#[test]
+fn group_activity_in_private_recall_changes_only_the_request_tail() {
+    let memory = DialogueContext {
+        recent_background: vec!["[群聊·观鸟小组] 对方去公园看白鹭。".into()],
+        observations: vec!["[群聊·观鸟小组] 用户喜欢观鸟。".into()],
+        ..Default::default()
+    };
+    let tail = runtime_context_note(&memory, &[], false, None, None).unwrap();
+    assert!(tail.starts_with("[[LUNA_CONTEXT:"));
+    assert!(tail.contains("去公园看白鹭") && tail.contains("用户喜欢观鸟"));
+    let turns = [
+        ("user", "今天阳光很好。"),
+        ("assistant", "要不要出去走走？"),
+        ("user", "好啊。"),
+    ]
+    .map(|(role, content)| ChatTurnInput {
+        role: role.into(),
+        content: content.into(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: None,
+    });
+    for protocol in [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ] {
+        assert_eq!(
+            memory_prefix_hash(protocol, &turns, "", 2),
+            memory_prefix_hash(protocol, &turns, &tail, 2),
+        );
+    }
+}
+
+#[test]
+fn memory_uses_the_four_newest_user_bubbles_across_merged_turns() {
+    let turn = |role: &str, content: &str, ends: &[usize]| ChatTurnInput {
+        role: role.to_owned(),
+        content: content.to_owned(),
+        images: vec![],
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: Some(
+            ends.iter()
+                .enumerate()
+                .map(|(index, end)| ReplyTargetInput {
+                    message_id: format!("m{index}"),
+                    after_bytes: *end as u32,
+                    photo_index: None,
+                })
+                .collect(),
+        ),
+    };
+    let first = "月球风化玻璃\n样本产自静海";
+    let latest = "顺便问一下\n那块呢？\n我说的是颜色";
+    let history = [
+        turn("user", first, &["月球风化玻璃".len(), first.len()]),
+        turn("assistant", "聊点别的吧", &[]),
+        turn(
+            "user",
+            latest,
+            &["顺便问一下".len(), "顺便问一下\n那块呢？".len(), latest.len()],
+        ),
+    ];
+    assert_eq!(
+        recent_memory_messages(&history),
+        [
+            ("我说的是颜色", None),
+            ("那块呢？", None),
+            ("顺便问一下", None),
+            ("样本产自静海", None)
+        ]
+    );
+    assert_eq!(
+        recent_memory_messages(&[turn("user", "月亮", &[1])]),
+        [("月亮", None)]
+    );
+    assert!(recent_memory_messages(&history[..2]).is_empty());
+}
+
+#[test]
+fn memory_reads_the_original_times_of_coalesced_user_bubbles() {
+    let content = "旧话题\n我刚回来\n继续聊";
+    let old = "2026-12-01T08:00:00.012+09:00";
+    let resumed = "2026-12-01T12:01:00.025+09:00";
+    let last = "2026-12-01T12:01:01.369+09:00";
+    let turn = ChatTurnInput {
+        role: "user".into(),
+        content: content.into(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: Some(
+            [("旧话题", old), ("旧话题\n我刚回来", resumed), (content, last)]
+                .into_iter()
+                .map(|(prefix, time)| ChatMessageTimeInput {
+                    after_bytes: prefix.len() as u32,
+                    sent_at: Some(time.into()),
+                })
+                .collect(),
+        ),
+    };
+    assert_eq!(
+        recent_memory_messages(&[sanitize_chat_turn(turn.clone())]),
+        [
+            ("继续聊", parse_message_time(Some(last))),
+            ("我刚回来", parse_message_time(Some(resumed))),
+            ("旧话题", parse_message_time(Some(old))),
+        ]
+    );
+    let mut malformed = turn;
+    malformed.message_times.as_mut().unwrap()[0].after_bytes = 1;
+    assert_eq!(
+        recent_memory_messages(&[sanitize_chat_turn(malformed)]),
+        [(content, None)]
+    );
+}
+
+#[test]
+fn protocol_sections_are_static_and_turn_override_stays_in_depth0_context() {
+    let card_prompt =
+        "<character_card><name>白榆</name></character_card>\n\n<chat_guidelines>自然接话。</chat_guidelines>";
+    for image_ready in [false, true] {
+        let prefix = chat_system_with_card(card_prompt, image_ready);
+        assert!(prefix.starts_with("<character_card>"));
+        assert!(prefix.contains("</chat_guidelines>\n\n<system_protocols>"));
+        assert!(prefix.ends_with("</system_protocols>"));
+        for (tag, markers) in [
+            ("react", &["[[REACT:", "[[SILENT]]"][..]),
+            ("web_search", &["[[WEB_SEARCH:"][..]),
+            (
+                "memory_and_context",
+                &["[[MEM_SEARCH:", "[[REMEMBER:", "[[FORGET:", "post_event_checkins"][..],
+            ),
+            (
+                "quote_and_recall",
+                &["[[REPLY_QUOTE:", "[[QREF:", "[[RECALL]]"][..],
+            ),
+            (
+                "time_and_pace",
+                &[
+                    "[[LOCAL_TIME:",
+                    "[[CHAT_TIME:",
+                    "[[FOLLOWUP]]",
+                    "[[FOLLOWUP:sustain]]",
+                    "[[STATE:",
+                    "available/distracted/busy",
+                    "turn_override",
+                ][..],
+            ),
+        ] {
+            let (_, rest) = prefix.split_once(&format!("<{tag}>")).unwrap();
+            let (block, _) = rest.split_once(&format!("</{tag}>")).unwrap();
+            assert!(markers.iter().all(|m| block.contains(m)), "{tag}");
+        }
+        for marker in ["<image_gen>", "[[GEN_IMAGE:", "[[GEN_GIF:"] {
+            assert_eq!(prefix.contains(marker), image_ready);
+        }
+        for retired in [
+            "[[PACE:",
+            "[[CHECKIN]]",
+            "[[RECALL:",
+            "[[FOLLOWUP:N",
+            "<turn_override>",
+        ] {
+            assert!(!prefix.contains(retired), "{retired}");
+        }
+        let with_stickers = chat_system_with_stickers(card_prompt, image_ready, true);
+        assert!(with_stickers.starts_with(&prefix));
+        assert!(with_stickers.contains("sticker_exchange 为 true"));
+    }
+}
+
+#[test]
+fn dm_sticker_labels_are_injected_only_when_needed() {
+    let sticker = StickerMediaDto {
+        sticker_id: Some("s1".into()),
+        file_path: "/tmp/s.png".into(),
+        thumb_path: "/tmp/s.thumb.png".into(),
+        mime_type: "image/png".into(),
+        is_animated: false,
+        width: 64,
+        height: 64,
+        sha256: "abc".into(),
+        description: Some("偷笑".into()),
+    };
+    assert!(!should_inject_sticker_labels(
+        true,
+        &[],
+        "今天天气不错",
+        false,
+        false,
+        Some(1)
+    ));
+    assert!(should_inject_sticker_labels(
+        true,
+        &[sticker.clone()],
+        "今天天气不错",
+        false,
+        false,
+        Some(1)
+    ));
+    assert!(should_inject_sticker_labels(
+        true,
+        &[],
+        "来斗图呀",
+        false,
+        false,
+        Some(1)
+    ));
+    assert!(should_inject_sticker_labels(
+        true,
+        &[],
+        "发个表情包看看",
+        false,
+        false,
+        Some(1)
+    ));
+    assert!(!should_inject_sticker_labels(
+        true,
+        &[],
+        "别发表情包了",
+        false,
+        false,
+        Some(1)
+    ));
+    assert!(should_inject_sticker_labels(
+        true,
+        &[],
+        "哈哈哈",
+        false,
+        false,
+        Some(0)
+    ));
+    assert!(!should_inject_sticker_labels(
+        true,
+        &[],
+        "哈哈哈",
+        false,
+        true,
+        Some(0)
+    ));
+    assert!(!should_inject_sticker_labels(
+        false,
+        &[sticker],
+        "斗图",
+        false,
+        false,
+        Some(0)
+    ));
+}
+
+#[test]
+fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
+    let persona = "你是白榆。你少调侃，喜欢直接说重点，称对方小舟。";
+    let mut identified = persona.to_owned();
+    crate::api::provider_config::append_user_identity_fields(&mut identified, "小舟", "女");
+    let system = chat_system_with_stickers(&identified, false, true);
+    assert!(system.starts_with(persona));
+    assert!(!system.contains("<turn_override>"));
+    let overridden_note = update_runtime_context(None, |context| {
+        context.insert("turn_override".into(), "用简短口语答复".into());
+    });
+    assert!(overridden_note.contains(r#""turn_override":"用简短口语答复""#));
+    for protocol in [
+        crate::api::provider_config::ApiProtocol::OpenAiCompatible,
+        crate::api::provider_config::ApiProtocol::Anthropic,
+        crate::api::provider_config::ApiProtocol::Gemini,
+    ] {
+        assert_eq!(
+            protocol::prefix_for_test(protocol, &system, &[], "", 0),
+            protocol::prefix_for_test(protocol, &system, &[], &overridden_note, 0),
+            "{protocol:?}"
+        );
+    }
+    let turn = |role: &str, content: &str| ChatTurnInput {
+        role: role.into(),
+        content: content.into(),
+        images: Vec::new(),
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: None,
+    };
+    let turns = [
+        turn("user", "冷崩冷崩一冷崩\n[表情包: 偷笑的小猫]"),
+        turn("assistant", "你说的是哪一句？"),
+        turn("user", "查一下这个梗"),
+    ];
+    let gap = directives::time_gap_note(&ChatTimeContextDto {
+        is_first_turn: false,
+        current_message_at: Some("2026-12-01T08:35:00+09:00".into()),
+        previous_message_at: Some("2026-12-01T08:15:00+09:00".into()),
+        current_user_text: "查一下这个梗".into(),
+    })
+    .unwrap();
+    let initial = runtime_context_note(&DialogueContext::default(), &[], true, None, Some(&gap)).unwrap();
+    let grounded = runtime_context_note(
+        &DialogueContext {
+            recent_background: vec!["[群聊·夜航] 刚在群里聊过旧地图".into()],
+            ..Default::default()
+        },
+        &[],
+        false,
+        Some("B站视频标题：冷崩冷崩一冷崩"),
+        Some(&gap),
+    )
+    .unwrap();
+    let missed = update_runtime_context(Some(&initial), |context| {
+        context.remove("recall_window");
+        context.insert("search_outcome".into(), EXPLICIT_SEARCH_MISS.into());
+    });
+    let remembered = update_runtime_context(Some(&initial), |context| {
+        context.insert("memory_search_results".into(), serde_json::json!(["旧日原话"]));
+    });
+    let ungrounded = no_search_note(Some(&initial));
+    for protocol in [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ] {
+        let first_prefix = protocol::prefix_for_test(protocol, &system, &turns, &initial, 2);
+        let second_prefix = protocol::prefix_for_test(protocol, &system, &turns, &grounded, 2);
+        assert_eq!(first_prefix, second_prefix);
+        assert_eq!(
+            first_prefix,
+            protocol::prefix_for_test(protocol, &system, &turns, &remembered, 2)
+        );
+        assert_eq!(
+            first_prefix,
+            protocol::prefix_for_test(protocol, &system, &turns, &missed, 2)
+        );
+        assert_eq!(
+            first_prefix,
+            protocol::prefix_for_test(protocol, &system, &turns, &ungrounded, 2)
+        );
+        let prefix = String::from_utf8(first_prefix).unwrap();
+        assert!(prefix.contains(persona));
+        assert!(prefix.contains("小舟") && prefix.contains("用户性别：女"));
+        assert!(prefix.contains("[[STICKER:") && prefix.contains("[[WEB_SEARCH:"));
+        assert!(!prefix.contains("刚在群里聊过旧地图"));
+        let search_field = r#"\"search_results\":"#;
+        assert!(!prefix.contains(search_field));
+        let time_gap_field = r#"\"time_gap\":"#;
+        assert!(!prefix.contains(time_gap_field));
+        let entire = protocol::prefix_for_test(protocol, &system, &turns, &grounded, 3);
+        let entire = String::from_utf8(entire).unwrap();
+        assert!(entire.contains("刚在群里聊过旧地图"));
+        assert!(!entire.contains("reply_pace"));
+        assert_eq!(entire.matches(search_field).count(), 1);
+        assert!(entire.find(search_field) > entire.find("查一下这个梗"));
+        assert_eq!(entire.matches(time_gap_field).count(), 1);
+        assert!(entire.find(time_gap_field) > entire.find("查一下这个梗"));
+        assert!(entire.contains("20分钟"));
+        for (note, field) in [(&missed, "search_outcome"), (&ungrounded, "search_action")] {
+            let wire =
+                String::from_utf8(protocol::prefix_for_test(protocol, &system, &turns, note, 3)).unwrap();
+            let field = format!("\\\"{field}\\\":");
+            assert_eq!(wire.matches(&field).count(), 1);
+            assert!(wire.find(&field) > wire.find("查一下这个梗"));
+        }
+    }
+}
+
+fn test_search_query() -> SearchQuery {
+    SearchQuery {
+        keywords: "八股鱼".into(),
+        exact_subject: Some("八股鱼".into()),
+        platform: None,
+        refresh: false,
+    }
+}
+
+#[tokio::test]
+async fn explicit_miss_asks_the_model_and_only_falls_back_if_it_cannot_reply() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    for (completion, expected) in [
+        (
+            Ok((
+                200,
+                "小舟，我翻了一圈，没看到能对上这句的出处。你还记得是在哪看到的吗？".into(),
+                None,
+            )),
+            Ok("小舟，我翻了一圈，没看到能对上这句的出处。你还记得是在哪看到的吗？"),
+        ),
+        (Ok((200, "[[REACT:🌙]]".into(), None)), Ok("我没查到可靠结果。")),
+        (
+            Ok((200, "[[WEB_SEARCH:八股鱼]]".into(), None)),
+            Ok("我没查到可靠结果。"),
+        ),
+        (
+            Err((503, "provider unavailable".into())),
+            Ok("我没查到可靠结果。"),
+        ),
+        (
+            Err((LOCAL_COMPLETION_DEADLINE.0, LOCAL_COMPLETION_DEADLINE.1.into())),
+            Err(LOCAL_COMPLETION_DEADLINE),
+        ),
+    ] {
+        let searches = Cell::new(0);
+        let replies = Cell::new(0);
+        let (answer, searched) = complete_routed(
+            Some(Lookup::Explicit(test_search_query())),
+            Some(r#"[[LUNA_CONTEXT:{"recall_window":true,"quote_targets":[{"slot":1}]}]]"#.into()),
+            false,
+            Some(|_: &str| panic!("a search must not dispatch another directive")),
+            None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+            |note: Option<String>| {
+                replies.set(replies.get() + 1);
+                let note = note.unwrap();
+                assert!(note.contains(EXPLICIT_SEARCH_MISS));
+                assert!(note.contains("search_outcome") && note.contains("quote_targets"));
+                assert!(!note.contains("recall_window") && !note.contains("search_results"));
+                ready(completion.clone())
+            },
+            |query| {
+                searches.set(searches.get() + 1);
+                assert_eq!(query, SearchTarget::Query(test_search_query()));
+                ready(vec![])
+            },
+        )
+        .await;
+        assert!(searched);
+        assert_eq!(
+            answer
+                .as_ref()
+                .map(|(_, text, _)| text.as_str())
+                .map_err(|(status, text)| (*status, text.as_str())),
+            expected,
+        );
+        assert_eq!(searches.get(), 1);
+        assert_eq!(replies.get(), 1);
+    }
+}
+
+#[tokio::test]
+async fn model_chosen_or_automatic_miss_rejoins_the_normal_reply_with_one_search() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    for preflight in [None, Some(Lookup::Automatic(test_search_query()))] {
+        let first_is_router = preflight.is_none();
+        let searches = Cell::new(0);
+        let replies = Cell::new(0);
+        let directives = Cell::new(0);
+        let (answer, searched) = complete_routed(
+            preflight,
+            Some(r#"[[LUNA_CONTEXT:{"recall_window":true}]]"#.into()),
+            false,
+            Some(|raw: &str| {
+                directives.set(directives.get() + 1);
+                assert_eq!(raw, "八股鱼");
+                Some(Lookup::Automatic(test_search_query()))
+            }),
+            None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+            |note: Option<String>| {
+                let index = replies.replace(replies.get() + 1);
+                let note = note.unwrap();
+                assert!(note.contains("recall_window"));
+                if index == 0 && first_is_router {
+                    assert!(!note.contains("search_action"));
+                    return ready(Ok((200, "[[WEB_SEARCH:八股鱼]]".into(), None)));
+                }
+                assert!(note.contains("search_action"));
+                assert!(note.contains(SILENT_SEARCH_CONTINUATION));
+                assert!(!note.contains("search_outcome") && !note.contains("search_results"));
+                ready(Ok((
+                    200,
+                    "来，我陪你。[[REACT:🌙]][[WEB_SEARCH:再搜一次]]".into(),
+                    None,
+                )))
+            },
+            |query| {
+                searches.set(searches.get() + 1);
+                assert_eq!(query, SearchTarget::Query(test_search_query()));
+                ready(vec![])
+            },
+        )
+        .await;
+        assert!(!searched);
+        let reply = parse_model_reply(&answer.unwrap().1);
+        assert_eq!(reply.visible.text, "来，我陪你。");
+        assert_eq!(reply.reaction_emoji.as_deref(), Some("🌙"));
+        assert_eq!(searches.get(), 1);
+        assert_eq!(replies.get(), if first_is_router { 2 } else { 1 });
+        assert_eq!(directives.get(), usize::from(first_is_router));
+    }
+}
+
+#[tokio::test]
+async fn grounded_replies_keep_stickers_and_reactions_without_a_second_search() {
+    use std::cell::Cell;
+    use std::future::ready;
+    for article in [false, true] {
+        for reply in [
+            "[[REACT:🌙]]",
+            "[[STICKER:笑猫]]",
+            "一句话。[[STICKER:笑猫]][[REACT:🌙]]",
+        ] {
+            let sent = Cell::new(0);
+            let lookup = if article {
+                Lookup::Article(url::Url::parse("https://example.org/article").unwrap())
+            } else {
+                Lookup::Automatic(test_search_query())
+            };
+            let raw = format!("{reply}[[WEB_SEARCH:再次查证]]");
+            let (result, searched) = complete_routed(
+                Some(lookup),
+                None,
+                false,
+                Some(|_: &str| panic!("the grounded reply cannot search again")),
+                None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+                |note: Option<String>| {
+                    assert!(note.unwrap().contains("search_results"));
+                    ready(Ok((200, raw.clone(), None)))
+                },
+                |target| {
+                    sent.set(sent.get() + 1);
+                    assert_eq!(matches!(target, SearchTarget::Article(_)), article);
+                    ready(vec![WebSearchHit {
+                        title: "公开证据".into(),
+                        snippet: "第一手页面已明确解释了这个词。".into(),
+                        url: "https://example.org/article".into(),
+                        pub_date: None,
+                        source: "test",
+                    }])
+                },
+            )
+            .await;
+            assert!(searched);
+            assert_eq!(sent.get(), 1);
+            let output = result.unwrap().1;
+            let parsed = parse_model_reply(&output);
+            assert_eq!(parsed.reaction_emoji.is_some(), reply.contains("[[REACT:"));
+            assert_eq!(parsed.sticker_keyword.is_some(), reply.contains("[[STICKER:"));
+            assert!(!sanitize_assistant_history_content(&output).contains("再次查证"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_directive_or_missing_explicit_subject_never_uses_the_search_budget() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    for lookup in [None, Some(Lookup::MissingSubject)] {
+        let explicit = lookup.is_some();
+        let calls = Cell::new(0);
+        let (answer, searched) = complete_routed(
+            lookup,
+            None,
+            false,
+            Some(|raw: &str| {
+                search_grounding::from_directive(raw, "明天会下雨吗？", &[], &DialogueContext::default())
+            }),
+            None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+            |note: Option<String>| {
+                calls.set(calls.get() + 1);
+                let answer = match note {
+                    None => "[[WEB_SEARCH:我的地址]]",
+                    Some(note) if explicit => {
+                        assert!(note.contains(SEARCH_NEEDS_SUBJECT));
+                        "小舟，你说的是哪句呀？"
+                    }
+                    Some(note) => {
+                        assert!(note.contains(SILENT_SEARCH_CONTINUATION));
+                        "你在哪个城市呀？"
+                    }
+                };
+                ready(Ok((200, answer.into(), None)))
+            },
+            |_| async { panic!("no query was authorized") },
+        )
+        .await;
+        assert_eq!(searched, explicit);
+        assert_eq!(calls.get(), if explicit { 1 } else { 2 });
+        assert_eq!(
+            answer.unwrap().1,
+            if explicit {
+                "小舟，你说的是哪句呀？"
+            } else {
+                "你在哪个城市呀？"
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_search_uses_one_tail_retry_even_when_the_model_repeats_it() {
+    use std::cell::Cell;
+    use std::future::ready;
+    for (stray, visible) in [
+        ("[[MEM_SE:海边]]", ""),
+        ("`【【MEM_SEARCH：海边】】`", ""),
+        ("[[MEM_SEARCH:海边", ""),
+        ("MEM_SEARCH:海边\n下一句", "下一句"),
+    ] {
+        let p = parse_model_reply(stray);
+        assert!(p.memory_search.is_none());
+        assert_eq!(p.visible.text, visible);
+    }
+    let calls = Cell::new(0);
+    let searches = Cell::new(0);
+    let (reply, web) = complete_routed(
+        None,
+        None,
+        false,
+        Some(|_: &str| panic!("private query routed to web")),
+        Some(|_| {
+            searches.set(searches.get() + 1);
+            ready(Some(vec!["海边".into()]))
+        }),
+        |tail| {
+            let n = calls.replace(calls.get() + 1);
+            let raw = if n == 0 {
+                "【【MEM_SEARCH：旧照片】】[[WEB_SEARCH:旧照片]]"
+            } else {
+                assert!(tail.unwrap().contains("memory_search_results"));
+                "是在海边。[[MEM_SEARCH:再找]]"
+            };
+            ready(Ok((200, raw.into(), None)))
+        },
+        |_| async { panic!("web must stay idle") },
+    )
+    .await;
+    assert!(!web);
+    assert_eq!((searches.get(), calls.get()), (1, 2));
+    assert_eq!(
+        sanitize_assistant_history_content(&reply.unwrap().1),
+        "是在海边。"
+    );
+}
+
+#[tokio::test]
+async fn an_incomplete_private_lookup_gets_a_visible_reply_without_accessing_storage() {
+    let (reply, web) = complete_routed(
+        None,
+        None,
+        false,
+        None::<fn(&str) -> Option<Lookup>>,
+        Some(|_| async { panic!("malformed lookup must not read storage") }),
+        |tail| async move {
+            Ok((
+                200,
+                if tail.is_none() {
+                    "[[MEM_SEARCH:旧照片"
+                } else {
+                    "我一时想不起来了。"
+                }
+                .to_owned(),
+                None,
+            ))
+        },
+        |_| async { panic!("private query must not reach the web") },
+    )
+    .await;
+    assert!(!web);
+    assert_eq!(reply.unwrap().1, "我一时想不起来了。");
+}
+
+#[test]
+fn omits_empty_context_and_hides_echoes_of_nonempty_context() {
+    assert!(runtime_context_note(&DialogueContext::default(), &[], false, None, None).is_none());
+    let note = runtime_context_note(&DialogueContext::default(), &[], true, None, None).unwrap();
+    let echo = format!("{note}\n🌙");
+    let parsed = parse_model_reply(&echo);
+    assert!(parsed.has_delivery());
+    assert_eq!(parsed.visible.text, "🌙");
+    assert_eq!(parsed.reaction_emoji, None);
+    assert_eq!(sanitize_assistant_history_content(&echo), "🌙");
+}
+
+#[test]
+fn a_valid_reaction_can_be_the_only_delivery() {
+    let parsed = parse_model_reply("[[REACT:🌙]]");
+    assert!(parsed.has_delivery());
+    assert_eq!(parsed.reaction_emoji.as_deref(), Some("🌙"));
+    assert!(parsed.visible.text.is_empty());
+    assert!(parsed.post_image.text.is_empty());
+    assert!(!parse_model_reply("[[REACT:invalid]]").has_delivery());
+    assert!(!parse_model_reply("[[PACE:B]]").has_delivery());
+}
+
+#[test]
+fn reaction_dampening_requires_two_consecutive_reactions_and_yields_to_recall() {
+    for roll in 0..=u8::MAX {
+        assert!(keep_reaction(0, false, Some(roll), false));
+        assert!(keep_reaction(1, false, Some(roll), false));
+        assert!(!keep_reaction(0, true, Some(roll), false));
+    }
+    assert_eq!(
+        (0..=u8::MAX)
+            .filter(|&roll| keep_reaction(2, false, Some(roll), false))
+            .count(),
+        128
+    );
+    assert!(keep_reaction(2, false, None, false));
+    assert!(!keep_reaction(2, true, None, false));
+    assert!(keep_reaction(2, false, Some(8), true));
+    assert!(!keep_reaction(2, false, Some(0), true));
+}
+
+#[test]
+fn active_reply_only_accepts_one_valid_header_per_segment_and_cleans_echoes() {
+    let normal = "说回那件事 [QR code]\nU: 我平时这么写";
+    let parsed = parse_model_reply(&format!("[[QREF:2]]\n{normal}\n`［u：2p1］`"));
+    assert_eq!(parsed.visible.quotes, [(0, 2)]);
+    assert_eq!(parsed.visible.text, normal);
+
+    for header in ["[[QREF:2]]", "　［［ qref ： ２ ］ ］", "【 QREF : 2 】"] {
+        let raw = format!("{header}{normal}");
+        let parsed = parse_model_reply(&raw);
+        assert_eq!(parsed.visible.quotes, [(0, 2)], "{raw}");
+        assert_eq!(parsed.visible.text, normal, "{raw}");
+        assert_eq!(sanitize_assistant_history_content(&raw), normal, "{raw}");
+    }
+
+    for raw in [
+        format!("[[QREF:0]]\n{normal}"),
+        format!("[[QREF:9]]\n{normal}"),
+        format!("[[QREF:01]]\n{normal}"),
+        format!("[[QREF:2]]]\n{normal}"),
+        format!("[[QREF:2]][[QREF:1]]\n{normal}"),
+        format!("[[QREF:2]]\n[[QREF:1]]\n{normal}"),
+        format!("[[QREF:\r\n 2 ]]\r\n{normal}"),
+        format!("[[QREF:[[REACT:🌙]]]]\n{normal}"),
+        format!("[[QREF:[2]]]\n{normal}"),
+        format!("[[Q\n{normal}"),
+        format!("qref:2]]{normal}"),
+        format!("{normal}\n[[QREF:2"),
+    ] {
+        let parsed = parse_model_reply(&raw);
+        assert!(parsed.visible.quotes.is_empty(), "{raw}");
+        assert_eq!(parsed.visible.text, normal, "{raw}");
+        assert_eq!(sanitize_assistant_history_content(&raw), normal, "{raw}");
+    }
+    let parsed = parse_model_reply("[[QREF:1]]\n那句不算\n[[RECALL:typo]]\n我是说明天见");
+    assert!(parsed.visible.quotes.is_empty());
+    assert_eq!(parsed.visible.text, "我是说明天见");
+    assert!(parsed.recall.is_some());
+}
+
+#[test]
+fn assistant_quote_history_is_stable_and_redacts_hidden_sources_in_all_protocols() {
+    let system = stable_chat_system("stable", false);
+    assert!(system.contains(reply_quote::GUIDANCE));
+    let text_turn = |role: &str, text: &str| ChatTurnInput {
+        role: role.into(),
+        content: text.into(),
+        images: vec![],
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: None,
+    };
+    let mut assistant = text_turn("assistant", "第一句\n第二句\n第三句");
+    assistant.reply_quotes = Some(vec![
+        ReplyQuoteInput {
+            after_bytes: "第一句".len() as u32,
+            source: ReplyQuoteSource::User,
+            text: "窗边看雪 [约好]".into(),
+            image_count: 1,
+        },
+        ReplyQuoteInput {
+            after_bytes: "第一句\n第二句".len() as u32,
+            source: ReplyQuoteSource::Recalled,
+            text: "撤回的隐私".into(),
+            image_count: 2,
+        },
+        ReplyQuoteInput {
+            after_bytes: assistant.content.len() as u32,
+            source: ReplyQuoteSource::Unavailable,
+            text: "不可用的隐私".into(),
+            image_count: 3,
+        },
+    ]);
+    let assistant = sanitize_chat_turn(assistant);
+    let turns = [
+        text_turn("user", "看下这张"),
+        assistant,
+        text_turn("user", "你引用了什么"),
+        text_turn("assistant", "窗边看雪"),
+        text_turn("user", "继续聊"),
+    ];
+    for protocol in [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ] {
+        let prefix = protocol::prefix_for_test(protocol, &system, &turns, "old tail", 4);
+        assert_eq!(
+            prefix,
+            protocol::prefix_for_test(protocol, &system, &turns, "new tail", 4)
+        );
+        let prefix = protocol::prefix_for_test(protocol, "stable", &turns, "old tail", 2);
+        let mut extended = turns.to_vec();
+        extended.extend([text_turn("assistant", "接着说"), text_turn("user", "然后呢")]);
+        assert_eq!(
+            prefix,
+            protocol::prefix_for_test(protocol, "stable", &extended, "new tail", 2)
+        );
+        let wire = String::from_utf8(prefix).unwrap();
+        let positions: Vec<_> = [
+            "第一句",
+            "窗边看雪",
+            "第二句",
+            "recalled",
+            "第三句",
+            "unavailable",
+        ]
+        .into_iter()
+        .map(|part| wire.find(part).unwrap())
+        .collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(!wire.contains("的隐私"));
+    }
+}
+
+#[test]
+fn a_retired_pace_marker_preserves_leading_quotes_and_reactions_in_any_order() {
+    let tags = ["[[PACE:B]]", "［［ qref ： ２ ］ ］", "［［react：🌙］］"];
+    let body = "我是说这一句。\n也可以这样。";
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for separator in ["\r\n", ""] {
+            let headers = order.map(|index| tags[index]).join(separator);
+            let raw = format!("<think>hidden</think>\n{headers}{separator}{body}");
+            let parsed = parse_model_reply(&raw);
+            assert_eq!(parsed.visible.quotes, [(0, 2)], "{raw}");
+            assert_eq!(parsed.reaction_emoji.as_deref(), Some("🌙"), "{raw}");
+            assert_eq!(parsed.visible.text, body);
+            assert_eq!(sanitize_assistant_history_content(&raw), body);
+        }
+    }
+}
+
+#[test]
+fn image_budget_is_shared_across_all_turns() {
+    let image = || ChatImageInput {
+        mime_type: "image/png".into(),
+        base64_data: "a".repeat(MAX_REQUEST_BASE64_BYTES / 2),
+        file_path: None,
+        is_sticker: None,
+    };
+    let turn = || ChatTurnInput {
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: None,
+        role: "user".into(),
+        content: String::new(),
+        images: vec![image()],
+    };
+    let mut messages = [turn(), turn()];
+    assert!(within_image_budget(&messages));
+    messages[1].images[0].base64_data.push('a');
+    assert!(!within_image_budget(&messages));
+}
+
+#[tokio::test]
+async fn cancelling_chat_closes_a_pending_provider_response() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+    let (received, request_seen) = tokio::sync::oneshot::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = len.trim().parse().unwrap();
+            }
+        }
+        reader.read_exact(&mut vec![0; content_length]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\nContent-Type: application/json\r\n\r\n{")
+            .unwrap();
+        received.send(()).unwrap();
+        let mut byte = [0];
+        match stream.read(&mut byte) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("cancelled request retained its connection: {other:?}"),
+        }
+    });
+    let id = request_tasks::start();
+    let request = tokio::spawn(async move {
+        let model = ChatModel {
+            protocol: crate::api::provider_config::ApiProtocol::OpenAiCompatible,
+            endpoint: &url,
+            model: "fixture",
+            secret: "",
+            effort: ReasoningEffort::Off,
+            local_time: None,
+            reply_targets: None,
+            prompt_cache_key: None,
+        };
+        request_tasks::run(Some(id), model.complete("", &[], None)).await
+    });
+    tokio::time::timeout(Duration::from_secs(4), request_seen)
+        .await
+        .unwrap()
+        .unwrap();
+    request_tasks::cancel(id);
+    assert!(tokio::time::timeout(Duration::from_secs(2), request)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none());
+    tokio::task::spawn_blocking(move || server.join().unwrap())
+        .await
+        .unwrap();
+}
+
+#[test]
+fn multimodal_payload_builders_encode_images_across_all_three_protocols() {
+    let turn = sanitize_chat_turn(ChatTurnInput {
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: None,
+        role: "user".to_string(),
+        content: "图里写了什么？".to_string(),
+        images: vec![ChatImageInput {
+            mime_type: "IMAGE/PNG".to_string(),
+            base64_data: "data:image/png;base64, iVBORw0KGgo= \n".to_string(),
+            file_path: None,
+            is_sticker: None,
+        }],
+    });
+    assert_eq!(turn.images.len(), 1);
+    assert_eq!(turn.images[0].mime_type, "image/png");
+    assert_eq!(turn.images[0].base64_data, "iVBORw0KGgo=");
+
+    let oai = build_openai_message(&turn, &turn.content);
+    let oai_parts = oai["content"].as_array().expect("openai array content");
+    assert_eq!(oai_parts.len(), 2);
+    assert_eq!(oai_parts[0]["type"], "text");
+    assert_eq!(oai_parts[0]["text"], "图里写了什么？");
+    assert_eq!(oai_parts[1]["type"], "image_url");
+    assert_eq!(
+        oai_parts[1]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+
+    let ant = build_anthropic_message(&turn, &turn.content);
+    let ant_blocks = ant["content"].as_array().expect("anthropic array content");
+    assert_eq!(ant_blocks.len(), 2);
+    assert_eq!(ant_blocks[0]["type"], "image");
+    assert_eq!(ant_blocks[0]["source"]["media_type"], "image/png");
+    assert_eq!(ant_blocks[0]["source"]["data"], "iVBORw0KGgo=");
+    assert_eq!(ant_blocks[1]["type"], "text");
+
+    let gem = build_gemini_content(&turn, &turn.content);
+    let gem_parts = gem["parts"].as_array().expect("gemini parts");
+    assert_eq!(gem_parts.len(), 2);
+    assert_eq!(gem_parts[0]["text"], "图里写了什么？");
+    assert_eq!(gem_parts[1]["inline_data"]["mime_type"], "image/png");
+    assert_eq!(gem_parts[1]["inline_data"]["data"], "iVBORw0KGgo=");
+
+    // Image-only user turn (no caption) stays valid with single image part.
+    let img_only = sanitize_chat_turn(ChatTurnInput {
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: None,
+        role: "user".to_string(),
+        content: String::new(),
+        images: vec![ChatImageInput {
+            mime_type: "image/jpg".to_string(),
+            base64_data: "/9j/4AAQ".to_string(),
+            file_path: None,
+            is_sticker: None,
+        }],
+    });
+    assert_eq!(img_only.images[0].mime_type, "image/jpeg");
+    assert_eq!(
+        build_openai_message(&img_only, &img_only.content)["content"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        build_gemini_content(&img_only, &img_only.content)["parts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn silent_directive_extractor_parses_and_strips_react_status_web_search_image_and_gif_tags() {
+    let parsed = extract_silent_directives(
+            "等我一下呀，刚拍了一张给你看 [[REACT:🥰]] [[STATUS:翻相册挑自拍中…]] [[GEN_IMAGE:{\"prompt\":\"cozy bedroom selfie warm lamp light\",\"img2img\":false}]]",
+        );
+    assert_eq!(parsed.visible.text, "等我一下呀，刚拍了一张给你看");
+    assert_eq!(parsed.reaction_emoji.as_deref(), Some("🥰"));
+    assert!(parsed.web_search_query.is_none());
+    let dir = parsed.image_gen_request.expect("image directive");
+    assert_eq!(dir.prompt, "cozy bedroom selfie warm lamp light");
+    assert!(!dir.is_gif);
+    assert!(!dir.use_img2img);
+
+    let parsed_gif =
+        extract_silent_directives("[[GEN_GIF:{\"prompt\":\"catgirl winking and waving\",\"img2img\":true}]]");
+    assert!(parsed_gif.visible.text.is_empty());
+    assert!(parsed_gif.reaction_emoji.is_none());
+    let g = parsed_gif.image_gen_request.expect("gif directive");
+    assert!(g.is_gif);
+    assert!(g.use_img2img);
+
+    let parsed_search = extract_silent_directives("[[WEB_SEARCH:东京 今天天气 温度]]");
+    assert!(parsed_search.visible.text.is_empty());
+    assert_eq!(
+        parsed_search.web_search_query.as_deref(),
+        Some("东京 今天天气 温度")
+    );
+}
+
+#[test]
+fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never_leaks() {
+    // Real-world regression: single-bracket STATUS + single-bracket GEN_IMAGE with missing comma in JSON.
+    let drifted = "那我再发一次，你仔细点看\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"A cute anime-style catgirl with long hair, soft pastel tones\"\"img2img\": false}]";
+    let parsed = extract_silent_directives(drifted);
+    assert_eq!(parsed.visible.text, "那我再发一次，你仔细点看");
+    let dir = parsed.image_gen_request.expect("repaired image directive");
+    assert_eq!(
+        dir.prompt,
+        "A cute anime-style catgirl with long hair, soft pastel tones"
+    );
+    assert!(!dir.is_gif);
+    assert!(!dir.use_img2img);
+
+    // Asymmetric brackets, full-width brackets/colons, case drift, trailing comma, nested brackets in prompt, backticks.
+    let mixed = "给你看呀 `[react：❤️]` 【STATUS：翻相册挑自拍中】 [gen image: {\"prompt\":\"girl wearing [cozy] sweater\", \"img2img\": true,}]][微笑]";
+    let parsed_mixed = extract_silent_directives(mixed);
+    assert_eq!(parsed_mixed.visible.text, "给你看呀");
+    assert_eq!(parsed_mixed.post_image.text, "[微笑]");
+    assert_eq!(parsed_mixed.reaction_emoji.as_deref(), Some("❤️"));
+    let mixed_dir = parsed_mixed.image_gen_request.expect("mixed image directive");
+    assert_eq!(mixed_dir.prompt, "girl wearing [cozy] sweater");
+    assert!(mixed_dir.use_img2img);
+
+    // Post-image follow-up speech splits cleanly from pre-image teaser.
+    let with_followup = "等我换身衣服对镜拍一张～\n[[STATUS: 正在对镜拍一张]]\n[[GEN_IMAGE:{\"prompt\":\"cozy mirror selfie\",\"img2img\":false}]]\n哎呀刚拍完感觉光线有点暗，将就看吧\n不许笑我哦";
+    let parsed_followup = extract_silent_directives(with_followup);
+    assert_eq!(parsed_followup.visible.text, "等我换身衣服对镜拍一张～");
+    assert_eq!(
+        parsed_followup.post_image.text,
+        "哎呀刚拍完感觉光线有点暗，将就看吧\n不许笑我哦"
+    );
+    assert!(parsed_followup.image_gen_request.is_some());
+
+    // Direct photo with only post-image follow-up.
+    let post_only =
+        "[[GEN_IMAGE:{\"prompt\":\"smiling close-up\",\"img2img\":false}]] 喏，刚拍的，满意了没？";
+    let parsed_post_only = extract_silent_directives(post_only);
+    assert!(parsed_post_only.visible.text.is_empty());
+    assert_eq!(parsed_post_only.post_image.text, "喏，刚拍的，满意了没？");
+    assert!(parsed_post_only.image_gen_request.is_some());
+
+    // Unclosed / truncated directives must NEVER leak raw tags or JSON to visible text.
+    let truncated = "马上拍给你看\n[STATUS: 正在对镜拍一张\n好的等我一下\n[[GEN_IMAGE: {\"prompt\":\"";
+    let parsed_trunc = extract_silent_directives(truncated);
+    assert_eq!(parsed_trunc.visible.text, "马上拍给你看\n好的等我一下");
+    assert!(parsed_trunc.image_gen_request.is_none());
+    assert!(!parsed_trunc.visible.text.contains("GEN_IMAGE"));
+    assert!(!parsed_trunc.visible.text.contains("STATUS"));
+
+    // Fake media placeholder lines echoed by the model are stripped completely.
+    let fake_placeholder = "行吧，那我再发一张\n[用户发送了一张图片]";
+    let parsed_fake = extract_silent_directives(fake_placeholder);
+    assert_eq!(parsed_fake.visible.text, "行吧，那我再发一张");
+    assert!(!parsed_fake.visible.text.contains("用户发送了一张图片"));
+}
+
+#[test]
+fn sanitize_chat_turn_purifies_assistant_history_without_touching_user_text() {
+    let dirty_assistant = sanitize_chat_turn(ChatTurnInput {
+            message_times: None,
+            reply_quotes: None,
+            reply_targets: None,
+            role: "assistant".to_string(),
+            content: "那我再发一次\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"catgirl\"\"img2img\": false}]\n[用户发送了一张图片]".to_string(),
+            images: Vec::new(),
+        });
+    assert_eq!(dirty_assistant.content, "那我再发一次");
+
+    let user_turn = sanitize_chat_turn(ChatTurnInput {
+        message_times: None,
+        reply_quotes: None,
+        reply_targets: None,
+        role: "user".to_string(),
+        content: "你怎么发了个[用户发送了一张图片]".to_string(),
+        images: Vec::new(),
+    });
+    assert_eq!(user_turn.content, "你怎么发了个[用户发送了一张图片]");
+}
+
+#[test]
+fn dm_interaction_context_injects_recent_reactions_into_depth0_tail_only() {
+    let legacy: ChatInteractionContextDto = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.recent_reactions, None);
+
+    let ctx = ChatInteractionContextDto {
+        consecutive_reactions: 1,
+        recent_reactions: Some(vec![
+            ChatRecentReactionDto {
+                from_user: true,
+                emoji: "❤️".into(),
+                excerpt: "晚点给你带奶茶".into(),
+            },
+            ChatRecentReactionDto {
+                from_user: false,
+                emoji: "😂".into(),
+                excerpt: "这也行".into(),
+            },
+        ]),
+        ..Default::default()
+    };
+    let mut fields = serde_json::Map::new();
+    add_reactions(&mut fields, &ctx);
+    let tail = encode_context(fields).unwrap();
+    assert!(tail.starts_with("[[LUNA_CONTEXT:"));
+    assert!(tail.contains(r#""last_reply_reacted":true"#));
+    assert!(tail.contains(r#""recent_reactions":[{"by":"对方","emoji":"❤️","excerpt":"晚点给你带奶茶","to":"你"},{"by":"你","emoji":"😂","excerpt":"这也行","to":"对方"}]"#));
+}

@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 
 use super::calendar::day;
 use super::input::{meta, prompt_text, safe_field};
-use super::recall::{group_citation, group_excerpt, source_citation, UNWITHDRAWN_GROUP_NOTE};
+use super::recall::{group_citation, group_excerpt, source_citation, visible_note};
 use super::store::{DbResult, Memory, Store, ROW_FIELDS};
 use super::terms::{terms, Keywords};
 use super::ForgetTarget;
@@ -59,13 +59,13 @@ impl MemorySearch {
         } else {
             ("(SELECT rowid,rank FROM memory_fts WHERE memory_fts MATCH ?5) hits JOIN memories m ON m.row_id=hits.rowid", "hits.rank")
         };
+        let visible = visible_note("?6");
         let mut notes = tx.prepare_cached(&format!(
             "SELECT {ROW_FIELDS} FROM {source}
             JOIN role_memory r ON r.card_id=m.card_id WHERE m.card_id=?1 AND r.deleted=0
             AND m.archived=0 AND m.retired=0 AND (expires_on IS NULL OR expires_on>=?2)
             AND (?3 IS NULL OR m.evidence_on BETWEEN ?3 AND ?4 OR m.event_on BETWEEN ?3 AND ?4)
-            AND (r.cleared_at_ms=0 OR m.source_at_ms>r.cleared_at_ms) AND m.source_at_ms<?6
-            AND {UNWITHDRAWN_GROUP_NOTE}
+            AND (r.cleared_at_ms=0 OR m.source_at_ms>r.cleared_at_ms) AND {visible}
             ORDER BY {order} LIMIT 18"
         ))?;
         let mut output = Vec::new();

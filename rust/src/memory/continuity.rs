@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Continuity {
+    pub note_ids: BTreeSet<String>,
     pub relationship: Vec<String>,
     pub self_events: Vec<String>,
 }
@@ -15,6 +16,17 @@ impl Continuity {
         self.relationship.append(&mut self.self_events);
         self.relationship
     }
+}
+
+// A later event supersedes prior states, not timeless facts sharing its topic.
+// `before` is a SQL parameter, never user text.
+pub(super) fn current_state(before: &str) -> String {
+    format!("((m.event_on IS NULL AND m.expires_on IS NULL AND NOT EXISTS (
+                SELECT 1 FROM note_context x WHERE x.card_id=m.card_id AND x.note_id=m.note_id
+                AND x.phase IN ('open','closed','boundary'))) OR NOT EXISTS (SELECT 1 FROM memories n INDEXED BY memories_by_topic JOIN note_context v USING(card_id,note_id)
+                WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject AND n.kind=m.kind
+                AND n.retired=0 AND n.archived=0 AND n.source_scope='dm' AND n.source_at_ms<{before}
+                AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id) AND v.phase IN ('open','closed','boundary')))")
 }
 
 // One bounded stream per role. The newest grounded state wins; never feed a
@@ -26,13 +38,30 @@ pub(super) fn current(
     before: i64,
     activity: &Activity,
 ) -> DbResult<Continuity> {
+    let current = current_state("?3");
     let mut query = db.prepare_cached(&format!(
-        "SELECT {ROW_FIELDS}, c.phase FROM memories m
-        LEFT JOIN note_context c USING(card_id,note_id)
-        WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_scope='dm'
-        AND (m.expires_on IS NULL OR m.expires_on>=?2) AND m.source_at_ms<?3
-        AND (m.kind=2 OR c.phase IN ('open','closed','bond','boundary'))
-        ORDER BY m.source_at_ms DESC,m.row_id DESC LIMIT 32"
+        "WITH recent AS (
+            SELECT m.row_id FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
+            WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_scope='dm'
+            AND m.source_at_ms<?3 AND (m.expires_on IS NULL OR m.expires_on>=?2)
+            AND (m.kind=2 OR c.phase IN ('open','closed','bond','boundary'))
+            AND (c.phase IS NOT 'open' OR m.followed_up_at_ms IS NULL)
+            AND (c.phase IS NULL OR c.phase='bond' OR {current})
+            ORDER BY m.source_at_ms DESC,m.row_id DESC LIMIT 32
+        ), ranked AS (
+            SELECT m.row_id, row_number() OVER (PARTITION BY c.phase ORDER BY
+                m.pinned DESC,m.importance DESC,m.source_at_ms DESC,m.row_id DESC) AS priority
+            FROM note_context c INDEXED BY context_phase CROSS JOIN memories m USING(card_id,note_id)
+            WHERE c.card_id=?1 AND c.phase IN ('boundary','open') AND m.source_scope='dm'
+            AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3
+            AND (m.expires_on IS NULL OR m.expires_on>=?2)
+            AND (c.phase='boundary' OR (m.event_on BETWEEN ?2 AND date(?2,'+1 day') AND m.followed_up_at_ms IS NULL))
+            AND {current}
+        ), focus AS MATERIALIZED (
+            SELECT row_id FROM ranked WHERE priority<=4
+        ) SELECT {ROW_FIELDS}, c.phase FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
+        WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM focus)
+        ORDER BY m.row_id IN (SELECT row_id FROM focus) DESC,m.source_at_ms DESC,m.row_id DESC"
     ))?;
     let mut seen = BTreeSet::new();
     let mut result = Continuity::default();
@@ -57,6 +86,7 @@ pub(super) fn current(
             continue;
         }
         counts[bucket] += 1;
+        result.note_ids.insert(note.id.clone());
         let target = if bucket == 3 {
             &mut result.self_events
         } else {

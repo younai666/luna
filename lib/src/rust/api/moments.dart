@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `db`, `read`, `save`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `changed`, `db`, `muted`, `publish`, `read_range`, `read`, `remove_comment`, `save`, `slot`, `validate`, `write_draft`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`
 
 Future<List<MomentDto>> momentsBefore({PlatformInt64? before}) =>
     RustLib.instance.api.crateApiMomentsMomentsBefore(before: before);
@@ -16,14 +16,53 @@ Future<List<MomentDto>> momentsBefore({PlatformInt64? before}) =>
 Future<Uint8List> momentPhoto({required PlatformInt64 id}) =>
     RustLib.instance.api.crateApiMomentsMomentPhoto(id: id);
 
-Future<void> publishMoment({required String body, Uint8List? photo}) =>
+Future<MomentDraftDto?> momentDraft({
+  PlatformInt64? post,
+  PlatformInt64? replyTo,
+  required bool withPhoto,
+}) => RustLib.instance.api.crateApiMomentsMomentDraft(
+  post: post,
+  replyTo: replyTo,
+  withPhoto: withPhoto,
+);
+
+Future<void> saveMomentDraft({
+  PlatformInt64? post,
+  PlatformInt64? replyTo,
+  required bool withPhoto,
+  required String body,
+  Uint8List? photo,
+}) => RustLib.instance.api.crateApiMomentsSaveMomentDraft(
+  post: post,
+  replyTo: replyTo,
+  withPhoto: withPhoto,
+  body: body,
+  photo: photo,
+);
+
+Future<MomentDto> publishMoment({required String body, Uint8List? photo}) =>
     RustLib.instance.api.crateApiMomentsPublishMoment(body: body, photo: photo);
 
-Future<void> commentMoment({required PlatformInt64 id, required String body}) =>
-    RustLib.instance.api.crateApiMomentsCommentMoment(id: id, body: body);
+Future<MomentDto> commentMoment({
+  required PlatformInt64 id,
+  PlatformInt64? replyTo,
+  required String body,
+}) => RustLib.instance.api.crateApiMomentsCommentMoment(
+  id: id,
+  replyTo: replyTo,
+  body: body,
+);
 
-Future<void> changeMoment({required PlatformInt64 id, required bool delete}) =>
-    RustLib.instance.api.crateApiMomentsChangeMoment(id: id, delete: delete);
+Future<MomentDto?> changeMoment({
+  required PlatformInt64 id,
+  required bool delete,
+}) => RustLib.instance.api.crateApiMomentsChangeMoment(id: id, delete: delete);
+
+Future<MomentDto> deleteMomentComment({
+  required PlatformInt64 post,
+  required PlatformInt64 id,
+}) =>
+    RustLib.instance.api.crateApiMomentsDeleteMomentComment(post: post, id: id);
 
 Future<List<String>> mutedMomentAuthors() =>
     RustLib.instance.api.crateApiMomentsMutedMomentAuthors();
@@ -34,7 +73,7 @@ Future<void> muteMomentAuthor({required String cardId, required bool muted}) =>
       muted: muted,
     );
 
-Future<void> inviteMomentAuthor({
+Future<MomentDto> inviteMomentAuthor({
   required String cardId,
   PlatformInt64? post,
   required int localOffsetMinutes,
@@ -45,21 +84,56 @@ Future<void> inviteMomentAuthor({
 );
 
 class MomentCommentDto {
+  final PlatformInt64? replyTo;
+  final String? replyAuthor;
+  final PlatformInt64 id;
   final String author;
   final String body;
 
-  const MomentCommentDto({required this.author, required this.body});
+  const MomentCommentDto({
+    this.replyTo,
+    this.replyAuthor,
+    required this.id,
+    required this.author,
+    required this.body,
+  });
 
   @override
-  int get hashCode => author.hashCode ^ body.hashCode;
+  int get hashCode =>
+      replyTo.hashCode ^
+      replyAuthor.hashCode ^
+      id.hashCode ^
+      author.hashCode ^
+      body.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is MomentCommentDto &&
           runtimeType == other.runtimeType &&
+          replyTo == other.replyTo &&
+          replyAuthor == other.replyAuthor &&
+          id == other.id &&
           author == other.author &&
           body == other.body;
+}
+
+class MomentDraftDto {
+  final String body;
+  final Uint8List? photo;
+
+  const MomentDraftDto({required this.body, this.photo});
+
+  @override
+  int get hashCode => body.hashCode ^ photo.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MomentDraftDto &&
+          runtimeType == other.runtimeType &&
+          body == other.body &&
+          photo == other.photo;
 }
 
 class MomentDto {

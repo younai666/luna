@@ -447,6 +447,8 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                               };
                               return LunaChatFeed(
                                 conversationId: _ready ? _id : null,
+                                conversationEntryMessageId: _groups
+                                    .lastLocalSendFor(_id),
                                 messages: messages,
                                 suppressNextEntranceAnimation:
                                     !_ready && messages.isNotEmpty,

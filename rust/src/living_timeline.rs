@@ -461,94 +461,121 @@ fn effective_plan(
     Ok(Some(plan))
 }
 
-/// Forecast for group wakes. Existing schedules and sleep recovery win over
-/// the zero-token fallback, which takes a card's explicit routine into account.
+mod group_routine;
+use group_routine::group_fallback_slots;
+pub(crate) use group_routine::group_wake_awake;
+
+fn overlay_slot(slots: &mut Vec<TimelineSlot>, local: TimelineSlot) {
+    let mut merged = Vec::new();
+    for slot in slots.drain(..) {
+        if slot.end_minute <= local.start_minute
+            || slot.start_minute >= local.end_minute
+        {
+            merged.push(slot);
+            continue;
+        }
+        if slot.start_minute < local.start_minute {
+            merged.push(TimelineSlot {
+                end_minute: local.start_minute,
+                ..slot.clone()
+            });
+        }
+        if slot.end_minute > local.end_minute {
+            merged.push(TimelineSlot {
+                start_minute: local.end_minute,
+                ..slot
+            });
+        }
+    }
+    merged.push(local);
+    merged.sort_by_key(|s| s.start_minute);
+    *slots = merged;
+}
+
+/// Project only the static portions of today's schedule from the card. A
+/// private replan at noon must not replace a night owl's entire morning.
+fn group_schedule(
+    db: &Connection, card: &CharacterCardDto, clock: &LocalClock, at: i64, offset: i32,
+) -> DbResult<(DailyPlan, LiveContext)> {
+    let mut plan = read_plan(db, &card.id, &clock.local_date)?.unwrap_or_else(|| DailyPlan {
+        card_id: card.id.clone(),
+        local_date: clock.local_date.clone(),
+        weekday_label: clock.weekday_label.clone(),
+        weather_summary: String::new(),
+        slots: Vec::new(),
+        generated_at_ms: 0,
+    });
+    if plan.slots.is_empty() || plan.slots.iter().any(|s| s.source == PlanSource::StaticRoutine) {
+        let mut slots = group_fallback_slots(card, clock);
+        for local in plan.slots.into_iter().filter(|s| s.source != PlanSource::StaticRoutine) {
+            overlay_slot(&mut slots, local);
+        }
+        plan.slots = slots;
+    }
+    let context = read_live(db, &card.id)?.map_or_else(LiveContext::default, |live| live.context);
+    if let Some((rest_from, earliest)) = context.night_chat.as_ref()
+        .and_then(|night| night.recovery(&plan.local_date, at, offset))
+    {
+        // A late sleeper's first slot may be awake. Six hours of recovery
+        // must not insert a 75-minute wake-up inside their normal sleep.
+        let mut wake = earliest;
+        for slot in &plan.slots[find_slot_index(&plan.slots, earliest)..] {
+            if group_wake_awake(slot) { break; }
+            wake = slot.end_minute;
+        }
+        apply_recovery(&mut plan, rest_from, wake);
+    }
+    Ok((plan, context))
+}
+
 pub(crate) fn group_wake_plan(
-    db: &Connection,
-    card: &CharacterCardDto,
-    at: i64,
-    offset: i32,
+    db: &Connection, card: &CharacterCardDto, at: i64, offset: i32,
 ) -> DbResult<DailyPlan> {
-    let clock = resolve_local_clock(at, offset);
-    let cached = read_plan(db, &card.id, &clock.local_date)?;
-    let mut plan = match cached {
-        Some(plan) if plan.slots.iter().any(|slot| slot.source != PlanSource::StaticRoutine) => plan,
-        cached => DailyPlan {
-            card_id: card.id.clone(),
-            local_date: clock.local_date.clone(),
-            weekday_label: clock.weekday_label.clone(),
-            weather_summary: cached.as_ref().map_or_else(String::new, |plan| plan.weather_summary.clone()),
-            slots: group_fallback_slots(card, &clock),
-            generated_at_ms: cached.as_ref().map_or(0, |plan| plan.generated_at_ms),
-        },
-    };
-    if let Some(live) = read_live(db, &card.id)? {
-        apply_night_chat(&mut plan, &live.context, at, offset);
-    }
-    Ok(plan)
-}
-
-fn group_fallback_slots(card: &CharacterCardDto, clock: &LocalClock) -> Vec<TimelineSlot> {
-    let mut slots = fallback_slots(card, clock);
-    let routine = format!("{} {}", card.scene, card.character_setting).to_lowercase();
-    if ["夜猫子", "夜班", "凌晨才睡", "night owl", "night shift"]
-        .iter().any(|hint| routine.contains(hint))
-    {
-        let mut after_midnight = slots[4].clone();
-        after_midnight.start_minute = 0;
-        after_midnight.end_minute = 180;
-        after_midnight.activity = "夜深了，忙完自己的事后看看手机".into();
-        slots[0].start_minute = 180;
-        slots[0].end_minute = 630;
-        slots[1].start_minute = 630;
-        slots.insert(0, after_midnight);
-    } else if ["早睡早起", "清晨起床", "五点起床", "早起", "early bird"]
-        .iter().any(|hint| routine.contains(hint))
-    {
-        slots[0].end_minute = 330;
-        slots[1].start_minute = 330;
-        let mut sleep = slots[0].clone();
-        sleep.start_minute = 1320;
-        sleep.end_minute = 1440;
-        slots[4].end_minute = 1320;
-        slots.push(sleep);
-    }
-    slots
-}
-
-pub(crate) fn is_sleeping(activity: &str) -> bool {
-    ["睡觉", "睡眠", "补觉", "午睡", "熟睡", "入睡", "就寝", "睡了", "睡着", "夜深休息"]
-        .iter()
-        .any(|cue| activity.contains(cue))
-        || activity.split(|ch: char| !ch.is_ascii_alphabetic()).any(|word| {
-            ["sleep", "sleeping", "asleep"].iter().any(|cue| word.eq_ignore_ascii_case(cue))
-        })
-}
-
-pub(crate) fn group_wake_awake(slot: &TimelineSlot) -> bool {
-    !is_sleeping(&slot.label) && !is_sleeping(&slot.activity)
+    Ok(group_schedule(db, card, &resolve_local_clock(at, offset), at, offset)?.0)
 }
 
 pub(crate) fn group_wake_live(
-    db: &Connection,
-    card: &CharacterCardDto,
-    plan: &DailyPlan,
-    at: i64,
-    offset: i32,
+    db: &Connection, card: &CharacterCardDto, plan: &DailyPlan, at: i64, offset: i32,
 ) -> DbResult<LiveCharacterState> {
+    let context = read_live(db, &plan.card_id)?.map_or_else(LiveContext::default, |live| live.context);
+    Ok(group_scene(card, plan, resolve_local_clock(at, offset), at, context).0)
+}
+
+/// Recent speech is evidence of attention in this group only. Never change
+/// the stored day plan, private live state, or proactive wake forecast.
+pub(crate) fn group_presence(
+    db: &Connection, card: &CharacterCardDto, at: i64, offset: i32, recent: bool,
+) -> DbResult<(LiveCharacterState, bool)> {
     let clock = resolve_local_clock(at, offset);
+    let (plan, context) = group_schedule(db, card, &clock, at, offset)?;
+    let (mut live, awake) = group_scene(card, &plan, clock, at, context);
+    // Only a selected speaker's scene is sent to the model. A possible
+    // wake-up here is not evidence of speech and cannot make a peer online.
+    if !awake {
+        live.context.condition.availability = Availability::Distracted;
+        live.context.condition.energy = Energy::Low;
+        live.activity = if recent { "还醒着，顺手看着刚聊的群消息" } else { "短暂醒来，看了一眼群消息" }.into();
+        live.mood = "有点困".into();
+    } else if recent && live.context.condition.availability == Availability::Busy {
+        live.context.condition.availability = Availability::Distracted;
+    }
+    Ok((live, awake || recent))
+}
+
+fn group_scene(
+    card: &CharacterCardDto, plan: &DailyPlan, clock: LocalClock, at: i64, mut context: LiveContext,
+) -> (LiveCharacterState, bool) {
     let slot_index = find_slot_index(&plan.slots, clock.minute_of_day);
     let slot = &plan.slots[slot_index];
+    let awake = group_wake_awake(slot);
     let fallback;
-    let scene = if slot.group_scene
-        && matches!(slot.source, PlanSource::StaticRoutine | PlanSource::DailyPlan)
-    {
+    let public = slot.group_scene && matches!(slot.source, PlanSource::StaticRoutine | PlanSource::DailyPlan);
+    let scene = if public {
         slot
     } else {
         fallback = group_fallback_slots(card, &clock);
         &fallback[find_slot_index(&fallback, clock.minute_of_day)]
     };
-    let mut context = read_live(db, &plan.card_id)?.map_or_else(LiveContext::default, |live| live.context);
     context.condition = slot.condition;
     let mut projected = LiveCharacterState {
         card_id: plan.card_id.clone(),
@@ -563,7 +590,12 @@ pub(crate) fn group_wake_live(
     };
     // Keep the current readiness, without DM-derived aftereffect wording.
     projected.context = LiveContext { condition: projected.condition_at(at), ..Default::default() };
-    Ok(projected)
+    if !public && awake != group_wake_awake(scene) {
+        projected.location = "日常活动范围".into();
+        projected.activity = if awake { "还醒着，手边有事" } else { "正在休息睡觉" }.into();
+        projected.mood = if awake { "平静" } else { "困倦" }.into();
+    }
+    (projected, awake)
 }
 
 // Recompute from the original schedule when a later conversation pushes bedtime back.
@@ -582,7 +614,10 @@ fn apply_night_chat(plan: &mut DailyPlan, context: &LiveContext, now_ms: i64, of
     } else {
         7 * 60 + 30
     };
-    let wake_at = earliest_wake.max(usual_wake);
+    apply_recovery(plan, rest_from, earliest_wake.max(usual_wake));
+}
+
+fn apply_recovery(plan: &mut DailyPlan, rest_from: u16, wake_at: u16) {
     let recovered_at = wake_at + 75;
     let mut slots = Vec::with_capacity(plan.slots.len() + 3);
     for slot in plan.slots.drain(..) {
@@ -605,6 +640,7 @@ fn apply_night_chat(plan: &mut DailyPlan, context: &LiveContext, now_ms: i64, of
                 ..slot.clone()
             };
             if (rest_from..wake_at).contains(&start) {
+                piece.group_scene = false;
                 piece.label = "补觉".into();
                 piece.location = "住处".into();
                 piece.activity = "昨夜聊得太晚，还在补觉".into();
@@ -614,6 +650,7 @@ fn apply_night_chat(plan: &mut DailyPlan, context: &LiveContext, now_ms: i64, of
                     ..Default::default()
                 };
             } else if (wake_at..recovered_at).contains(&start) {
+                piece.group_scene = false;
                 piece.label = "晚起".into();
                 piece.activity = "昨夜睡得晚，刚醒还有点迷糊，慢慢缓过来".into();
                 piece.mood = "刚醒，还没回过神".into();
@@ -857,30 +894,7 @@ where
                     .into_iter()
                     .filter(|s| s.source >= PlanSource::MemoryPlan)
                 {
-                    let mut merged = Vec::new();
-                    for slot in plan.slots {
-                        if slot.end_minute <= local.start_minute
-                            || slot.start_minute >= local.end_minute
-                        {
-                            merged.push(slot);
-                            continue;
-                        }
-                        if slot.start_minute < local.start_minute {
-                            merged.push(TimelineSlot {
-                                end_minute: local.start_minute,
-                                ..slot.clone()
-                            });
-                        }
-                        if slot.end_minute > local.end_minute {
-                            merged.push(TimelineSlot {
-                                start_minute: local.end_minute,
-                                ..slot
-                            });
-                        }
-                    }
-                    merged.push(local);
-                    merged.sort_by_key(|s| s.start_minute);
-                    plan.slots = merged;
+                    overlay_slot(&mut plan.slots, local);
                 }
             }
             write_plan(tx, &plan)?;

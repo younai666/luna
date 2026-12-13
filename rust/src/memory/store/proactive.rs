@@ -1,3 +1,4 @@
+use crate::memory::continuity::current_state;
 use rusqlite::{params, OptionalExtension};
 
 use super::{DbResult, Store};
@@ -81,6 +82,10 @@ const EVENT_WORDS: &[&[&str]] = &[
 ];
 
 impl EventCheckin {
+    pub(crate) fn prompt(&self) -> serde_json::Value {
+        serde_json::json!([{"date": self.date, "event": self.content}])
+    }
+
     // Stage a witness from the actual bubble so only its delivery consumes the lease.
     pub(crate) fn prepare_delivery(
         &mut self,
@@ -106,14 +111,17 @@ impl EventCheckin {
             }) || (!text.is_empty() && text.contains(content.trim()))
                 || keywords.grade(line, true).relevance >= 1.2
         });
-        matched.or_else(|| bubbles.last().filter(|_| flagged))
-            .map(|line| line.trim()).filter(|line| !line.is_empty())
+        matched
+            .or_else(|| bubbles.last().filter(|_| flagged))
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
     }
 
     pub(crate) fn stage_delivery(&self, conn: &rusqlite::Connection, line: &str) -> DbResult<bool> {
         Ok(conn.execute(
-            "UPDATE memories SET checkin_delivery=?3 WHERE row_id=?1 AND checkin_lease_ms=?2",
-            params![self.row, self.lease, line],
+            &format!("UPDATE memories AS m SET checkin_delivery=?3 WHERE row_id=?1 AND checkin_lease_ms=?2
+                AND retired=0 AND archived=0 AND followed_up_at_ms IS NULL AND {}", current_state("?4")),
+            params![self.row, self.lease, line, i64::MAX],
         )? == 1)
     }
 }
@@ -129,6 +137,14 @@ impl Drop for EventCheckin {
     }
 }
 
+// Unlabelled legacy events are eligible too, but not superseded plans,
+// boundaries, or updates made after the turn being processed.
+const CHECKIN_CANDIDATE: &str = "m.card_id=?1 AND m.kind IN (0,1) AND m.source_scope='dm'
+    AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3
+    AND m.expires_on IS NOT NULL AND coalesce(m.event_on,m.expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
+    AND NOT EXISTS (SELECT 1 FROM note_context c WHERE c.card_id=m.card_id AND c.note_id=m.note_id
+        AND c.phase IN ('closed','boundary','bond','review'))";
+
 impl Store {
     pub(crate) fn reserve_event_checkin(
         &self,
@@ -138,16 +154,16 @@ impl Store {
     ) -> DbResult<Option<EventCheckin>> {
         self.write_with(|tx| {
             tx.execute("UPDATE memories SET followed_up_at_ms=?3,checkin_lease_ms=NULL,checkin_delivery=NULL
-                WHERE card_id=?1 AND expires_on IS NOT NULL AND coalesce(event_on,expires_on)<date(?2,'-3 days') AND followed_up_at_ms IS NULL
+                WHERE card_id=?1 AND source_scope='dm' AND expires_on IS NOT NULL AND coalesce(event_on,expires_on)<date(?2,'-3 days') AND followed_up_at_ms IS NULL
                 AND retired=0 AND archived=0", params![card,today,now])?;
-            let mut query = tx.prepare_cached("SELECT m.row_id,m.content,coalesce(m.event_on,m.expires_on),m.importance,m.pinned FROM memories m
-                WHERE m.card_id=?1 AND m.kind IN (0,1) AND m.source_scope='dm' AND retired=0 AND archived=0 AND followed_up_at_ms IS NULL
-                AND expires_on IS NOT NULL AND coalesce(event_on,expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
+            let current = current_state("?3");
+            let mut query = tx.prepare_cached(&format!("SELECT m.row_id,m.content,coalesce(m.event_on,m.expires_on),m.importance,m.pinned FROM memories m
+                WHERE {CHECKIN_CANDIDATE} AND {current} AND followed_up_at_ms IS NULL
                 AND (checkin_lease_ms IS NULL OR checkin_lease_ms<=?3)
-                AND NOT EXISTS (SELECT 1 FROM memories twin WHERE twin.card_id=m.card_id
+                AND NOT EXISTS (SELECT 1 FROM memories twin WHERE twin.card_id=m.card_id AND twin.source_scope=m.source_scope
                     AND coalesce(twin.event_on,twin.expires_on)=coalesce(m.event_on,m.expires_on) AND twin.normalized=m.normalized AND twin.row_id<>m.row_id
                     AND twin.retired=0 AND twin.archived=0 AND (twin.followed_up_at_ms IS NOT NULL OR twin.checkin_lease_ms>?3))
-                ORDER BY pinned DESC,importance DESC,coalesce(event_on,expires_on) DESC,row_id DESC")?;
+                ORDER BY pinned DESC,importance DESC,coalesce(event_on,expires_on) DESC,row_id DESC"))?;
             let mut rows = query.query(params![card,today,now])?;
             while let Some(r) = rows.next()? {
                 let content: String = r.get(1)?;
@@ -172,7 +188,7 @@ impl Store {
         at: i64,
     ) -> DbResult<usize> {
         Ok(conn.execute("UPDATE memories SET followed_up_at_ms=?3,checkin_lease_ms=NULL,checkin_delivery=NULL
-            WHERE card_id=?1 AND checkin_delivery=?2 AND checkin_lease_ms<=?4 AND followed_up_at_ms IS NULL AND retired=0 AND archived=0",
+            WHERE card_id=?1 AND source_scope='dm' AND checkin_delivery=?2 AND checkin_lease_ms<=?4 AND followed_up_at_ms IS NULL AND retired=0 AND archived=0",
             params![card,text.trim(),at,at.saturating_add(CHECKIN_LEASE_MS)])?)
     }
 
@@ -187,21 +203,23 @@ impl Store {
             // A role can bring up a known event on its own during an ongoing
             // conversation, before either channel offers it as a check-in.
             let lower = text.to_lowercase();
-            if let Some(group) = EVENT_WORDS
+            let groups: Vec<_> = EVENT_WORDS
                 .iter()
-                .find(|group| group.iter().any(|w| lower.contains(w)))
-            {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT row_id,content FROM memories WHERE card_id=?1 AND kind IN (0,1)
-                    AND retired=0 AND archived=0
-                    AND expires_on IS NOT NULL AND coalesce(event_on,expires_on) BETWEEN date(?2,'-3 days') AND date(?2,'-1 day')
-                    ORDER BY importance DESC,coalesce(event_on,expires_on) DESC,row_id DESC",
-                )?;
-                let mut rows = stmt.query(params![card, day])?;
+                .filter(|group| group.iter().any(|w| lower.contains(w)))
+                .collect();
+            if !groups.is_empty() {
+                let current = current_state("?3");
+                let mut stmt = conn.prepare_cached(&format!(
+                    "SELECT m.row_id,m.content FROM memories m WHERE {CHECKIN_CANDIDATE} AND {current}"
+                ))?;
+                let mut rows = stmt.query(params![card, day, at])?;
                 let mut event_id = None;
                 while let Some(row) = rows.next()? {
                     let content: String = row.get(1)?;
-                    if group.iter().any(|w| content.to_lowercase().contains(w)) {
+                    if groups
+                        .iter()
+                        .any(|group| group.iter().any(|w| content.to_lowercase().contains(w)))
+                    {
                         if event_id.is_some() {
                             return Ok(());
                         } // Ambiguous unmarked reference.
@@ -236,10 +254,11 @@ impl Store {
         out.continuity =
             crate::memory::continuity::current(&tx, card_id, today, before_ms, &activity)?;
         out.impression = super::records::impression(&tx, card_id, today, &activity)?;
+        let current = current_state("?3");
         {
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {},coalesce(event_on,expires_on) AS event_date FROM memories m WHERE card_id=?1 AND m.kind IN (0,1) AND retired=0 AND archived=0
-                 AND m.source_scope='dm' AND m.source_at_ms<?3 AND m.followed_up_at_ms IS NULL
+                 AND m.source_scope='dm' AND m.source_at_ms<?3 AND m.followed_up_at_ms IS NULL AND {current}
                  AND NOT EXISTS(SELECT 1 FROM note_context c WHERE c.card_id=m.card_id AND c.note_id=m.note_id
                     AND (c.phase IN ('closed','boundary','bond') OR (c.phase='open' AND coalesce(m.event_on,m.expires_on) IS NULL)))
                  AND (expires_on IS NULL OR expires_on>=?2)

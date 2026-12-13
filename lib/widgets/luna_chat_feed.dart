@@ -94,6 +94,9 @@ class LunaChatFeed extends StatefulWidget {
     this.groupController,
     this.onReply,
     this.onRetry,
+    this.onEarlier,
+    this.earlierQuote,
+    this.onEarlierQuote,
     this.replyPreviewVisible = false,
     this.localNow = DateTime.now,
   });
@@ -104,7 +107,7 @@ class LunaChatFeed extends StatefulWidget {
   final ValueListenable<double>? drawerHeightListenable;
   final bool suppressNextEntranceAnimation;
 
-  /// The bubble that initiated a new conversation from the blank feed.
+  /// Last local send in this session, never inferred from restored rows.
   final String? conversationEntryMessageId;
   final String? pendingRecallMessageId;
 
@@ -120,6 +123,9 @@ class LunaChatFeed extends StatefulWidget {
   final LunaGroupFeedController? groupController;
   final ValueChanged<String>? onReply;
   final ValueChanged<String>? onRetry;
+  final AsyncCallback? onEarlier;
+  final LunaChatMessage? Function(String)? earlierQuote;
+  final ValueChanged<String>? onEarlierQuote;
   final bool replyPreviewVisible;
 
   @visibleForTesting
@@ -161,6 +167,9 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _viewportKey = GlobalKey();
   final GlobalKey _sliverKey = GlobalKey();
+  final GlobalKey _earlierKey = GlobalKey();
+  final GlobalKey _centerKey = GlobalKey();
+  int _earlierRows = 0;
   _FeedLayoutMeta? _feedMeta;
   late DateTime _localDay;
   Timer? _midnightTimer;
@@ -234,39 +243,49 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       oldWidget.groupController?._feed = null;
       widget.groupController?._feed = this;
     }
-    if (!identical(oldWidget.messages, widget.messages)) {
-      _feedMeta = null;
-    }
+    final messagesChanged = !identical(oldWidget.messages, widget.messages);
+    if (messagesChanged) _feedMeta = null;
     final bool conversationChanged =
         oldWidget.conversationId != widget.conversationId;
+    if (conversationChanged || widget.messages.isEmpty) _earlierRows = 0;
+    var prepended = 0;
+    // Keep the original page in the forward sliver. Older bubbles grow
+    // upwards, so inserting a page never needs an estimated pixel jump.
+    if (!conversationChanged &&
+        oldWidget.onEarlier != null &&
+        oldWidget.messages.isNotEmpty &&
+        messagesChanged) {
+      prepended = _indexOfMessage(oldWidget.messages.first.id) ?? 0;
+      _earlierRows += prepended;
+    }
     final String? entryMessageId = widget.conversationEntryMessageId;
-    final bool enteringFromBlank =
-        conversationChanged &&
-        oldWidget.conversationId == null &&
-        oldWidget.messages.isEmpty;
-    final bool newConversation =
-        enteringFromBlank &&
+    final loadingHistory =
+        conversationChanged ||
+        (widget.suppressNextEntranceAnimation &&
+            (!oldWidget.suppressNextEntranceAnimation ||
+                (oldWidget.messages.isEmpty && widget.messages.isNotEmpty)));
+    // A local commit can share a frame with history or an opening preview.
+    // Only that bubble should launch, never the rows loaded alongside it.
+    final localEntry =
+        loadingHistory &&
         entryMessageId != null &&
-        widget.messages.isNotEmpty &&
-        widget.messages.first.id == entryMessageId;
-    final bool openedHistory = conversationChanged && !newConversation;
-    final bool silentHydration =
-        widget.suppressNextEntranceAnimation &&
-        (!oldWidget.suppressNextEntranceAnimation ||
-            (oldWidget.messages.isEmpty && widget.messages.isNotEmpty));
+        entryMessageId != oldWidget.conversationEntryMessageId &&
+        _indexOfMessage(entryMessageId) != null;
 
     if (widget.messages.isEmpty) _clearGroupCatchUp();
-    _freshMessageIds.clear();
+    // The sliver may not build the new tail until after the composer rebuilds.
+    // Carry just the pending local launch until the row consumes it once.
+    _freshMessageIds.retainWhere(
+      (id) => !loadingHistory && _followExpandingFeed && id == entryMessageId,
+    );
     _freshReactionIds.clear();
-    if (newConversation && !silentHydration) {
+    if (localEntry) {
       _freshMessageIds.add(entryMessageId);
-    } else if (!conversationChanged &&
-        !silentHydration &&
-        !identical(oldWidget.messages, widget.messages)) {
-      _findFreshMessages(oldWidget.messages);
+    } else if (!loadingHistory && messagesChanged) {
+      _findFreshMessages(oldWidget.messages, prepended);
     }
 
-    if (openedHistory || silentHydration) {
+    if (loadingHistory && !localEntry) {
       _clearGroupCatchUp();
       _quoteJumpGeneration++;
       _jumpingToQuote = false;
@@ -278,7 +297,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       _pendingInstantKeyboardFollow = false;
       _followExpandingFeed = false;
       _switchController.value = 0.0;
-    } else if (_freshMessageIds.isNotEmpty) {
+    } else if (messagesChanged && _freshMessageIds.isNotEmpty) {
       final group = widget.groupController != null;
       if (!_jumpingToQuote &&
           (group
@@ -365,19 +384,22 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         position.maxScrollExtent - position.pixels <= 120.0;
   }
 
-  void _findFreshMessages(List<LunaChatMessage> previous) {
-    final List<LunaChatMessage> current = widget.messages;
+  void _findFreshMessages(List<LunaChatMessage> previous, int offset) {
+    final current = widget.messages;
     int start = 0;
     int previousEnd = previous.length;
-    int currentEnd = current.length;
+    int currentEnd = current.length - offset;
     while (start < previousEnd &&
         start < currentEnd &&
-        identical(previous[start], current[start])) {
+        identical(previous[start], current[start + offset])) {
       start++;
     }
     while (previousEnd > start &&
         currentEnd > start &&
-        identical(previous[previousEnd - 1], current[currentEnd - 1])) {
+        identical(
+          previous[previousEnd - 1],
+          current[currentEnd + offset - 1],
+        )) {
       previousEnd--;
       currentEnd--;
     }
@@ -387,7 +409,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     // Index a changed span only when its IDs move relative to each other.
     Map<String, LunaChatMessage>? previousById;
     for (int index = start; index < currentEnd; index++) {
-      final LunaChatMessage message = current[index];
+      final LunaChatMessage message = current[index + offset];
       LunaChatMessage? before;
       if (previousById != null) {
         before = previousById[message.id];
@@ -430,11 +452,19 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }
 
   Future<void> _jumpToReplySource(String id, {bool unreadEntry = false}) async {
-    final sliver = _sliverKey.currentContext?.findRenderObject();
+    final targetIndex = _indexOfMessage(id);
+    if (targetIndex == null) {
+      widget.onEarlierQuote?.call(id);
+      return;
+    }
+    final earlier = targetIndex < _earlierRows;
+    final index = earlier
+        ? _earlierRows - 1 - targetIndex
+        : targetIndex - _earlierRows;
+    final sliver = (earlier ? _earlierKey : _sliverKey).currentContext
+        ?.findRenderObject();
     if (sliver is! RenderSliverList || !_scrollController.hasClients) return;
     final position = _scrollController.position;
-    final int? index = _indexOfMessage(id);
-    if (index == null) return;
 
     final generation = ++_quoteJumpGeneration;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -464,7 +494,13 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       for (int attempt = 0; row == null && attempt < 8; attempt++) {
         final first = sliver.firstChild;
         final last = sliver.lastChild;
-        if (first == null || last == null) return;
+        if (first == null || last == null) {
+          position.jumpTo(inRange(earlier ? -position.viewportDimension : 0));
+          await WidgetsBinding.instance.endOfFrame;
+          if (!stillJumping()) return;
+          row = _laidOutMessage(sliver, index);
+          continue;
+        }
         final firstIndex = sliver.indexOf(first);
         final lastIndex = sliver.indexOf(last);
         final firstOffset = sliver.childScrollOffset(first)!;
@@ -478,7 +514,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                 _feedTopPadding -
                 _feedBottomPadding) *
             0.5;
-        final target = inRange(estimate + _feedTopPadding - viewportCenter);
+        final origin = _paged ? 0.0 : _feedTopPadding;
+        final target = inRange(
+          (earlier ? -estimate : estimate) + origin - viewportCenter,
+        );
         if ((target - position.pixels).abs() < 0.5) break;
         position.jumpTo(target);
         await WidgetsBinding.instance.endOfFrame;
@@ -597,7 +636,18 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     });
   }
 
+  bool get _paged => widget.onEarlier != null || _earlierRows > 0;
+
   bool _handleScrollNotification(Notification notification) {
+    if (notification is ScrollUpdateNotification &&
+        notification.depth == 0 &&
+        !_pendingScrollReset &&
+        !_jumpingToQuote &&
+        !_isProgrammaticScroll &&
+        (notification.scrollDelta ?? 0) < 0 &&
+        notification.metrics.extentBefore < 480) {
+      widget.onEarlier?.call();
+    }
     if (widget.groupController != null &&
         notification is ScrollNotification &&
         notification.depth == 0 &&
@@ -617,7 +667,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _switchController.forward();
       }
       _followExpandingFeed = false;
-      if (widget.groupController != null) _pendingScrollToBottom = false;
+      _pendingScrollToBottom = false;
+      _pendingInstantKeyboardFollow = false;
       if (_selectingMessageId != null) {
         setState(() => _selectingMessageId = null);
       }
@@ -758,6 +809,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         child: CustomScrollView(
           key: LunaChatFeed.feedListKey,
           controller: _scrollController,
+          center: _paged ? _centerKey : null,
           reverse: false,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           physics: messages.isEmpty
@@ -766,19 +818,41 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                   parent: AlwaysScrollableScrollPhysics(),
                 ),
           slivers: [
-            _withComposerGeometry(
-              onGeometry: _updateScrollGeometry,
-              child: rows,
-              builder: (context, geometry, child) => SliverPadding(
+            if (_paged)
+              SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   16,
-                  geometry.safeTop + _topControlsClearance,
+                  MediaQuery.viewPaddingOf(context).top + _topControlsClearance,
                   16,
-                  geometry.barBottomSpacing +
-                      geometry.barHeight +
-                      _bottomFeedClearance,
+                  0,
                 ),
-                sliver: child,
+                sliver: _buildRows(
+                  messages,
+                  meta,
+                  canvas,
+                  reduceMotion,
+                  groupMotion,
+                  earlier: true,
+                ),
+              ),
+            if (_paged && _earlierRows < messages.length)
+              _historyBoundary(meta, canvas),
+            KeyedSubtree(
+              key: _centerKey,
+              child: _withComposerGeometry(
+                onGeometry: _updateScrollGeometry,
+                child: rows,
+                builder: (context, geometry, child) => SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    _paged ? 0 : geometry.safeTop + _topControlsClearance,
+                    16,
+                    geometry.barBottomSpacing +
+                        geometry.barHeight +
+                        _bottomFeedClearance,
+                  ),
+                  sliver: child,
+                ),
               ),
             ),
           ],
@@ -838,8 +912,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void _updateScrollGeometry(_ComposerGeometry geometry) {
     final keyboardInset = geometry.keyboardInset;
     final canFollowGeometry =
-        widget.groupController == null ||
-        (_unseenGroupMessages.isEmpty && _canFollowNewReply);
+        _canFollowNewReply &&
+        (widget.groupController == null || _unseenGroupMessages.isEmpty);
     if (!_jumpingToQuote &&
         canFollowGeometry &&
         keyboardInset > _lastKeyboardInset + 1.0) {
@@ -857,8 +931,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     if (!_jumpingToQuote &&
         canFollowGeometry &&
         visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
-        widget.messages.isNotEmpty &&
-        (!widget.replyPreviewVisible || _canFollowNewReply)) {
+        widget.messages.isNotEmpty) {
       _pendingScrollToBottom = true;
       _followExpandingFeed = true;
       _scheduleScrollAdjustment();

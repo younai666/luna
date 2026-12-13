@@ -8,6 +8,8 @@ extension _LunaChatDispatch on LunaChatEngine {
     required List<LunaChatMessage> allMessages,
   }) async {
     final conversationId = turn.conversationId;
+    // Capture the matching prefix before reading delays or UI pagination.
+    final prefix = _prefixes[conversationId];
     if (turn.reading case final reading?) await reading;
     if (!_isCurrentReply(turn)) return;
     if (turn.followup == null && turn.readyToTypeMs == null) {
@@ -27,14 +29,8 @@ extension _LunaChatDispatch on LunaChatEngine {
       );
     }
     if (!_isCurrentReply(turn)) return;
-    final int retainedStart = await _memoryPromptStart(
-      conversationId,
-      card.id,
-      allMessages,
-    );
-    if (!_isCurrentReply(turn)) return;
-    final startIdx = _dispatchStart(allMessages, retainedStart, card.id, turn);
-    final List<LunaChatMessage> window = allMessages.sublist(startIdx);
+    final prompt = await _preparePromptWindow(turn, card.id, allMessages, prefix);
+    if (prompt == null || !_isCurrentReply(turn)) return;
     final String? jobId;
     if (turn.followup == null &&
         chatCompletion == null &&
@@ -51,9 +47,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       await _dispatchPreparedCompletion(
         turn: turn,
         card: card,
-        allMessages: allMessages,
-        window: window,
-        startIdx: startIdx,
+        prompt: prompt,
         timeContext: timeContext,
         jobId: jobId,
       );
@@ -64,57 +58,15 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
   }
 
-  // Skip history that cannot possibly fit before resolving photos, quotes and
-  // sticker labels. Rust computes the final budget per request, including search.
-  int _dispatchStart(
-    List<LunaChatMessage> messages,
-    int retained,
-    String cardId,
-    _LunaReplyTurn turn,
-  ) {
-    final anchor = turn.followup == null
-        ? messages.indexWhere((m) => m.replyTurnId == turn.id)
-        : messages.lastIndexWhere((m) => m.isUser && !m.isRecalled);
-    // A recovered detached reply can be the first visible turn. Its delivered
-    // assistant bubbles are the anchor; there is no user text to synthesize.
-    if (anchor < 0) {
-      if (turn.followup != null &&
-          messages.isNotEmpty &&
-          !messages.last.isUser) {
-        return 0;
-      }
-      throw const _LunaReplyFailure(LunaEvent.chatUnavailable);
-    }
-    var floor = math.min(retained, anchor);
-    while (floor > 0 && messages[floor - 1].isUser && messages[floor].isUser) {
-      floor--;
-    }
-    var left = LunaRustBridge.textModelFor(cardId).value.contextLength;
-    int? start;
-    for (var i = messages.length - 1; i >= floor; i--) {
-      final m = messages[i];
-      if (!m.isRecalled && m.text.isNotEmpty) left -= 12 + (m.text.length ~/ 2);
-      if (i <= anchor &&
-          m.isUser &&
-          !m.isRecalled &&
-          (i == 0 || !messages[i - 1].isUser)) {
-        if (left < 0) return start ?? i;
-        start = i;
-      }
-    }
-    return floor;
-  }
-
   Future<void> _dispatchPreparedCompletion({
     required _LunaReplyTurn turn,
     required CharacterCardDto card,
-    required List<LunaChatMessage> allMessages,
-    required List<LunaChatMessage> window,
-    required int startIdx,
+    required _LunaPromptWindow prompt,
     required ChatTimeContextDto? timeContext,
     required String? jobId,
   }) async {
     final conversationId = turn.conversationId;
+    final (:allMessages, :window, :startIdx, :absoluteStart, :prefix) = prompt;
     final hashes = {
       for (final message in window)
         if (message.sticker
@@ -182,13 +134,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     if (!_isCurrentReply(turn)) return;
 
     final List<ChatTurnInput> turns = <ChatTurnInput>[];
-    final quoteSourceIndices =
-        window.any((message) => message.replyToMessageId != null)
-        ? {
-            for (final (index, message) in allMessages.indexed)
-              message.id: index,
-          }
-        : null;
+    final quoteSourceIndices = _quoteSourceIndices(prompt);
     int previousTextBytes = 0;
     final latestUserMessages = <String>[];
     for (final (windowIndex, msg) in window.indexed) {
@@ -249,8 +195,10 @@ extension _LunaChatDispatch on LunaChatEngine {
       final List<ChatImageInput> mergedImages = previous == null
           ? images
           : [...previous.images, ...images];
-      final int? sourceIndex = quoteSourceIndices?[msg.replyToMessageId];
-      final source = sourceIndex != null && sourceIndex < startIdx + windowIndex
+      final int? sourceIndex = quoteSourceIndices[msg.replyToMessageId];
+      final source = sourceIndex == null
+          ? prefix?.sources[msg.replyToMessageId]
+          : sourceIndex < startIdx + windowIndex
           ? allMessages[sourceIndex]
           : null;
       final quote = !msg.isRecalled && msg.replyToMessageId != null
@@ -355,7 +303,7 @@ extension _LunaChatDispatch on LunaChatEngine {
         jobId: jobId,
         turn: turn,
         card: card,
-        retainedStart: startIdx,
+        retainedStart: absoluteStart,
         systemPromptOverride: systemPromptOverride,
         turns: turns,
         interactionContext: interactionContext,
@@ -396,7 +344,7 @@ extension _LunaChatDispatch on LunaChatEngine {
     final live = await complete(
       messages: turns,
       conversationId: conversationId,
-      retainedStart: startIdx,
+      retainedStart: absoluteStart,
       interactionContext: interactionContext,
       cardId: card.id,
       requestId: turn.requestId,
@@ -499,6 +447,14 @@ extension _LunaChatDispatch on LunaChatEngine {
       );
       if (!_isCurrentReply(turn)) return;
       LunaDiagnostics.record(LunaEvent.imageReady);
+    }
+    if (_prefixes.containsKey(conversationId)) {
+      await _resolveReplyQuotes(conversationId, {
+        for (final segment in segments) ?segment.quoteId,
+        ?imageQuoteId,
+        for (final segment in postImageSegments) ?segment.quoteId,
+      });
+      if (!_isCurrentReply(turn)) return;
     }
     _stageReply(
       turn,

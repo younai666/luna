@@ -93,52 +93,35 @@ pub(super) struct Preselection<'a> {
     draw: u64,
     candidates: Vec<Candidate<'a>>,
     last_speaker: Option<usize>,
+    short_followup: bool,
 }
 
-pub(super) fn clock_condition(minute: u16) -> CharacterCondition {
-    if is_late_night(minute) {
-        CharacterCondition {
-            availability: Availability::Distracted,
-            energy: Energy::Low,
-            tone: MoodTone::Reflective,
-        }
-    } else if minute < 7 * 60 {
-        CharacterCondition {
-            energy: Energy::Low,
-            ..CharacterCondition::default()
-        }
-    } else if minute >= 22 * 60 {
-        CharacterCondition {
-            tone: MoodTone::Reflective,
-            ..CharacterCondition::default()
-        }
-    } else {
-        CharacterCondition::default()
-    }
+pub(super) fn recent_speech(now: i64, sent: i64) -> bool {
+    (0..=3 * 60_000).contains(&now.saturating_sub(sent))
+}
+
+// Only a complete farewell closes a conversation. "晚安？" and quoted or
+// multi-message questions still deserve a reply.
+pub(in crate::api) fn is_farewell(text: &str) -> bool {
+    let line = text.trim().trim_end_matches(|ch:char| "！!。.…～~👋😴".contains(ch)).trim_end();
+    matches!(line, "晚安" | "晚安啦" | "拜拜" | "再见" | "明天见" | "我先睡了" | "我去睡了" | "先不聊了" | "我先去忙了" | "先这样吧" | "不用回了")
+        || line.eq_ignore_ascii_case("good night") || line.eq_ignore_ascii_case("bye")
+}
+
+fn short_text(text: &str) -> &str {
+    text.trim().trim_matches(|ch: char| "！!。.?？～~，,😊😂🤣".contains(ch))
+}
+
+fn greeting(text: &str) -> bool {
+    matches!(text, "早" | "早安" | "早上好" | "午安" | "晚上好") || text.eq_ignore_ascii_case("hi")
 }
 
 pub(super) fn quiet_text(text: &str) -> bool {
-    let text = text
-        .trim()
-        .trim_matches(|ch: char| "！!。.?？～~，,😊😂🤣".contains(ch));
-    matches!(
-        text.to_ascii_lowercase().as_str(),
-        "早" | "早安"
-            | "早上好"
-            | "午安"
-            | "晚上好"
-            | "晚安"
-            | "拜拜"
-            | "再见"
-            | "好的"
-            | "好"
-            | "嗯"
-            | "哦"
-            | "收到"
-            | "ok"
-            | "good night"
-            | "hi"
-    ) || !text.is_empty() && text.chars().all(|ch| matches!(ch, '哈' | 'h' | 'H'))
+    if is_farewell(text) { return true; }
+    if text.contains(['？','?']) { return false; }
+    let text = short_text(text);
+    matches!(text, "好的" | "好" | "嗯" | "哦" | "收到") || text.eq_ignore_ascii_case("ok")
+        || greeting(text) || !text.is_empty() && text.chars().all(|ch| matches!(ch, '哈' | 'h' | 'H'))
 }
 
 pub(super) fn visual(user: &GroupMessageDto) -> bool {
@@ -180,24 +163,6 @@ pub(in crate::api) fn is_serious_or_sad(text: &str) -> bool {
         "委屈", "低落", "抑郁", "焦虑", "绝望", "安慰", "心烦", "哭了", "去世", "葬礼", "生病",
         "住院", "受伤", "事故", "失恋", "道歉", "对不起", "😭", "😢", "not funny", "serious",
         "grief", "passed away", "depress", "heartbroken", "hospital", "accident",
-    ]
-    .iter()
-    .any(|cue| lower.contains(cue))
-}
-
-pub(in crate::api) fn is_casual_short_reply_eligible(text: &str) -> bool {
-    let trimmed = text.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().count() > 60
-        || is_serious_or_sad(trimmed)
-        || crate::memory::question(trimmed)
-    {
-        return false;
-    }
-    let lower = trimmed.to_lowercase();
-    ![
-        "教程", "步骤", "分析", "总结", "解释", "对比", "推荐", "攻略", "资料", "代码", "报错",
-        "http://", "https://", "`", "{", "}",
     ]
     .iter()
     .any(|cue| lower.contains(cue))
@@ -265,7 +230,7 @@ impl<'a> Preselection<'a> {
         let query = terms::terms(&cut);
         let history = recent_before(&context);
         let last_ai_card = history.iter()
-            .find(|row| context.now.saturating_sub(row.sent_at_ms) <= 3 * 60_000 && row.sender_card_id.is_some())
+            .find(|row| recent_speech(context.now, row.sent_at_ms) && row.sender_card_id.is_some())
             .and_then(|row| row.sender_card_id.as_deref());
         let profiles: Vec<_> = members.into_iter().filter(|entry| entry.configured)
             .map(|entry| {
@@ -348,7 +313,8 @@ impl<'a> Preselection<'a> {
             Topic::Everyone
         } else if candidates.iter().any(|item| item.required) {
             Topic::Named
-        } else if quiet {
+        } else if quiet && !(greeting(short_text(&cut))
+            && (night || !candidates.iter().any(Candidate::online))) {
             Topic::Quiet
         } else if hot {
             Topic::Hot
@@ -406,6 +372,7 @@ impl<'a> Preselection<'a> {
             draw,
             candidates,
             last_speaker,
+            short_followup,
         }
     }
 
@@ -522,9 +489,11 @@ impl<'a> Preselection<'a> {
     }
 
     fn finish(&self, proposal: Option<&Proposal>) -> GroupTurnPlanDto {
+        let available = self.candidates.iter().filter(|c| c.online()).count();
+        let keep_open = self.night || self.last_speaker.is_some() && (available == 1 || self.short_followup);
         let topic = match (self.topic, proposal.and_then(|plan| plan.tempo)) {
             (Topic::Daily, Some(Tempo::Hot)) => Topic::Hot,
-            (Topic::Daily, Some(Tempo::Quiet)) => Topic::Quiet,
+            (Topic::Daily, Some(Tempo::Quiet)) if !keep_open => Topic::Quiet,
             (topic, _) => topic,
         };
         let mut director_images = Vec::<usize>::new();
@@ -608,7 +577,6 @@ impl<'a> Preselection<'a> {
             .flat_map(|plan| plan.speakers.iter())
             .filter_map(|item| item.index().filter(|index| online(*index)));
         let fallback = (0..self.candidates.len()).filter(|index| online(*index));
-        let available = fallback.clone().count();
         let closing = topic == Topic::Quiet;
         let late = visible
             .and_then(|plan| plan.late_lurker)
@@ -621,6 +589,13 @@ impl<'a> Preselection<'a> {
                     && !addressed_indices.contains(&index)
             });
         match topic {
+            // A user can reach one person, not the whole sleeping group. The
+            // shortlist already ranks awake-but-busy ahead of sleeping members.
+            Topic::Daily | Topic::Hot | Topic::Everyone if available == 0 => {
+                if !self.candidates.is_empty() {
+                    add(&mut choices, 0, false);
+                }
+            }
             Topic::Named => {
                 for index in 0..self
                     .candidates
@@ -723,7 +698,7 @@ impl<'a> Preselection<'a> {
                 let silence_fits = director_images.is_empty()
                     && online_addressed.is_empty()
                     && !self.context.sticker_requested
-                    && (react_only || topic == Topic::Daily
+                    && (react_only || topic == Topic::Daily && !keep_open
                         && proposal.is_some_and(|p| p.mode == GroupTurnMode::Silent));
                 if !silence_fits {
                     for &index in &online_addressed {
@@ -737,6 +712,11 @@ impl<'a> Preselection<'a> {
                             break;
                         }
                         add(&mut choices, index, false);
+                    }
+                    if choices.is_empty() && self.short_followup {
+                        if let Some(index) = self.last_speaker {
+                            add(&mut choices, index, false);
+                        }
                     }
                     let target = if choices.is_empty() { normal } else { min };
                     for index in fallback {
@@ -754,12 +734,13 @@ impl<'a> Preselection<'a> {
                             add(&mut choices, index, true);
                         }
                     }
-                    if topic == Topic::Daily && !restrained && choices.len() == 1 {
+                    if topic == Topic::Daily && !restrained && online_addressed.is_empty() && choices.len() == 1 {
                         if let Some(index) = late {
                             add(&mut choices, index, true);
                         }
                     }
                     if topic == Topic::Daily
+                        && online_addressed.is_empty()
                         && !restrained
                         && choices.len() == 2
                         && self.draw.is_multiple_of(9)
@@ -867,10 +848,17 @@ impl<'a> Preselection<'a> {
                 delay = delay.max(12_000);
             }
             if !candidate.online() {
-                delay = delay.max(if late { 27_000 } else { 7_000 });
+                let wait = match (late, candidate.awake || candidate.required) {
+                    (true, _) => 27_000,
+                    (false, true) => 7_000,
+                    (false, false) => 12_000,
+                };
+                delay = delay.max(wait);
             }
             let default_intent = if candidate.required {
                 "点名或引用指向你，回答这句。"
+            } else if available == 0 {
+                "刚好看到群消息，挑一句自然接话，不替其他人回答。"
             } else if addressed_indices.contains(&choice.index) {
                 "对方这句主要在跟你说，直接自然回应。"
             } else if choice.brief {
@@ -960,7 +948,7 @@ impl<'a> Preselection<'a> {
         selected.truncate(limit);
         let speakers = selected.iter().enumerate().map(|(index, candidate)| {
             let intent = match event {
-                Event::Invite if involved(candidate) => "刚被拉进群，用自己的口吻打个招呼或接住群友的话。",
+                Event::Invite if involved(candidate) => "刚被拉进群，可以打个招呼，也可以顺着群友正在聊的事说两句。",
                 Event::Invite => "刚有人加入，顺口欢迎、好奇或自然吐槽。",
                 Event::Settings => "群资料刚更新了，挑有话头的地方顺嘴回应。",
                 Event::Pat if involved(candidate) => "用户刚拍了拍你，依你的性格给一个短反应。",

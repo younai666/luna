@@ -450,6 +450,7 @@ pub(super) fn timeline_quotes(
             )?;
             for row in messages {
                 let (index, is_user, text, at_ms, local_day, minute) = row?;
+                let text = crate::stickers::without_captions(&text);
                 let mut text = if is_user {
                     text.trim().to_owned()
                 } else {

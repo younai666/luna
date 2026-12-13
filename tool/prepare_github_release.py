@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import zipfile
+
+from check_sources import PRIVATE
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +73,8 @@ def verify_apk(apk, abi, version, code, policy, build_tools):
     if not 0 < apk.stat().st_size <= 128 * 1024 * 1024:
         raise ValueError(f"{apk.name}: size is outside the in-app download limit")
     badging = command(str(aapt), "dump", "badging", str(apk))
+    if 'application-debuggable' in badging:
+        raise ValueError(f"{apk.name}: debuggable APK")
     package_line = next((line for line in badging.splitlines() if line.startswith("package: ")), "")
     fields = dict(re.findall(r"([A-Za-z]+)='([^']*)'", package_line))
     if (fields.get("name"), fields.get("versionName"), fields.get("versionCode"), fields.get("split", "")) != (
@@ -80,6 +83,8 @@ def verify_apk(apk, abi, version, code, policy, build_tools):
         raise ValueError(f"{apk.name}: unexpected package ID, version or split manifest")
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
+        if any(PRIVATE.search(name) for name in names):
+            raise ValueError(f"{apk.name}: sensitive file in archive")
         if any(name.startswith("lib/") and not name.startswith(f"lib/{abi}/") and not name.endswith("/") for name in names):
             raise ValueError(f"{apk.name}: contains native files for a different ABI")
         for so in ("libapp.so", "libflutter.so", "librust_lib_luna.so"):
@@ -93,35 +98,64 @@ def verify_apk(apk, abi, version, code, policy, build_tools):
         raise ValueError(f"{apk.name}: APK signature does not match the public Luna Beta certificate")
 
 
-def prepare_assets(apk_dir, output, sdk, version, code, policy):
+def build_tools_path(sdk):
     if not sdk:
         raise ValueError("Pass --sdk or set ANDROID_HOME")
-    build_tools = Path(sdk).resolve() / "build-tools" / ANDROID_BUILD_TOOLS
+    return Path(sdk).resolve() / "build-tools" / ANDROID_BUILD_TOOLS
+
+
+def checksum(asset):
+    with asset.open("rb") as apk:
+        return f"{hashlib.file_digest(apk, 'sha256').hexdigest()}  {asset.name}"
+
+
+def verify_archive(folder, sdk, version, code, policy):
+    tools = build_tools_path(sdk)
+    assets = [folder / f"Luna-{version}-{abi}.apk" for abi in ABIS]
+    if set(folder.glob("*.apk")) != set(assets):
+        raise ValueError("Expected exactly the three release APKs for the current version")
+    sums = (folder / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+    if sorted(sums) != sorted(map(checksum, assets)):
+        raise ValueError("SHA256SUMS.txt does not match release assets")
+    align = tools / ("zipalign.exe" if os.name == "nt" else "zipalign")
+    for abi, asset in zip(ABIS, assets):
+        verify_apk(asset, abi, version, code, policy, tools)
+        command(str(align), "-c", "-P", "16", "4", str(asset))
+
+
+def prepare_assets(apk_dir, output, sdk, version, code, policy):
+    tools = build_tools_path(sdk)
     for abi in ABIS:
-        verify_apk(apk_dir / f"app-{abi}-release.apk", abi, version, code, policy, build_tools)
+        verify_apk(apk_dir / f"app-{abi}-release.apk", abi, version, code, policy, tools)
     output.mkdir(parents=True, exist_ok=True)
     sums = []
     for abi in ABIS:
         asset = output / f"Luna-{version}-{abi}.apk"
         shutil.copyfile(apk_dir / f"app-{abi}-release.apk", asset)
-        with asset.open("rb") as apk:
-            sums.append(f"{hashlib.file_digest(apk, 'sha256').hexdigest()}  {asset.name}")
+        sums.append(checksum(asset))
     (output / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="ascii", newline="\n")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tag")
+    parser.add_argument("tag", nargs="?")
+    parser.add_argument("--verify-archive", type=Path, help="Check existing assets only; never stage a release")
     parser.add_argument("--check-version", action="store_true")
     parser.add_argument("--sdk", default=os.environ.get("ANDROID_HOME"))
     parser.add_argument("--apk-dir", type=Path, default=ROOT / "build/app/outputs/flutter-apk")
     parser.add_argument("--output", type=Path, default=ROOT / "build/github-release")
     args = parser.parse_args()
+    if bool(args.tag) == bool(args.verify_archive) or (args.verify_archive and args.check_version):
+        parser.error("provide a tag [--check-version] or --verify-archive DIR")
     try:
         policy = release_policy()
-        version, code = verify_version(args.tag, int(policy["minimumVersionCode"]))
-        if not args.check_version:
-            prepare_assets(args.apk_dir.resolve(), args.output.resolve(), args.sdk, version, code, policy)
+        if args.verify_archive:
+            version, code = pubspec_version((ROOT / "pubspec.yaml").read_text(encoding="utf-8"))
+            verify_archive(args.verify_archive.resolve(), args.sdk, version, code, policy)
+        else:
+            version, code = verify_version(args.tag, int(policy["minimumVersionCode"]))
+            if not args.check_version:
+                prepare_assets(args.apk_dir.resolve(), args.output.resolve(), args.sdk, version, code, policy)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Luna release verification failed: {error}\n")
     print(f"Verified Luna {version} ({code})")

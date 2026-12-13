@@ -144,6 +144,12 @@ pub struct PrivateChatCatalogDto {
     pub sent_drafts: Vec<PrivateChatDraftDto>,
 }
 
+/// Metadata for the part of a conversation that is not resident in Flutter.
+pub struct PrivateChatPrefixDto {
+    pub indexed_rows: u32,
+    pub recalled_ids: Vec<String>,
+}
+
 pub struct PrivateChatPageDto {
     pub messages: Vec<PrivateChatMessageDto>,
     pub next_before: Option<i64>,
@@ -233,6 +239,50 @@ impl PrivateChatDatabase {
         let db = self.connection.lock().expect("private chat connection");
         read_page(&db, &conversation_id, before, limit)
             .map_err(|error| format!("无法读取单聊消息：{error}"))
+    }
+
+    /// Use the order index and the sparse exception index. Do not decode the
+    /// transcript just to translate a memory checkpoint into page coordinates.
+    pub fn history_prefix(&self, conversation_id: String, before: i64) -> Result<PrivateChatPrefixDto, String> {
+        let db = self.connection.lock().expect("private chat connection");
+        let read = || -> rusqlite::Result<PrivateChatPrefixDto> {
+            let mut indexed_rows: u32 = db.query_row(
+                "SELECT count(*) FROM private_chat_messages WHERE conversation_id=?1 AND position<?2",
+                params![conversation_id, before], |r| r.get(0),
+            )?;
+            let mut stmt = db.prepare_cached(
+                "SELECT id, json_extract(payload,'$.replyTurnId') IS NOT NULL
+                    AND lower(json_extract(payload,'$.sender'))='ai', json_extract(payload,'$.recall') IS NOT NULL
+                 FROM private_chat_messages INDEXED BY private_chat_memory_exceptions
+                 WHERE conversation_id=?1 AND position<?2 AND
+                    (json_extract(payload,'$.recall') IS NOT NULL OR json_extract(payload,'$.replyTurnId') IS NOT NULL)
+                 ORDER BY position",
+            )?;
+            let mut rows = stmt.query(params![conversation_id, before])?;
+            let mut recalled_ids = Vec::new();
+            while let Some(row) = rows.next()? {
+                if row.get::<_, bool>(1)? {
+                    indexed_rows -= 1;
+                } else if row.get::<_, bool>(2)? {
+                    recalled_ids.push(row.get(0)?);
+                }
+            }
+            Ok(PrivateChatPrefixDto { indexed_rows, recalled_ids })
+        };
+        read().map_err(|e| format!("无法读取单聊索引位置：{e}"))
+    }
+
+    pub fn quote_sources(&self, conversation_id: String, ids: Vec<String>, before: i64) -> Result<Vec<PrivateChatMessageDto>, String> {
+        let db = self.connection.lock().expect("private chat connection");
+        let read = || -> DbResult<Vec<PrivateChatMessageDto>> {
+            let mut stmt = db.prepare_cached(
+                "SELECT m.payload FROM json_each(?2) ids CROSS JOIN private_chat_messages m
+                 ON m.conversation_id=?1 AND m.id=ids.value WHERE m.position<?3 AND m.deferred=0",
+            )?;
+            let rows = stmt.query_map(params![conversation_id, serde_json::to_string(&ids)?, before], |r| decode_payload(r.get(0)?))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        read().map_err(|e| format!("无法读取单聊引用：{e}"))
     }
 
     /// A bounded, read-only window around a grounded memory, never a text search.

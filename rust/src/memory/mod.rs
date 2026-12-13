@@ -32,7 +32,7 @@ pub(crate) use search::MemorySearch;
 pub(crate) use store::{DbResult, ProactiveMemorySummary, RoleProactiveContext, Store, SCHEMA_VERSION};
 pub(crate) use timeline::asks_about_chat;
 
-pub(crate) const CHECKIN_GUIDANCE: &str = "post_event_checkins 是对方近期刚结束的事。话题合适、结果还没聊过时，顺口关心一句。";
+pub(crate) const CHECKIN_GUIDANCE: &str = "post_event_checkins 是之前提过、日期已过的安排，不代表已经发生。话题合适且还没聊过结果时，可以顺口关心。";
 
 pub(crate) const IMPRESSION_LIMIT: usize = 560;
 pub(crate) const RECENT_QUERY_MESSAGES: usize = 4;

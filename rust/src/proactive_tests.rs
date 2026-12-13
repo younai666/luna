@@ -590,7 +590,7 @@ fn checkin_reservations_expire_release_or_commit_once_after_delivery() {
         .reserve_event_checkin("role", day, now)
         .unwrap()
         .unwrap();
-    assert_eq!(first.date, "2026-12-04");
+    assert_eq!(first.prompt(), serde_json::json!([{"date":"2026-12-04", "event":"参加乐团面试"}]));
     let second = other
         .reserve_event_checkin("role", day, now)
         .unwrap()
@@ -641,6 +641,30 @@ fn checkin_reservations_expire_release_or_commit_once_after_delivery() {
         .unwrap()
         .unwrap();
     assert_eq!(later.date, "2026-12-02");
+}
+
+#[test]
+fn dm_checkins_ignore_matching_group_events_and_never_mutate_them() {
+    let fixture = TempFixture::new("checkin-scope");
+    let store = Store::at(&fixture.0).unwrap();
+    let at = ts_ms(2026, 12, 5, 12, 0);
+    for (id, date) in [("dm", "2026-12-04"), ("group", "2026-12-04"), ("old", "2026-11-30")] {
+        seed_checkin(&store, "role", id, date);
+    }
+    store.write_with(|tx| {
+        tx.execute("UPDATE memories SET source_scope='group:g',normalized='dm' WHERE note_id<>'dm'", [])?;
+        tx.execute("UPDATE memories SET followed_up_at_ms=1 WHERE note_id='group'", [])?;
+        Ok(())
+    }).unwrap();
+    let day = "2026-12-05";
+    assert!(store.reserve_event_checkin("role", day, at).unwrap().is_some());
+    store.write_with(|tx| {
+        tx.execute("UPDATE memories SET followed_up_at_ms=NULL WHERE note_id='group'", [])?;
+        Store::record_checkin_delivery(tx, "role", "面试还顺利吗？", at + 1, day)?;
+        let followed: String = tx.query_row("SELECT group_concat(note_id) FROM memories WHERE followed_up_at_ms IS NOT NULL", [], |r| r.get(0))?;
+        assert_eq!(followed, "dm");
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
@@ -1179,4 +1203,29 @@ async fn cold_chat_keeps_its_activity_when_daily_plan_arrives() {
         .unwrap();
     assert_eq!(cached.generated_at_ms, now);
     assert_eq!(cached.weather_summary, "晴");
+}
+
+#[test]
+fn rescheduled_event_suppresses_the_old_checkin_only_after_the_update() {
+    let fixture = TempFixture::new("rescheduled");
+    let store = Store::at(&fixture.0).unwrap();
+    seed_checkin(&store, "role", "old", "2026-12-04");
+    seed_checkin(&store, "role", "new", "2026-12-08");
+    store.write_with(|tx| {
+        tx.execute_batch("UPDATE memories SET source_at_ms=50 WHERE note_id='new';
+            INSERT INTO note_context(card_id,note_id,phase) VALUES('role','old','open'),('role','new','open');")?;
+        Ok(())
+    }).unwrap();
+    let reserve = |at| {
+        store
+            .reserve_event_checkin("role", "2026-12-05", at)
+            .unwrap()
+    };
+    let mut held = reserve(30).unwrap();
+    assert!(held
+        .prepare_delivery(&["面试怎么样？".to_owned()], true)
+        .unwrap()
+        .is_none());
+    drop(held);
+    assert!(reserve(60).is_none());
 }

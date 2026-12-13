@@ -97,6 +97,10 @@ pub(super) fn initialize(db: &mut Connection, root: &Path) -> DbResult<()> {
         1 => (),
         _ => return Err("单聊数据库版本不受支持".into()),
     }
+    // Optional index only: old v1 files and backups remain readable.
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS private_chat_memory_exceptions
+        ON private_chat_messages(conversation_id,position)
+        WHERE json_extract(payload,'$.recall') IS NOT NULL OR json_extract(payload,'$.replyTurnId') IS NOT NULL;")?;
     let archive: Option<Option<String>> = tx
         .query_row(
             "SELECT legacy_to_archive FROM private_chat_state WHERE singleton = 1",

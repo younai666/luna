@@ -126,6 +126,12 @@ void main() {
     scrollable.position.jumpTo(280);
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, closeTo(280, 0.1));
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 220 * tester.view.devicePixelRatio,
+    );
+    await tester.pumpAndSettle();
+    expect(scrollable.position.pixels, closeTo(280, 0.1));
     await _showFeed(tester, [
       ...history.take(history.length - 1),
       draft.copyWith(text: '', recall: (text: draft.text, atMs: 161000)),

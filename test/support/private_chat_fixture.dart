@@ -64,6 +64,36 @@ class PrivateChatFixture extends Fake implements PrivateChatDatabase {
   }
 
   @override
+  Future<PrivateChatPrefixDto> historyPrefix({
+    required String conversationId,
+    required PlatformInt64 before,
+  }) async {
+    final earlier = messages[conversationId]!
+        .take(before.toInt())
+        .where(
+          (row) =>
+              row.sender == PrivateChatSender.user || row.replyTurnId == null,
+        );
+    return PrivateChatPrefixDto(
+      indexedRows: earlier.length,
+      recalledIds: [
+        for (final m in earlier)
+          if (m.recall != null) m.id,
+      ],
+    );
+  }
+
+  @override
+  Future<List<PrivateChatMessageDto>> quoteSources({
+    required String conversationId,
+    required List<String> ids,
+    required PlatformInt64 before,
+  }) async => messages[conversationId]!
+      .take(before.toInt())
+      .where((m) => ids.contains(m.id) && !m.replyDeferred)
+      .toList();
+
+  @override
   Future<bool> hasQuote({
     required String conversationId,
     required String id,

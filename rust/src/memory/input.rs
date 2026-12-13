@@ -167,7 +167,7 @@ pub(super) fn meta(text: &str) -> bool {
     }) || text.contains('\0')
 }
 
-pub(crate) fn question(text: &str) -> bool {
+pub(super) fn direct_question(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     let body = lower.trim_start_matches(['“', '"', '「', ' ']);
     text.contains(['?', '？', '¿'])
@@ -210,8 +210,12 @@ pub(crate) fn question(text: &str) -> bool {
                 "i asked ",
             ],
         )
+}
+
+pub(crate) fn question(text: &str) -> bool {
+    direct_question(text)
         || has(
-            body,
+            &text.to_lowercase(),
             &[
                 "质问",
                 "反问",
@@ -264,7 +268,10 @@ fn tentative(text: &str) -> bool {
             "先试试",
             "不确定要不要",
             "尚未敲定",
+            "开玩笑的",
             "只是开玩笑",
+            "说着玩的",
+            "逗你玩的",
             "仅供测试",
             "just kidding",
             "just joking",

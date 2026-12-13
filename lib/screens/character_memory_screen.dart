@@ -4,9 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
-import 'package:luna/services/luna_chat_storage.dart';
-import 'package:luna/widgets/luna_chat_feed.dart';
-import 'package:luna/widgets/luna_page_route.dart';
+import 'package:luna/screens/chat_source.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
@@ -848,48 +846,6 @@ class _MemoryEditorState extends State<_MemoryEditor> {
   };
   bool _expanded = false;
 
-  Future<void> _source(String chat, String id) async {
-    try {
-      final rows = await LunaPrivateChatStorage.sourceWindow(chat, id);
-      if (!mounted) return;
-      if (rows.isEmpty) return showLunaToast(context, '原消息已不可用');
-      if (!context.mounted) return;
-      await Navigator.of(context).push<void>(
-        LunaGlassPageRoute<void>(
-          builder: (page) => Scaffold(
-            backgroundColor: LunaThemeScope.of(page).chatBackgroundColor,
-            body: LunaPageBackdrop(
-              isChat: true,
-              adaptiveGlass: true,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  LunaChatFeed(
-                    conversationId: chat,
-                    messages: rows,
-                    sourceMessageId: id,
-                    suppressNextEntranceAnimation: true,
-                  ),
-                  Positioned(
-                    top: MediaQuery.paddingOf(page).top + 10,
-                    left: 16,
-                    right: 16,
-                    child: LunaGlassPageHeader(
-                      title: '记忆来源',
-                      onBack: () => Navigator.pop(page),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    } catch (_) {
-      if (mounted) showLunaToast(context, '无法读取原消息', isError: true);
-    }
-  }
-
   @override
   void dispose() {
     _controller.dispose();
@@ -1060,7 +1016,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
               LunaSettingsRow(
                 title: '查看原消息',
                 icon: (c) => LunaGlyph.bubble(color: c),
-                onTap: () => _source(detail.conversationId!, detail.messageId!),
+                onTap: () => showChatSource(context, detail.conversationId!, detail.messageId!, title: '记忆来源'),
               ),
             if (detail.audience.isNotEmpty)
               ValueListenableBuilder(

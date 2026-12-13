@@ -1,14 +1,33 @@
 # Performance verification
 
+## Private chat SQLite paging · December 13, 2026
+
+From PowerShell 7 run `./tool/benchmark.ps1` (default 20,000 rows), or `./tool/benchmark.ps1 -Rows 50000`. The runner also accepts 10,000. The long chat is separate from the 40 × 500 catalog fixture. All rows are synthetic. `long_dm_10_pages` starts at the tail and checks each absolute prefix, first ID and remote quote through ten contiguous 192-row reads. It does not render frames.
+
+Maintenance run, Windows debug DLL, one sample per workload (milliseconds):
+
+| Long DM | First page + remote quote | Ten pages | Full decode |
+| ---: | ---: | ---: | ---: |
+| 20,000 | 8.368 | 35.177 | 318.504 |
+| 50,000 | 10.835 | 46.372 | 807.856 |
+
+In the 20k run, the independent 100k Rust fixture read three pages of 50, a prefix and a remote quote in 5.205 ms. The 10k-note recall fixture measured 0.335 ms median / 0.464 ms P95 across 20 calls. The 5k Moments paging and cascade assertions passed. These compare different amounts of work, not versions or phone performance. Neither run measures time to first token, energy, startup, migration or live networking.
+
+To run only the bridge portion manually from the repository root:
+
+```powershell
+cargo build --locked --manifest-path rust/Cargo.toml
+$env:LUNA_SQLITE_BENCH_LIB = (Resolve-Path rust/target/debug/rust_lib_luna.dll).Path
+flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
+```
+
+`long_dm_tail` measures a 192-row first page, prefix metadata and a reference to the first message. `long_dm_full` decodes the same 20,000-row conversation in full. An earlier desktop debug run measured 8.859 ms and 315.619 ms respectively, after synthetic data creation. This excludes widget layout, first-time index creation and memory backfill. The separate seven-sample catalog and append workload uses 40 smaller chats. The JSON snapshot numbers below are historical, not the current SQLite workload.
+
+## Historical measurements
+
 Baseline: `204f6e7`, rebuilt from a separate checkout. Tests use generated conversations, not production data. Measurements are workload-specific, not release budgets.
 
 ## History: event-loop delay vs. wall time
-
-Run this optional benchmark with the same script and toolchain on both revisions:
-
-```sh
-flutter test --no-pub tool/benchmark_chat_storage_test.dart --reporter expanded
-```
 
 The fixture has 40 conversations, 20,000 messages and 8,712,509 bytes of JSON. These are medians of seven samples after warm-up on the same Windows host. A 5 ms timer measures the largest event-loop delay per operation beyond the expected interval. This is a Dart test-runner measurement, not an Android frame benchmark.
 

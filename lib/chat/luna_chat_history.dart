@@ -28,21 +28,86 @@ extension _LunaChatHistory on LunaChatEngine {
     }
   }
 
-  Future<List<LunaChatMessage>> _ensureConversationHistory(String id) {
+  Future<List<LunaChatMessage>> _ensureConversationHistory(
+    String id, {
+    bool recoverDeferred = false,
+  }) {
     if (_messagesByConversation[id] case final cached?) {
       return Future.value(cached);
     }
     return _loadingHistories.putIfAbsent(id, () async {
       try {
-        final messages = await LunaPrivateChatStorage.loadMessages(id);
+        final draft = _composerDrafts[LunaComposerDrafts.chatScope(id)];
+        final LunaHistoryPage page = recoverDeferred
+            ? (
+                messages: await LunaPrivateChatStorage.loadMessages(id),
+                prefix: null,
+              )
+            : await LunaPrivateChatStorage.loadPage(
+                id,
+                draftQuote: draft?.quoteId,
+              );
         if (!_disposed && _conversation(id) != null) {
-          _messagesByConversation[id] = messages;
+          if (page.prefix case final prefix?) _prefixes[id] = prefix;
+          _messagesByConversation[id] = page.messages;
         }
-        return messages;
+        return page.messages;
       } finally {
         _loadingHistories.remove(id);
       }
     });
+  }
+
+  Future<void> _loadOlder(String id) => _loadingOlder.putIfAbsent(id, () async {
+    try {
+      final prefix = _prefixes[id]!;
+      final page = await LunaPrivateChatStorage.loadPage(id, previous: prefix);
+      if (_disposed || _prefixes[id]?.before != prefix.before) return;
+      // Merge into the *current* tail. A send or delivery may have happened
+      // during the page read. Loading old rows is not a database edit.
+      _messagesByConversation[id] = List.unmodifiable([
+        ...page.messages,
+        ..._messagesByConversation[id]!,
+      ]);
+      if (page.prefix case final next?) {
+        _prefixes[id] = next;
+      } else {
+        _prefixes.remove(id);
+      }
+      _emit();
+    } finally {
+      _loadingOlder.remove(id);
+    }
+  });
+
+  // A generated reply (including detached delivery) can cite a user bubble
+  // that was in the prompt, but was never loaded into this feed.
+  Future<void> _resolveReplyQuotes(String id, Set<String> ids) async {
+    final prefix = _prefixes[id];
+    if (prefix == null || ids.isEmpty) return;
+    ids.removeAll(prefix.sources.keys);
+    for (final m in _messagesByConversation[id]!) {
+      ids.remove(m.id);
+    }
+    if (ids.isEmpty) return;
+    final sources = await LunaPrivateChatStorage.quoteSources(
+      id,
+      ids,
+      prefix.before,
+    );
+    _prefixes[id]?.sources.addAll(sources);
+  }
+
+  Future<List<LunaChatMessage>> _historyForDeletion(String id) async {
+    await _ensureConversationHistory(id);
+    if (_prefixes[id] case final prefix?) {
+      final older = await LunaPrivateChatStorage.loadMessages(
+        id,
+        beforePosition: prefix.before,
+      );
+      return [...older, ...?_messagesByConversation[id]];
+    }
+    return _messagesByConversation[id] ?? const [];
   }
 
   Future<bool> _persistChatChanges() async {
@@ -180,7 +245,7 @@ extension _LunaChatHistory on LunaChatEngine {
         };
         _queuedHistoryDrafts = snapshot.sentComposerDrafts;
         for (final id in catalog.deferredConversationIds) {
-          await _ensureConversationHistory(id);
+          await _ensureConversationHistory(id, recoverDeferred: true);
         }
       }
       if (_disposed) return;
@@ -197,7 +262,6 @@ extension _LunaChatHistory on LunaChatEngine {
 
     _historyHydrated = true;
     for (final session in _replySessions.values) {
-      _drainInboxQueue(session);
       _drainReplyQueue(session);
     }
     _refreshTopPillForCurrentRole();

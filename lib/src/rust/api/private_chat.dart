@@ -26,10 +26,23 @@ abstract class PrivateChatDatabase implements RustOpaqueInterface {
 
   Future<bool> hasQuote({required String conversationId, required String id});
 
+  /// Use the order index and the sparse exception index. Do not decode the
+  /// transcript just to translate a memory checkpoint into page coordinates.
+  Future<PrivateChatPrefixDto> historyPrefix({
+    required String conversationId,
+    required PlatformInt64 before,
+  });
+
   Future<PrivateChatPageDto> page({
     required String conversationId,
     PlatformInt64? before,
     required int limit,
+  });
+
+  Future<List<PrivateChatMessageDto>> quoteSources({
+    required String conversationId,
+    required List<String> ids,
+    required PlatformInt64 before,
   });
 
   Future<void> saveComposerDrafts({
@@ -414,6 +427,28 @@ class PrivateChatPhotoDto {
           runtimeType == other.runtimeType &&
           path == other.path &&
           name == other.name;
+}
+
+/// Metadata for the part of a conversation that is not resident in Flutter.
+class PrivateChatPrefixDto {
+  final int indexedRows;
+  final List<String> recalledIds;
+
+  const PrivateChatPrefixDto({
+    required this.indexedRows,
+    required this.recalledIds,
+  });
+
+  @override
+  int get hashCode => indexedRows.hashCode ^ recalledIds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PrivateChatPrefixDto &&
+          runtimeType == other.runtimeType &&
+          indexedRows == other.indexedRows &&
+          recalledIds == other.recalledIds;
 }
 
 class PrivateChatRecallDto {

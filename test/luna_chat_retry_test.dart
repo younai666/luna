@@ -20,6 +20,7 @@ import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/private_chat.dart';
+import 'package:luna/src/rust/api/proactive.dart' show BackgroundInboxEventDto;
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/src/rust/frb_generated.dart';
@@ -32,6 +33,7 @@ import 'support/luna_test_io.dart';
 import 'support/private_chat_fixture.dart';
 
 class _ChatFixture {
+  final retainedStarts = <int>[];
   final calls =
       <
         ({
@@ -55,6 +57,7 @@ class _ChatFixture {
     String? systemPromptOverride,
   }) {
     final result = Completer<ChatReplyResultDto?>();
+    retainedStarts.add(retainedStart);
     calls.add((
       conversationId: conversationId,
       messages: messages,
@@ -81,6 +84,7 @@ class _MemoryFixture implements RustLibApi {
   final firstCheckpointRead = Completer<void>();
   int checkpointReads = 0;
   int? timedCount;
+  int retainedStart = 0;
   int cancelledRequests = 0;
   int _requestId = 0;
 
@@ -92,7 +96,7 @@ class _MemoryFixture implements RustLibApi {
     lastSentAtMs: indexed.lastOrNull?.sentAtMs ?? 0,
     lastIsUser: indexed.lastOrNull?.isUser ?? false,
     historyVersion: 0,
-    retainedStart: 0,
+    retainedStart: retainedStart,
   );
 
   @override
@@ -381,7 +385,74 @@ Future<void> _flush(WidgetTester tester) async {
   expect(saved, isTrue);
 }
 
+Future<void> _waitFor(bool Function() ready) async {
+  for (var i = 0; i < 320 && !ready(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+  }
+  expect(ready(), isTrue);
+}
+
 void main() {
+  testWidgets(
+    'a queued inbox event cannot overtake a foreground reply or replay',
+    (tester) async {
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final events = <BackgroundInboxEventDto>[];
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => [...events];
+      LunaRustBridge.ackInboxEventsOverrideForTest = (ids) async =>
+          events.removeWhere((e) => ids.contains(e.eventId));
+      addTearDown(LunaRustBridge.resetProactiveTestOverrides);
+      final fixture = _ChatFixture();
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
+      addTearDown(engine.dispose);
+      await tester.pump();
+      await engine.enterRoleChat(card);
+      expect(
+        engine.sendMessage(
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '早呀', photos: []),
+          photos: const [],
+          quoteId: null,
+        ),
+        isTrue,
+      );
+      await tester.pump(_mergeWindow);
+      await tester.pump();
+      final request = fixture.calls.single;
+      events.add(
+        BackgroundInboxEventDto(
+          seq: 1,
+          eventId: 'parallel',
+          kind: 'proactive',
+          cardId: card,
+          conversationId: request.conversationId,
+          aiSegments: const ['刚看到小猫'],
+          postImageSegments: const [],
+          segmentQuotes: const [],
+          typingRhythm: ReplyTypingRhythm.steady,
+          generatedImageIsSpriteSheet: false,
+          createdAtMs: clock.now().millisecondsSinceEpoch - 1,
+          localOffsetMinutes: 480,
+          ok: true,
+          errorMessage: '',
+        ),
+      );
+      await engine.syncBackgroundInbox();
+      await tester.pump();
+      Iterable<String> texts() =>
+          engine.visibleMessagesForCard(card).map((m) => m.text);
+      expect(texts(), ['早呀']);
+      expect(events, isEmpty);
+      request.result.complete(_reply(['早呀！']));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+      await engine.syncBackgroundInbox();
+      expect(texts(), ['早呀', '早呀！', '刚看到小猫']);
+      expect(fixture.calls, hasLength(1));
+    },
+  );
+
   testWidgets('sticker sends preserve a first draft and archive vision frames', (
     tester,
   ) async {
@@ -789,6 +860,186 @@ void main() {
     },
   );
 
+  test('long chat reads only its tail, preserves remote quotes and merges a concurrent send', () async {
+    final dir = Directory.systemTemp.createTempSync('luna_pages_');
+    LunaChatStorage.storageDirOverride = dir.path;
+    addTearDown(() {
+      LunaChatStorage.resetForTest();
+      dir.deleteSync(recursive: true);
+    });
+    const id = 'chat_1';
+    final card = LunaRustBridge.activeCharacterCard.id;
+    const count = 1000;
+    final history = [
+      for (int i = 1; i <= count; i++)
+        LunaChatMessage(
+          id: 'msg_$i',
+          sender: i.isOdd ? LunaMessageSender.user : LunaMessageSender.ai,
+          text: '内容$i',
+          sentAtMs: 1780000000000 + i,
+          replyToMessageId: i == count ? 'msg_1' : null,
+        ),
+    ];
+    await seedPrivateHistory(
+      LunaChatHistorySnapshot(
+        conversations: [
+          LunaConversationSummary(id: id, title: '分页', characterCardId: card),
+        ],
+        messagesByConversation: {id: history},
+        activeConversationId: id,
+        conversationSeq: 1,
+        messageSeq: count,
+      ),
+    );
+    LunaChatStorage.resetForTest();
+    LunaChatStorage.storageDirOverride = dir.path;
+    final fixture = _ChatFixture();
+    final engine = LunaChatEngine(chatCompletion: fixture.complete);
+    addTearDown(engine.dispose);
+    await engine.enterRoleChat(card);
+    final db = privateChatFixture(dir.path);
+    expect(db.pageReads, [id]);
+    expect(
+      engine.visibleMessagesForCard(card),
+      hasLength(LunaPrivateChatStorage.pageSize),
+    );
+    expect(engine.quoteSourceFor(card, 'msg_1')?.text, '内容1');
+    final gate = Completer<void>();
+    db.beforePage = (_) => gate.future;
+    final page = engine.loadEarlierMessages(id);
+    final duplicate = engine.loadEarlierMessages(id);
+    expect(
+      engine.sendMessage(
+        cardId: card,
+        scope: engine.composerScopeForCard(card),
+        message: const LunaOutgoingMessage(text: '继续', photos: []),
+        photos: const [],
+        quoteId: 'msg_1',
+      ),
+      isTrue,
+    );
+    await _waitFor(() => fixture.calls.isNotEmpty);
+    expect(fixture.calls.single.messages.last.replyQuotes!.single.text, '内容1');
+    expect(
+      fixture.retainedStarts.single,
+      greaterThanOrEqualTo(count - LunaPrivateChatStorage.pageSize),
+    );
+    gate.complete();
+    await Future.wait([page, duplicate]);
+    expect(db.pageReads, [id, id]);
+    expect(
+      engine.visibleMessagesForCard(card),
+      hasLength(2 * LunaPrivateChatStorage.pageSize + 1),
+    );
+    fixture.calls.single.result.complete(_reply(['接着说']));
+    await _waitFor(
+      () => engine.visibleMessagesForCard(card).last.text == '接着说',
+    );
+    while (engine.hasEarlierMessages(id)) {
+      await engine.loadEarlierMessages(id);
+    }
+    final messages = engine.visibleMessagesForCard(card);
+    expect(messages.take(count).map((m) => m.id), history.map((m) => m.id));
+    expect(messages.skip(count).map((m) => m.text), ['继续', '接着说']);
+    expect(engine.quoteSourceFor(card, 'msg_1')?.text, '内容1');
+    expect(await LunaChatStorage.flushPending(), isTrue);
+    expect(db.messages[id]!.map((m) => m.id), messages.map((m) => m.id));
+  });
+
+  test(
+    'a model window can extend behind the UI without including failed sends',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('luna_window_');
+      LunaChatStorage.storageDirOverride = dir.path;
+      addTearDown(() {
+        LunaChatStorage.resetForTest();
+        dir.deleteSync(recursive: true);
+      });
+      const id = 'chat_1';
+      final card = LunaRustBridge.activeCharacterCard.id;
+      const count = 600;
+      const boundary = count - LunaPrivateChatStorage.pageSize;
+      final memory = _MemoryFixture(dir.path)..retainedStart = 300;
+      final history = <LunaChatMessage>[];
+      for (var i = 0; i < count; i++) {
+        final failed = i == boundary || i == boundary - 1;
+        final user = failed || i.isEven;
+        final message = LunaChatMessage(
+          id: 'msg_$i',
+          sender: user ? LunaMessageSender.user : LunaMessageSender.ai,
+          text: '内容$i',
+          sentAtMs: 1780000000000 + i,
+          replyGroupId: failed ? 'failed' : null,
+          replyState: failed ? LunaReplyState.failed : null,
+          replyToMessageId: i == 310 ? 'msg_1' : null,
+        );
+        history.add(message);
+        memory.indexed.add(
+          MemoryHistoryMessageDto(
+            id: message.id,
+            isUser: user,
+            content: message.text,
+            images: 0,
+            recalled: false,
+            sentAtMs: message.sentAtMs!,
+            localDate: '',
+          ),
+        );
+      }
+      await seedPrivateHistory(
+        LunaChatHistorySnapshot(
+          conversations: [
+            LunaConversationSummary(id: id, title: '跨页', characterCardId: card),
+          ],
+          messagesByConversation: {id: history},
+          activeConversationId: id,
+          conversationSeq: 1,
+          messageSeq: count,
+        ),
+      );
+      LunaChatStorage.resetForTest();
+      LunaChatStorage.storageDirOverride = dir.path;
+      addTearDown(LunaRustBridge.useMockMemoryApi(memory));
+      final fixture = _ChatFixture();
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
+      addTearDown(engine.dispose);
+      await engine.enterRoleChat(card);
+      expect(engine.visibleMessagesForCard(card).first.id, 'msg_407');
+      final db = privateChatFixture(dir.path);
+      final reads = db.pageReads.length;
+      expect(
+        engine.sendMessage(
+          quoteId: null,
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '还记得吗', photos: []),
+          photos: const [],
+        ),
+        isTrue,
+      );
+      await _waitFor(() => fixture.calls.isNotEmpty);
+      final sent = fixture.calls.single.messages;
+      expect(sent.first.content, '内容300');
+      expect(fixture.retainedStarts.single, 300);
+      expect(sent.expand((m) => m.replyQuotes ?? const []).single.text, '内容1');
+      expect(sent.map((m) => m.content).join(' '), isNot(contains('内容407')));
+      expect(engine.visibleMessagesForCard(card).first.id, 'msg_407');
+      expect(db.pageReads.length, reads + 1);
+      fixture.calls.single.result.complete(
+        _reply(['记得'], replyToMessageId: 'msg_310'),
+      );
+      await _waitFor(
+        () => engine.visibleMessagesForCard(card).last.text == '记得',
+      );
+      expect(
+        engine.visibleMessagesForCard(card).last.replyToMessageId,
+        'msg_310',
+      );
+      expect(engine.earlierQuote(id, 'msg_310')?.text, '内容310');
+      expect(await LunaChatStorage.flushPending(), isTrue);
+    },
+  );
+
   test(
     'a synchronized startup checkpoint only decodes its anchor block',
     () async {
@@ -897,11 +1148,18 @@ void main() {
           recall: (text: '旧台词', atMs: 10),
           sentAtMs: 1,
         ),
+        for (int i = 0; i < 210; i++)
+          LunaChatMessage(
+            id: 'm_$i',
+            sender: LunaMessageSender.ai,
+            text: '消息$i',
+            sentAtMs: i + 2,
+          ),
         const LunaChatMessage(
           id: 'tail',
           sender: LunaMessageSender.ai,
           text: '改口',
-          sentAtMs: 2,
+          sentAtMs: 212,
         ),
       ];
       await seedPrivateHistory(
@@ -916,7 +1174,7 @@ void main() {
           messagesByConversation: {'chat_1': history},
           activeConversationId: 'chat_1',
           conversationSeq: 1,
-          messageSeq: 2,
+          messageSeq: history.length,
         ),
       );
       LunaChatStorage.resetForTest();
@@ -2395,9 +2653,7 @@ void main() {
     final fixture = _ChatFixture();
     await _mount(tester, fixture);
     await _send(tester, '早安呀');
-    fixture.calls.last.result.complete(
-      _reply(['早安！'], reactionEmoji: '☕'),
-    );
+    fixture.calls.last.result.complete(_reply(['早安！'], reactionEmoji: '☕'));
     await _finishMotion(tester);
 
     await _send(tester, '喝咖啡吗');
@@ -2411,37 +2667,34 @@ void main() {
     await _finishMotion(tester);
   });
 
-  testWidgets('chatReady records cache hit summary in LunaDiagnostics when usage present', (
-    tester,
-  ) async {
-    await tester.runAsync(LunaDiagnostics.clear);
-    addTearDown(LunaDiagnostics.clear);
-    final fixture = _ChatFixture();
-    await _mount(tester, fixture);
+  testWidgets(
+    'chatReady records cache hit summary in LunaDiagnostics when usage present',
+    (tester) async {
+      await tester.runAsync(LunaDiagnostics.clear);
+      addTearDown(LunaDiagnostics.clear);
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture);
 
-    await _send(tester, '测试缓存日志');
-    fixture.calls.last.result.complete(
-      _reply(
-        ['命中了'],
-        cachedInputTokens: 4120,
-        totalInputTokens: 4800,
-      ),
-    );
-    await _finishMotion(tester);
+      await _send(tester, '测试缓存日志');
+      fixture.calls.last.result.complete(
+        _reply(['命中了'], cachedInputTokens: 4120, totalInputTokens: 4800),
+      );
+      await _finishMotion(tester);
 
-    final withCache = LunaDiagnostics.entries.value.firstWhere(
-      (entry) => entry.event == LunaEvent.chatReady,
-    );
-    expect(withCache.detail, '缓存命中 4120/4800 (85%)');
+      final withCache = LunaDiagnostics.entries.value.firstWhere(
+        (entry) => entry.event == LunaEvent.chatReady,
+      );
+      expect(withCache.detail, '缓存命中 4120/4800 (85%)');
 
-    await tester.runAsync(LunaDiagnostics.clear);
-    await _send(tester, '测试无usage静默省略');
-    fixture.calls.last.result.complete(_reply(['普通回复']));
-    await _finishMotion(tester);
+      await tester.runAsync(LunaDiagnostics.clear);
+      await _send(tester, '测试无usage静默省略');
+      fixture.calls.last.result.complete(_reply(['普通回复']));
+      await _finishMotion(tester);
 
-    final withoutCache = LunaDiagnostics.entries.value.firstWhere(
-      (entry) => entry.event == LunaEvent.chatReady,
-    );
-    expect(withoutCache.detail, isNull);
-  });
+      final withoutCache = LunaDiagnostics.entries.value.firstWhere(
+        (entry) => entry.event == LunaEvent.chatReady,
+      );
+      expect(withoutCache.detail, isNull);
+    },
+  );
 }

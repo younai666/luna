@@ -7,6 +7,17 @@ typedef LunaChatCatalog = ({
   Set<String> deferredConversationIds,
 });
 
+typedef LunaHistoryPrefix = ({
+  int before,
+  int count,
+  List<String> recalled,
+  Map<String, LunaChatMessage> sources,
+});
+typedef LunaHistoryPage = ({
+  List<LunaChatMessage> messages,
+  LunaHistoryPrefix? prefix,
+});
+
 abstract final class LunaPrivateChatStorage {
   static Future<PrivateChatDatabase> _open() async {
     final dir = await LunaChatStorage._resolveStorageDir();
@@ -51,25 +62,120 @@ abstract final class LunaPrivateChatStorage {
     );
   }
 
-  static Future<List<LunaChatMessage>> loadMessages(
-    String conversationId,
-  ) async {
+  static const pageSize = 192;
+
+  static Future<LunaHistoryPage> loadPage(
+    String id, {
+    LunaHistoryPrefix? previous,
+    String? draftQuote,
+    bool resolveQuotes = true,
+  }) async {
     final db = await _database;
-    final pages = <List<PrivateChatMessageDto>>[];
-    PlatformInt64? before;
+    final page = await db.page(
+      conversationId: id,
+      before: _int64(previous?.before),
+      limit: pageSize,
+    );
+    var cursor = page.nextBefore;
+    final rows = page.messages.map(_decodeMessage).toList();
+    // A retry must own the entire failed send, even at a page boundary.
+    final group = rows.firstOrNull?.failedReplyGroupId;
+    if (group != null) {
+      final rest = <LunaChatMessage>[];
+      while (cursor != null) {
+        final prior = await db.page(
+          conversationId: id,
+          before: cursor,
+          limit: 1,
+        );
+        if (prior.messages.isEmpty) break;
+        final message = _decodeMessage(prior.messages.single);
+        if (message.failedReplyGroupId != group) break;
+        rest.add(message);
+        cursor = prior.nextBefore;
+      }
+      rows.insertAll(0, rest.reversed);
+    }
+    final messages = List<LunaChatMessage>.unmodifiable(rows);
+    if (cursor == null) return (messages: messages, prefix: null);
+    final int count;
+    final List<String> recalled;
+    if (previous == null) {
+      final prefix = await db.historyPrefix(conversationId: id, before: cursor);
+      count = prefix.indexedRows;
+      recalled = prefix.recalledIds;
+    } else {
+      final indexed = LunaChatStorage.messagesForMemory(messages);
+      count = previous.count - indexed.length;
+      recalled = previous.recalled
+          .take(
+            previous.recalled.length -
+                indexed.where((m) => m.isRecalled).length,
+          )
+          .toList();
+    }
+    final ids = <String>{
+      ?draftQuote,
+      if (resolveQuotes)
+        for (final m in messages) ?m.replyToMessageId,
+    };
+    ids.removeAll(previous?.sources.keys ?? const []);
+    ids.removeAll(messages.map((m) => m.id));
+    final fetched = ids.isEmpty
+        ? const <String, LunaChatMessage>{}
+        : await quoteSources(id, ids, cursor.toInt());
+    // Snapshot after the await: a concurrent reply may have added sources.
+    final sources = <String, LunaChatMessage>{
+      ...?previous?.sources,
+      ...fetched,
+    };
+    if (sources.isNotEmpty) {
+      for (final m in messages) {
+        sources.remove(m.id);
+      }
+    }
+    return (
+      messages: messages,
+      prefix: (
+        before: cursor.toInt(),
+        count: count,
+        recalled: recalled,
+        sources: sources,
+      ),
+    );
+  }
+
+  static Future<Map<String, LunaChatMessage>> quoteSources(
+    String id,
+    Set<String> ids,
+    int before,
+  ) async => {
+    for (final row in await (await _database).quoteSources(
+      conversationId: id,
+      ids: ids.toList(),
+      before: _int64(before)!,
+    ))
+      row.id: _decodeMessage(row),
+  };
+
+  // Complete snapshots are reserved for migration, recovery and media cleanup.
+  static Future<List<LunaChatMessage>> loadMessages(
+    String conversationId, {
+    int? beforePosition,
+  }) async {
+    final db = await _database;
+    final pages = <List<LunaChatMessage>>[];
+    PlatformInt64? before = _int64(beforePosition);
     do {
       final page = await db.page(
         conversationId: conversationId,
         before: before,
         limit: 512,
       );
-      pages.add(page.messages);
+      pages.add(page.messages.map(_decodeMessage).toList(growable: false));
       before = page.nextBefore;
     } while (before != null);
-    return List.unmodifiable([
-      for (final page in pages.reversed)
-        for (final row in page) _decodeMessage(row),
-    ]);
+    return List.unmodifiable([for (final page in pages.reversed) ...page]);
   }
 
   static Future<List<LunaChatMessage>> sourceWindow(

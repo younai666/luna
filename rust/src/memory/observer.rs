@@ -16,13 +16,13 @@ entries 最多 10 项。每项格式 {"kind":"fact","user":"u4.1","text":"独立
 fact 留明天仍有用的身份、亲友信息、稳定偏好、长期习惯、重要近况、明确的沟通习惯和真实经历。text 写成自然笔记，如「希望以后说话简洁、字别太多」，保留用户原话中的具体值。短答可借 reply_to 补语境，如回答晚饭的「面条和白菜」可写「晚饭吃了面条和白菜」，此时填 "context":"a3.1"（照录 reply_to 的引用）。时间和事实值由用户原话提供。亲友的事实保持亲友主语，topic 写明归属。确有必要保留的高情绪原话可填 "keep_quote":true。重申同一条事实时沿用 topic 并加 "corroborates":"旧条目id"。搬家、换工作等陈述若更新同一主体的同一属性，沿用旧 topic 并加 "replaces":"旧条目id"、"new_value":"从新原话逐字摘出的具体新值（如新城市名）"，user 指向确实说出新值的那一句。跨轮代词只有在更早的用户原话点明具体实体时才可用，另给 "entity":{"ref":"u2.1","name":"其确切名字"}，在 text 中写明实体。
 双向经历、专属称呼、互相确认的梗和承诺用 "kind":"shared"，另加 "role":"a3.1" 引用真实角色句。用户说了关键事实，且角色实质确认，或角色清楚许下自己的行动、用户明确应约。独白、单方编造和随口应声都不够。走心倾诉与真诚回应只有双方确实认领共同经历或关系意义才入库。别把动作发出者和承受者调换。
 角色自己在对话里主动聊到的近期亲身小事、去过的地方或接下来几天的生活近况（非对用户的承诺，而是角色自己的生活状态）用 "kind":"self_event"，填 "role":"a3.1" 引用真实角色句（无需 user），text 用角色自己作主语（别写成用户），importance 至少 3；只收具体近况，跳过设定复述、客套和纯心情。
-importance 从 1 至 5 衡量日后价值，emotion 从 0 至 5 衡量被真实表达的情绪共鸣与关系分量。只提议 importance 至少 3 的条目，明确日期行程和明确要求记下的事实可以例外。高分留给走心倾诉、在乎的约定、关系节点与鲜明长期偏好。单次心情、试探、摩擦、寒暄、表情包吐槽、临时起哄、角色扮演、功能测试和系统或接口报错均跳过。
+importance 从 1 至 5 衡量日后价值，emotion 从 0 至 5 衡量被真实表达的情绪共鸣与关系分量。只提议 importance 至少 3 的条目，明确日期行程和明确要求记下的事实可以例外。高分留给走心倾诉、在乎的约定、关系节点与鲜明长期偏好。区分本人陈述、转述、愿望和玩笑。图片或表情内容不是本人经历。跳过猜测的情绪、寒暄、起哄、扮演、测试和接口报错。
 脆弱倾诉、私密心事、不愿外传的秘密或吐槽、两人专属亲密约定标 "private":true。只有明确可公开的低情绪日常事实（如偏好、宠物、行程、近况）才附 "group_summary":"去掉私聊细节的简短事实概括"，拿不准就省略。
 明确到日期的近期个人行程应保留为 fact，务必附 event_date（照录来源中锚定的 YYYY-MM-DD）。稳定事实不要加日期。有自然联想时请在 tags 数组写四至六个具象物品、场景或具体活动触发词（如咖啡机、露营炉、加班夜宵、猫咪抓板）供以后联想，严禁泛情绪词与万能高频词（如开心、难过、累了、回家、吃饭、睡觉、今天、昨天、明天、觉得、感觉、真的、生活、日常、工作、聊天），不补写原话没有的经历。
 持续事件沿用同一具体 topic（含人或事名），正文只记这一轮实际进展。可选 phase：明确在进行、等待结果为 open，已结束、和好、取消为 closed；明确的相处边界为 boundary，双方认领的默契为 bond。计划不是结果，推测不当事实；确切别称、共同暗号照录到 entities。不要把关系推成更亲密的阶段。
 eligible=false 只给上下文，不能作为 user 来源；self_event 的 role 需指向本次新增的 role 发言（a 开头）。entities 只填双方原话出现的关键身份词或称呼。无新增就留空。
 expressions 可选，最多 2 项：{"situation":"适用语境","style":"自然的口癖、接话习惯或称呼方式"}；过滤脏话、辱骂与纯情绪宣泄，没有明显规律就留空。
-只有 archive=true 时写 threads，最多 4 段，每段不超 165 字，格式 {"text":"保留谁说了什么、未完话题、情绪变化和最终结果，已结束的不再追问","refs":["p1","u2.1","a3.1"]}。可接续之前的摘要，人物与时间以引用处为准。重要约定日期照原资料中的绝对日期写。角色叙述只能当作剧情或会话进展，不能当成用户真实经历。无可保留内容就留空。"#;
+只有 archive=true 时写 threads，最多 4 段，每段不超 165 字，格式 {"text":"谁说了什么、谈到哪一步、尚未回答的具体问题或最终结果","refs":["p1","u2.1","a3.1"]}。用陈述句记进展。接续时同时引用旧段和新证据，改期、取消或解决后只留最新状态，别把提问写成事实。重要约定日期照原资料中的绝对日期写。角色叙述只能当作剧情或会话进展，不能当成用户真实经历。无可保留内容就留空。"#;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -267,7 +267,9 @@ impl Plan {
                         );
                     }
                 }
-                if !hide_reply && quoted.contains(&message.id) {
+                if !hide_reply
+                    && (quoted.contains(&message.id) || matches!(self.mode, Mode::Archive { .. }))
+                {
                     for (i, part) in super::input::sentences(&content).take(10).enumerate() {
                         if !question(part) || !safe_field(part, 2..=360) {
                             continue;
@@ -276,10 +278,17 @@ impl Plan {
                             let size = anchored.text.chars().count();
                             if size <= budget {
                                 budget -= size;
-                                sources.insert(format!("q{}.{}", message.position + 1, i + 1), Source {
-                                    sentence: i, message, text: anchored.text,
-                                    expires_on: anchored.expires_on, explicit: false, context_only: true,
-                                });
+                                sources.insert(
+                                    format!("q{}.{}", message.position + 1, i + 1),
+                                    Source {
+                                        sentence: i,
+                                        message,
+                                        text: anchored.text,
+                                        expires_on: anchored.expires_on,
+                                        explicit: false,
+                                        context_only: true,
+                                    },
+                                );
                             }
                         }
                     }
@@ -420,15 +429,31 @@ impl Input<'_> {
         let expressions = super::expressions::validate(reply.expressions);
         let threads = if matches!(self.plan.mode, Mode::Archive { .. }) {
             let mut seen = BTreeSet::new();
-            reply
-                .threads
-                .into_iter()
-                .take(8)
-                .filter_map(|thread| self.thread(thread))
-                .chain(self.plan.previous.iter().cloned())
-                .filter(|thread| seen.insert(normalize(&thread.text)))
-                .take(4)
-                .collect()
+            // Only an accepted continuation replaces its cited predecessors.
+            // A failed proposal must not erase a previously grounded thread.
+            let mut replaced = BTreeSet::new();
+            let mut threads = Vec::new();
+            for candidate in reply.threads.into_iter().take(8) {
+                let Some((thread, previous)) = self.thread(candidate) else {
+                    continue;
+                };
+                if seen.insert(normalize(&thread.text)) {
+                    replaced.extend(previous);
+                    threads.push(thread);
+                    if threads.len() == 4 {
+                        break;
+                    }
+                }
+            }
+            for (index, old) in self.plan.previous.iter().enumerate() {
+                if threads.len() == 4 {
+                    break;
+                }
+                if !replaced.contains(&index) && seen.insert(normalize(&old.text)) {
+                    threads.push(old.clone());
+                }
+            }
+            threads
         } else {
             Vec::new()
         };
@@ -731,11 +756,11 @@ impl Input<'_> {
         })
     }
 
-    fn thread(&self, proposed: ProposedThread) -> Option<Thread> {
+    fn thread(&self, proposed: ProposedThread) -> Option<(Thread, Vec<usize>)> {
         let text = proposed.text.trim();
         if !safe_field(text, 5..=165)
             || signal(text) == Some(Signal::Moment)
-            || super::input::question(text)
+            || super::input::direct_question(text)
             || super::calendar::unresolved(text)
             || proposed.refs.len() > 8
         {
@@ -745,8 +770,13 @@ impl Input<'_> {
         let mut citations = Vec::new();
         let mut expiries = Vec::new();
         let mut narrative = false;
+        let mut continued = Vec::new();
+        let mut user_question = false;
+        let mut statement = false;
         for reference in proposed.refs {
             if let Some(source) = self.sources.get(&reference) {
+                user_question |= source.context_only && source.message.is_user;
+                statement |= !source.context_only && !question(&source.text);
                 ids.insert(source.message.id.clone());
                 citations.push(source.text.as_str());
                 expiries.extend(source.expires_on.as_ref());
@@ -758,17 +788,29 @@ impl Input<'_> {
                     .ok()?
                     .checked_sub(1)?;
                 let previous = self.plan.previous.get(index)?;
+                continued.push(index);
                 ids.extend(previous.message_ids.iter().cloned());
                 citations.push(&previous.text);
                 expiries.extend(previous.expires_on.as_ref());
                 narrative |= previous.narrative;
             }
         }
-        (ids.len() <= 48 && grounded(text, &citations)).then(|| Thread {
-            text: text.to_owned(),
-            message_ids: ids,
-            expires_on: expiries.into_iter().min().cloned(),
-            narrative,
+        // A question is evidence of an open question, not of its answer.
+        let supported = if question(text) {
+            user_question
+        } else {
+            statement
+        };
+        (ids.len() <= 48 && supported && grounded(text, &citations)).then(|| {
+            (
+                Thread {
+                    text: text.to_owned(),
+                    message_ids: ids,
+                    expires_on: expiries.into_iter().min().cloned(),
+                    narrative,
+                },
+                continued,
+            )
         })
     }
 }

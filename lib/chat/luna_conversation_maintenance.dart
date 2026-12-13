@@ -186,40 +186,60 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         LunaRustBridge.characterCard(cardId) == null) {
       return null;
     }
+    // Opening the same chat already owns a page read and quote resolution.
+    if (_loadingHistories[conversationId] case final loading?) await loading;
     final cold = _messagesByConversation[conversationId] == null
-        ? await LunaPrivateChatStorage.loadMessages(conversationId)
+        ? await LunaPrivateChatStorage.loadPage(
+            conversationId,
+            resolveQuotes: false,
+          )
         : null;
     if (_disposed || _conversation(conversationId) == null) return null;
-    final history = _messagesByConversation[conversationId] ?? cold!;
+    final cached = _messagesByConversation[conversationId];
     final revision = _historyRevisions[conversationId] ?? 0;
-    final messages = LunaChatStorage.messagesForMemory(history);
+    final history = cached ?? cold!.messages;
+    var prefix = cached == null ? cold!.prefix : _prefixes[conversationId];
+    var messages = LunaChatStorage.messagesForMemory(history);
     var checkpoint = await LunaRustBridge.conversationMemoryCheckpoint(
       conversationId: conversationId,
       cardId: cardId,
     );
     if (checkpoint == null) return null;
-    var reset = !_matchesIndexedAnchor(checkpoint, messages);
+    // Checkpoints are absolute. A missing anchor outside the resident page is
+    // not evidence of a reset. Read the prefix only for an actual backfill.
+    if (prefix != null &&
+        (checkpoint.timedCount < prefix.count ||
+            !_matchesIndexedAnchor(checkpoint, messages, prefix) ||
+            checkpoint.recalledCount >
+                _recalledIds(messages, checkpoint, prefix).length)) {
+      final older = await LunaPrivateChatStorage.loadMessages(
+        conversationId,
+        beforePosition: prefix.before,
+      );
+      messages = [...LunaChatStorage.messagesForMemory(older), ...messages];
+      prefix = null;
+    }
+    final base = prefix?.count ?? 0;
+    var reset = !_matchesIndexedAnchor(checkpoint, messages, prefix);
     if (!reset) {
-      final recalled = LunaChatStorage.recalledMemoryPositions(
-        messages,
-        checkpoint.indexedCount,
-      ).toList();
+      final recalled = _recalledIds(messages, checkpoint, prefix);
       checkpoint = await _syncIndexedRetractions(
         conversationId,
         cardId,
-        messages,
         checkpoint,
         recalled,
       );
       if (checkpoint == null) return null;
       reset = checkpoint.recalledCount != recalled.length;
+      if (reset && prefix != null) return null;
     }
-    var start = reset ? 0 : checkpoint.indexedCount;
+    var start = reset ? 0 : checkpoint.indexedCount - base;
     while (reset ||
         start < messages.length ||
         checkpoint!.timedCount < checkpoint.indexedCount) {
       if (_disposed ||
-          _conversation(conversationId)?.characterCardId != cardId) {
+          _conversation(conversationId)?.characterCardId != cardId ||
+          revision != (_historyRevisions[conversationId] ?? 0)) {
         return null;
       }
       final end = (start + 96).clamp(start, messages.length);
@@ -237,7 +257,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
           localMinutes: [
             if (!reset)
               for (var index = timed; index < timedEnd; index++)
-                _memoryLocalTime(messages[index]).minute,
+                _memoryLocalTime(messages[index - base]).minute,
           ],
           messages: [
             for (var index = start; index < end; index++)
@@ -247,7 +267,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       );
       if (next == null) return null;
       checkpoint = next;
-      start = next.indexedCount;
+      start = next.indexedCount - base;
       reset = false;
     }
     return revision;
@@ -290,18 +310,30 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     );
   }
 
+  List<String> _recalledIds(
+    List<LunaChatMessage> messages,
+    MemoryCheckpointDto checkpoint,
+    LunaHistoryPrefix? prefix,
+  ) => [
+    ...?prefix?.recalled,
+    for (final i in LunaChatStorage.recalledMemoryPositions(
+      messages,
+      checkpoint.indexedCount - (prefix?.count ?? 0),
+    ))
+      messages[i].id,
+  ];
+
   Future<MemoryCheckpointDto?> _syncIndexedRetractions(
     String conversationId,
     String cardId,
-    List<LunaChatMessage> messages,
     MemoryCheckpointDto checkpoint,
-    List<int> recalled,
+    List<String> recalled,
   ) async {
     if (recalled.length <= checkpoint.recalledCount) return checkpoint;
     final updated = await LunaRustBridge.syncIndexedRetractions(
       conversationId,
       cardId,
-      [for (final i in recalled) messages[i].id],
+      recalled,
       checkpoint.historyVersion,
     );
     return updated?.indexedCount == checkpoint.indexedCount ? updated : null;
@@ -310,10 +342,11 @@ extension _LunaConversationMaintenance on LunaChatEngine {
   bool _matchesIndexedAnchor(
     MemoryCheckpointDto checkpoint,
     List<LunaChatMessage> messages,
+    LunaHistoryPrefix? prefix,
   ) {
-    final count = checkpoint.indexedCount;
-    if (count == 0) return true;
-    if (count > messages.length) return false;
+    final count = checkpoint.indexedCount - (prefix?.count ?? 0);
+    if (checkpoint.indexedCount == 0) return prefix == null;
+    if (count <= 0 || count > messages.length) return false;
     final anchor = messages[count - 1];
     return anchor.id == checkpoint.lastMessageId &&
         (anchor.sentAtMs ?? 0) == checkpoint.lastSentAtMs &&
@@ -324,6 +357,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     String conversationId,
     String cardId,
     List<LunaChatMessage> messages,
+    LunaHistoryPrefix? prefix,
   ) async {
     await _memoryReconciliation;
     try {
@@ -331,20 +365,18 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         conversationId: conversationId,
         cardId: cardId,
       );
-      if (checkpoint != null && _matchesIndexedAnchor(checkpoint, messages)) {
-        final recalled = LunaChatStorage.recalledMemoryPositions(
-          messages,
-          checkpoint.indexedCount,
-        ).toList();
+      if (checkpoint != null &&
+          _matchesIndexedAnchor(checkpoint, messages, prefix)) {
+        final recalled = _recalledIds(messages, checkpoint, prefix);
         final current = await _syncIndexedRetractions(
           conversationId,
           cardId,
-          messages,
           checkpoint,
           recalled,
         );
         if (current != null && current.recalledCount == recalled.length) {
-          return current.retainedStart.clamp(0, messages.length);
+          // A negative start requests earlier history for this turn only.
+          return current.retainedStart - (prefix?.count ?? 0);
         }
       }
     } catch (_) {

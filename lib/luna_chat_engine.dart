@@ -32,6 +32,7 @@ part 'chat/luna_chat_dispatch.dart';
 part 'chat/luna_chat_history.dart';
 part 'chat/luna_chat_media.dart';
 part 'chat/luna_conversation_maintenance.dart';
+part 'chat/luna_prompt_window.dart';
 part 'chat/luna_reply_delivery.dart';
 part 'chat/luna_reply_queue.dart';
 part 'chat/luna_short_followup.dart';
@@ -98,6 +99,8 @@ class LunaChatEngine extends ChangeNotifier {
   final Map<String, List<LunaChatMessage>> _messagesByConversation =
       <String, List<LunaChatMessage>>{};
   final _loadingHistories = <String, Future<List<LunaChatMessage>>>{};
+  final _prefixes = <String, LunaHistoryPrefix>{};
+  final _loadingOlder = <String, Future<void>>{};
   final _historyRevisions = <String, int>{};
   final _pendingHistoryEdits = <PrivateChatEditDto>[];
   Map<String, LunaConversationSummary> _queuedHistoryConversations = const {};
@@ -496,7 +499,7 @@ class LunaChatEngine extends ChangeNotifier {
       return;
     }
     final String convId = conv.id;
-    final oldMessages = await _ensureConversationHistory(convId);
+    final oldMessages = await _historyForDeletion(convId);
     if (_disposed || _conversation(convId) == null) return;
     if (_openCardId == cardId) _endFollowupChain();
     final session = _replySessions[cardId];
@@ -518,6 +521,7 @@ class LunaChatEngine extends ChangeNotifier {
     _evictCachedPhotos(oldMessages);
 
     _messagesByConversation.remove(convId);
+    _prefixes.remove(convId);
     _historyRevisions.remove(convId);
     if (conv.isPinned) {
       final replacementId = 'chat_${++_conversationSeq}';
@@ -572,7 +576,7 @@ class LunaChatEngine extends ChangeNotifier {
     final conv = conversationForCard(cardId);
     final oldMessages = conv == null
         ? const <LunaChatMessage>[]
-        : await _ensureConversationHistory(conv.id);
+        : await _historyForDeletion(conv.id);
     if (_disposed || (conv != null && _conversation(conv.id) == null)) return;
     if (_openCardId == cardId) _endFollowupChain();
     _cancelPendingReply(cardId);
@@ -584,6 +588,7 @@ class LunaChatEngine extends ChangeNotifier {
       _lastDeliveredByConversation.remove(conv.id);
       _conversations.remove(conv);
       _messagesByConversation.remove(conv.id);
+      _prefixes.remove(conv.id);
       _historyRevisions.remove(conv.id);
     }
     if (_activeCardId == cardId) {
@@ -649,6 +654,23 @@ class LunaChatEngine extends ChangeNotifier {
     );
   }
 
+  bool hasEarlierMessages(String id) => _prefixes.containsKey(id);
+
+  LunaChatMessage? earlierQuote(String id, String messageId) =>
+      _prefixes[id]?.sources[messageId];
+
+  Future<void> loadEarlierMessages(String id) async {
+    if (_disposed || !_prefixes.containsKey(id)) return;
+    try {
+      await _loadOlder(id);
+    } on String catch (error) {
+      LunaDiagnostics.record(LunaEvent.storageFailed);
+      if (!_disposed && id == _activeConversationId) {
+        onToast?.call(error, isError: true);
+      }
+    }
+  }
+
   LunaChatMessage? quoteSourceFor(String cardId, String? messageId) {
     if (messageId == null) {
       _quoteIndexedMessages = null;
@@ -668,7 +690,8 @@ class LunaChatEngine extends ChangeNotifier {
       };
       _quoteIndexedMessages = messages;
     }
-    return _quoteSources[messageId];
+    final source = _quoteSources[messageId] ?? earlierQuote(convId, messageId);
+    return source?.isRecalled == true ? null : source;
   }
 
   List<LunaChatMessage> visibleMessagesForCard(String cardId) {
@@ -713,9 +736,11 @@ class LunaChatEngine extends ChangeNotifier {
 
   String? _validAiReplySource(String conversationId, String? sourceId) {
     if (sourceId == null) return null;
-    final source = _messagesByConversation[conversationId]
-        ?.where((message) => message.id == sourceId)
-        .firstOrNull;
+    final source =
+        _messagesByConversation[conversationId]
+            ?.where((message) => message.id == sourceId)
+            .firstOrNull ??
+        earlierQuote(conversationId, sourceId);
     return source != null && source.isUser && !source.isRecalled
         ? source.id
         : null;
@@ -952,9 +977,9 @@ class LunaChatEngine extends ChangeNotifier {
         ? null
         : _composerDrafts.markSent(draftScope);
     _activeCardId = card.id;
+    _conversationEntryMessageId = userMessageId;
     if (existingConv == null) {
       _activeConversationId = targetConversationId;
-      _conversationEntryMessageId = userMessageId;
       _conversations.insert(
         0,
         LunaConversationSummary(
@@ -1020,7 +1045,6 @@ class LunaChatEngine extends ChangeNotifier {
       }
       if (completedInterruption) {
         _recordReplyOutcome(interrupted, null, saved);
-        _drainInboxQueue(session);
       }
     }
     unawaited(_composerDrafts.flush());
@@ -1037,31 +1061,26 @@ class LunaChatEngine extends ChangeNotifier {
 
     if (session.active == null &&
         (session.queue.isEmpty || identical(session.queue.first, turn))) {
-      final preceding = current
-          .where(
-            (m) =>
-                !m.replyDeferred &&
-                !replaced.contains(m.replyTurnId) &&
-                m.replyTurnId != turn.id,
-          )
-          .lastOrNull;
-      final previous = preceding?.sentAtMs;
-      final earlierInTurn = current.where(
-        (m) =>
-            m.isUser &&
-            (m.replyTurnId == turn.id || replaced.contains(m.replyTurnId)),
-      );
+      int? previous;
+      var characters = trimmedText.runes.length;
+      var photoCount = userMessage.visualAttachmentCount;
+      for (final message in current.reversed) {
+        if (message.replyDeferred) continue;
+        if (message.replyTurnId != turn.id &&
+            !replaced.contains(message.replyTurnId)) {
+          previous = message.sentAtMs;
+          break;
+        }
+        if (message.isUser) {
+          characters += message.text.runes.length;
+          photoCount += message.visualAttachmentCount;
+        }
+      }
       turn.reading = _beginTurnReading(
         turn,
         sentAtMs: sentAt.millisecondsSinceEpoch,
-        characters: earlierInTurn.fold(
-          trimmedText.runes.length,
-          (n, m) => n + m.text.runes.length,
-        ),
-        photos: earlierInTurn.fold(
-          userMessage.visualAttachmentCount,
-          (n, m) => n + m.visualAttachmentCount,
-        ),
+        characters: characters,
+        photos: photoCount,
         gap: previous == null
             ? null
             : Duration(milliseconds: sentAt.millisecondsSinceEpoch - previous),

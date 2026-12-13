@@ -16,6 +16,21 @@ Future<void> showLunaPhotoViewer(
   String path,
   Object heroTag,
 ) {
+  return _showViewer(context, LunaOriginalFileImage(File(path)), heroTag, path);
+}
+
+Future<void> showLunaMemoryPhoto(
+  BuildContext context,
+  MemoryImage image,
+  Object heroTag,
+) => _showViewer(context, image, heroTag, null);
+
+Future<void> _showViewer(
+  BuildContext context,
+  ImageProvider image,
+  Object heroTag,
+  String? path,
+) {
   final reducedMotion = MediaQuery.disableAnimationsOf(context);
   final LunaResolvedTheme viewerTheme = LunaThemeResolver.resolve(
     LunaRustBridge.appearanceConfig.value,
@@ -45,7 +60,11 @@ Future<void> showLunaPhotoViewer(
               child: ColoredBox(
                 color: Colors.black,
                 child: SafeArea(
-                  child: _PhotoViewer(path: path, heroTag: heroTag),
+                  child: _PhotoViewer(
+                    image: image,
+                    path: path,
+                    heroTag: heroTag,
+                  ),
                 ),
               ),
             ),
@@ -57,8 +76,13 @@ Future<void> showLunaPhotoViewer(
 }
 
 class _PhotoViewer extends StatefulWidget {
-  const _PhotoViewer({required this.path, required this.heroTag});
-  final String path;
+  const _PhotoViewer({
+    required this.image,
+    required this.path,
+    required this.heroTag,
+  });
+  final String? path;
+  final ImageProvider image;
   final Object heroTag;
 
   @override
@@ -119,6 +143,23 @@ class _PhotoViewerState extends State<_PhotoViewer>
 
   @override
   Widget build(BuildContext context) {
+    final photo = HeroMode(
+      enabled: !MediaQuery.disableAnimationsOf(context),
+      child: Hero(
+        tag: widget.heroTag,
+        createRectTween: (begin, end) =>
+            MaterialRectCenterArcTween(begin: begin, end: end),
+        child: RepaintBoundary(
+          child: Image(
+            image: widget.image,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) =>
+                const Center(child: LunaGlyph.photo(size: 32)),
+          ),
+        ),
+      ),
+    );
     return Stack(
       children: [
         Positioned.fill(
@@ -131,26 +172,9 @@ class _PhotoViewerState extends State<_PhotoViewer>
               onInteractionStart: (_) => _zoom.stop(),
               maxScale: _maxZoom,
               child: Center(
-                child: LunaPhotoActions(
-                  path: widget.path,
-                  child: HeroMode(
-                    enabled: !MediaQuery.disableAnimationsOf(context),
-                    child: Hero(
-                      tag: widget.heroTag,
-                      createRectTween: (begin, end) =>
-                          MaterialRectCenterArcTween(begin: begin, end: end),
-                      child: RepaintBoundary(
-                        child: Image(
-                          image: LunaOriginalFileImage(File(widget.path)),
-                          fit: BoxFit.contain,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) =>
-                              const Center(child: LunaGlyph.photo(size: 32)),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+                child: widget.path == null
+                    ? photo
+                    : LunaPhotoActions(path: widget.path!, child: photo),
               ),
             ),
           ),

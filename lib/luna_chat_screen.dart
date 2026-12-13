@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/screens/chat_source.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
@@ -344,6 +345,29 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                                       feed.entryMessageId,
                                   characterDisplayName: name,
                                   messages: feed.messages,
+                                  onEarlier:
+                                      feed.conversationId != null &&
+                                          widget.engine.hasEarlierMessages(
+                                            feed.conversationId!,
+                                          )
+                                      ? () => widget.engine.loadEarlierMessages(
+                                          feed.conversationId!,
+                                        )
+                                      : null,
+                                  earlierQuote: feed.conversationId == null
+                                      ? null
+                                      : (id) => widget.engine.earlierQuote(
+                                          feed.conversationId!,
+                                          id,
+                                        ),
+                                  onEarlierQuote: feed.conversationId == null
+                                      ? null
+                                      : (id) => showChatSource(
+                                          context,
+                                          feed.conversationId!,
+                                          id,
+                                          title: '原消息',
+                                        ),
                                   pendingRecallMessageId: feed.recallId,
                                   onReply: _quoteMessage,
                                   onRetry: feed.conversationId == null

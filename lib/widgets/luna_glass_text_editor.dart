@@ -16,6 +16,7 @@ Future<String?> showLunaGlassTextEditor(
   bool allowEmpty = true,
   bool password = false,
   Widget? preview,
+  ValueChanged<String>? onChanged,
   String confirmLabel = '保存',
   Key? fieldKey,
   Key? confirmKey,
@@ -71,6 +72,7 @@ Future<String?> showLunaGlassTextEditor(
                 TextField(
                   key: fieldKey,
                   controller: controller,
+                  onChanged: onChanged,
                   autofocus: true,
                   obscureText: password,
                   enableSuggestions: !password,

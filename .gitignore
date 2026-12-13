@@ -17,6 +17,12 @@ migrate_working_dir/
 .env
 .env.*
 !.env.example
+*.luna
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+*.key
 
 # IDE & Editors
 *.iml

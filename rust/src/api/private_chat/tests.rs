@@ -410,3 +410,49 @@ fn applies_incremental_edits_and_reads_stable_order_with_keyset_pages() {
     assert!(catalog.sent_drafts.is_empty());
     assert!(db.page(chat.into(), None, 20).unwrap().messages.is_empty());
 }
+
+#[test]
+fn large_history_pages_only_decode_the_requested_slice() {
+    let files = Fixture::new();
+    let db = files.open();
+    db.connection.lock().unwrap().execute_batch(
+        "INSERT INTO private_chat_conversations VALUES('long','a','聊天',0,0,0,0);
+        WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<100000)
+        INSERT INTO private_chat_messages(conversation_id,id,position,payload)
+        SELECT 'long','m'||n,n,json_object('id','m'||n,'sender','user','text','你好','replyDeferred',json('false')) FROM ids;"
+    ).unwrap();
+    let start = std::time::Instant::now();
+    for cursor in [100001, 50001, 51] {
+        let page = db.page("long".into(),Some(cursor),50).unwrap();
+        assert_eq!(page.messages.len(),50);
+        assert_eq!(page.messages[0].id,format!("m{}",cursor-50));
+        assert_eq!(page.next_before,(cursor>51).then_some(cursor-50));
+    }
+    let prefix = db.history_prefix("long".into(), 99809).unwrap();
+    assert_eq!(prefix.indexed_rows, 99808);
+    assert!(prefix.recalled_ids.is_empty());
+    let sources = db.quote_sources("long".into(), vec!["m2".into(), "m99809".into()], 99809).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].id, "m2");
+    eprintln!("100k messages: 3 x 50 rows + prefix + remote quote in {:?}",start.elapsed());
+}
+
+#[test]
+fn prefix_matches_restored_turns_and_scopes_quotes_to_their_chat() {
+    let files = Fixture::new();
+    let db = files.open();
+    db.connection.lock().unwrap().execute_batch(r#"
+        INSERT INTO private_chat_conversations VALUES('a','role','A',0,0,0,0),('b','other','B',0,0,0,1);
+        INSERT INTO private_chat_messages VALUES
+          ('a','owner',10,'{"id":"owner","sender":"user","replyTurnId":"t","replyDeferred":false}'),
+          ('a','waiting',20,'{"id":"waiting","sender":"ai","replyTurnId":"t","replyDeferred":true}'),
+          ('a','old',30,'{"id":"old","sender":"ai","recall":{"text":"old","atMs":8},"replyDeferred":false}'),
+          ('b','private',10,'{"id":"private","sender":"user","replyDeferred":false}');
+    "#).unwrap();
+    let prefix = db.history_prefix("a".into(), 40).unwrap();
+    assert_eq!(prefix.indexed_rows, 2);
+    assert_eq!(prefix.recalled_ids, ["old"]);
+    let sources = db.quote_sources("a".into(), ["private", "owner", "waiting", "old"].map(String::from).to_vec(), 30).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].id, "owner");
+}

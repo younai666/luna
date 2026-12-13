@@ -117,21 +117,49 @@ extension _LunaFeedRows on _LunaChatFeedState {
     );
   }
 
+  // This separator can change when the preceding page appears. Keep its
+  // height on the negative side of the viewport, outside the anchored page.
+  Widget _historyBoundary(_FeedLayoutMeta meta, Color canvas) {
+    final joined =
+        (meta.groupFlags[_earlierRows] & _FeedLayoutMeta.joinsPrevBit) != 0;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: EdgeInsets.only(
+          top: _earlierRows == 0
+              ? 0
+              : joined
+              ? _groupSpacing
+              : _separateSpacing,
+        ),
+        child: _withTimeSeparator(
+          timeLabel: meta.separatorLabels[_earlierRows],
+          unreadBoundary: false,
+          canvas: canvas,
+          child: const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+
   Widget _buildRows(
     List<LunaChatMessage> messages,
     _FeedLayoutMeta meta,
     Color feedCanvasColor,
     bool reduceMotion,
-    Duration groupMotion,
-  ) => SliverList.builder(
-    key: _sliverKey,
-    itemCount: messages.length,
+    Duration groupMotion, {
+    bool earlier = false,
+  }) => SliverList.builder(
+    key: earlier ? _earlierKey : _sliverKey,
+    itemCount: earlier ? _earlierRows : messages.length - _earlierRows,
     addAutomaticKeepAlives: false,
-    itemBuilder: (BuildContext context, int index) {
+    itemBuilder: (BuildContext context, int row) {
+      final index = earlier ? _earlierRows - 1 - row : _earlierRows + row;
       final LunaChatMessage message = messages[index];
       final replyId = message.replyToMessageId;
       final sourceIndex = replyId == null ? null : meta.indexById[replyId];
-      final rawSource = sourceIndex != null && sourceIndex < index
+      final rawSource = sourceIndex == null && replyId != null
+          ? widget.earlierQuote?.call(replyId)
+          : sourceIndex != null && sourceIndex < index
           ? messages[sourceIndex]
           : null;
       final replySource =
@@ -158,7 +186,8 @@ extension _LunaFeedRows on _LunaChatFeedState {
           !messages[index - 1].isUser &&
           messages[index - 1].senderCardId == message.senderCardId &&
           _withinGroupWindow(messages[index - 1], message);
-      final double topSpacing = index == 0
+      final atCenter = _paged && index == _earlierRows;
+      final double topSpacing = index == 0 || atCenter
           ? 0.0
           : (joinsPrevious || continuesSpeaker
                 ? _groupSpacing
@@ -196,7 +225,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
           builder: (_, padding, child) =>
               Padding(padding: padding, child: child),
           child: _withTimeSeparator(
-            timeLabel: meta.separatorLabels[index],
+            timeLabel: atCenter ? null : meta.separatorLabels[index],
             unreadBoundary: unreadBoundary,
             canvas: feedCanvasColor,
             child: _withGroupSpeaker(

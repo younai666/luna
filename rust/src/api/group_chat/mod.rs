@@ -1,6 +1,6 @@
 //! Group storage, scheduling and incremental reply delivery.
 mod director;
-pub(in crate::api) use director::{is_casual_short_reply_eligible, is_serious_or_sad};
+pub(in crate::api) use director::{is_farewell, is_serious_or_sad};
 mod execution;
 mod formatter;
 mod images;

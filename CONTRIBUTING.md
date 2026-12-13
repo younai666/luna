@@ -9,6 +9,10 @@ Use the project's GitHub Issues page for public bugs and feature requests when a
 
 Keep Android signing files, local SDK paths, emulator data, logs, generated build outputs, and provider credentials out of commits. Preserve existing third-party license notices.
 
+## Maintenance
+
+See the [architecture and regression map](docs/ARCHITECTURE.md) for module ownership and targeted checks. From PowerShell 7 use `./tool/check.ps1 -Bridge` for cross-layer changes, `./tool/benchmark.ps1` for opt-in synthetic measurements and `./tool/clean.ps1` for a read-only cleanup preview. Keep every new part file and both sides of the bridge with the change. Use `./tool/verify_release.ps1 <archive>` to audit existing assets, not to publish them.
+
 ## Interface constraint
 
 不允许出现任何小字注释和多余冗余 UI 噪声。保留操作所需的标签、状态和错误提示。

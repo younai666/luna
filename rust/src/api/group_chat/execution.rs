@@ -6,26 +6,36 @@ use std::time::{Duration, Instant};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use super::*;
+mod turn_context;
+use turn_context::{away_status, batch_rows, combined_user, context, member_presence, online_member};
 use crate::api::chat_completion::{
     group_directive_draft, pace_group_bubbles, GroupPieceKind, GroupProvider, MAX_IMAGE_BASE64_CHARS,
     MAX_REQUEST_BASE64_BYTES, MEMORY_READ_BUDGET,
 };
 use crate::api::provider_config::{all_character_cards_snapshot, is_image_provider_ready_internal, CharacterCardDto};
 use crate::background_inbox::unique_id;
-use crate::living_timeline::{group_wake_live, group_wake_plan, is_late_night, is_sleeping, read_live, resolve_local_clock, CharacterCondition, LiveCharacterState, LocalClock};
+use crate::living_timeline::{group_presence, is_late_night, resolve_local_clock, CharacterCondition, LiveCharacterState, LocalClock};
 use crate::memory::{now_ms, DbResult, RecallQuery};
 use crate::request_tasks;
 
 const REPLY_DEADLINE: Duration = Duration::from_secs(65);
 const SUPERSEDED: &str = "群聊回合已更新";
-const PEER_CUE: &str = "刚才那位群友提到你了，直接接住话头。";
+const PEER_CUE: &str = "刚才那位群友提到了你，可以直接回他那句话。";
 
 #[flutter_rust_bridge::frb(ignore)]
 struct Activity {
     writer: Mutex<HashMap<ReplyKey, DraftSlot>>,
-    draining: Mutex<HashMap<ReplyKey, DraftSlot>>,
+    draining: Mutex<HashMap<ReplyKey, InterruptedBubble>>,
     planning: AsyncMutex<()>,
     changes: watch::Sender<()>,
+}
+
+// Flutter alone decides which typing bubbles are imminent. Keep at most the
+// next row per speaker across bridge calls, never the rest of a canceled draft.
+struct InterruptedBubble {
+    index: usize,
+    row: GroupMessageDto,
+    queued: Instant,
 }
 
 impl Default for Activity {
@@ -46,7 +56,12 @@ fn activity(store: &Store, group: &str) -> Arc<Activity> {
         LazyLock::new(Default::default);
     let mut groups = GROUPS.lock().expect("group activity");
     groups.retain(|_, state| {
-        Arc::strong_count(state) > 1 || state.writer.try_lock().is_ok_and(|drafts| !drafts.is_empty())
+        let Some(state) = Arc::get_mut(state) else { return true };
+        // No outstanding callers: the registry is the sole owner in between
+        // append and deliver. Also retire abandoned rows after one reply budget.
+        let draining = state.draining.get_mut().expect("group draining");
+        draining.retain(|_, bubble| bubble.queued.elapsed() < REPLY_DEADLINE);
+        !draining.is_empty() || !state.writer.get_mut().expect("group writer").is_empty()
     });
     groups
         .entry((store.data_dir().to_owned(), group.to_owned()))
@@ -135,130 +150,6 @@ struct Context {
     event: Option<social::Event>,
 }
 
-fn batch_rows(
-    db: &rusqlite::Connection,
-    group: &str,
-    turn: &str,
-    user: &GroupMessageDto,
-    earlier: &[String],
-) -> DbResult<Vec<GroupMessageDto>> {
-    let ids: BTreeSet<_> = earlier.iter().collect();
-    let mut messages = Vec::new();
-    for id in ids {
-        if let Some(row) = storage::mergeable_user_message(db, group, turn, user.position, id)? {
-            messages.push(row);
-        }
-    }
-    messages.sort_unstable_by_key(|row| row.position);
-    Ok(messages)
-}
-
-fn combined_user(user: &GroupMessageDto, earlier: &[GroupMessageDto]) -> GroupMessageDto {
-    let mut combined = user.clone();
-    if !earlier.is_empty() {
-        let remaining = 8_000usize.saturating_sub(user.content.chars().count() + 1);
-        let prior = earlier
-            .iter()
-            .map(|row| row.content.as_str())
-            .filter(|content| !content.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let suffix_start = prior
-            .char_indices()
-            .rev()
-            .nth(remaining.saturating_sub(1))
-            .map_or(0, |(index, _)| index);
-        if remaining > 0 && !prior.is_empty() {
-            combined.content = [&prior[suffix_start..], &user.content]
-                .into_iter()
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-        }
-        let mut mentions: BTreeSet<_> = user.mentioned_card_ids.iter().cloned().collect();
-        for row in earlier.iter().rev() {
-            mentions.extend(row.mentioned_card_ids.iter().cloned());
-            combined.is_mention_all |= row.is_mention_all;
-            combined.photo_count = (combined.photo_count + row.photo_count).min(6);
-            if combined.sticker.is_none() {
-                combined.sticker = row.sticker.clone();
-                combined.sticker_id = row.sticker_id.clone();
-                combined.sticker_desc = row.sticker_desc.clone();
-            }
-            if combined.reply_to_message_id.is_none() {
-                combined.reply_to_message_id = row.reply_to_message_id.clone();
-            }
-        }
-        combined.mentioned_card_ids = mentions.into_iter().collect();
-    }
-    combined
-}
-
-fn context(
-    db: &rusqlite::Connection,
-    group: &str,
-    turn: &storage::ActiveTurn,
-    at: i64,
-    earlier: &[String],
-) -> DbResult<Context> {
-    let user = storage::message(db, group, &turn.user_id)?.ok_or(SUPERSEDED)?;
-    let event = storage::event_for(db, group, &turn.user_id)?;
-    let earlier = if event.is_none() { batch_rows(db, group, &turn.id, &user, earlier)? } else { vec![] };
-    let frames = earlier
-        .iter()
-        .chain([&user])
-        .filter(|row| {
-            row.sticker.is_some() && row.sticker_desc.as_deref().is_none_or(str::is_empty)
-        })
-        .count();
-    let user = combined_user(&user, &earlier);
-    let quote = user
-        .reply_to_message_id
-        .as_deref()
-        .map(|id| storage::message(db, group, id))
-        .transpose()?
-        .flatten()
-        .filter(|message| !message.recalled && !message.is_system_event);
-    let clock = resolve_local_clock(at, user.local_offset_minutes);
-    Ok(Context {
-        details: storage::details(db, group)?,
-        user,
-        quote,
-        clock,
-        merged_ids: earlier.into_iter().map(|row| row.message_id).collect(),
-        frames,
-        event,
-    })
-}
-
-fn live_today(
-    db: &rusqlite::Connection,
-    card: &str,
-    clock: &LocalClock,
-) -> DbResult<Option<LiveCharacterState>> {
-    Ok(read_live(db, card)?.filter(|live| live.local_date == clock.local_date))
-}
-
-fn condition_for(live: Option<&LiveCharacterState>, clock: &LocalClock, at: i64) -> (CharacterCondition, bool) {
-    let condition = live.map_or_else(|| director::clock_condition(clock.minute_of_day), |live| live.condition_at(at));
-    let awake = live.map_or_else(
-        || !is_late_night(clock.minute_of_day),
-        |state| !is_sleeping(&state.activity),
-    );
-    (condition, awake)
-}
-
-fn reply_live(
-    db: &rusqlite::Connection, card: &CharacterCardDto, at: i64, offset: i32,
-) -> DbResult<LiveCharacterState> {
-    let plan = group_wake_plan(db, card, at, offset)?;
-    group_wake_live(db, card, &plan, at, offset)
-}
-
-fn away_status(condition: CharacterCondition, awake: bool) -> Option<&'static str> {
-    (!director::is_online(condition, awake)).then_some(if awake { "忙碌" } else { "睡眠中" })
-}
-
 pub(super) fn prioritize_mention(
     store: &Store, group: &str, turn: &str, actor: &str, request: u32,
 ) -> DbResult<Option<GroupSpeakerPlanDto>> {
@@ -266,20 +157,19 @@ pub(super) fn prioritize_mention(
     let drafts = activity.writer.lock().expect("group writer");
     let at = now_ms();
     store.write(Some(request), |tx| {
-        promote_mention(tx, group, turn, actor, at, |card, clock| {
-            if drafts.contains_key(&ReplyKey::new(turn, card)) {
+        let cards = std::cell::LazyCell::new(all_character_cards_snapshot);
+        promote_mention(tx, group, turn, actor, at, |member, offset| {
+            if drafts.contains_key(&ReplyKey::new(turn, &member.card_id)) {
                 return Ok(false);
             }
-            let live = live_today(tx, card, clock)?;
-            let (condition, awake) = condition_for(live.as_ref(), clock, at);
-            Ok(GroupProvider::configured(card).is_some() && director::is_online(condition, awake))
+            online_member(tx, &cards, member, at, offset)
         })
     })
 }
 
 fn promote_mention(
     db: &rusqlite::Connection, group: &str, turn: &str, actor: &str, at: i64,
-    available: impl Fn(&str, &LocalClock) -> DbResult<bool>,
+    available: impl Fn(&GroupMemberDto, i32) -> DbResult<bool>,
 ) -> DbResult<Option<GroupSpeakerPlanDto>> {
     let Some(mut active) = storage::active(db, group)?.filter(|active| active.id == turn) else { return Ok(None); };
     let completed = |id: &str| active.completed.iter().any(|(card, _)| card == id);
@@ -338,7 +228,7 @@ fn promote_mention(
             || member.last_spoke_at_ms.is_some_and(|last| at.saturating_sub(last) < 20_000))
             || current_targets.contains(&member.card_id) || quote_card == Some(target)
             || plan.addressed_card_ids.as_deref().is_some_and(|ids| ids.contains(&member.card_id))
-            || !available(target, clock)?
+            || !available(member, anchor.local_offset_minutes)?
         {
             continue;
         }
@@ -407,8 +297,10 @@ fn begin(
         let mut draining = activity.draining.lock().expect("group draining");
         draining.clear();
         for (key, slot) in draft.drain() {
-            if matches!(slot, DraftSlot::Ready(_)) {
-                draining.insert(key, slot);
+            let DraftSlot::Ready(ready) = slot else { continue };
+            let index = ready.next_message_index as usize;
+            if let Some(row) = ready.messages.into_iter().nth(index) {
+                draining.insert(key, InterruptedBubble { index, row, queued: Instant::now() });
             }
         }
         activity.changes.send_replace(());
@@ -543,17 +435,15 @@ async fn prepare_plan(
             let history = storage::page(&tx, group, None, 12)?;
             let relations = storage::director_relations(&tx, group)?;
             let weights = social::activity_weights(&tx, group, at)?;
-            let eligible = context
-                .details
-                .members
-                .iter()
-                .map(|member| {
-                    let live = live_today(&tx, &member.card_id, &context.clock)?;
-                    let (condition, awake) = condition_for(live.as_ref(), &context.clock, at);
-                    Ok((GroupProvider::configured(&member.card_id), condition, awake,
-                        weights.get(&member.card_id).copied().unwrap_or_default()))
-                })
-                .collect::<DbResult<Vec<_>>>()?;
+            let cards = all_character_cards_snapshot();
+            let mut eligible = Vec::with_capacity(context.details.members.len());
+            for (index, member) in context.details.members.iter().enumerate() {
+                let Some(card) = cards.iter().find(|card| card.id == member.card_id) else { continue; };
+                let Some(provider) = GroupProvider::configured(&member.card_id) else { continue; };
+                let (live, awake) = member_presence(&tx, member, card, at, context.user.local_offset_minutes)?;
+                let weight = weights.get(&member.card_id).copied().unwrap_or_default();
+                eligible.push((index, provider, live.condition_at(at), awake, weight));
+            }
             let density = storage::recent_count(&tx, group, at - director::DENSITY_WINDOW_MS)?
                 .saturating_sub(1);
             Ok(Ok((context, history, relations, eligible, density)))
@@ -576,18 +466,15 @@ async fn prepare_plan(
             event: context.event,
             sticker_requested: images::prefers_library_sticker(&context.user),
         },
-        context.details.members.iter().zip(eligible.iter()).map(
-            |(member, (provider, condition, awake, weight))| director::Eligible {
-                member,
-                condition: *condition,
-                configured: provider.is_some(),
-                awake: *awake,
-                social_weight: *weight,
+        eligible.iter().map(|&(index, _, condition, awake, social_weight)| {
+            let member = &context.details.members[index];
+            director::Eligible {
+                member, condition, configured: true, awake, social_weight,
                 can_image: is_image_provider_ready_internal(&member.card_id),
-            },
-        ),
+            }
+        }),
     );
-    let provider = eligible.iter().find_map(|(provider, ..)| provider.as_ref());
+    let provider = eligible.first().map(|(_, provider, ..)| provider);
     let mut plan = selection
         .schedule(director::DEADLINE, async |system, input| match provider {
             Some(provider) => provider.direct(system, input).await,
@@ -987,12 +874,9 @@ async fn prepare_current(
         {
             return Ok(None);
         }
-        let Some(persona) = all_character_cards_snapshot()
-            .into_iter()
-            .find(|member| member.id == card)
-        else {
-            return Ok(None);
-        };
+        let mut cards = all_character_cards_snapshot();
+        let Some(index) = cards.iter().position(|p| p.id == card) else { return Ok(None); };
+        let persona = cards.swap_remove(index);
         let mut after = match &slot.plan.after_card_id {
             Some(card) => storage::replies(&tx, group, turn, card)?,
             None => Vec::new(),
@@ -1012,16 +896,15 @@ async fn prepare_current(
             .unwrap_or_default();
         let context = context(&tx, group, &slot.active, at, merged)?;
         let window = storage::prompt_window(&tx, group)?;
-        let live = reply_live(&tx, &persona, at, context.user.local_offset_minutes)?;
+        let offset = context.user.local_offset_minutes;
+        let Some(speaker) = context.details.members.iter().find(|member| member.card_id == card) else { return Ok(None); };
+        let (live, _) = member_presence(&tx, speaker, &persona, at, offset)?;
         let condition = live.condition_at(at);
         let mut away_members = Vec::new();
         for member in &context.details.members {
-            if member.card_id == card {
-                continue;
-            }
-            let member_live = live_today(&tx, &member.card_id, &context.clock)?;
-            let (member_cond, member_awake) = condition_for(member_live.as_ref(), &context.clock, at);
-            if let Some(status) = away_status(member_cond, member_awake) {
+            let Some(other) = cards.iter().find(|p| p.id == member.card_id) else { continue; };
+            let (state, awake) = member_presence(&tx, member, other, at, offset)?;
+            if let Some(status) = away_status(state.condition_at(at), awake) {
                 away_members.push(formatter::AwayMember { name: member.nickname.clone(), status });
             }
         }
@@ -1501,39 +1384,22 @@ fn commit_due(
     let mut pending = activity.writer.lock().expect("group writer");
     let has_active_draft = matches!(pending.get(&key), Some(DraftSlot::Ready(_)));
     if !has_active_draft && graceful {
-        drop(pending);
-        let draining_draft = {
-            let mut draining = activity.draining.lock().expect("group draining");
-            match draining.remove(&key) {
-                Some(DraftSlot::Ready(draft)) => Some(draft),
-                _ => None,
-            }
-        };
-        let Some(draft) = draining_draft else {
+        // Serialize with begin/clear until the commit, just like normal delivery.
+        let mut draining = activity.draining.lock().expect("group draining");
+        let Some(bubble) = draining.remove(&key).filter(|b| b.index == index && b.queued.elapsed() < REPLY_DEADLINE) else {
             return Ok(CommittedReply {
                 reply: dto(GroupReplyStatus::Superseded),
                 new_row: None,
             });
         };
-        if draft.next_message_index as usize != index {
-            return Ok(CommittedReply {
-                reply: dto(GroupReplyStatus::Superseded),
-                new_row: None,
-            });
-        }
-        let Some(target) = draft.messages.get(index) else {
-            return Ok(CommittedReply {
-                reply: dto(GroupReplyStatus::Superseded),
-                new_row: None,
-            });
-        };
-        if target.photo_count != 0 && !image_saved {
+        drop(draining);
+        let row = bubble.row;
+        if row.photo_count != 0 && !image_saved {
             return Ok(CommittedReply {
                 reply: dto(GroupReplyStatus::Failed),
                 new_row: None,
             });
         }
-        let row = target.clone();
         let new_row = store.write(request, |db| {
             let Some(nickname) = storage::member_name(db, group, card)? else {
                 return Ok(None);
@@ -1604,10 +1470,9 @@ fn commit_due(
         let last = index + 1 >= prepared.messages.len();
         let mut result = dto(GroupReplyStatus::Sent);
         if let Some(row) = &new_row {
-            result.observer_reactions = observe_reply(db, group, &mut slot.active, row, |card, clock| {
-                let live = live_today(db, card, clock)?;
-                let (condition, awake) = condition_for(live.as_ref(), clock, row.sent_at_ms);
-                Ok(director::is_online(condition, awake) && GroupProvider::configured(card).is_some())
+            let cards = std::cell::LazyCell::new(all_character_cards_snapshot);
+            result.observer_reactions = observe_reply(db, group, &mut slot.active, row, |member, offset| {
+                online_member(db, &cards, member, row.sent_at_ms, offset)
             })?;
         }
         result.messages.extend(new_row.clone());
@@ -1637,7 +1502,7 @@ fn observe_reply(
     group: &str,
     active: &mut storage::ActiveTurn,
     row: &GroupMessageDto,
-    online: impl Fn(&str, &LocalClock) -> DbResult<bool>,
+    online: impl Fn(&GroupMemberDto, i32) -> DbResult<bool>,
 ) -> DbResult<Vec<GroupReactionDto>> {
     if row.recalled {
         return Ok(vec![]);
@@ -1666,8 +1531,6 @@ fn observe_reply(
             }
         }
     }
-    let at = row.sent_at_ms;
-    let clock = resolve_local_clock(at, row.local_offset_minutes);
     let details = storage::details(db, group)?;
     let addressed: BTreeSet<_> = social::peer_targets(row, actor, &details).collect();
     let mut members = details.members.iter().filter(|member| {
@@ -1681,7 +1544,7 @@ fn observe_reply(
     let budget = if director::hash(&active.id).is_multiple_of(4) { 2 } else { 1 };
     let mut observers = Vec::new();
     for member in members {
-        if online(&member.card_id, &clock)? {
+        if online(member, row.local_offset_minutes)? {
             observers.push(GroupReactionDto {
                 card_id: member.card_id.clone(),
                 emoji: emoji.into(),
@@ -1873,746 +1736,4 @@ pub(super) fn apply_reply_side_effects(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::group_chat::tests::{message, seed, Temp};
-
-    #[test]
-    fn normal_group_reply_keeps_a_dm_replan_private_and_distinguishes_busy_from_sleep() {
-        use crate::living_timeline::{apply_reactive_replan, Availability, PlanSource, ScheduleMutationCue};
-
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        let at = 1_797_012_000_000;
-        let clock = resolve_local_clock(at, 0);
-        assert!(!is_late_night(clock.minute_of_day));
-        let card = CharacterCardDto { id: "card_0".into(), ..Default::default() };
-        let cue = ScheduleMutationCue::from_directive("私密地点A|私密活动B|私密余韵C|busy|low|reflective").unwrap();
-        apply_reactive_replan(&store, &card, at, 0, Some(&cue), PlanSource::ChatMutation, None)
-            .unwrap().unwrap();
-        store.read_with(|db| {
-            let dm = live_today(db, &card.id, &clock)?.unwrap();
-            assert_eq!(dm.source, PlanSource::ChatMutation);
-            assert_eq!(dm.location, cue.location);
-            assert_eq!(dm.activity, cue.activity);
-            assert_eq!(dm.mood_at(at), cue.mood);
-            assert!(dm.emotion_strength(at) > 0);
-            let (condition, awake) = condition_for(Some(&dm), &clock, at);
-            assert_eq!(condition.availability, Availability::Busy);
-            assert!(awake);
-            assert_eq!(away_status(condition, awake), Some("忙碌"));
-
-            let group = reply_live(db, &card, at, 0)?;
-            assert!(!group.location.is_empty() && !group.activity.is_empty());
-            assert_ne!(group.location, dm.location);
-            assert_ne!(group.activity, dm.activity);
-            assert!(!group.mood_at(at).contains(&cue.mood));
-            assert_eq!(group.condition_at(at), condition);
-            assert_eq!(group.emotion_strength(at), 0);
-            assert_eq!(read_live(db, &card.id)?, Some(dm.clone()));
-
-            let mut sleep = dm;
-            for activity in ["午睡中", "刚睡着", "熟睡", "night, ASLEEP"] {
-                sleep.activity = activity.into();
-                let (condition, awake) = condition_for(Some(&sleep), &clock, at);
-                assert_eq!(away_status(condition, awake), Some("睡眠中"));
-            }
-            sleep.activity = "working on the sleepiness survey".into();
-            assert!(condition_for(Some(&sleep), &clock, at).1);
-            let (condition, awake) = condition_for(None, &clock, at);
-            assert!(away_status(condition, awake).is_none());
-            Ok(())
-        }).unwrap();
-    }
-
-    fn input(id: &str, text: &str) -> GroupUserMessageInput {
-        GroupUserMessageInput {
-            message_id: id.into(),
-            sender_name: "我".into(),
-            content: text.into(),
-            mentioned_card_ids: Vec::new(),
-            is_mention_all: false,
-            sticker: None,
-            photo_count: 0,
-            reply_to_message_id: None,
-            local_offset_minutes: 540,
-        }
-    }
-
-    fn slots(store: &Store, user: &str, cards: &[&str]) -> GroupTurnPlanDto {
-        store
-            .write_with(|db| {
-                let active = storage::active(db, "group_test")?.unwrap();
-                storage::set_plan(
-                    db,
-                    "group_test",
-                    GroupTurnPlanDto {
-                        turn_id: active.id,
-                        user_message_id: user.into(),
-                        mode: GroupTurnMode::Respond,
-                        hot: false,
-                        speakers: cards
-                            .iter()
-                            .map(|&card| GroupSpeakerPlanDto {
-                                card_id: card.into(),
-                                after_card_id: None,
-                                wave: GroupReplyWave::First,
-                                not_before_ms: now_ms(),
-                                brief: false,
-                                intent: String::new(),
-                            })
-                            .collect(),
-                        reactions: Vec::new(),
-                        late_lurker: None,
-                        ai_sticker_budget: 1,
-                        merged_user_message_ids: None,
-                        image_attempts: None,
-                        image_speakers: None,
-                        addressed_card_ids: None,
-                        interrupted_mid_wave: false,
-                        self_followup: false,
-                    },
-                )
-            })
-            .unwrap()
-    }
-
-    fn draft(messages: Vec<GroupMessageDto>) -> GroupPreparedReplyDto {
-        GroupPreparedReplyDto {
-            status: GroupReplyStatus::Sent,
-            messages,
-            next_message_index: 0,
-            completed: false,
-            attention: ReplyAttention::Regular,
-            rhythm: ReplyTypingRhythm::Steady,
-            pending_reaction: None,
-            image: None,
-            followup: false,
-        }
-    }
-
-    #[tokio::test]
-    async fn group_image_commit_requires_archive_and_records_the_picture_for_peers() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        let card = "card_0";
-        for (ask, photo, saved) in [("first-ask", "missing-image", false), ("second-ask", "saved-image", true)] {
-            append(&store, group, input(ask, "发张图")).unwrap();
-            let plan = slots(&store, ask, &[card]);
-            assert!(serde_json::to_value(&plan).unwrap().get("image_attempts").is_none());
-            store.write_with(|db| storage::reserve_image(db, group, &plan, card)).unwrap();
-            let active = store.read_with(|db| storage::active(db, group)).unwrap().unwrap();
-            assert_eq!(active.plan.unwrap().image_attempts.unwrap(), [card]);
-
-            let groups = activity(&store, group);
-            let mut row = message(photo, Some(card), "晚晚", "");
-            row.reply_to_message_id = Some(ask.into());
-            row.photo_count = 1;
-            groups.writer.lock().unwrap().insert(
-                ReplyKey::new(&plan.turn_id, card),
-                DraftSlot::Ready(GroupPreparedReplyDto {
-                    status: GroupReplyStatus::Sent,
-                    messages: vec![row],
-                    next_message_index: 0,
-                    completed: false,
-                    attention: ReplyAttention::Regular,
-                    rhythm: ReplyTypingRhythm::Steady,
-                    pending_reaction: None,
-                    image: Some(GroupReplyImageDto {
-                        message_index: 0,
-                        directive: ImageGenDirectiveDto { prompt: "blue cat".into(), is_gif: false, use_img2img: false },
-                    }),
-                    followup: false,
-                }),
-            );
-            let delivered = deliver(store.clone(), group.into(), plan.turn_id, card.into(), 0, saved, false, None).await.unwrap();
-            let archived = store.read_with(|db| storage::message(db, group, photo)).unwrap();
-            if saved {
-                let archived = archived.unwrap();
-                assert_eq!(delivered.messages.as_slice(), std::slice::from_ref(&archived));
-                assert_eq!(archived.reply_to_message_id.as_deref(), Some(ask));
-                let peer = formatter::history("card_1", &[archived]);
-                assert!(peer[0].content.contains("晚晚]: [图片]"));
-                let reacted = store.write_with(|db| {
-                    storage::set_reaction(db, group, photo, &GroupReactionDto {
-                        card_id: "card_1".into(), emoji: "👍".into(), message_id: Some(photo.into()),
-                    })?;
-                    storage::message(db, group, photo)
-                }).unwrap().unwrap();
-                assert_eq!(reacted.reactions[0].emoji, "👍");
-            } else {
-                assert_eq!(delivered.status, GroupReplyStatus::Failed);
-                assert!(archived.is_none());
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn active_event_interrupts_an_old_turn_and_a_new_user_message_replaces_it() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        append(&store, group, input("ask", "在忙吗")).unwrap();
-        let old = slots(&store, "ask", &["card_0"]);
-        let state = activity(&store, group);
-        let mut revision = state.changes.subscribe();
-        let event = pat(&store, group, "card_0", 540).unwrap();
-        assert!(revision.has_changed().unwrap());
-        revision.borrow_and_update();
-        assert!(store.read_with(|db| read_slot(db, group, &old.turn_id, "card_0", false)).unwrap().is_err());
-        let active = store.read_with(|db| storage::active(db, group)).unwrap().unwrap();
-        assert_eq!(active.user_id, event.message_id);
-        assert!(active.plan.is_none());
-        append(&store, group, input("interrupt", "先等一等")).unwrap();
-        assert!(revision.has_changed().unwrap());
-        assert!(schedule(store.clone(), group.into(), event.message_id, vec![], false, request_tasks::start()).await.is_err());
-    }
-
-    #[test]
-    fn peer_pings_promote_once_within_budget_and_skip_cooled_members() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        let group = "group_test";
-        store.write_with(|db| {
-            seed(db)?;
-            for (id, nickname) in [(2, "青梅"), (3, "松果")] {
-                db.execute("INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms)
-                    VALUES(?1,?2,?3,'',1)", rusqlite::params![group, format!("card_{id}"), nickname])?;
-            }
-            Ok(())
-        }).unwrap();
-        append(&store, group, input("hot", "笑死了，这是谁干的")).unwrap();
-        let plan = slots(&store, "hot", &["card_0", "card_1"]);
-        let noon = 1_796_698_800_000;
-        store.write_with(|db| {
-            let turn = &plan.turn_id;
-            let person = |db, card: &str, target: &str| -> DbResult<()> {
-                let mut row = message(card, Some(card), card, "顺口点名");
-                row.mentioned_card_ids.push(target.into());
-                storage::insert(db, group, turn, row)?;
-                let mut active = storage::active(db, group)?.unwrap();
-                complete(db, group, &mut active, card, GroupReplyStatus::Sent)
-            };
-            let mut first = message("first", Some("card_0"), "晚晚", "@松果 看这里。青梅，你把杯子藏哪了？");
-            first.mentioned_card_ids = vec!["card_3".into()];
-            storage::insert(db, group, turn, first)?;
-            db.execute("UPDATE chat_group_members SET last_spoke_at_ms=?1 WHERE card_id='card_3'", [noon - 10_000])?;
-            let mut active = storage::active(db, group)?.unwrap();
-            complete(db, group, &mut active, "card_0", GroupReplyStatus::Sent)?;
-            assert!(promote_mention(db, group, turn, "card_0", noon, |_, _| Ok(false))?.is_none());
-            let first = promote_mention(db, group, turn, "card_0", noon, |_, _| Ok(true))?.unwrap();
-            assert_eq!(first.card_id, "card_2");
-            assert_eq!(first.after_card_id.as_deref(), Some("card_0"));
-            assert!(read_slot(db, group, turn, "card_2", false)?.is_ok());
-            assert_eq!(promote_mention(db, group, turn, "card_0", noon, |_, _| Ok(true))?.unwrap(), first);
-            person(db, "card_2", "card_3")?;
-            assert!(promote_mention(db, group, turn, "card_2", noon + 30_000, |_, _| Ok(true))?.is_none());
-            let active = storage::active(db, group)?.unwrap();
-            assert_eq!(active.mention_hops, 1);
-            assert_eq!(active.plan.unwrap().speakers.len(), 3);
-            Ok(())
-        }).unwrap();
-    }
-
-    #[test]
-    fn short_group_followup_recalls_recent_topic_explicit_quote_and_peer_anchor() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        let group = "group_test";
-        let at = 1_796_698_800_000;
-        store.write_with(|db| {
-            seed(db)?;
-            let mut quoted = message("quoted", Some("card_1"), "群友1", "黄铜罗盘");
-            quoted.sent_at_ms = at - 3_600_000;
-            let mut stale = message("stale", None, "我", "橡木抽屉");
-            stale.sent_at_ms = at - 3_600_000;
-            let mut nearby = message("nearby", None, "我", "青瓷茶壶");
-            nearby.sent_at_ms = at - 5_000;
-            for row in [quoted, stale, nearby] {
-                storage::insert(db, group, "old", row)?;
-            }
-            let mut hidden = message("recalled", Some("card_1"), "群友1", "银色怀表");
-            hidden.sent_at_ms = at - 4_000;
-            hidden.recalled = true;
-            storage::insert(db, group, "old", hidden)?;
-            let mut ask = input("follow", "后来呢？");
-            ask.reply_to_message_id = Some("quoted".into());
-            let (active, _) = storage::begin(db, group, ask, Ok, at)?;
-            let context = context(db, group, &active, at, &[])?;
-            let mut peer = message("peer", Some("card_1"), "群友1", "琉璃灯罩");
-            peer.sent_at_ms = at + 1;
-            let peer = storage::insert(db, group, &active.id, peer)?;
-            let history = storage::page(db, group, None, 20)?;
-            let today = &context.clock.local_date;
-            db.execute("INSERT INTO role_memory(card_id) VALUES('card_0')", [])?;
-            for (id, topic) in [("quote", "黄铜罗盘"), ("recent", "青瓷茶壶"), ("peer", "琉璃灯罩"),
-                ("stale", "橡木抽屉"), ("recalled", "银色怀表")]
-            {
-                db.execute(
-                    "INSERT INTO memories(card_id,note_id,source_scope,content,normalized,terms,topic,
-                     kind,origin,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
-                     VALUES('card_0',?1,'group:group_test',?2,?2,?3,?4,0,0,5,?5,?5,?5,?6,?6)",
-                    rusqlite::params![id, topic, crate::memory::terms::index(&[topic]), id, at - 86_400_000, today],
-                )?;
-            }
-            let text = &context.user.content;
-            let observations = |query: &RecallQuery| -> DbResult<Vec<String>> {
-                Ok(crate::memory::group_dialogue_context(db, "card_0", group, today, query)?.observations)
-            };
-            assert!(observations(&RecallQuery::new(false, [(text.as_str(), None)]).with_current_text(text, None, at))?.is_empty());
-            let without_peer = observations(&group_recall_query(text, &context, &[], &history, at + 2))?;
-            assert!(without_peer.iter().any(|item| item.contains("黄铜罗盘")));
-            assert!(without_peer.iter().any(|item| item.contains("青瓷茶壶")));
-            assert!(!without_peer.iter().any(|item| item.contains("琉璃灯罩")));
-            let with_peer = observations(&group_recall_query(text, &context, &[peer], &history, at + 2))?;
-            assert!(with_peer.first().is_some_and(|item| item.contains("琉璃灯罩")));
-            assert!(with_peer.iter().any(|item| item.contains("黄铜罗盘")));
-            assert!(!with_peer.iter().any(|item| item.contains("橡木抽屉") || item.contains("银色怀表")));
-            Ok(())
-        }).unwrap();
-    }
-
-    #[tokio::test]
-    async fn independent_drafts_interleave_while_dependent_slot_waits_for_its_actor() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        let group = "group_test";
-        store.write_with(|db| {
-            seed(db)?;
-            db.execute("INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms)
-                VALUES('group_test','card_2','青梅','',1)", [])?;
-            Ok(())
-        }).unwrap();
-        append(&store, group, input("ask", "群友们看看")).unwrap();
-        let mut plan = slots(&store, "ask", &["card_0", "card_1", "card_2"]);
-        plan.speakers[1].after_card_id = Some("card_0".into());
-        store.write_with(|db| {
-            db.execute("UPDATE group_active_turns SET plan_json=?1", [serde_json::to_string(&plan)?])?;
-            Ok(())
-        }).unwrap();
-        let turn = &plan.turn_id;
-        let state = activity(&store, group);
-        {
-            let mut drafts = state.writer.lock().unwrap();
-            for (card, ids) in [("card_0", ["a0", "a1"]), ("card_2", ["c0", "c1"])] {
-                drafts.insert(ReplyKey::new(turn, card), DraftSlot::Ready(draft(
-                    ids.into_iter().map(|id| message(id, Some(card), card, id)).collect(),
-                )));
-            }
-        }
-        let commit = |card, index, request| {
-            commit_due(&store, group, turn, card, index, false, false, request)
-                .map(|outcome| outcome.reply)
-        };
-        let dependency_ready = || store.read_with(|db| read_slot(db, group, turn, "card_1", false)).unwrap().is_ok();
-        assert!(!dependency_ready());
-        assert_eq!(commit("card_2", 1, None).unwrap().status, GroupReplyStatus::Waiting);
-        let c0 = commit("card_2", 0, None).unwrap();
-        let a0 = commit("card_0", 0, None).unwrap();
-        assert_eq!(commit("card_2", 0, None).unwrap(), c0);
-        assert!(!dependency_ready());
-        assert_eq!(commit("card_0", 1, None).unwrap().messages[0].position, 4);
-        assert!(dependency_ready());
-        assert_eq!(c0.messages[0].position, 2);
-        assert_eq!(a0.messages[0].position, 3);
-        let canceled = request_tasks::start();
-        request_tasks::cancel(canceled);
-        let out = deliver(store.clone(), group.into(), turn.clone(), "card_2".into(), 1, false, false, Some(canceled)).await.unwrap();
-        assert_eq!(out.status, GroupReplyStatus::Superseded);
-        assert!(state.writer.lock().unwrap().contains_key(&ReplyKey::new(turn, "card_2")));
-        append(&store, group, input("new", "等等")).unwrap();
-        assert!(state.writer.lock().unwrap().is_empty());
-        assert_eq!(commit("card_2", 1, None).unwrap().status, GroupReplyStatus::Superseded);
-        let history = store.read_with(|db| storage::page(db, group, None, 20)).unwrap();
-        assert_eq!(history.iter().map(|row| row.message_id.as_str()).collect::<Vec<_>>(), ["ask", "c0", "a0", "a1", "new"]);
-    }
-
-    #[test]
-    fn observer_reacts_only_to_a_current_committed_cue_with_one_turn_budget() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        let group = "group_test";
-        store.write_with(|db| {
-            seed(db)?;
-            db.execute("INSERT INTO chat_group_members(group_id,card_id,nickname,role_summary,joined_at_ms)
-                VALUES('group_test','card_2','青梅','',1), ('group_test','card_3','松果','',1)", [])?;
-            Ok(())
-        }).unwrap();
-        append(&store, group, input("ask", "来看群里的热梗")).unwrap();
-        let plan = slots(&store, "ask", &["card_0", "card_1"]);
-        let at = 1_796_698_800_000;
-        let reaction = store.write_with(|db| {
-            let mut active = storage::active(db, group)?.unwrap();
-            let mut neutral = message("neutral", Some("card_0"), "晚晚", "我看看");
-            neutral.sent_at_ms = at;
-            let neutral = storage::insert(db, group, &plan.turn_id, neutral)?;
-            let online = |id: &str, _: &LocalClock| Ok(id != "card_3");
-            assert!(observe_reply(db, group, &mut active, &neutral, online)?.is_empty());
-            let mut photo = message("photo", Some("card_0"), "晚晚", "");
-            photo.photo_count = 1;
-            photo.sent_at_ms = at;
-            let photo = storage::insert(db, group, &plan.turn_id, photo)?;
-            let reactions = observe_reply(db, group, &mut active, &photo, online)?;
-            assert_eq!(reactions.len(), 1);
-            assert_eq!(reactions[0].card_id, "card_2");
-            assert_eq!(reactions[0].emoji, "👀");
-            assert_eq!(reactions[0].message_id.as_deref(), Some("photo"));
-            assert!(observe_reply(db, group, &mut active, &photo, online)?.is_empty());
-            Ok(reactions[0].clone())
-        }).unwrap();
-        let row = apply_reaction(&store, group, &plan.turn_id, reaction.clone(), None).unwrap().unwrap();
-        assert_eq!(row.reactions[0].emoji, "👀");
-        assert!(apply_reaction(&store, group, &plan.turn_id, reaction.clone(), None).unwrap().is_none());
-        append(&store, group, input("interrupt", "换话题")).unwrap();
-        assert!(apply_reaction(&store, group, &plan.turn_id, reaction, None).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn draft_is_unpublished_until_due_and_new_burst_discards_remaining_items() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        let card = "card_0";
-        append(&store, group, input("ask", "看这个")).unwrap();
-        let plan = slots(&store, "ask", &[card, "card_1"]);
-        let id = &plan.turn_id;
-        let activity = activity(&store, group);
-        let mut first = message("out1", Some(card), "晚晚", "第一条");
-        first.reply_to_message_id = Some("ask".into());
-        let second = message("out2", Some(card), "晚晚", "第二条");
-        let draft = GroupPreparedReplyDto {
-            status: GroupReplyStatus::Sent,
-            messages: vec![first, second],
-            next_message_index: 0,
-            completed: false,
-            attention: ReplyAttention::Engaged,
-            rhythm: ReplyTypingRhythm::Steady,
-            pending_reaction: Some(GroupReactionDto { card_id: card.into(), emoji: "😂".into(), message_id: Some("ask".into()) }),
-            image: None,
-            followup: false,
-        };
-        activity.writer.lock().unwrap().insert(ReplyKey::new(id, card), DraftSlot::Ready(draft));
-        let page = || {
-            store
-                .read_with(|db| storage::page(db, group, None, 10))
-                .unwrap()
-        };
-        assert_eq!(page().len(), 1);
-        let future = request_tasks::start();
-        let skipped = deliver(
-            store.clone(),
-            group.into(),
-            id.clone(),
-            card.into(),
-            1,
-            false,
-            false,
-            Some(future),
-        )
-        .await
-        .unwrap();
-        assert_eq!(skipped.status, GroupReplyStatus::Waiting);
-        let request = request_tasks::start();
-        let arrived = deliver(
-            store.clone(),
-            group.into(),
-            id.clone(),
-            card.into(),
-            0,
-            false,
-            false,
-            Some(request),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            arrived.messages[0].reply_to_message_id.as_deref(),
-            Some("ask")
-        );
-        let repeated = deliver(
-            store.clone(),
-            group.into(),
-            id.clone(),
-            card.into(),
-            0,
-            false,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(repeated.messages, arrived.messages);
-        assert_eq!(page().len(), 2);
-        let stage = prepare(
-            store.clone(),
-            group.into(),
-            id.clone(),
-            card.into(),
-            vec![],
-            Some(request_tasks::start()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(stage.next_message_index, 1);
-        assert!(!stage.completed);
-        let canceled = request_tasks::start();
-        request_tasks::cancel(canceled);
-        let late = deliver(
-            store.clone(),
-            group.into(),
-            id.clone(),
-            card.into(),
-            1,
-            false,
-            false,
-            Some(canceled),
-        )
-        .await
-        .unwrap();
-        assert_eq!(late.status, GroupReplyStatus::Superseded);
-        assert_eq!(page().len(), 2);
-        assert!(page()[0].reactions.is_empty());
-        append(&store, group, input("new", "换个话题")).unwrap();
-        let stale = deliver(
-            store.clone(),
-            group.into(),
-            id.clone(),
-            card.into(),
-            1,
-            false,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(stale.status, GroupReplyStatus::Superseded);
-        assert_eq!(
-            page()
-                .iter()
-                .map(|row| row.message_id.as_str())
-                .collect::<Vec<_>>(),
-            ["ask", "out1", "new"]
-        );
-        assert!(activity.writer.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn unavailable_member_finalizes_only_the_failed_slot() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        append(&store, group, input("ask", "还在吗")).unwrap();
-        let plan = slots(&store, "ask", &["card_0", "card_1"]);
-        // The plan may outlive a role's existence or provider configuration.
-        store
-            .write_with(|db| storage::remove_card_memberships(db, "card_0"))
-            .unwrap();
-        let failed = prepare(
-            store.clone(),
-            group.into(),
-            plan.turn_id.clone(),
-            "card_0".into(),
-            Vec::new(),
-            Some(request_tasks::start()),
-        )
-        .await
-        .unwrap();
-        assert!(failed.completed && failed.status == GroupReplyStatus::Failed);
-        assert!(store
-            .read_with(|db| read_slot(db, group, &plan.turn_id, "card_1", false))
-            .unwrap()
-            .is_ok());
-    }
-
-    #[tokio::test]
-    async fn merged_director_context_preserves_earlier_mentions_and_latest_row() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        let mut first = input("one", "@晚晚 你看这个");
-        first.mentioned_card_ids.push("card_0".into());
-        first.photo_count = 1;
-        let first = append(&store, group, first).unwrap();
-        let last = append(&store, group, input("two", "刚拍的")).unwrap();
-        let active = store
-            .read_with(|db| storage::active(db, group))
-            .unwrap()
-            .unwrap();
-        let context = store
-            .read_with(|db| context(db, group, &active, now_ms(), std::slice::from_ref(&first.message_id)))
-            .unwrap();
-        assert_eq!(context.user.content, "@晚晚 你看这个\n刚拍的");
-        assert_eq!(context.user.mentioned_card_ids, ["card_0"]);
-        assert_eq!(context.user.photo_count, 1);
-        let canceled = request_tasks::start();
-        request_tasks::cancel(canceled);
-        assert!(schedule(
-            store.clone(),
-            group.into(),
-            last.message_id.clone(),
-            vec![first.message_id.clone()],
-            false,
-            canceled
-        )
-        .await
-        .is_err());
-        let planned = schedule(
-            store.clone(),
-            group.into(),
-            last.message_id.clone(),
-            vec![
-                first.message_id.clone(),
-                first.message_id.clone(),
-                last.message_id.clone(),
-            ],
-            false,
-            request_tasks::start(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(planned.user_message, last);
-        assert_eq!(
-            planned.plan.merged_user_message_ids,
-            Some(vec![first.message_id])
-        );
-        clear(&store, group, false).unwrap();
-        assert!(schedule(
-            store.clone(),
-            group.into(),
-            last.message_id,
-            Vec::new(),
-            false,
-            request_tasks::start()
-        )
-        .await
-        .is_err());
-        assert!(store
-            .read_with(|db| storage::page(db, group, None, 5))
-            .unwrap()
-            .is_empty());
-    }
-
-    #[tokio::test]
-    async fn cancel_wakes_duplicate_prepare_without_blocking_a_second_card() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        append(&store, group, input("ask", "在吗")).unwrap();
-        let plan = slots(&store, "ask", &["card_0", "card_1"]);
-        let state = activity(&store, group);
-        let (_loading, receiver) = watch::channel(());
-        {
-            let mut slots = state.writer.lock().unwrap();
-            slots.insert(ReplyKey::new(&plan.turn_id, "card_0"), DraftSlot::Loading(receiver));
-            slots.insert(ReplyKey::new(&plan.turn_id, "card_1"), DraftSlot::Ready(draft(
-                vec![message("second", Some("card_1"), "群友1", "我先来")],
-            )));
-        }
-        let id = request_tasks::start();
-        let prepare = prepare(
-            store.clone(),
-            group.into(),
-            plan.turn_id.clone(),
-            "card_0".into(),
-            Vec::new(),
-            Some(id),
-        );
-        tokio::pin!(prepare);
-        tokio::select! {
-            biased;
-            _ = &mut prepare => panic!("The duplicate slot is still occupied"),
-            _ = tokio::task::yield_now() => {}
-        }
-        let other = super::prepare(
-            store.clone(), group.into(), plan.turn_id.clone(), "card_1".into(), vec![],
-            Some(request_tasks::start()),
-        ).await.unwrap();
-        assert_eq!(other.messages[0].message_id, "second");
-        request_tasks::cancel(id);
-        let canceled = tokio::time::timeout(Duration::from_millis(300), &mut prepare)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(canceled.status, GroupReplyStatus::Superseded);
-        assert!(store
-            .read_with(|db| read_slot(db, group, &plan.turn_id, "card_0", false))
-            .unwrap()
-            .is_ok());
-    }
-
-    #[tokio::test]
-    async fn graceful_single_bubble_drain_commits_one_imminent_bubble_after_interjection_and_rejects_second() {
-        let temp = Temp::new();
-        let store = Store::at(&temp.0).unwrap();
-        store.write_with(|db| seed(db)).unwrap();
-        let group = "group_test";
-        let card = "card_0";
-        append(&store, group, input("ask", "刚才说什么")).unwrap();
-        let plan = slots(&store, "ask", &[card, "card_1"]);
-        let state = activity(&store, group);
-        state.writer.lock().unwrap().insert(
-            ReplyKey::new(&plan.turn_id, card),
-            DraftSlot::Ready(draft(vec![
-                message("imm_0", Some(card), "晚晚", "这一句马上发"),
-                message("imm_1", Some(card), "晚晚", "下一句不该发"),
-            ])),
-        );
-        // User interjects mid-wave, which moves Ready slots into `draining`.
-        append(&store, group, input("interject", "等一下先看我")).unwrap();
-
-        let non_graceful = deliver(
-            store.clone(),
-            group.into(),
-            plan.turn_id.clone(),
-            card.into(),
-            0,
-            false,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(non_graceful.status, GroupReplyStatus::Superseded);
-
-        let drained = deliver(
-            store.clone(),
-            group.into(),
-            plan.turn_id.clone(),
-            card.into(),
-            0,
-            false,
-            true,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(drained.status, GroupReplyStatus::Sent);
-        assert_eq!(drained.messages[0].message_id, "imm_0");
-
-        let second = deliver(
-            store.clone(),
-            group.into(),
-            plan.turn_id,
-            card.into(),
-            1,
-            false,
-            true,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(second.status, GroupReplyStatus::Superseded);
-        let history = store.read_with(|db| storage::page(db, group, None, 10)).unwrap();
-        assert_eq!(
-            history.iter().map(|row| row.message_id.as_str()).collect::<Vec<_>>(),
-            ["ask", "interject", "imm_0"]
-        );
-    }
-}
+mod tests;

@@ -41,6 +41,7 @@ import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
 
 import 'support/luna_test_io.dart';
+import 'support/moment_drafts_fixture.dart';
 import 'support/private_chat_fixture.dart';
 
 Finder _findUserBubbles() => find.byWidgetPredicate((Widget w) {
@@ -195,11 +196,14 @@ void main() {
     await tester.enterText(editor, '白茶');
     await tap(find.text('取消'));
     await tap(find.byKey(LunaHomePage.tabMomentsKey));
+    final storage = MomentDraftsFixture();
+    addTearDown(LunaRustBridge.useMockMemoryApi(storage));
     await tap(find.byTooltip('发布动态'));
     await tap(find.text('发文字'));
     await tester.enterText(editor, '今天晴天');
     expect(find.text('今天晴天'), findsOneWidget);
     await tap(find.text('取消'));
+    expect(storage.drafts[(null, null, false)]?.body, '今天晴天');
     expect(editor, findsNothing);
   });
 
@@ -727,6 +731,52 @@ void main() {
     },
   );
 
+  testWidgets('DM launches only the new send after a greeting and re-entry', (
+    tester,
+  ) async {
+    final library = LunaRustBridge.personaLibrary;
+    final original = library.value;
+    addTearDown(() => library.value = original);
+    const card = CharacterCardDto(
+      id: 'greeting_role',
+      name: '小汐',
+      remarkName: '',
+      description: '',
+      characterSetting: '',
+      openingStatement: '刚下班',
+      chatStyle: '',
+      advancedPrompt: '',
+      marks: '',
+      avatarPath: '',
+      isDefault: false,
+      scene: '',
+    );
+    library.value = PersonaLibraryDto(
+      activeCardId: card.id,
+      cards: [...original.cards, card],
+    );
+    await tester.pumpWidget(const LunaApp());
+    await tester.pumpAndSettle();
+    for (final text in ['到家了没', '我也到了']) {
+      await _openRoleChat(tester, card.id);
+      final greeting = find.text('刚下班');
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pumpAndSettle();
+      final before = tester.getTopLeft(greeting);
+      await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
+      await tester.pump();
+      final sent = _findUserBubbles().last;
+      final start = tester.getTopLeft(sent);
+      expect(tester.getTopLeft(greeting), before);
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(start.dx, greaterThan(tester.getTopLeft(sent).dx + 5));
+      expect(start.dy, greaterThan(tester.getTopLeft(sent).dy + 20));
+      await _finishDemoReply(tester);
+      await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets(
     'Chat feed renders the default purple user and dark gray AI capsules',
     (WidgetTester tester) async {
@@ -1022,7 +1072,7 @@ void main() {
     openHistory.complete();
     await waitForComposer(tester);
     await tester.pumpAndSettle();
-    expect(db.pageReads, [chatId, chatId]);
+    expect(db.pageReads, [chatId]);
     final latest = find.byKey(LunaChatFeed.aiBubbleKey('msg_541'));
     expect(latest.hitTestable(), findsOneWidget);
     expect(find.text('历史消息 0'), findsNothing);
@@ -1031,6 +1081,16 @@ void main() {
     await tester.drag(feed, const Offset(0, 520));
     await tester.pumpAndSettle();
     expect(latest.hitTestable(), findsNothing);
+    final scroll = tester
+        .state<ScrollableState>(
+          find.descendant(of: feed, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    final initialMin = scroll.minScrollExtent;
+    scroll.jumpTo(initialMin + 100);
+    await pumpUntilIo(tester, () => scroll.minScrollExtent < initialMin);
+    await tester.pumpAndSettle();
+    expect(db.pageReads, [chatId, chatId]);
     await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
     await tester.pumpAndSettle();
 
