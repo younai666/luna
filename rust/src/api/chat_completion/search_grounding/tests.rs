@@ -114,7 +114,7 @@ fn a_later_negation_stops_earlier_searches_and_realtime_fallback() {
 #[test]
 fn stripping_an_empty_ascii_phrase_leaves_all_bytes_untouched() {
     assert_eq!(
-        strip_ascii_phrase_ci("中 word - MIXED", ""),
+        subject::strip_ascii_phrase_ci("中 word - MIXED", ""),
         "中 word - MIXED"
     );
 }
