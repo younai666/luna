@@ -109,6 +109,7 @@ class LunaChatMessage {
     this.sticker,
     this.voicePath,
     this.callId,
+    this.snapshotIds,
     this.senderCardId,
     this.senderName,
     this.mentionedCardIds = const [],
@@ -143,6 +144,9 @@ class LunaChatMessage {
   final String? senderCardId;
   final String? voicePath;
   final String? callId;
+  // Local references, never a second copy of the conversation or an image.
+  final List<String>? snapshotIds;
+
   final String? senderName;
   final List<String> mentionedCardIds;
   final bool isMentionAll;
@@ -182,6 +186,57 @@ class LunaChatMessage {
   final LunaReplyState? replyState;
   final bool replyDeferred;
   final ReplyDeliveryTiming? deliveryTiming;
+
+  bool get _canSnapshot =>
+      !isRecalled &&
+      !replyDeferred &&
+      replyState == null &&
+      !isSystemEvent &&
+      callId == null &&
+      voicePath == null &&
+      snapshotIds == null &&
+      !hasPhotos &&
+      !hasSticker &&
+      hasText &&
+      text.length <= 180;
+
+  // Only the contiguous text exchange before the request. Never cross a
+  // missing, withdrawn or non-text row looking for something to include.
+  static List<String>? snapshotBefore(List<LunaChatMessage> rows, int owner) {
+    if (owner < 2 || owner >= rows.length || !rows[owner].isUser) return null;
+    final ids = <String>[];
+    for (var i = owner - 1; i >= 0 && ids.length < 4; i--) {
+      final source = rows[i];
+      if (!source._canSnapshot) break;
+      ids.add(source.id);
+    }
+    if (ids.length < 2) return null;
+    return ids.reversed.toList(growable: false);
+  }
+
+  List<LunaChatMessage> snapshotRows(
+    List<LunaChatMessage> visible,
+    Map<String, int> indices,
+    int index,
+  ) {
+    final ids = snapshotIds;
+    if (ids == null ||
+        ids.length < 2 ||
+        ids.length > 4 ||
+        isUser ||
+        isRecalled ||
+        replyDeferred ||
+        isSystemEvent) {
+      return const [];
+    }
+    final start = indices[ids.first];
+    if (start == null || start + ids.length >= index) return const [];
+    for (var i = 0; i < ids.length; i++) {
+      final source = visible[start + i];
+      if (source.id != ids[i] || !source._canSnapshot) return const [];
+    }
+    return visible.sublist(start, start + ids.length);
+  }
 
   bool get isUser => !isSystemEvent && sender == LunaMessageSender.user;
   // The call itself owns the call ID. Speech and photos have their own msg_* IDs.
@@ -236,6 +291,7 @@ class LunaChatMessage {
       text: text ?? this.text,
       voicePath: voicePath,
       callId: callId,
+      snapshotIds: snapshotIds,
       photos: photos ?? this.photos,
       sticker: sticker,
       senderCardId: senderCardId ?? this.senderCardId,

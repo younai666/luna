@@ -7217,8 +7217,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BackgroundInboxEventDto dco_decode_background_inbox_event_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 37)
-      throw Exception('unexpected arr length: expect 37 but see ${arr.length}');
+    if (arr.length != 38)
+      throw Exception('unexpected arr length: expect 38 but see ${arr.length}');
     return BackgroundInboxEventDto(
       groupMessage: dco_decode_opt_box_autoadd_group_message_dto(arr[0]),
       groupReactionMessage: dco_decode_opt_box_autoadd_group_message_dto(
@@ -7240,25 +7240,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       userMessageId: dco_decode_opt_String(arr[15]),
       userText: dco_decode_opt_String(arr[16]),
       userSentAtMs: dco_decode_opt_box_autoadd_i_64(arr[17]),
-      voiceRequested: dco_decode_opt_box_autoadd_bool(arr[18]),
-      aiSegments: dco_decode_list_String(arr[19]),
-      postImageSegments: dco_decode_list_String(arr[20]),
-      reactionEmoji: dco_decode_opt_String(arr[21]),
-      replyToMessageId: dco_decode_opt_String(arr[22]),
-      segmentQuotes: dco_decode_list_reply_segment_quote_dto(arr[23]),
-      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[24]),
-      typingRhythm: dco_decode_reply_typing_rhythm(arr[25]),
-      generatedImagePath: dco_decode_opt_String(arr[26]),
-      sticker: dco_decode_opt_box_autoadd_sticker_media_dto(arr[27]),
-      generatedImageMime: dco_decode_opt_String(arr[28]),
-      generatedImageIsSpriteSheet: dco_decode_bool(arr[29]),
-      imageFailed: dco_decode_opt_box_autoadd_bool(arr[30]),
-      cachedInputTokens: dco_decode_opt_box_autoadd_u_32(arr[31]),
-      totalInputTokens: dco_decode_opt_box_autoadd_u_32(arr[32]),
-      createdAtMs: dco_decode_i_64(arr[33]),
-      localOffsetMinutes: dco_decode_i_32(arr[34]),
-      ok: dco_decode_bool(arr[35]),
-      errorMessage: dco_decode_String(arr[36]),
+      snapshotRequested: dco_decode_opt_box_autoadd_bool(arr[18]),
+      voiceRequested: dco_decode_opt_box_autoadd_bool(arr[19]),
+      aiSegments: dco_decode_list_String(arr[20]),
+      postImageSegments: dco_decode_list_String(arr[21]),
+      reactionEmoji: dco_decode_opt_String(arr[22]),
+      replyToMessageId: dco_decode_opt_String(arr[23]),
+      segmentQuotes: dco_decode_list_reply_segment_quote_dto(arr[24]),
+      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[25]),
+      typingRhythm: dco_decode_reply_typing_rhythm(arr[26]),
+      generatedImagePath: dco_decode_opt_String(arr[27]),
+      sticker: dco_decode_opt_box_autoadd_sticker_media_dto(arr[28]),
+      generatedImageMime: dco_decode_opt_String(arr[29]),
+      generatedImageIsSpriteSheet: dco_decode_bool(arr[30]),
+      imageFailed: dco_decode_opt_box_autoadd_bool(arr[31]),
+      cachedInputTokens: dco_decode_opt_box_autoadd_u_32(arr[32]),
+      totalInputTokens: dco_decode_opt_box_autoadd_u_32(arr[33]),
+      createdAtMs: dco_decode_i_64(arr[34]),
+      localOffsetMinutes: dco_decode_i_32(arr[35]),
+      ok: dco_decode_bool(arr[36]),
+      errorMessage: dco_decode_String(arr[37]),
     );
   }
 
@@ -7678,35 +7679,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChatReplyResultDto dco_decode_chat_reply_result_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return ChatReplyResultDto(
-      voiceRequested: dco_decode_opt_box_autoadd_bool(arr[0]),
-      checkinDelivery: dco_decode_opt_String(arr[1]),
-      followupDelaySec: dco_decode_opt_box_autoadd_u_32(arr[2]),
-      followupSustain: dco_decode_opt_box_autoadd_bool(arr[3]),
-      ok: dco_decode_bool(arr[4]),
-      statusCode: dco_decode_u_16(arr[5]),
-      latencyMs: dco_decode_u_32(arr[6]),
-      replyText: dco_decode_String(arr[7]),
-      segments: dco_decode_list_String(arr[8]),
-      postImageSegments: dco_decode_list_String(arr[9]),
-      reactionEmoji: dco_decode_opt_String(arr[10]),
-      silentCompletion: dco_decode_bool(arr[11]),
+      snapshotRequested: dco_decode_opt_box_autoadd_bool(arr[0]),
+      voiceRequested: dco_decode_opt_box_autoadd_bool(arr[1]),
+      checkinDelivery: dco_decode_opt_String(arr[2]),
+      followupDelaySec: dco_decode_opt_box_autoadd_u_32(arr[3]),
+      followupSustain: dco_decode_opt_box_autoadd_bool(arr[4]),
+      ok: dco_decode_bool(arr[5]),
+      statusCode: dco_decode_u_16(arr[6]),
+      latencyMs: dco_decode_u_32(arr[7]),
+      replyText: dco_decode_String(arr[8]),
+      segments: dco_decode_list_String(arr[9]),
+      postImageSegments: dco_decode_list_String(arr[10]),
+      reactionEmoji: dco_decode_opt_String(arr[11]),
+      silentCompletion: dco_decode_bool(arr[12]),
       imageGenRequest: dco_decode_opt_box_autoadd_image_gen_directive_dto(
-        arr[12],
+        arr[13],
       ),
-      sticker: dco_decode_opt_box_autoadd_sticker_media_dto(arr[13]),
-      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[14]),
-      replyToMessageId: dco_decode_opt_String(arr[15]),
-      segmentQuotes: dco_decode_opt_list_reply_segment_quote_dto(arr[16]),
-      typingRhythm: dco_decode_reply_typing_rhythm(arr[17]),
-      memoryUnavailable: dco_decode_bool(arr[18]),
-      errorMessage: dco_decode_String(arr[19]),
-      usedModel: dco_decode_String(arr[20]),
-      reasoningEffort: dco_decode_reasoning_effort(arr[21]),
-      cachedInputTokens: dco_decode_opt_box_autoadd_u_32(arr[22]),
-      totalInputTokens: dco_decode_opt_box_autoadd_u_32(arr[23]),
+      sticker: dco_decode_opt_box_autoadd_sticker_media_dto(arr[14]),
+      recallDirective: dco_decode_opt_box_autoadd_recall_directive_dto(arr[15]),
+      replyToMessageId: dco_decode_opt_String(arr[16]),
+      segmentQuotes: dco_decode_opt_list_reply_segment_quote_dto(arr[17]),
+      typingRhythm: dco_decode_reply_typing_rhythm(arr[18]),
+      memoryUnavailable: dco_decode_bool(arr[19]),
+      errorMessage: dco_decode_String(arr[20]),
+      usedModel: dco_decode_String(arr[21]),
+      reasoningEffort: dco_decode_reasoning_effort(arr[22]),
+      cachedInputTokens: dco_decode_opt_box_autoadd_u_32(arr[23]),
+      totalInputTokens: dco_decode_opt_box_autoadd_u_32(arr[24]),
     );
   }
 
@@ -9277,34 +9279,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PrivateChatMessageDto dco_decode_private_chat_message_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return PrivateChatMessageDto(
       isSystemEvent: dco_decode_opt_box_autoadd_bool(arr[0]),
       voicePath: dco_decode_opt_String(arr[1]),
       callId: dco_decode_opt_String(arr[2]),
-      id: dco_decode_String(arr[3]),
-      sender: dco_decode_private_chat_sender(arr[4]),
-      text: dco_decode_String(arr[5]),
-      photos: dco_decode_list_private_chat_photo_dto(arr[6]),
-      sticker: dco_decode_opt_box_autoadd_private_chat_sticker_dto(arr[7]),
-      senderCardId: dco_decode_opt_String(arr[8]),
-      senderName: dco_decode_opt_String(arr[9]),
-      mentionedCardIds: dco_decode_list_String(arr[10]),
-      isMentionAll: dco_decode_bool(arr[11]),
-      reactionEmoji: dco_decode_opt_String(arr[12]),
-      sentAtMs: dco_decode_opt_box_autoadd_i_64(arr[13]),
-      sentAtOffsetMinutes: dco_decode_opt_box_autoadd_i_32(arr[14]),
-      localDate: dco_decode_opt_String(arr[15]),
-      recall: dco_decode_opt_box_autoadd_private_chat_recall_dto(arr[16]),
-      replyToMessageId: dco_decode_opt_String(arr[17]),
-      replyGroupId: dco_decode_opt_String(arr[18]),
-      interjectedDuringReplyId: dco_decode_opt_String(arr[19]),
-      replyTurnId: dco_decode_opt_String(arr[20]),
-      replyState: dco_decode_opt_box_autoadd_private_chat_reply_state(arr[21]),
-      replyDeferred: dco_decode_bool(arr[22]),
+      snapshotIds: dco_decode_opt_list_String(arr[3]),
+      id: dco_decode_String(arr[4]),
+      sender: dco_decode_private_chat_sender(arr[5]),
+      text: dco_decode_String(arr[6]),
+      photos: dco_decode_list_private_chat_photo_dto(arr[7]),
+      sticker: dco_decode_opt_box_autoadd_private_chat_sticker_dto(arr[8]),
+      senderCardId: dco_decode_opt_String(arr[9]),
+      senderName: dco_decode_opt_String(arr[10]),
+      mentionedCardIds: dco_decode_list_String(arr[11]),
+      isMentionAll: dco_decode_bool(arr[12]),
+      reactionEmoji: dco_decode_opt_String(arr[13]),
+      sentAtMs: dco_decode_opt_box_autoadd_i_64(arr[14]),
+      sentAtOffsetMinutes: dco_decode_opt_box_autoadd_i_32(arr[15]),
+      localDate: dco_decode_opt_String(arr[16]),
+      recall: dco_decode_opt_box_autoadd_private_chat_recall_dto(arr[17]),
+      replyToMessageId: dco_decode_opt_String(arr[18]),
+      replyGroupId: dco_decode_opt_String(arr[19]),
+      interjectedDuringReplyId: dco_decode_opt_String(arr[20]),
+      replyTurnId: dco_decode_opt_String(arr[21]),
+      replyState: dco_decode_opt_box_autoadd_private_chat_reply_state(arr[22]),
+      replyDeferred: dco_decode_bool(arr[23]),
       deliveryTiming: dco_decode_opt_box_autoadd_private_chat_timing_dto(
-        arr[23],
+        arr[24],
       ),
     );
   }
@@ -9878,6 +9881,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_userMessageId = sse_decode_opt_String(deserializer);
     var var_userText = sse_decode_opt_String(deserializer);
     var var_userSentAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_snapshotRequested = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_voiceRequested = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_aiSegments = sse_decode_list_String(deserializer);
     var var_postImageSegments = sse_decode_list_String(deserializer);
@@ -9922,6 +9926,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       userMessageId: var_userMessageId,
       userText: var_userText,
       userSentAtMs: var_userSentAtMs,
+      snapshotRequested: var_snapshotRequested,
       voiceRequested: var_voiceRequested,
       aiSegments: var_aiSegments,
       postImageSegments: var_postImageSegments,
@@ -10419,6 +10424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_snapshotRequested = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_voiceRequested = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_checkinDelivery = sse_decode_opt_String(deserializer);
     var var_followupDelaySec = sse_decode_opt_box_autoadd_u_32(deserializer);
@@ -10451,6 +10457,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_cachedInputTokens = sse_decode_opt_box_autoadd_u_32(deserializer);
     var var_totalInputTokens = sse_decode_opt_box_autoadd_u_32(deserializer);
     return ChatReplyResultDto(
+      snapshotRequested: var_snapshotRequested,
       voiceRequested: var_voiceRequested,
       checkinDelivery: var_checkinDelivery,
       followupDelaySec: var_followupDelaySec,
@@ -12716,6 +12723,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_isSystemEvent = sse_decode_opt_box_autoadd_bool(deserializer);
     var var_voicePath = sse_decode_opt_String(deserializer);
     var var_callId = sse_decode_opt_String(deserializer);
+    var var_snapshotIds = sse_decode_opt_list_String(deserializer);
     var var_id = sse_decode_String(deserializer);
     var var_sender = sse_decode_private_chat_sender(deserializer);
     var var_text = sse_decode_String(deserializer);
@@ -12749,6 +12757,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       isSystemEvent: var_isSystemEvent,
       voicePath: var_voicePath,
       callId: var_callId,
+      snapshotIds: var_snapshotIds,
       id: var_id,
       sender: var_sender,
       text: var_text,
@@ -13420,6 +13429,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.userMessageId, serializer);
     sse_encode_opt_String(self.userText, serializer);
     sse_encode_opt_box_autoadd_i_64(self.userSentAtMs, serializer);
+    sse_encode_opt_box_autoadd_bool(self.snapshotRequested, serializer);
     sse_encode_opt_box_autoadd_bool(self.voiceRequested, serializer);
     sse_encode_list_String(self.aiSegments, serializer);
     sse_encode_list_String(self.postImageSegments, serializer);
@@ -13916,6 +13926,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_box_autoadd_bool(self.snapshotRequested, serializer);
     sse_encode_opt_box_autoadd_bool(self.voiceRequested, serializer);
     sse_encode_opt_String(self.checkinDelivery, serializer);
     sse_encode_opt_box_autoadd_u_32(self.followupDelaySec, serializer);
@@ -15818,6 +15829,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_bool(self.isSystemEvent, serializer);
     sse_encode_opt_String(self.voicePath, serializer);
     sse_encode_opt_String(self.callId, serializer);
+    sse_encode_opt_list_String(self.snapshotIds, serializer);
     sse_encode_String(self.id, serializer);
     sse_encode_private_chat_sender(self.sender, serializer);
     sse_encode_String(self.text, serializer);

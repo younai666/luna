@@ -6755,6 +6755,7 @@ impl SseDecode for crate::api::proactive::BackgroundInboxEventDto {
         let mut var_userMessageId = <Option<String>>::sse_decode(deserializer);
         let mut var_userText = <Option<String>>::sse_decode(deserializer);
         let mut var_userSentAtMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_snapshotRequested = <Option<bool>>::sse_decode(deserializer);
         let mut var_voiceRequested = <Option<bool>>::sse_decode(deserializer);
         let mut var_aiSegments = <Vec<String>>::sse_decode(deserializer);
         let mut var_postImageSegments = <Vec<String>>::sse_decode(deserializer);
@@ -6797,6 +6798,7 @@ impl SseDecode for crate::api::proactive::BackgroundInboxEventDto {
             user_message_id: var_userMessageId,
             user_text: var_userText,
             user_sent_at_ms: var_userSentAtMs,
+            snapshot_requested: var_snapshotRequested,
             voice_requested: var_voiceRequested,
             ai_segments: var_aiSegments,
             post_image_segments: var_postImageSegments,
@@ -7004,6 +7006,7 @@ impl SseDecode for crate::api::chat_completion::ChatRecentReactionDto {
 impl SseDecode for crate::api::chat_completion::ChatReplyResultDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_snapshotRequested = <Option<bool>>::sse_decode(deserializer);
         let mut var_voiceRequested = <Option<bool>>::sse_decode(deserializer);
         let mut var_checkinDelivery = <Option<String>>::sse_decode(deserializer);
         let mut var_followupDelaySec = <Option<u32>>::sse_decode(deserializer);
@@ -7037,6 +7040,7 @@ impl SseDecode for crate::api::chat_completion::ChatReplyResultDto {
         let mut var_cachedInputTokens = <Option<u32>>::sse_decode(deserializer);
         let mut var_totalInputTokens = <Option<u32>>::sse_decode(deserializer);
         return crate::api::chat_completion::ChatReplyResultDto {
+            snapshot_requested: var_snapshotRequested,
             voice_requested: var_voiceRequested,
             checkin_delivery: var_checkinDelivery,
             followup_delay_sec: var_followupDelaySec,
@@ -9374,6 +9378,7 @@ impl SseDecode for crate::api::private_chat::PrivateChatMessageDto {
         let mut var_isSystemEvent = <Option<bool>>::sse_decode(deserializer);
         let mut var_voicePath = <Option<String>>::sse_decode(deserializer);
         let mut var_callId = <Option<String>>::sse_decode(deserializer);
+        let mut var_snapshotIds = <Option<Vec<String>>>::sse_decode(deserializer);
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_sender =
             <crate::api::private_chat::PrivateChatSender>::sse_decode(deserializer);
@@ -9405,6 +9410,7 @@ impl SseDecode for crate::api::private_chat::PrivateChatMessageDto {
             is_system_event: var_isSystemEvent,
             voice_path: var_voicePath,
             call_id: var_callId,
+            snapshot_ids: var_snapshotIds,
             id: var_id,
             sender: var_sender,
             text: var_text,
@@ -10946,6 +10952,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::proactive::BackgroundInboxEve
             self.user_message_id.into_into_dart().into_dart(),
             self.user_text.into_into_dart().into_dart(),
             self.user_sent_at_ms.into_into_dart().into_dart(),
+            self.snapshot_requested.into_into_dart().into_dart(),
             self.voice_requested.into_into_dart().into_dart(),
             self.ai_segments.into_into_dart().into_dart(),
             self.post_image_segments.into_into_dart().into_dart(),
@@ -11205,6 +11212,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::chat_completion::ChatRecentRe
 impl flutter_rust_bridge::IntoDart for crate::api::chat_completion::ChatReplyResultDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.snapshot_requested.into_into_dart().into_dart(),
             self.voice_requested.into_into_dart().into_dart(),
             self.checkin_delivery.into_into_dart().into_dart(),
             self.followup_delay_sec.into_into_dart().into_dart(),
@@ -12732,6 +12740,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::private_chat::PrivateChatMess
             self.is_system_event.into_into_dart().into_dart(),
             self.voice_path.into_into_dart().into_dart(),
             self.call_id.into_into_dart().into_dart(),
+            self.snapshot_ids.into_into_dart().into_dart(),
             self.id.into_into_dart().into_dart(),
             self.sender.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
@@ -13599,6 +13608,7 @@ impl SseEncode for crate::api::proactive::BackgroundInboxEventDto {
         <Option<String>>::sse_encode(self.user_message_id, serializer);
         <Option<String>>::sse_encode(self.user_text, serializer);
         <Option<i64>>::sse_encode(self.user_sent_at_ms, serializer);
+        <Option<bool>>::sse_encode(self.snapshot_requested, serializer);
         <Option<bool>>::sse_encode(self.voice_requested, serializer);
         <Vec<String>>::sse_encode(self.ai_segments, serializer);
         <Vec<String>>::sse_encode(self.post_image_segments, serializer);
@@ -13752,6 +13762,7 @@ impl SseEncode for crate::api::chat_completion::ChatRecentReactionDto {
 impl SseEncode for crate::api::chat_completion::ChatReplyResultDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<bool>>::sse_encode(self.snapshot_requested, serializer);
         <Option<bool>>::sse_encode(self.voice_requested, serializer);
         <Option<String>>::sse_encode(self.checkin_delivery, serializer);
         <Option<u32>>::sse_encode(self.followup_delay_sec, serializer);
@@ -15467,6 +15478,7 @@ impl SseEncode for crate::api::private_chat::PrivateChatMessageDto {
         <Option<bool>>::sse_encode(self.is_system_event, serializer);
         <Option<String>>::sse_encode(self.voice_path, serializer);
         <Option<String>>::sse_encode(self.call_id, serializer);
+        <Option<Vec<String>>>::sse_encode(self.snapshot_ids, serializer);
         <String>::sse_encode(self.id, serializer);
         <crate::api::private_chat::PrivateChatSender>::sse_encode(self.sender, serializer);
         <String>::sse_encode(self.text, serializer);

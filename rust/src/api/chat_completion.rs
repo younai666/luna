@@ -300,6 +300,7 @@ pub struct ReplySegmentQuoteDto {
 /// Live chat completion result returned to Flutter UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatReplyResultDto {
+    pub snapshot_requested: Option<bool>,
     pub voice_requested: Option<bool>,
     /// Exact visible bubble reserved for delivery-time event acknowledgement.
     pub checkin_delivery: Option<String>,
@@ -613,6 +614,10 @@ pub(crate) async fn complete_chat_internal(
         interaction_context.single_user_message_id.as_deref(),
     );
     let quote_catalog = reply_targets.catalog(&clean_turns);
+    let snapshot_enabled = social && clean_turns.iter().any(|t| t.role == "assistant");
+    if snapshot_enabled {
+        full_system.push_str("\n刚才的对话本身值得回看时，可在文字开头加 [[SNAP]] 附上你这边最近几句的聊天截图。由客户端取原文，不编写截图内容。");
+    }
     let voice_enabled = social && super::voice::guide(&mut full_system);
     let lookup = (followup.is_none() && !memory_command)
         .then(|| search_grounding::plan(&clean_turns, query))
@@ -749,6 +754,7 @@ pub(crate) async fn complete_chat_internal(
                     Some(usage.input_tokens.min(u32::MAX as u64) as u32),
                 )
             });
+            let snapshot = snapshot_enabled && !searched && raw_text.trim_start().starts_with(directives::SNAP);
             let (voice, raw_text) = super::voice::choice(&raw_text, voice_enabled);
             let mut parsed = parse_model_reply(&raw_text);
             if closing { parsed.followup = None; }
@@ -964,6 +970,8 @@ pub(crate) async fn complete_chat_internal(
                 });
             }
             ChatReplyResultDto {
+                snapshot_requested: (snapshot && !voice && !segments.is_empty()
+                    && recall_directive.is_none() && image_gen_request.is_none() && sticker.is_none()).then_some(true),
                 voice_requested: (voice && recall_directive.is_none() && !segments.is_empty()).then_some(true),
                 checkin_delivery,
                 followup_delay_sec,
@@ -1461,6 +1469,7 @@ fn err_reply(
     reasoning_effort: ReasoningEffort,
 ) -> ChatReplyResultDto {
     ChatReplyResultDto {
+        snapshot_requested: None,
         voice_requested: None,
         checkin_delivery: None,
         followup_delay_sec: None,

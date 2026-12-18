@@ -481,6 +481,9 @@ extension _LunaChatDispatch on LunaChatEngine {
       turn,
       segments,
       voicePath: voice,
+      snapshotIds: live.snapshotRequested == true
+          ? LunaChatMessage.snapshotBefore(window, window.length - 1)
+          : null,
       recall: recall,
       imageQuoteId: imageQuoteId,
       reactionEmoji: reaction,

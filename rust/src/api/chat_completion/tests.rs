@@ -1183,3 +1183,9 @@ fn dm_interaction_context_injects_recent_reactions_into_depth0_tail_only() {
     assert!(tail.contains(r#""last_reply_reacted":true"#));
     assert!(tail.contains(r#""recent_reactions":[{"by":"对方","emoji":"❤️","excerpt":"晚点给你带奶茶","to":"你"},{"by":"你","emoji":"😂","excerpt":"这也行","to":"对方"}]"#));
 }
+
+#[test]
+fn local_snapshot_marker_is_not_dialogue() {
+    assert_eq!(clean_assistant_display("[[SNAP]]看这句"), "看这句");
+    assert_eq!(clean_assistant_display("还是[[SNAP]]你说的"), "还是你说的");
+}

@@ -10,8 +10,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'provider_config.dart';
 import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `asks_for_dm_sticker`, `chat_system_with_stickers`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_memory_json`, `complete_plain_prompt`, `decode_context`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `memory_json_request`, `normalize_image_mime`, `parse_model_reply`, `proactive_reply_body`, `recent_memory_messages`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `should_inject_sticker_labels`, `stable_chat_system`, `sticker_vision_provider`, `update_runtime_context`, `within_image_budget`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StickerVisionProvider`
+// These functions are ignored because they are not marked as `pub`: `asks_for_dm_sticker`, `chat_system_with_stickers`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_memory_json`, `complete_plain_prompt`, `decode_context`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `memory_json_request`, `normalize_image_mime`, `parse_model_reply`, `private_timeline`, `proactive_reply_body`, `recent_memory_messages`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `should_inject_sticker_labels`, `stable_chat_system`, `sticker_vision_provider`, `update_runtime_context`, `within_image_budget`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PrivateTimeline`, `StickerVisionProvider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Cleans AI text read from a pre-existing local conversation snapshot.
@@ -207,6 +207,7 @@ class ChatRecentReactionDto {
 
 /// Live chat completion result returned to Flutter UI.
 class ChatReplyResultDto {
+  final bool? snapshotRequested;
   final bool? voiceRequested;
 
   /// Exact visible bubble reserved for delivery-time event acknowledgement.
@@ -247,6 +248,7 @@ class ChatReplyResultDto {
   final int? totalInputTokens;
 
   const ChatReplyResultDto({
+    this.snapshotRequested,
     this.voiceRequested,
     this.checkinDelivery,
     this.followupDelaySec,
@@ -275,6 +277,7 @@ class ChatReplyResultDto {
 
   @override
   int get hashCode =>
+      snapshotRequested.hashCode ^
       voiceRequested.hashCode ^
       checkinDelivery.hashCode ^
       followupDelaySec.hashCode ^
@@ -305,6 +308,7 @@ class ChatReplyResultDto {
       identical(this, other) ||
       other is ChatReplyResultDto &&
           runtimeType == other.runtimeType &&
+          snapshotRequested == other.snapshotRequested &&
           voiceRequested == other.voiceRequested &&
           checkinDelivery == other.checkinDelivery &&
           followupDelaySec == other.followupDelaySec &&

@@ -239,6 +239,11 @@ extension _LunaFeedRows on _LunaChatFeedState {
             groupMotion: groupMotion,
             child: _LunaMessageBubble(
               message: message,
+              snapshot:
+                  widget.groupSpeakerFor == null &&
+                      widget.conversationId != null
+                  ? message.snapshotRows(messages, meta.indexById, index)
+                  : const [],
               animateEntrance: animate && freshMessage,
               replyLead:
                   animate &&

@@ -247,10 +247,12 @@ ChatReplyResultDto _reply(
   int? cachedInputTokens,
   int? totalInputTokens,
   bool silentCompletion = false,
+  bool? snapshot,
   RecallDirectiveDto? recallDirective,
   ImageGenDirectiveDto? imageGenRequest,
   ReplyTypingRhythm typingRhythm = ReplyTypingRhythm.steady,
 }) => ChatReplyResultDto(
+  snapshotRequested: snapshot,
   followupDelaySec: followupDelay,
   followupSustain: sustain,
   ok: error == null,
@@ -1573,6 +1575,103 @@ void main() {
       expect(memory.observers, hasLength(3));
     },
   );
+
+  testWidgets(
+    'perspective snapshot is a reversed local view, not a copied attachment',
+    (tester) async {
+      final storage = Directory.systemTemp.createTempSync('luna_snapshot_');
+      LunaChatStorage.storageDirOverride = storage.path;
+      addTearDown(() {
+        LunaChatStorage.resetForTest();
+        storage.deleteSync(recursive: true);
+      });
+      final fixture = _ChatFixture();
+      await _mount(tester, fixture);
+      await _send(tester, '一起去看海吗');
+      await pumpUntilIo(tester, () => fixture.calls.length == 1);
+      fixture.calls.single.result.complete(_reply(['走啊']));
+      await _finishMotion(tester);
+      await _send(tester, '截图为证');
+      await pumpUntilIo(tester, () => fixture.calls.length == 2);
+      fixture.calls.last.result.complete(_reply(['留着呢'], snapshot: true));
+      await _finishMotion(tester);
+      final rows = _feedMessages(tester);
+      expect(rows, hasLength(4));
+      expect(rows.last.snapshotIds, [rows[0].id, rows[1].id]);
+      expect(rows.last.photos, isEmpty);
+      final tile = find.byKey(ValueKey('snapshot-${rows.last.id}'));
+      final mine = find.descendant(of: tile, matching: find.text('一起去看海吗'));
+      final theirs = find.descendant(of: tile, matching: find.text('走啊'));
+      expect(tester.getCenter(mine).dx, lessThan(tester.getCenter(theirs).dx));
+      await _flush(tester);
+      expect(
+        privateChatFixture(storage.path)
+            .messages
+            .values
+            .single
+            .last
+            .snapshotIds,
+        rows.last.snapshotIds,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await readDurableDrafts(tester);
+    },
+  );
+
+  test('snapshot references fail closed on recall, missing pages or hidden sources', () {
+    const user = LunaChatMessage(
+      id: 'u',
+      sender: LunaMessageSender.user,
+      text: '今晚',
+    );
+    const ai = LunaChatMessage(
+      id: 'a',
+      sender: LunaMessageSender.ai,
+      text: '好',
+    );
+    const ask = LunaChatMessage(
+      id: 'q',
+      sender: LunaMessageSender.user,
+      text: '截图',
+    );
+    const shot = LunaChatMessage(
+      id: 's',
+      sender: LunaMessageSender.ai,
+      text: '看',
+      snapshotIds: ['u', 'a'],
+    );
+    const positions = {'u': 0, 'a': 1, 'q': 2, 's': 3};
+    expect(
+      shot.snapshotRows([ai, ask, shot], {'a': 0, 'q': 1, 's': 2}, 2),
+      isEmpty,
+    );
+    for (final changed in [
+      ai.copyWith(recall: (text: '撤回', atMs: 3)),
+      ai.copyWith(replyDeferred: true),
+      const LunaChatMessage(
+        id: 'a',
+        sender: LunaMessageSender.ai,
+        text: '通话',
+        callId: 'call_1',
+      ),
+      const LunaChatMessage(
+        id: 'a',
+        sender: LunaMessageSender.ai,
+        text: '语音',
+        voicePath: 'audio',
+      ),
+      const LunaChatMessage(
+        id: 'a',
+        sender: LunaMessageSender.ai,
+        text: '事件',
+        isSystemEvent: true,
+      ),
+    ]) {
+      final rows = [user, changed, ask, shot];
+      expect(LunaChatMessage.snapshotBefore(rows, 2), isNull);
+      expect(shot.snapshotRows(rows, positions, 3), isEmpty);
+    }
+  });
 
   testWidgets('stores the visible reply delivered by the Rust contract', (
     tester,

@@ -3,6 +3,7 @@ part of '../luna_chat_feed.dart';
 class _LunaMessageBubble extends StatefulWidget {
   const _LunaMessageBubble({
     required this.message,
+    required this.snapshot,
     required this.animateEntrance,
     required this.origin,
     required this.replyLead,
@@ -28,6 +29,7 @@ class _LunaMessageBubble extends StatefulWidget {
   });
 
   final LunaChatMessage message;
+  final List<LunaChatMessage> snapshot;
   final bool animateEntrance;
   final Rect? origin;
   final Duration replyLead;
@@ -687,6 +689,21 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       content = buildBubbleCapsule(key: bubbleKey);
     }
 
+    if (widget.snapshot.isNotEmpty) {
+      content = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          content,
+          const SizedBox(height: 6),
+          _PerspectiveSnapshot(
+            key: ValueKey('snapshot-${message.id}'),
+            rows: widget.snapshot,
+            width: math.min(maxWidth, 268),
+          ),
+        ],
+      );
+    }
     content = _withReplyHighlight(widget.borderRadius, content);
     if (message.hasReaction ||
         message.hasGroupReactions ||

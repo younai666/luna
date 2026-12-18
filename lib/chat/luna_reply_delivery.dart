@@ -110,6 +110,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
     List<({String text, String? quoteId})> segments, {
     RecallDirectiveDto? recall,
     String? voicePath,
+    List<String>? snapshotIds,
     String? imageQuoteId,
     String? reactionEmoji,
     LunaPickedPhoto? photo,
@@ -118,6 +119,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
   }) {
     LunaChatMessage stage({
       String? voice,
+      List<String>? snapshot,
       String text = '',
       LunaPickedPhoto? photo,
       LunaStickerAttachment? sticker,
@@ -128,6 +130,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
       sender: LunaMessageSender.ai,
       text: text,
       voicePath: voice,
+      snapshotIds: snapshot,
       photos: photo == null ? const [] : [photo],
       sticker: sticker,
       replyToMessageId: replyTo,
@@ -146,6 +149,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
         stage(
           text: segment.text,
           voice: index == 0 ? voicePath : null,
+          snapshot: index == segments.length - 1 ? snapshotIds : null,
           replyTo: validQuote(segment.quoteId),
         ),
       ],

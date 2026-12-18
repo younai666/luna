@@ -298,6 +298,7 @@ class PrivateChatMessageDto {
   final bool? isSystemEvent;
   final String? voicePath;
   final String? callId;
+  final List<String>? snapshotIds;
   final String id;
   final PrivateChatSender sender;
   final String text;
@@ -324,6 +325,7 @@ class PrivateChatMessageDto {
     this.isSystemEvent,
     this.voicePath,
     this.callId,
+    this.snapshotIds,
     required this.id,
     required this.sender,
     required this.text,
@@ -352,6 +354,7 @@ class PrivateChatMessageDto {
       isSystemEvent.hashCode ^
       voicePath.hashCode ^
       callId.hashCode ^
+      snapshotIds.hashCode ^
       id.hashCode ^
       sender.hashCode ^
       text.hashCode ^
@@ -382,6 +385,7 @@ class PrivateChatMessageDto {
           isSystemEvent == other.isSystemEvent &&
           voicePath == other.voicePath &&
           callId == other.callId &&
+          snapshotIds == other.snapshotIds &&
           id == other.id &&
           sender == other.sender &&
           text == other.text &&

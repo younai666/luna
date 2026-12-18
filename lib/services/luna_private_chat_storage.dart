@@ -382,6 +382,7 @@ abstract final class LunaPrivateChatStorage {
         isSystemEvent: message.isSystemEvent ? true : null,
         voicePath: message.voicePath,
         callId: message.callId,
+        snapshotIds: message.snapshotIds,
         photos: [
           for (final photo in message.photos)
             PrivateChatPhotoDto(path: photo.path, name: photo.name),
@@ -453,6 +454,7 @@ abstract final class LunaPrivateChatStorage {
       text: row.recall == null ? row.text : '',
       voicePath: row.recall == null ? row.voicePath : null,
       callId: row.callId,
+      snapshotIds: row.snapshotIds,
       photos: [
         for (final photo in row.photos)
           LunaPickedPhoto(path: photo.path, name: photo.name),

@@ -79,6 +79,8 @@ pub struct PrivateChatMessageDto {
     pub voice_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_ids: Option<Vec<String>>,
     pub id: String,
     pub sender: PrivateChatSender,
     #[serde(default)]

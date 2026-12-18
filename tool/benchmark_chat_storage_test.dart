@@ -70,7 +70,7 @@ void main() {
       expect(window.turns.last.content, contains('line ${size - 2}'));
     }
     timings.sort();
-    print(
+    stdout.writeln(
       'call_window rows=$size median_us=${timings[49]} p95_us=${timings[94]}',
     );
   });

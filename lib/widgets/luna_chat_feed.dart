@@ -37,6 +37,7 @@ part 'chat_feed/luna_group_feed_interactions.dart';
 part 'chat_feed/luna_message_bubble.dart';
 part 'chat_feed/luna_message_selection.dart';
 part 'chat_feed/luna_message_photos.dart';
+part 'chat_feed/luna_perspective_snapshot.dart';
 part 'luna_swipe_to_reply.dart';
 
 typedef LunaGroupSpeaker = ({String name, String avatarPath});

@@ -159,8 +159,17 @@ impl ParsedSilentDirectives {
     }
 }
 
+pub(super) const SNAP: &str = "[[SNAP]]";
+
 pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     // Strip echoes before parsing other tags so their payloads cannot inherit the note.
+    let cleaned;
+    let raw = if raw.contains(SNAP) {
+        cleaned = raw.replace(SNAP, "");
+        &cleaned
+    } else {
+        raw
+    };
     let without_background = strip_background_echoes(raw);
     let (without_request_context, mut markers) = strip_context(&without_background, true);
     let without_bare_memory =

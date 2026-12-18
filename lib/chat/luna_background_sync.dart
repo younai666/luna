@@ -660,6 +660,9 @@ extension _LunaBackgroundSync on LunaChatEngine {
       legacyQuoteId: event.replyToMessageId,
       recallPlan: event.recallDirective,
     );
+    final snapshot = event.snapshotRequested == true
+        ? LunaChatMessage.snapshotBefore(current, owner)
+        : null;
     LunaChatMessage bubble({
       String text = '',
       LunaPickedPhoto? image,
@@ -667,8 +670,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
       String? quote,
       String? draft,
       String? voice,
+      List<String>? snapshotIds,
     }) => LunaChatMessage(
       voicePath: voice,
+      snapshotIds: snapshotIds,
       id: 'msg_${++_messageSeq}',
       sender: LunaMessageSender.ai,
       text: text,
@@ -688,6 +693,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
         bubble(
           text: segment.text,
           voice: i == 0 ? voicePath : null,
+          snapshotIds: i == pre.length - 1 ? snapshot : null,
           quote: segment.quoteId,
         ),
       ],
