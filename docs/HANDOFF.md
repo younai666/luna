@@ -1,5 +1,14 @@
 # Luna handoff
 
+## Local continuity work · not a release
+
+Branch `codex/luna-continuity` starts at the public Beta commit `8106254`. The first two local commits preserve the previously uncommitted client, native code, generated bindings, tests and docs as an integrated baseline. No application ID, public version or update-channel change.
+
+- Keep Moments on tab two. Encounter/theatre code and bindings were retired; preserve the v26 tables through upgrade and encrypted backup. Do not recreate the abandoned screens.
+- The model can request a local perspective view in a private reply. Only source IDs are durable. Verify changes on **both** direct and Android detached delivery; never synthesize missing messages. See [architecture](ARCHITECTURE.md) and [checks](DEV_SUMMARY.md).
+- Calls project the private schedule without a writer lock. Test an interrupted opening as well as a mid-call time change. One visible call record belongs to the caller, not the first speaker; individual utterances remain context, not feed bubbles.
+- Local gate: `./tool/check.ps1 -Bridge` after bootstrapping the pinned tools. Linux CI uses the same default checks without the optional offline generator. Rebuild both sides together after DTO changes.
+
 ## Luna Beta 0.1.9 · December 14, 2026 (JST)
 
 `v1.0.12` · Android `1.0.12+4022` · `com.luna.luna.beta` · [release notes](releases/v1.0.12.md) · [verification](DEV_SUMMARY.md) · [voice lifecycle](ARCHITECTURE.md#voice-messages-and-calls).

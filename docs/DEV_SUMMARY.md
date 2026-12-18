@@ -1,5 +1,20 @@
 # Luna developer summary
 
+## Local continuity and maintenance · after 4022
+
+Not published. No version change, paid provider tests or remote actions. Follow [the ownership map](ARCHITECTURE.md#continuity-and-local-references) before changing message storage, presentation or recall.
+
+- Retired unused encounter and theatre entry points and generated bridge APIs, not their archived data. Consolidated local and CI checks, normalized Git line endings, and separated presentation, detached work, search and group preparation by responsibility. Large source reports are advisory, not a reason to split a data catalogue.
+- A call uses the same current private schedule and compacted memory as a DM. The current slot is projected read-only, including during opening. Call history retains a 48-row temporary tail and counts older eligible rows for the absolute offset. It is still a linear scan. A change of active call invalidates the cached feed.
+- Existing observation and reflection jobs retain circumstances, corrections and limits on feedback. Role reports stay private, retain their evidence date, and distinguish open progress from completion. No recurring model work, relationship meter or additional setting. Repeated expression hints now distinguish multi-bubble openings from endings. Context de-duplication is scoped to the fitted window, not the entire archive.
+- A private text reply can request a locally rendered reverse-perspective exchange. Only references are persisted alongside the last segment; the input, detached inbox, local store and feed all use the same contract. No synthetic photo or additional model request.
+
+### Local validation
+
+- `./tool/check.ps1 -Bridge`: 19 generated files matched, Rust all targets with warnings denied, 508 Rust tests passed (15 ignored), Flutter analysis clean, 319 Flutter tests passed. No hosted CI run.
+- Android x86_64 debug build installed on a read-only Android 15 audit emulator. Loopback-only simulated replies: sent a text exchange, backgrounded during the second turn, verified reversed alignment after return and again after process restart. Also checked Moments and theme navigation and dark rendering. No physical phone, real-time audio service, long-running relationship study or production inference benchmark.
+- Synthetic host samples before → final: 20k-row call context median 319 → 227 µs, p95 886 → 311 µs (100 samples after warmup). SQLite tail 9.42 → 9.49 ms, ten pages 37.28 → 38.74 ms, full read 335.53 → 362.05 ms. 10k-note recall median 2.30 → 2.47 ms, p95 2.52 → 3.62 ms. Recheck these slower samples under controlled load before claiming general performance gains. No measured cache-hit or token-saving percentage.
+
 ## Luna Beta 0.1.9 · v1.0.12+4022 · December 14, 2026 (JST)
 
 [Release notes](releases/v1.0.12.md) · [Handoff](HANDOFF.md) · [Voice lifecycle](ARCHITECTURE.md#voice-messages-and-calls) · [Data flow](PRIVACY.md)
