@@ -8,7 +8,6 @@ mod input;
 mod jobs;
 mod lifecycle;
 mod observer;
-pub(crate) use observer::parse_json;
 mod portrait;
 mod recall;
 mod search;

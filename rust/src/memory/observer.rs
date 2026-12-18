@@ -184,7 +184,7 @@ struct Reply {
     expressions: Vec<super::expressions::ProposedExpression>,
 }
 
-pub(crate) fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+pub(super) fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
     let raw = crate::api::provider_config::strip_thinking_blocks(raw);
     let (mut start, mut depth, mut quoted, mut escaped) = (0, 0, false, false);
     for (at, byte) in raw.bytes().enumerate() {

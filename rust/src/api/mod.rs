@@ -6,7 +6,6 @@ pub mod group_chat;
 pub mod image_generation;
 pub mod luna_core;
 pub mod moments;
-pub mod play;
 pub mod private_chat;
 pub mod proactive;
 pub mod provider_config;

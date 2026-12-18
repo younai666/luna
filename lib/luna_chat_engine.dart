@@ -20,7 +20,6 @@ import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
-import 'package:luna/src/rust/api/play.dart';
 import 'package:luna/src/rust/api/private_chat.dart';
 import 'package:luna/src/rust/api/proactive.dart' as rust_proactive;
 import 'package:luna/src/rust/api/provider_config.dart';
@@ -915,45 +914,6 @@ class LunaChatEngine extends ChangeNotifier {
                 session.merging == null &&
                 session.queue.isEmpty &&
                 session.inboxQueue.isEmpty);
-  }
-
-  // An encounter has one persistent contact ID. If saving was interrupted,
-  // retry the pending history commit rather than inserting a second copy.
-  Future<void> adoptEncounter(PlayDto encounter) async {
-    await _historyReady;
-    if (_disposed || _historyLoadFailed || !encounter.head.encounter) {
-      throw '会话不可用';
-    }
-    final head = encounter.head;
-    final card = await encounterContact(id: head.id, revision: head.revision);
-    if (LunaRustBridge.characterCard(card.id) == null) {
-      await LunaRustBridge.saveCharacterCardEntry(card, setActive: false);
-    }
-    if (_disposed) throw '会话不可用';
-    if (conversationForCard(card.id) == null) {
-      final id = 'chat_${++_conversationSeq}';
-      _conversations.insert(
-        0,
-        LunaConversationSummary(id: id, title: card.name, characterCardId: card.id),
-      );
-      final history = <LunaChatMessage>[];
-      for (final line in encounter.lines) {
-        final at = DateTime.fromMillisecondsSinceEpoch(line.at);
-        history.add(LunaChatMessage(
-          id: 'msg_${++_messageSeq}',
-          sender: line.speaker == 'me' ? LunaMessageSender.user : LunaMessageSender.ai,
-          text: line.text,
-          isSystemEvent: line.speaker.isEmpty,
-          sentAtMs: line.at,
-          sentAtOffsetMinutes: at.timeZoneOffset.inMinutes,
-          localDate: at.toIso8601String().substring(0, 10),
-        ));
-      }
-      _stageChatMessages(id, history);
-    }
-    if (!await _persistChatChanges()) throw '聊天记录未保存，请重试';
-    _emit();
-    await deletePlay(id: head.id, revision: head.revision);
   }
 
   Future<String> appendCallLine(

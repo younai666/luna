@@ -1265,24 +1265,6 @@ pub(crate) async fn complete_plain_prompt(
     max_tokens: u32,
     temperature: f32,
 ) -> Result<(String, String), (String, String)> {
-    plain_prompt(card_id, api_key_override, system, user, max_tokens, temperature, false).await
-}
-
-pub(crate) async fn play_prompt(system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
-    plain_prompt(None, None, system, user, max_tokens, 0.92, true).await
-        .map(|(text, _)| text)
-        .map_err(|(msg, _)| msg)
-}
-
-async fn plain_prompt(
-    card_id: Option<&str>,
-    api_key_override: Option<Zeroizing<String>>,
-    system: &str,
-    user: &str,
-    max_tokens: u32,
-    temperature: f32,
-    configured_effort: bool,
-) -> Result<(String, String), (String, String)> {
     let Some((provider, secret)) = text_request_config(card_id, api_key_override) else {
         return Err(("未找到对应的角色卡".into(), String::new()));
     };
@@ -1299,7 +1281,7 @@ async fn plain_prompt(
         endpoint: &endpoint.chat_endpoint,
         model: &model,
         secret: &secret,
-        effort: if configured_effort { provider.reasoning_effort } else { ReasoningEffort::Off },
+        effort: ReasoningEffort::Off,
         local_time: None,
         reply_targets: None,
         prompt_cache_key: None,
