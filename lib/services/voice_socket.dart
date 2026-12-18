@@ -90,10 +90,17 @@ class DeepSeekSpeech extends VoiceSocket {
       final socket = await open();
       if (closed) throw '通话已结束';
       subscription.resume();
-      await LunaVoice.command('pcmStart', config.style(card).speed);
+      var received = false;
       await for (final event in socket.timeout(const Duration(seconds: 40))) {
         if (closed) break;
         if (event is List<int>) {
+          if (event.isEmpty) continue;
+          if (event.length.isOdd) throw '语音数据损坏';
+          if (!received) {
+            await LunaVoice.command('pcmStart', config.style(card).speed);
+            if (closed) break;
+            received = true;
+          }
           await LunaVoice.command(
             'pcm',
             event is Uint8List ? event : Uint8List.fromList(event),
@@ -104,6 +111,7 @@ class DeepSeekSpeech extends VoiceSocket {
         if (result['event'] != 'finish' || result['code'] != 'success') {
           throw '语音合成中断';
         }
+        if (!received) throw '语音服务未返回音频';
         if (await LunaVoice.drain() && !closed) return text.toString();
         break;
       }
@@ -170,6 +178,31 @@ class _SpokenTurn {
   String? item;
   String transcript = '';
   bool audio = false;
+  bool done = false;
+
+  void completeTranscript(Map<String, dynamic> response) {
+    // Some sessions return the final transcript only with the completed item.
+    final output = response['output'];
+    if (output is! List || transcript.trim().isNotEmpty) return;
+    for (final message in output) {
+      if (message['role'] != 'assistant' ||
+          item != null && message['id'] != item) {
+        continue;
+      }
+      final parts = message['content'];
+      if (parts is! List) continue;
+      for (final part in parts) {
+        if (part case {
+          'type': 'audio' || 'output_audio',
+          'transcript': final String line,
+        }) {
+          if (line.trim().isEmpty) continue;
+          transcript = line;
+          return;
+        }
+      }
+    }
+  }
 }
 
 /// Realtime owns turn detection and generation. Do not invoke the text model a second time.
@@ -406,28 +439,29 @@ class LiveConversation extends VoiceSocket {
         _turn = _SpokenTurn(e['response']['id'] as String);
       case 'response.audio.delta':
       case 'response.output_audio.delta':
-        if (turn == null || turn.id != e['response_id']) return;
+        if (turn == null || turn.done || turn.id != e['response_id']) return;
+        final pcm = base64Decode(e['delta'] as String);
+        if (pcm.isEmpty) return;
+        if (pcm.length.isOdd) return fail('实时语音数据损坏');
         if (!turn.audio) {
           turn.audio = true;
           turn.item = e['item_id'] as String?;
           _audio(turn, LunaVoice.command('pcmStart', config.style(card).speed));
         }
-        _audio(
-          turn,
-          LunaVoice.command('pcm', base64Decode(e['delta'] as String)),
-        );
+        _audio(turn, LunaVoice.command('pcm', pcm));
       case 'response.audio_transcript.delta':
       case 'response.output_audio_transcript.delta':
-        if (turn == null || turn.id != e['response_id']) return;
+        if (turn == null || turn.done || turn.id != e['response_id']) return;
         turn.transcript += e['delta'] as String;
         caption(turn.transcript);
       case 'response.audio_transcript.done':
       case 'response.output_audio_transcript.done':
-        if (turn == null || turn.id != e['response_id']) return;
+        if (turn == null || turn.done || turn.id != e['response_id']) return;
         turn.transcript = e['transcript'] as String;
       case 'response.done':
         final response = e['response'];
-        if (turn == null || turn.id != response['id']) return;
+        if (turn == null || turn.done || turn.id != response['id']) return;
+        turn.done = true;
         final photo = _photoResponse;
         _photoResponse = false;
         if (response['status'] == 'cancelled') {
@@ -443,6 +477,7 @@ class LiveConversation extends VoiceSocket {
           fail('实时语音生成失败');
           return;
         }
+        turn.completeTranscript(response);
         unawaited(_finish(turn));
     }
   }

@@ -14,7 +14,7 @@ fn needs_split(text: &str) -> bool {
     {
         return false;
     }
-    let size = text.chars().filter(|ch| !ch.is_whitespace()).count();
+    let size = layout::bubble_width(text);
     let commas = text.matches(['，', ',']).count();
     let sentence_pauses = text.matches(['。', '！', '？', '；', '!', '?', ';']).count();
     size >= 60
@@ -61,7 +61,9 @@ fn safe_boundary(left: char, right: char) -> bool {
         )
 }
 
-fn response_parts(raw: &str) -> Option<Vec<String>> {
+/// Reconstruct the output from the original UTF-8 slices. No proposed cut
+/// is a successful empty edit, distinct from an invalid or missing response.
+fn map_parts(sources: &[&str], raw: &str) -> Option<Vec<Vec<String>>> {
     let raw = strip_thinking_blocks(raw);
     let text = raw.trim();
     let text = if let Some(fenced) = text
@@ -78,16 +80,9 @@ fn response_parts(raw: &str) -> Option<Vec<String>> {
         text
     };
     if matches!(text, "no_split" | "\"no_split\"") {
-        return None;
+        return Some(Vec::new());
     }
     let parts: Vec<String> = serde_json::from_str(text).ok()?;
-    (!parts.is_empty()).then_some(parts)
-}
-
-/// Reconstruct the output from the original UTF-8 slices. Each supplied
-/// bubble must be consumed in order, without any piece crossing its boundary.
-fn map_parts(sources: &[&str], raw: &str) -> Option<Vec<Vec<String>>> {
-    let parts = response_parts(raw)?;
     let mut parts = parts.iter().peekable();
     let mut output = Vec::with_capacity(sources.len());
     for source in sources {
@@ -127,7 +122,7 @@ fn map_parts(sources: &[&str], raw: &str) -> Option<Vec<Vec<String>>> {
         }
         output.push(bubbles);
     }
-    (parts.next().is_none() && output.iter().any(|bubbles| bubbles.len() > 1)).then_some(output)
+    parts.next().is_none().then_some(output)
 }
 
 async fn optional_completion(
@@ -164,8 +159,12 @@ impl ReplyPlan {
         {
             return;
         }
+        let authored_breaks = self.has_image || self.before.len() > 1;
         for group in [&mut self.before, &mut self.after] {
             for i in (0..group.len()).rev() {
+                if authored_breaks && !layout::is_overlong(&group[i].text) {
+                    continue;
+                }
                 if needs_split(&group[i].text) {
                     if let Some(parts) = layout::complete_sentences(&group[i].text) {
                         let children = group[i].children(parts);
@@ -264,14 +263,11 @@ mod tests {
     fn rejects_invalid_json_rewrites_missing_text_and_cross_bubble_cuts() {
         let sources = ["去看海吧，晚一点回来。", "好的！"];
         for raw in [
-            "no_split",
-            "\"no_split\"",
             "[null]",
             "Here is the JSON: []",
             r#"["去看海吧，", "晚一点回来。"]"#,
             r#"["去看海吧，", "明天再回来。", "好的！"]"#,
             r#"["去看海吧，", "晚一点回来。好的！"]"#,
-            r#"["去看海吧，晚一点回来。", "好的！"]"#,
         ] {
             assert!(map_parts(&sources, raw).is_none(), "{raw}");
         }
@@ -284,7 +280,7 @@ mod tests {
     }
 
     fn plan(text: &str) -> ReplyPlan {
-        ReplyPlan::new(
+        ReplyPlan::authored(
             super::super::ReplyBody {
                 text: text.into(),
                 quotes: vec![],
@@ -332,10 +328,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn short_english_sentences_need_no_second_pass() {
+        let text = "Six croissants!\nThat's not a small oops, that's a whole tray of hope.";
+        let mut answer = plan(text);
+        answer.refine(None, |_| async { panic!("unnecessary split request") }).await;
+        assert_eq!(answer.before.len(), 2);
+        assert_eq!(answer.before[1].text, text.lines().nth(1).unwrap());
+    }
+
+    #[tokio::test]
+    async fn respects_no_split_and_the_models_own_burst_of_messages() {
+        for response in [
+            "no_split".to_owned(),
+            "```json\n\"no_split\"\n```".to_owned(),
+            serde_json::to_string(&[FIRST]).unwrap(),
+        ] {
+            let mut answer = plan(FIRST);
+            answer.refine(None, |_| async { Some(response) }).await;
+            assert_eq!(answer.before.len(), 1);
+            assert_eq!(answer.before[0].text, FIRST);
+        }
+        for text in ["我想说的是，如果你愿意，我们可以慢慢来。", "啊\n等下\n不是\n你\n真的\n去啦\n哈哈哈\n快说\n怎么样"] {
+            let mut answer = plan(text);
+            answer.refine(None, |_| async { panic!("unnecessary split request") }).await;
+            assert!(answer.before.iter().map(|s| s.text.as_str()).eq(text.lines()));
+        }
+    }
+
+    #[tokio::test]
     async fn invalid_or_missing_completion_preserves_medium_segments_and_falls_back_when_overlong() {
         assert!(needs_split(MEDIUM));
         for raw in [
-            Some("no_split"),
             Some("bad json"),
             Some("[]"),
             Some(r#"["篡改"]"#),
@@ -368,6 +391,10 @@ mod tests {
     async fn sentence_ending_long_bubbles_split_via_llm_and_local_fallback() {
         let multi_sentence = "窗外雨刚停下来地面还亮晶晶的！要不要现在下去楼下巷口买杯热可可？顺便把伞带回来。";
         assert!(needs_split(multi_sentence));
+        let mut paced = plan(&format!("对了\n{multi_sentence}"));
+        paced.refine(None, |_| async { panic!("already paced") }).await;
+        assert_eq!(paced.before.len(), 2);
+        assert_eq!(paced.before[1].text, multi_sentence);
         let mut llm_plan = plan(multi_sentence);
         llm_plan
             .refine(None, |_| async {

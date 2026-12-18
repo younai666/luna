@@ -696,7 +696,7 @@ fn slot_state(
 // Calls may be interrupted or superseded while a worker is reading. Project
 // the same slot as a DM without taking a writer lock or advancing the clock.
 pub(crate) fn call_timeline_note(
-    conn: &Connection, card: &str, now: i64, offset: i32,
+    conn: &Connection, card: &str, now: i64, offset: i32, opening: bool,
 ) -> DbResult<String> {
     let clock = resolve_local_clock(now, offset);
     let Some(mut plan) = read_plan(conn, card, &clock.local_date)? else {
@@ -706,7 +706,7 @@ pub(crate) fn call_timeline_note(
     let context = previous.as_ref().map_or_else(LiveContext::default, |live| live.context.clone());
     apply_night_chat(&mut plan, &context, now, offset);
     let live = slot_state(&plan, &clock, previous.as_ref(), context, now);
-    Ok(format_live_timeline_tail(now, offset, None, &plan, &live))
+    Ok(format_live_timeline_tail(now, offset, opening, &plan, &live))
 }
 
 fn project_live(
@@ -946,7 +946,7 @@ fn build_daily_plan_prompt(
 请严格只输出一个 JSON 对象：{\"slots\":[{\"start\":\"HH:MM\",\"end\":\"HH:MM\",\"label\":\"时段名\",\"location\":\"地点\",\"activity\":\"在做什么\",\"mood\":\"情绪状态\"}]}。\n\
 要求：\n\
 1. 必须贴合角色的性格、生活场景（L1）以及今天是工作日还是周末。\n\
-2. 若记忆中有今天到期的约定或短期计划，自然融入对应时段。\n\
+2. 只把角色自己或双方今天的安排融入作息；对方个人的行程不是角色的行程。\n\
 3. 4~6个自然大时段即可（如清晨/上午/午后/傍晚/夜间），不要细碎流水账，不要解释或输出 Markdown 代码块。\\n\
 4. 每段给出忙闲 availability（available/distracted/busy）、精力 energy（low/normal/high）和情绪走向 tone（neutral/excited/reflective/upset）。睡着、刚醒或明显疲惫是 low。".to_string();
 
@@ -1247,10 +1247,7 @@ fn apply_memory_plan_commitments(
     memories: &[ProactiveMemorySummary],
     today: &str,
 ) {
-    let due_commitment = memories.iter().find(|m| {
-        m.expires_on.as_deref() == Some(today)
-            || (m.kind == 1 && (m.content.contains("今天") || m.content.contains("今晚")))
-    });
+    let due_commitment = memories.iter().find(|m| m.kind == 1 && m.due_on(today));
     let Some(mem) = due_commitment else {
         return;
     };
@@ -1265,7 +1262,6 @@ fn apply_memory_plan_commitments(
         let summary: String = mem.content.chars().take(42).collect();
         let candidate = TimelineSlot {
             activity: format!("记挂着约定：{summary}"),
-            mood: "期待".into(),
             source: PlanSource::MemoryPlan,
             group_scene: false,
             ..existing.clone()
@@ -1276,11 +1272,9 @@ fn apply_memory_plan_commitments(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScheduleMutationCue {
-    pub kind: &'static str,
     pub location: String,
     pub activity: String,
     pub mood: String,
-    pub extends_late: bool,
     pub condition: Option<CharacterCondition>,
 }
 
@@ -1300,11 +1294,9 @@ impl ScheduleMutationCue {
                 .map(str::to_owned)
         };
         let mut cue = Self {
-            kind: "state",
             location: field()?,
             activity: field()?,
             mood: field()?,
-            extends_late: false,
             condition: None,
         };
         if let Some(value) = fields.next() {
@@ -1316,107 +1308,6 @@ impl ScheduleMutationCue {
         }
         fields.next().is_none().then_some(cue)
     }
-}
-
-/// Detects temporary schedule mutations disclosed in the latest chat turn.
-pub(crate) fn detect_schedule_mutation(
-    user_text: &str,
-    assistant_text: &str,
-) -> Option<ScheduleMutationCue> {
-    let combined = format!("{user_text}\n{assistant_text}").to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| combined.contains(w));
-
-    if has(&[
-        "加班",
-        "赶项目",
-        "赶工",
-        "晚点下班",
-        "回不了家",
-        "working late",
-        "overtime",
-    ]) {
-        return Some(ScheduleMutationCue {
-            kind: "overtime",
-            location: "工位/办公处".into(),
-            activity: "临时加班赶手头的事情，晚点才能歇".into(),
-            mood: "有点累但惦记着聊天".into(),
-            extends_late: true,
-            condition: Some(CharacterCondition {
-                availability: Availability::Busy,
-                ..Default::default()
-            }),
-        });
-    }
-    if has(&[
-        "请假",
-        "休假",
-        "在家躺",
-        "不出门",
-        "宅家",
-        "窝在家里",
-        "day off",
-        "staying home",
-    ]) {
-        return Some(ScheduleMutationCue {
-            kind: "day_off",
-            location: "家里".into(),
-            activity: "临时在家歇着摸鱼，哪里都不去".into(),
-            mood: "懒洋洋很自在".into(),
-            extends_late: false,
-            condition: Some(CharacterCondition {
-                energy: Energy::Low,
-                ..Default::default()
-            }),
-        });
-    }
-    if has(&["熬夜", "不睡了", "通宵", "陪你到晚", "晚点睡", "staying up"]) {
-        return Some(ScheduleMutationCue {
-            kind: "stay_up_late",
-            location: "家里床边/书桌".into(),
-            activity: "今晚打算熬夜晚点睡，还精神着".into(),
-            mood: "清醒陪聊".into(),
-            extends_late: true,
-            condition: Some(CharacterCondition {
-                tone: MoodTone::Excited,
-                ..Default::default()
-            }),
-        });
-    }
-    if has(&["发烧", "感冒", "生病", "不舒服", "头疼", "肚子疼"]) {
-        return Some(ScheduleMutationCue {
-            kind: "unwell",
-            location: "家里休息".into(),
-            activity: "身体有点不舒服，乖乖喝热水歇着".into(),
-            mood: "软绵绵需要关心".into(),
-            extends_late: false,
-            condition: Some(CharacterCondition {
-                energy: Energy::Low,
-                ..Default::default()
-            }),
-        });
-    }
-    if has(&[
-        "约好",
-        "一会儿见",
-        "今晚一起",
-        "等下去",
-        "出门逛",
-        "去吃",
-        "去喝",
-    ]) {
-        return Some(ScheduleMutationCue {
-            kind: "agreed_plan",
-            location: "准备出门/赴约途中".into(),
-            activity: "按刚聊好的安排准备出门或赴约".into(),
-            mood: "雀跃期待".into(),
-            extends_late: false,
-            condition: Some(CharacterCondition {
-                tone: MoodTone::Excited,
-                ..Default::default()
-            }),
-        });
-    }
-    None
 }
 
 /// Persists the character's chat-driven changes and the latest late-night conversation.
@@ -1521,30 +1412,22 @@ fn replan_slots(
     cue: &ScheduleMutationCue,
     source: PlanSource,
 ) {
-    let last = slots.len() - 1;
-    let mut elapsed = None;
-    for (idx, slot) in slots.iter_mut().enumerate() {
-        if idx < active_idx
-            || (idx != active_idx && !(cue.extends_late && idx == last))
-            || slot.source > source
-        {
-            continue;
-        }
-        if idx == active_idx && minute > slot.start_minute + 15 {
-            elapsed = Some(TimelineSlot {
-                end_minute: minute,
-                ..slot.clone()
-            });
-            slot.start_minute = minute;
-            slot.label.push_str("·改");
-        }
-        slot.location.clone_from(&cue.location);
-        slot.activity.clone_from(&cue.activity);
-        slot.mood.clone_from(&cue.mood);
-        slot.condition = cue.condition.unwrap_or(slot.condition);
-        slot.source = source;
-        slot.group_scene = false;
+    let slot = &mut slots[active_idx];
+    if slot.source > source {
+        return;
     }
+    let elapsed = (minute > slot.start_minute + 15).then(|| {
+        let past = TimelineSlot { end_minute: minute, ..slot.clone() };
+        slot.start_minute = minute;
+        slot.label.push_str("·改");
+        past
+    });
+    slot.location.clone_from(&cue.location);
+    slot.activity.clone_from(&cue.activity);
+    slot.mood.clone_from(&cue.mood);
+    slot.condition = cue.condition.unwrap_or(slot.condition);
+    slot.source = source;
+    slot.group_scene = false;
     if let Some(elapsed) = elapsed {
         slots.insert(active_idx, elapsed);
     }
@@ -1555,17 +1438,11 @@ fn replan_slots(
 pub(crate) fn format_live_timeline_tail(
     now_ms: i64,
     offset_minutes: i32,
-    elapsed_gap: Option<&str>,
+    include_outlook: bool,
     plan: &DailyPlan,
     live: &LiveCharacterState,
 ) -> String {
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    let mut line1 = clock.label();
-    if let Some(gap) = elapsed_gap.filter(|g| !g.trim().is_empty()) {
-        line1.push_str(&format!("｜距上次对话：{gap}"));
-    }
-
-    let idx = live.slot_index;
     let condition = live.condition_at(now_ms);
     let availability = match condition.availability {
         Availability::Available => "有空",
@@ -1577,26 +1454,25 @@ pub(crate) fn format_live_timeline_tail(
         Energy::Normal => "平常",
         Energy::High => "充沛",
     };
-    let mut parts = vec![format!(
-        "当下状态：{} · {}（{}）｜忙闲：{availability}｜精力：{energy}",
+    let source = match live.source {
+        PlanSource::ChatMutation => "对话更新",
+        PlanSource::MemoryPlan => "计划参考",
+        PlanSource::StaticRoutine | PlanSource::DailyPlan => "作息参考",
+    };
+    let mut note = format!(
+        "{}\n当下状态：{source} · {} · {}（{}）｜忙闲：{availability}｜精力：{energy}",
+        clock.label(),
         live.location,
         live.activity,
         live.mood_at(now_ms)
-    )];
-    if idx > 0 {
-        parts.push(format!("刚结束：{}", plan.slots[idx - 1].activity));
+    );
+    if include_outlook {
+        if let Some(next) = plan.slots.get(live.slot_index + 1) {
+            note.push_str(&format!("｜后续计划：{}", next.activity));
+        }
+        if !plan.weather_summary.trim().is_empty() {
+            note.push_str(&format!("\n天气参考：{}", plan.weather_summary.trim()));
+        }
     }
-    if let Some(next) = plan.slots.get(idx + 1) {
-        parts.push(format!("接下来：{}", next.activity));
-    }
-    let line2 = parts.join("｜");
-
-    if !plan.weather_summary.trim().is_empty() {
-        format!(
-            "{line1}\n{line2}\n天气参考：{}",
-            plan.weather_summary.trim()
-        )
-    } else {
-        format!("{line1}\n{line2}")
-    }
+    note
 }

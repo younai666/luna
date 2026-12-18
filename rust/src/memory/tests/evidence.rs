@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn rehearsal_lines_are_not_life_events_or_archive_evidence() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let mut scene = transcript(1, "Let's rehearse. I own a bike shop.", "我的自行车挂三挡就跳链。", TODAY);
+    scene.push(transcript(2, "", "我的车链已经换过两回了。", TODAY).pop().unwrap());
+    append(&store, CHAT, CARD, scene, 30_000);
+    let plan = incremental(&store, CHAT, TODAY);
+    assert!(plan.input().call().is_none());
+    let indexed: String = store.connect(None).unwrap().query_row(
+        "SELECT searchable FROM chat_messages WHERE conversation_id=?1 AND position=0",
+        [CHAT], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(indexed, "Let's rehearse.");
+    append(&store, CHAT, CARD, [
+        transcript(3, "我今天参加了合唱团排练。", "也许我以后会去学小提琴。", TODAY),
+        transcript(4, "我的姐姐叫小晴。假装你是顾客。我是老板。", "我刚买了两辆单车。", TODAY),
+    ].concat(), 50_000);
+    let mut plan = incremental(&store, CHAT, TODAY);
+    plan.mode = Mode::Archive { threshold: 100 };
+    let input = plan.input();
+    let data = input.call().unwrap().data;
+    assert_eq!(data["rehearsals"][0]["at"], 1);
+    assert!(data["rehearsals"][0].get("id").is_none());
+    let wire = data["transcript"].to_string();
+    assert!(wire.contains("合唱团排练") && wire.contains("小晴"));
+    for staged in ["跳链", "车链", "bike shop", "老板", "两辆单车"] {
+        assert!(!wire.contains(staged), "{wire}");
+    }
+    let output = input.validate(&json!({
+        "entries":[
+            {"kind":"self_event","role":"a2.1","text":"自行车挂三挡就跳链。","topic":"自行车","importance":4},
+            {"kind":"self_event","role":"a5.1","text":"我学了小提琴。","topic":"小提琴","importance":4}
+        ],
+        "threads":[{"text":"自行车挂三挡就跳链。","refs":["a2.1"]},
+                   {"text":"角色已经学了小提琴。","refs":["a5.1"]},
+                   {"text":"用户参加了合唱团排练。","refs":["u4.1"]}]
+    }).to_string()).unwrap();
+    assert!(output.notes.is_empty());
+    assert_eq!(output.threads.len(), 1);
+    assert!(output.threads[0].text.contains("合唱团"));
+}
+
+#[test]
+fn split_directions_end_at_the_reply_not_the_next_user_bubble() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let mut messages = exchange(1, "陪我演一段", TODAY);
+    messages.pop();
+    messages.extend(transcript(2, "我是这里的店长。", "我开了一家蛋糕店。", TODAY));
+    append(&store, CHAT, CARD, messages, 30_000);
+    let plan = incremental(&store, CHAT, TODAY);
+    assert!(plan.input().call().is_none());
+}
+
+#[test]
+fn role_questions_cannot_supply_unconfirmed_details() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    append(&store, CHAT, CARD, transcript(1, "The latch clicks twice.", "Is the second click lower?", TODAY), 10_000);
+    let plan = incremental(&store, CHAT, TODAY);
+    let result = plan.input().validate(&json!({"entries":[
+        fact_entry(1, "latch", "The latch clicks twice and the second click is lower.", 4, 1),
+        fact_entry(1, "latch", "The latch clicks twice.", 4, 1)
+    ]}).to_string()).unwrap();
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].text, "The latch clicks twice.");
+}
+
+#[test]
 fn pending_quick_reply_context_obeys_the_same_memory_cutoff_and_source_mask() {
     let fixture = Fixture::new();
     let store = fixture.open();
@@ -24,6 +93,36 @@ fn pending_quick_reply_context_obeys_the_same_memory_cutoff_and_source_mask() {
             (false, "收到".to_owned(), 18000)
         ]
     );
+}
+
+#[test]
+fn exact_correction_retires_the_old_name_without_trusting_a_paraphrase() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let first = "平时朋友都叫我小船，你也这么叫吧";
+    append(&store, CHAT, CARD, exchange(1, first, EARLIER), 11_000);
+    let plan = incremental(&store, CHAT, EARLIER);
+    batch(&store, &plan, json!([fact_entry(1, "称呼偏好", first, 3, 2)]), json!([]));
+    let old = &store.vault(CARD, "月", EARLIER).unwrap().entries[0].id;
+    let change = "以后别叫小船了，改叫阿舟吧";
+    append(&store, CHAT, CARD, exchange(2, change, TODAY), 22_000);
+    let plan = incremental(&store, CHAT, TODAY);
+    let mut update = json!({"kind":"fact","user":"u3.1","topic":"称呼偏好",
+        "text":"用户要求以后别叫“小船”，改叫“阿舟”。","phase":"boundary",
+        "replaces":old,"new_value":"阿海","importance":4,"emotion":2});
+    let bad = plan.input().validate(&json!({"entries":[update]}).to_string()).unwrap();
+    assert!(bad.notes.is_empty());
+    update["new_value"] = json!(change);
+    // The observed provider response omitted phase entirely.
+    update.as_object_mut().unwrap().remove("phase");
+    let unmarked = plan.input().validate(&json!({"entries":[update]}).to_string()).unwrap();
+    assert_eq!(unmarked.notes[0].text, change);
+    update["phase"] = json!("boundary");
+    batch(&store, &plan, json!([update]), json!([]));
+    let notes = store.vault(CARD, "月", TODAY).unwrap().entries;
+    assert!(notes.iter().any(|n| n.id == *old && !n.active));
+    let ctx = store.context(CARD, Some(CHAT), 4, TODAY, "晚安").unwrap();
+    assert!(ctx.recent_background.join("").contains(change));
 }
 
 #[test]

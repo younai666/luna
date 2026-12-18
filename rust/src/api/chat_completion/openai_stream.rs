@@ -89,8 +89,14 @@ impl<'de: 'a, 'a> Deserialize<'de> for FirstChoice<'a> {
 
 #[derive(Deserialize)]
 struct ContentPart<'a> {
+    #[serde(default, borrow, rename = "type")]
+    kind: Option<Cow<'a, str>>,
     #[serde(default, borrow)]
     text: Option<Cow<'a, str>>,
+}
+
+pub(super) fn visible_text_part(kind: Option<&str>) -> bool {
+    matches!(kind, None | Some("text" | "output_text"))
 }
 
 enum DeltaContent<'a> {
@@ -336,7 +342,10 @@ impl OpenAiStream {
                     match content {
                         DeltaContent::Text(text) => Self::push_output(&mut self.output, &text)?,
                         DeltaContent::Parts(parts) => {
-                            for text in parts.iter().filter_map(|part| part.text.as_deref()) {
+                            for text in parts.iter()
+                                .filter(|part| visible_text_part(part.kind.as_deref()))
+                                .filter_map(|part| part.text.as_deref())
+                            {
                                 Self::push_output(&mut self.output, text)?;
                             }
                         }
@@ -426,6 +435,19 @@ mod tests {
             Err(StreamError::EventTooLong)
         );
         assert_eq!(stream.event.len(), (MAX_LINE_BYTES - 6) * 2 + 1);
+    }
+
+    #[test]
+    fn typed_reasoning_is_never_visible_in_stream() {
+        let parts = serde_json::json!([
+            {"type":"reasoning","text":"private"},
+            {"type":"output_text","text":"hello"},
+            {"type":"thinking","text":"private"}
+        ]);
+        let mut stream = OpenAiStream::new();
+        let chunk = serde_json::json!({"choices":[{"delta":{"content":parts},"finish_reason":"stop"}]});
+        stream.push(format!("data: {chunk}\n\n").as_bytes()).unwrap();
+        assert_eq!(stream.finish().unwrap(), "hello");
     }
 
     #[test]

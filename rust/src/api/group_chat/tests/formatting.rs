@@ -73,6 +73,8 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
     assert!(prompt.tail.contains(r#""away_members":[{"name":"群友3","status":"忙碌"},{"name":"群友4","status":"睡眠中"}]"#));
 
     // Unspoken member reports "未发过言".
+    let mut rows = rows;
+    rows[2].sent_at_ms = now - 25_000;
     let mut silent_card = card.clone();
     silent_card.id = "card_5".into();
     let silent_prompt = formatter::format(
@@ -105,6 +107,7 @@ fn group_formatter_renders_history_quotes_reactions_time_gap_last_spoke_and_away
         },
     );
     assert!(silent_prompt.tail.contains(r#""my_last_spoke_ago":"未发过言""#));
+    assert!(silent_prompt.tail.contains(r#""time_gap":{"elapsed_seconds":25}"#));
 }
 
 #[test]

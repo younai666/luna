@@ -150,6 +150,24 @@ fn a_resolved_topic_retires_the_old_impression_and_group_notes_stay_separate() {
 }
 
 #[test]
+fn an_impression_can_evolve_but_cannot_cite_itself() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    due(&store);
+    let first = store.portrait(CARD, TODAY, true, false).unwrap().unwrap();
+    let note = first.notes.iter().find(|n| n.content.contains("搬家")).unwrap();
+    let old = "我还惦记着你搬家的事";
+    let output = first.validate(&json!({"refs":[note.id],"impression":old}).to_string()).unwrap();
+    store.commit_portrait(&first, output, 500, None).unwrap();
+    store.save_note(CARD, None, "搬家以后我喜欢自己整理房间", 5, false, TODAY, 600).unwrap();
+    let next = store.portrait(CARD, TODAY, true, true).unwrap().unwrap();
+    assert_eq!(next.call().data["previous_impression"], old);
+    assert!(next.validate(&json!({"refs":["previous_impression"],"impression":old}).to_string()).is_err());
+    let new = next.notes.iter().find(|n| n.content.contains("房间")).unwrap();
+    assert!(next.validate(&json!({"refs":[new.id],"impression":"搬家以后你喜欢自己整理房间"}).to_string()).is_ok());
+}
+
+#[test]
 fn a_no_change_reply_settles_dormant_sources_without_reviving_them() {
     let fixture = Fixture::new();
     let store = fixture.open();
@@ -180,6 +198,9 @@ fn a_no_change_reply_settles_dormant_sources_without_reviving_them() {
     assert!(store.commit_portrait(&next, same, 600, None).unwrap());
     assert_eq!(store.vault(CARD, "月", TODAY).unwrap().summary, text);
     assert!(store.portrait(CARD, TODAY, true, false).unwrap().is_none());
+    store.save_note(CARD, None, "我在学小提琴", 5, false, TODAY, 700).unwrap();
+    let later = store.portrait(CARD, TODAY, true, true).unwrap().unwrap();
+    assert!(!later.call().data.to_string().contains("搬家"));
 }
 
 #[test]

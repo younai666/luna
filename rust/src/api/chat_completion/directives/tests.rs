@@ -248,6 +248,7 @@ fn obsolete_pace_markers_never_appear_as_text_or_in_history() {
 
 #[test]
 fn time_note_depends_on_the_current_batch_and_adjacent_message_timestamps() {
+    let needs_local_time = |ctx: &ChatTimeContextDto| super::needs_local_time(ctx, current_message_gap(ctx).as_ref());
     let mut context = ChatTimeContextDto {
         is_first_turn: true,
         current_message_at: Some("2026-11-30T08:15:00+09:00".into()),
@@ -345,21 +346,28 @@ fn current_gap_uses_the_feed_threshold_and_local_day() {
     ] {
         context.previous_message_at = Some(previous.into());
         context.current_message_at = Some(current.into());
-        let gap = time_gap_note(&context);
+        let gap = current_message_gap(&context);
+        let note = gap.as_ref().map(time_gap_note);
         assert_eq!(
-            gap.as_ref().map(|note| note.elapsed.as_str()),
+            note.as_ref().and_then(|note| note["elapsed"].as_str()),
             expected,
             "{previous} -> {current}"
         );
-        if let Some(gap) = gap {
-            assert_eq!(gap.previous_at, previous[..16].replace('T', " "));
-            assert_eq!(gap.current_at, current[..16].replace('T', " "));
+        if let Some(note) = note {
+            if expected.is_some() {
+                assert_eq!(note["previous_at"], previous[..16].replace('T', " "));
+                assert_eq!(note["current_at"], current[..16].replace('T', " "));
+            } else {
+                assert_eq!(note, serde_json::json!({"elapsed_seconds":1199}));
+            }
         }
     }
-    context.previous_message_at = Some("2026-12-01T07:00:00+09:00".into());
-    assert!(time_gap_note(&context).is_some());
+    context.previous_message_at = Some("2026-12-01T23:09:35+09:00".into());
+    let gap = current_message_gap(&context).unwrap();
+    assert!(!gap.is_break(CHAT_SEPARATOR_GAP));
+    assert_eq!(time_gap_note(&gap), serde_json::json!({"elapsed_seconds":25}));
     context.is_first_turn = true;
-    assert!(time_gap_note(&context).is_none());
+    assert!(current_message_gap(&context).is_none());
 }
 
 #[test]

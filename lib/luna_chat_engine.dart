@@ -1069,17 +1069,27 @@ class LunaChatEngine extends ChangeNotifier {
           : m.voicePath != null
           ? '语音条'
           : '文字';
-      final at = index == before ? _messageTime(m)?.split('.').first : null;
+      final sentAt = _messageTime(m);
+      final at = index == before ? sentAt?.split('.').first : null;
       final label = at != null
           ? '[$channel $at] '
           : channel != previous
           ? '[$channel] '
           : '';
       previous = channel;
+      final content = '$label${m.hasText ? m.text : '（分享了一张照片）'}';
       turns.add(
         ChatTurnInput(
           role: m.isUser ? 'user' : 'assistant',
-          content: '$label${m.hasText ? m.text : '（分享了一张照片）'}',
+          content: content,
+          messageTimes: sentAt == null
+              ? null
+              : [
+                  ChatMessageTimeInput(
+                    afterBytes: utf8.encode(content).length,
+                    sentAt: sentAt,
+                  ),
+                ],
           images: [
             if (m.callId == call && m.isUser && m.hasPhotos)
               if (photos[m.id] case final image?)

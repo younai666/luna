@@ -246,7 +246,8 @@ impl Store {
             return Ok(None);
         }
         let clock = Activity::read(&tx, card, today)?;
-        let (previous, faded_sources) = super::records::portrait_status(&tx, card, today, &clock)?;
+        let super::records::PortraitStatus { text: previous, sources, newly_faded: faded_sources } =
+            super::records::portrait_status(&tx, card, today, &clock)?;
         let stale = stored != previous || !faded_sources.is_empty();
         let (points, mut notes) = portrait_candidates(&tx, card, &clock, stale)?;
         if points < REFLECTION_THRESHOLD
@@ -263,10 +264,15 @@ impl Store {
         if notes.iter().any(|n| n.pending) {
             add_related_days(&tx, card, &clock, &mut notes)?;
         }
+        // A prior impression must not smuggle dormant or out-of-window sources back in.
+        let prior_supported = !sources.is_empty() && sources.iter().all(|id| {
+            notes.iter().any(|note| note.id == *id && note.state(&clock).phase() == Phase::Active)
+        });
         Ok(Some(PortraitPlan {
             card: card.to_owned(),
             revision,
             previous,
+            prior_supported,
             faded_sources,
             notes,
             activity: clock,

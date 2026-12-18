@@ -443,6 +443,13 @@ extension _LunaReplyQueue on LunaChatEngine {
     }
     final saved = _saveReplyMessages(conversationId, completed);
     _recordReplyOutcome(turn, failure, saved);
+    if (failure == LunaEvent.chatEmptyReply &&
+        turn.followup == null &&
+        _foreground &&
+        _openCardId == turn.session.cardId &&
+        _activeConversationId == conversationId) {
+      onToast?.call('模型没有返回正文，点警告图标重试', isError: true);
+    }
     if (failure == null && !turn.stopAfterBubble && delivered) {
       _scheduleFollowup(turn);
     }

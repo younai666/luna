@@ -33,6 +33,15 @@ pub(super) fn on_progress(raw: &str) {
     });
 }
 
+fn call_gap(messages: &[ChatTurnInput], connected_at: Option<MessageTime>) -> Option<crate::chat_time::MessageGap> {
+    // At connection the clock is the endpoint, not an invented user message.
+    let mut times = messages.iter().rev().map(|turn| {
+        parse_message_time(turn.message_times.as_ref()?.last()?.sent_at.as_deref())
+    });
+    let current = connected_at.or_else(|| times.next().flatten());
+    crate::chat_time::MessageGap::between(times.next().flatten(), current)
+}
+
 async fn context(
     card_id: &str,
     conversation_id: Option<String>,
@@ -40,6 +49,7 @@ async fn context(
     retained_start: u32,
     local_time: &str,
     request_id: Option<u32>,
+    opening: bool,
 ) -> Result<(String, Option<String>), String> {
     let (card, _) = character_reply_context(Some(card_id)).ok_or("角色已删除")?;
     let mut system = crate::api::provider_config::character_card_sections(&card).join("\n");
@@ -47,6 +57,7 @@ async fn context(
     system.push_str("\n对方打来了语音电话。语气随关系和当下情绪，是否提起来电看情境。给对方留出说话的空间。不要念出渠道和时间标签，也不要写动作、表情符号或聊天指令。尊重双方边界。照片只按实际看到的内容聊，分享不等于亲历。");
     system.push_str(directives::RUNTIME_CONTEXT_GUIDANCE);
     let time = parse_message_time(Some(local_time)).ok_or("时间无效")?;
+    let gap = call_gap(messages, opening.then_some(time));
     let last = messages
         .iter()
         .rev()
@@ -74,10 +85,10 @@ async fn context(
         let timeline = Store::read_current_with_deadline(deadline, |conn| {
             let tx = conn.unchecked_transaction()?;
             crate::living_timeline::call_timeline_note(
-                &tx, &card, time.timestamp_millis(), time.offset().local_minus_utc() / 60,
+                &tx, &card, time.timestamp_millis(), time.offset().local_minus_utc() / 60, opening,
             )
         }).map_err(|_| "无法读取通话作息")?;
-        let mut fields = runtime_context(&memory, &[], false, None, None);
+        let mut fields = runtime_context(&memory, &[], false, None, gap.as_ref());
         fields.insert("live_timeline".into(), timeline.into());
         Ok::<_, &str>(encode_context(fields))
     });
@@ -95,6 +106,7 @@ pub async fn realtime_call_context(
     retained_start: u32,
     local_time: String,
 ) -> Result<String, String> {
+    let messages: Vec<_> = messages.into_iter().map(sanitize_chat_turn).collect();
     let (mut system, mut tail) = context(
         &card_id,
         conversation_id,
@@ -102,6 +114,7 @@ pub async fn realtime_call_context(
         retained_start,
         &local_time,
         None,
+        true,
     )
     .await?;
     let mut history = Vec::new();
@@ -167,6 +180,7 @@ pub async fn voice_call_reply(
             retained_start,
             &local_time,
             request_id,
+            opening,
         )
         .await?;
         if opening {
@@ -225,6 +239,18 @@ pub async fn voice_call_reply(
 #[cfg(test)]
 mod tests {
     use super::{boundary, connected_event, window};
+
+    #[test]
+    fn opening_uses_connection_time_then_only_actual_utterances() {
+        let turn = |stamp: &str| serde_json::from_value(serde_json::json!({
+            "role":"user","content":"Hi","message_times":[{"after_bytes":2,"sent_at":stamp}]
+        })).unwrap();
+        let history = [turn("2026-12-11T03:09:00+09:00"), turn("2026-12-11T03:09:35+09:00")];
+        let now = super::parse_message_time(Some("2026-12-11T03:10:00+09:00"));
+        assert_eq!(super::call_gap(&history, now).unwrap().elapsed.num_seconds(), 25);
+        assert_eq!(super::call_gap(&history, None).unwrap().elapsed.num_seconds(), 35);
+        assert!(super::call_gap(&[connected_event()], now).is_none());
+    }
 
     #[test]
     fn opening_works_without_prior_dialogue() {

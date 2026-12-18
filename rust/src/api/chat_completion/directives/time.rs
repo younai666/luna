@@ -1,7 +1,7 @@
 use crate::api::chat_completion::ChatTimeContextDto;
 use crate::chat_time::{parse_message_time, MessageGap, MessageTime};
 use chrono::TimeDelta;
-use serde::Serialize;
+use serde_json::{json, Value};
 
 pub(super) const LOCAL_TIME_TAG: &str = "LOCAL_TIME";
 
@@ -27,7 +27,7 @@ fn absolute_local_minute(time: MessageTime) -> String {
     time.format("%Y-%m-%d %H:%M").to_string()
 }
 
-fn current_message_gap(context: &ChatTimeContextDto) -> Option<MessageGap> {
+pub(in crate::api::chat_completion) fn current_message_gap(context: &ChatTimeContextDto) -> Option<MessageGap> {
     if context.is_first_turn {
         return None;
     }
@@ -37,27 +37,14 @@ fn current_message_gap(context: &ChatTimeContextDto) -> Option<MessageGap> {
     )
 }
 
-#[derive(Serialize)]
-pub(in crate::api::chat_completion) struct TimeGapNote {
-    pub(in crate::api::chat_completion::directives) previous_at: String,
-    pub(in crate::api::chat_completion::directives) current_at: String,
-    pub(in crate::api::chat_completion::directives) elapsed: String,
-}
-
-impl TimeGapNote {
-    pub(in crate::api::chat_completion) fn elapsed_text(&self) -> &str {
-        &self.elapsed
+pub(in crate::api::chat_completion) fn time_gap_note(gap: &MessageGap) -> Value {
+    if !gap.is_break(CHAT_SEPARATOR_GAP) {
+        return json!({"elapsed_seconds":gap.elapsed.num_seconds()});
     }
-}
-
-pub(in crate::api::chat_completion) fn time_gap_note(
-    context: &ChatTimeContextDto,
-) -> Option<TimeGapNote> {
-    let gap = current_message_gap(context).filter(|gap| gap.is_break(CHAT_SEPARATOR_GAP))?;
-    Some(TimeGapNote {
-        previous_at: absolute_local_minute(gap.previous),
-        current_at: absolute_local_minute(gap.current),
-        elapsed: format_elapsed(gap.elapsed),
+    json!({
+        "previous_at":absolute_local_minute(gap.previous),
+        "current_at":absolute_local_minute(gap.current),
+        "elapsed":format_elapsed(gap.elapsed),
     })
 }
 
@@ -80,10 +67,10 @@ pub(crate) fn format_elapsed(elapsed: TimeDelta) -> String {
     }
 }
 
-pub(in crate::api::chat_completion) fn needs_local_time(context: &ChatTimeContextDto) -> bool {
+pub(in crate::api::chat_completion) fn needs_local_time(context: &ChatTimeContextDto, gap: Option<&MessageGap>) -> bool {
     context.is_first_turn
         || mentions_calendar_time(&context.current_user_text)
-        || current_message_gap(context).is_some_and(|gap| gap.is_break(TimeDelta::hours(2)))
+        || gap.is_some_and(|gap| gap.is_break(TimeDelta::hours(2)))
 }
 
 fn mentions_calendar_time(text: &str) -> bool {

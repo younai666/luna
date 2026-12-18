@@ -1707,6 +1707,10 @@ void main() {
     'HTTP 200 upstream completion failures retain their diagnostic reason',
     () {
       expect(
+        LunaDiagnostics.chatFailureFor(200, '模型返回内容为空'),
+        LunaEvent.chatEmptyReply,
+      );
+      expect(
         LunaDiagnostics.chatFailureFor(200, '上游回复达到长度限制'),
         LunaEvent.chatReplyTruncated,
       );

@@ -67,7 +67,7 @@ impl DialogueContext {
     pub(crate) fn compact(&mut self) {
         let mut seen = BTreeSet::new();
         self.recent_background.retain(|line| seen.insert(line.clone()));
-        seen.extend(self.impression.lines().map(|line| line.trim().to_owned()));
+        // An impression is revisable, not a replacement for its evidence.
         for line in &self.recent_background {
             if let Some(("相处边界" | "相处片段" | "共同经历" | "过往共同经历" | "已结束，勿追问" | "尚未结束，结果未知" | "你的近况" | "你的近况，已结束" | "你的近况，上次仍在进行", text)) =
                 line.split_once(" · ").and_then(|(_, entry)| entry.split_once('：'))
@@ -76,6 +76,9 @@ impl DialogueContext {
             }
         }
         self.observations.retain(|note| seen.insert(note.clone()));
+        if seen.contains(self.impression.trim()) {
+            self.impression.clear();
+        }
     }
 
     pub(crate) fn background_is_empty(&self) -> bool {
@@ -336,7 +339,6 @@ impl Store {
                     &tx,
                     &scope,
                     query,
-                    &expression,
                     &mut output.earlier_user_words,
                     &mut seen,
                     slots.min(2),
@@ -412,7 +414,6 @@ impl Store {
                 &tx,
                 &scope,
                 query,
-                &expression,
                 &mut output.earlier_user_words,
                 &mut seen,
                 slots.saturating_sub(prior).min(2),
@@ -698,7 +699,7 @@ fn earlier_words(
         if text.trim().is_empty() || text.chars().nth(500).is_some() || meta(&text) || signal(&text) == Some(Signal::Moment) {
             continue;
         }
-        let matched = query.keywords.grade(&searchable, true);
+        let matched = query.keywords.grade_history(&searchable, true);
         if matched.relevance > 0.0 && best.is_none_or(|(score, _)| matched.relevance >= score) {
             best = Some((matched.relevance, position));
         }
@@ -720,7 +721,6 @@ fn search_history(
     conn: &Connection,
     scope: &Scope<'_>,
     query: &RecallQuery,
-    expression: &str,
     output: &mut Vec<String>,
     seen: &mut BTreeSet<String>,
     limit: usize,
@@ -728,7 +728,7 @@ fn search_history(
     if limit == 0 {
         return Ok(());
     }
-    let mut select = conn.prepare_cached("SELECT m.searchable FROM chat_fts JOIN chat_messages m ON m.row_id=chat_fts.rowid
+    let mut select = conn.prepare_cached("SELECT m.searchable,substr(m.content,1,181) FROM chat_fts JOIN chat_messages m ON m.row_id=chat_fts.rowid
         JOIN conversations c USING(conversation_id) WHERE chat_fts MATCH ?1 AND c.card_id=?2 AND c.deleted=0
         AND m.recalled=0 AND m.is_user=1 AND m.position<c.ready_count AND
         (c.conversation_id<>?3 OR m.position<?4) AND (m.expires_on IS NULL OR m.expires_on>=?5)
@@ -738,7 +738,7 @@ fn search_history(
     let mut ranked = Vec::new();
     for row in select.query_map(
         params![
-            expression,
+            query.keywords.history_expression(),
             scope.card,
             scope.conversation,
             scope.start,
@@ -746,12 +746,17 @@ fn search_history(
             scope.cutoff,
             query.before_ms
         ],
-        |row| row.get::<_, String>(0),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )? {
-        for line in row?.lines() {
-            let matched = query.keywords.grade(line, query.explicit);
+        let (searchable, original) = row?;
+        // A short message may name the object in one sentence and explain it
+        // in the next. Never reconstruct a quote across filtered-out text.
+        let whole = searchable.contains('\n') && original.chars().count() <= 180
+            && searchable.split_whitespace().eq(original.split_whitespace());
+        for line in searchable.lines() {
+            let matched = query.keywords.grade_history(line, query.explicit);
             if matched.relevance > 0.0 && !meta(line) {
-                ranked.push((matched.relevance, line.to_owned()));
+                ranked.push((matched.relevance, if whole { original.clone() } else { line.to_owned() }));
             }
         }
     }

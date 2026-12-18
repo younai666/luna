@@ -23,6 +23,7 @@ pub(super) fn extract_openai_reply(root: &Value) -> Result<String, &'static str>
     if let Some(parts) = msg.get("content").and_then(Value::as_array) {
         let joined: String = parts
             .iter()
+            .filter(|p| super::super::openai_stream::visible_text_part(p["type"].as_str()))
             .filter_map(|p| p.get("text").and_then(Value::as_str))
             .collect::<Vec<&str>>()
             .join("\n");

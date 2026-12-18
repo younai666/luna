@@ -50,12 +50,13 @@ class _VoiceWire extends StreamView<dynamic> implements WebSocket {
 }
 
 class _Speech extends DeepSeekSpeech {
-  _Speech(this.success)
+  _Speech(this.success, {this.frameSize = 4800})
     : super(
         const VoiceConfig('https://api.deepseek.com', 'fixture', '', '', {}),
         'a',
       );
   final bool success;
+  final int frameSize;
   final wire = StreamController<dynamic>();
   final sent = <String>[];
   @override
@@ -64,7 +65,7 @@ class _Speech extends DeepSeekSpeech {
   void send(Map<String, dynamic> event) {
     sent.add(event['event'] as String);
     if (event['event'] == 'text') {
-      wire.add(Uint8List(4800));
+      wire.add(Uint8List(frameSize));
     } else {
       if (success) wire.add('{"event":"finish","code":"success"}');
       wire.close();
@@ -472,6 +473,57 @@ void main() {
       );
     }
   });
+  test(
+    'final audio item supplies its own transcript once while draining',
+    () async {
+      final saved = <String>[];
+      final session = LiveConversation(
+        _config,
+        'card',
+        caption: (_) {},
+        save: (text, user) async => saved.add(text),
+        onFailure: fail,
+        onOpeningRejected: () {},
+        onPhotoRejected: () {},
+      );
+      session.handle({'type': 'session.updated'});
+      session.handle({
+        'type': 'response.created',
+        'response': {'id': 'r'},
+      });
+      final pcm = {
+        'type': 'response.audio.delta',
+        'response_id': 'r',
+        'item_id': 'a',
+        'delta': 'AQI=',
+      };
+      session.handle(pcm);
+      final done = {
+        'type': 'response.done',
+        'response': {
+          'id': 'r',
+          'status': 'completed',
+          'output': [
+            for (final id in ['old', 'a'])
+              {
+                'id': id,
+                'role': 'assistant',
+                'content': [
+                  {'type': 'audio', 'transcript': id},
+                ],
+              },
+          ],
+        },
+      };
+      session.handle(done);
+      session.handle(pcm);
+      session.handle(done);
+      await Future<void>.delayed(Duration.zero);
+      expect(saved, ['a']);
+      expect(calls, ['pcmStart', 'pcm', 'pcmDrain']);
+      session.close();
+    },
+  );
   test('realtime saves only played speech and ignores late deltas and closed sessions', () async {
     const config = VoiceConfig(
       'https://api.openai.com',
@@ -575,6 +627,18 @@ void main() {
       await expectLater(reply, throwsA('通话已结束'));
       expect(calls, isEmpty);
       expect(speech.sent, isEmpty);
+    },
+  );
+  test(
+    'DeepSeek cannot commit empty or malformed PCM on a success event',
+    () async {
+      for (final size in [0, 1]) {
+        await expectLater(
+          _Speech(true, frameSize: size).play(Stream.value('试音'), (_) {}),
+          throwsA(size == 0 ? '语音服务未返回音频' : '语音数据损坏'),
+        );
+      }
+      expect(calls, isEmpty);
     },
   );
   test('DeepSeek streams two clauses through one socket, requiring a finish event and drain', () async {
@@ -768,6 +832,12 @@ void main() {
       ];
       final before = LunaChatEngine.callTurns(messages.take(3), 'new');
       final after = LunaChatEngine.callTurns(messages, 'new');
+      expect(
+        before.last.messageTimes!.single.sentAt,
+        startsWith('1970-01-01T09:00:00.'),
+      );
+      expect(after[2].messageTimes, before.last.messageTimes);
+      expect(after.last.messageTimes, isNull);
       expect(before.map((m) => m.content), after.take(3).map((m) => m.content));
       expect(after.map((m) => m.content), [
         '[此前通话] 之前的电话',

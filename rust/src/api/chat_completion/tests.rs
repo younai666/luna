@@ -4,6 +4,17 @@ use super::*;
 use crate::api::provider_config::ApiProtocol;
 
 #[test]
+fn missing_message_timestamp_uses_the_same_clock_as_recall_and_presence() {
+    let at = parse_message_time(Some("2026-11-16T19:00:00+08:00")).unwrap();
+    let later = at + chrono::TimeDelta::minutes(2);
+    let a = at.timestamp_millis();
+    let b = later.timestamp_millis();
+    assert_eq!(turn_times(None, Some(at)), (a, a));
+    assert_eq!(turn_times(Some(at), Some(later)), (a, b));
+    assert_eq!(turn_times(Some(later), Some(at)), (b, b));
+}
+
+#[test]
 fn sticker_availability_changes_only_the_static_rule_and_exchange_lives_at_the_tail() {
     let original = chat_system_with_stickers("这是角色设定", false, false);
     let ready = chat_system_with_stickers("这是角色设定", false, true);
@@ -314,7 +325,7 @@ fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
         turn("assistant", "你说的是哪一句？"),
         turn("user", "查一下这个梗"),
     ];
-    let gap = directives::time_gap_note(&ChatTimeContextDto {
+    let gap = directives::current_message_gap(&ChatTimeContextDto {
         is_first_turn: false,
         current_message_at: Some("2026-12-01T08:35:00+09:00".into()),
         previous_message_at: Some("2026-12-01T08:15:00+09:00".into()),

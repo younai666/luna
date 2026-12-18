@@ -9,7 +9,7 @@ pub(super) fn runtime_context(
     quotes: &[ai_reply_quote::CatalogEntry],
     recall: bool,
     search: Option<&str>,
-    time_gap: Option<&directives::TimeGapNote>,
+    time_gap: Option<&crate::chat_time::MessageGap>,
 ) -> Fields {
     let mut context = serde_json::Map::new();
     if let Some(dialogue_quotes) = &memory.dialogue_quotes {
@@ -37,7 +37,7 @@ pub(super) fn runtime_context(
         context.insert("search_results".into(), search.into());
     }
     if let Some(time_gap) = time_gap {
-        context.insert("time_gap".into(), serde_json::json!(time_gap));
+        context.insert("time_gap".into(), directives::time_gap_note(time_gap));
     }
     context
 }
@@ -83,7 +83,7 @@ pub(super) fn runtime_context_note(
     quotes: &[ai_reply_quote::CatalogEntry],
     recall: bool,
     search: Option<&str>,
-    time_gap: Option<&directives::TimeGapNote>,
+    time_gap: Option<&crate::chat_time::MessageGap>,
 ) -> Option<String> {
     encode_context(runtime_context(memory, quotes, recall, search, time_gap))
 }

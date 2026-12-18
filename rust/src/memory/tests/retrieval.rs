@@ -60,6 +60,25 @@ fn suggestions_keep_ranked_pins_and_reserve_two_slots_for_fts() {
 }
 
 #[test]
+fn short_quotes_keep_names_and_stage_directions_without_turning_them_into_facts() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let tin = "My sister Bea gave me a yellow tin with a blue latch for spare buttons. I call it Second because it clicks twice.";
+    let scene = "Let's rehearse. Pretend you're my first customer and your chain skips in third gear.";
+    let messages = [exchange(1, tin, EARLIER), exchange(2, scene, EARLIER)].concat();
+    append(&store, CHAT, CARD, messages, 30000);
+    for (query, expected) in [
+        ("I found a loose brass button under the counter. Where would you put it?", tin),
+        ("Did anyone bring in a bike with a slipping chain?", scene),
+    ] {
+        let ctx = store.context(CARD, Some(CHAT), 4, TODAY, query).unwrap();
+        assert!(ctx.observations.is_empty());
+        assert_eq!(ctx.earlier_user_words, [expected]);
+    }
+    assert!(!super::super::input::grounded("button", &["buttons"]));
+}
+
+#[test]
 fn a_pinned_fts_duplicate_still_leaves_room_for_archived_evidence() {
     let fixture = Fixture::new();
     let store = fixture.open();

@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn state_and_closing_markers_are_hidden_and_only_complete_commands_act() {
+    for words in ["你加班到几点？", "我没感冒。", "如果你熬夜了，明天可以晚点起。"] {
+        assert!(extract_silent_directives(words).state.is_none());
+    }
     let raw = "我到排练厅了【【STATE：排练厅｜试音｜期待】】";
     let parsed = extract_silent_directives(raw);
     let state = parsed.state.unwrap();

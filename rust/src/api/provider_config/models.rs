@@ -476,10 +476,8 @@ pub(super) fn test_provider_connection(
     }
 }
 
-pub(super) fn parse_models_response(protocol: ApiProtocol, root: &Value) -> Vec<ModelCatalogEntry> {
-    let mut by_id: BTreeMap<String, ModelCatalogEntry> = BTreeMap::new();
-
-    let items: Option<&Vec<Value>> = match protocol {
+pub(crate) fn catalog_items(protocol: ApiProtocol, root: &Value) -> Option<&Vec<Value>> {
+    match protocol {
         ApiProtocol::Gemini => root
             .get("models")
             .and_then(Value::as_array)
@@ -489,9 +487,12 @@ pub(super) fn parse_models_response(protocol: ApiProtocol, root: &Value) -> Vec<
             .and_then(Value::as_array)
             .or_else(|| root.get("models").and_then(Value::as_array))
             .or_else(|| root.as_array()),
-    };
+    }
+}
 
-    if let Some(list) = items {
+pub(super) fn parse_models_response(protocol: ApiProtocol, root: &Value) -> Vec<ModelCatalogEntry> {
+    let mut by_id: BTreeMap<String, ModelCatalogEntry> = BTreeMap::new();
+    if let Some(list) = catalog_items(protocol, root) {
         for item in list {
             let raw_id = match item {
                 Value::String(s) => s.as_str(),

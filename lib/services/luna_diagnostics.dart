@@ -20,6 +20,7 @@ enum LunaEvent {
   chatReadFailed('对话', '读取回复中断或超时', warning: true),
   chatStreamFailed('对话', '流式回复不完整或无法解析', warning: true),
   chatInvalidResponse('对话', '对话服务返回无效回复', warning: true),
+  chatEmptyReply('对话', '模型没有返回正文', warning: true),
   chatReplyTruncated('对话', '上游回复达到长度限制', warning: true),
   chatReplyFiltered('对话', '上游回复被内容过滤', warning: true),
   chatAuthFailed('对话', '对话服务鉴权失败（HTTP 401/403）', warning: true),
@@ -161,8 +162,8 @@ class LunaDiagnostics {
           '上游流式回复为空' => LunaEvent.chatStreamFailed,
           '上游回复达到长度限制' => LunaEvent.chatReplyTruncated,
           '上游回复被内容过滤' => LunaEvent.chatReplyFiltered,
+          '模型返回内容为空' => LunaEvent.chatEmptyReply,
           '上游对话服务返回错误' ||
-          '模型返回内容为空' ||
           '未能从上游响应解析回复文本' ||
           '非有效 JSON 响应' ||
           '响应体积超出 2 MiB 限制' => LunaEvent.chatInvalidResponse,

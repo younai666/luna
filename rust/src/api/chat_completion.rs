@@ -376,20 +376,27 @@ struct PrivateTimeline {
     cold: Option<Store>,
 }
 
+fn turn_times(source: Option<MessageTime>, device: Option<MessageTime>) -> (i64, i64) {
+    let sent = source.map(|time| time.timestamp_millis());
+    let dispatch = device.map_or_else(now_ms, |time| time.timestamp_millis());
+    let source_at = sent.unwrap_or(dispatch);
+    (source_at, source_at.max(dispatch))
+}
+
 // Only the normal DM scheduler may use a cold snapshot to enqueue a plan.
 // Calls read the same slot through living_timeline::call_timeline_note.
 fn private_timeline(
     card: &str,
     now: i64,
     offset: i32,
-    gap: Option<&str>,
+    include_outlook: bool,
 ) -> Result<PrivateTimeline, String> {
     use crate::living_timeline::{advance_live_state_0token, format_live_timeline_tail, resolve_local_clock};
     let store = Store::current().map_err(|e| e.to_string())?;
     let state = advance_live_state_0token(&store, card, now, offset)?;
     Ok(match state {
         Some((plan, live)) => PrivateTimeline {
-            note: format_live_timeline_tail(now, offset, gap, &plan, &live),
+            note: format_live_timeline_tail(now, offset, include_outlook, &plan, &live),
             attention: Some(live.attention_at(now)),
             cold: (plan.generated_at_ms == 0).then_some(store),
         },
@@ -558,11 +565,9 @@ pub(crate) async fn complete_chat_internal(
         })
     });
     let source_time = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()));
-    let source_at = source_time.map_or_else(now_ms, |time| time.timestamp_millis());
-    let selected_at = device_time.as_ref().map_or_else(now_ms, |(_, time)| time.timestamp_millis());
+    let (source_at, timeline_now_ms) = turn_times(source_time, device_time.map(|(_, time)| time));
     let card_id = active_card.id.clone();
     let timeline_card = active_card;
-    let timeline_now_ms = source_at.max(selected_at);
     let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
     let (mut memory, mut memory_unavailable) = if forget_request.is_some() {
         (DialogueContext::default(), false)
@@ -570,7 +575,7 @@ pub(crate) async fn complete_chat_internal(
         let memory_messages: Vec<_> = recent_memory_messages(&clean_turns)
             .into_iter().map(|(text, time)| (crate::stickers::without_captions(text), time)).collect();
         let recall_query = RecallQuery::new(history_recall, memory_messages.iter().map(|(text, time)| (text.as_ref(), *time)))
-            .with_current_text(query, local_offset, source_time.map_or(selected_at, |t| t.timestamp_millis()));
+            .with_current_text(query, local_offset, source_at);
         let recall_card = card_id.clone();
         let recall_day = today.clone();
         let memory_conversation = conversation_id.clone();
@@ -622,10 +627,10 @@ pub(crate) async fn complete_chat_internal(
     let lookup = (followup.is_none() && !memory_command)
         .then(|| search_grounding::plan(&clean_turns, query))
         .flatten();
-    let time_gap = time_context.and_then(directives::time_gap_note);
+    let time_gap = time_context.and_then(directives::current_message_gap);
     let opening = time_context.map_or_else(
         || clean_turns.iter().all(|turn| turn.role == "user"),
-        |ctx| ctx.is_first_turn || time_gap.is_some(),
+        |ctx| ctx.is_first_turn || time_gap.as_ref().is_some_and(|gap| gap.is_break(CHAT_SEPARATOR_GAP)),
     );
     let closing = followup.is_none() && !memory_command && !history_recall && lookup.is_none()
         && current_stickers.is_empty() && turn_context::is_closing(&clean_turns);
@@ -642,7 +647,7 @@ pub(crate) async fn complete_chat_internal(
     } else {
         match private_timeline(
             &timeline_card.id, timeline_now_ms, timeline_offset_minutes,
-            time_gap.as_ref().map(directives::TimeGapNote::elapsed_text),
+            opening,
         ) {
             Ok(snapshot) => {
                 state_attention = snapshot.attention;
@@ -697,7 +702,7 @@ pub(crate) async fn complete_chat_internal(
         model: &model,
         effort,
         local_time: device_time
-            .filter(|_| time_context.is_some_and(directives::needs_local_time))
+            .filter(|_| time_context.is_some_and(|ctx| directives::needs_local_time(ctx, time_gap.as_ref())))
             .map(|(raw, _)| raw),
         reply_targets: Some(&reply_targets),
         prompt_cache_key: Some(&cache_key),
@@ -855,10 +860,8 @@ pub(crate) async fn complete_chat_internal(
                     memory_unavailable |= !matches!(committed, Ok(Ok(())));
                 }
             let image_gen_request = parsed.image_gen_request;
-            // Authored line breaks separate a recording from a text follow-up.
-            // A spoken sentence should never be split on a comma or given a typo.
-            let make_plan = if voice { segmentation::ReplyPlan::authored } else { segmentation::ReplyPlan::new };
-            let mut plan = make_plan(
+            // The character owns short pauses. A comma is not a send action.
+            let mut plan = segmentation::ReplyPlan::authored(
                 parsed.visible,
                 parsed.post_image,
                 parsed.image_quote_slot,
@@ -934,9 +937,8 @@ pub(crate) async fn complete_chat_internal(
             });
             if followup.is_none() {
                 let ended_at = now_ms();
-                let cue = parsed.state.or_else(|| {
-                    crate::living_timeline::detect_schedule_mutation(query, &reply_text)
-                });
+                // A topic mentioned by either speaker is not a change in the role's life.
+                let cue = parsed.state.filter(|_| !crate::memory::has_scene_direction(query));
                 if cue.is_some() || (!memory_command && crate::living_timeline::is_late_night(
                     crate::living_timeline::resolve_local_clock(ended_at, timeline_offset_minutes).minute_of_day,
                 )) {
@@ -1140,9 +1142,9 @@ fn stable_chat_system(base: &str, image_ready: bool) -> String {
 <time_and_pace>
 {local_time}
 {timeline}
-live_timeline 只作背景，不输出状态标签。turn_override 是本轮补充，以人设和边界为准。
+按当前时间和实际间隔续聊，告别不代表已经过了一夜。作息是参考，和刚聊到的近况有出入时以对话为准，不输出状态标签。turn_override 是本轮补充，以人设和边界为准。
 确有下文要稍后说，末尾附 [[FOLLOWUP]]；应要求持续说或剧情连续时用 [[FOLLOWUP:sustain]]。short_followup 接着自己上句说，wrap_up 为真时收尾。
-自己换地点、改安排或心情明显转折才另起一行附 [[STATE:地点|正在做的事|当下心情]]。可追加 |忙闲|精力|情绪走向，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset。
+只有自己当下的地点、活动或心情确实改变，才另起一行附 [[STATE:地点|正在做的事|当下心情]]。可追加 |忙闲|精力|情绪走向，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset。
 </time_and_pace>
 </system_protocols>"#,
         image = if image_ready { IMAGE } else { "" },

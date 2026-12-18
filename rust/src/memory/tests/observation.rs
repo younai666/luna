@@ -456,6 +456,15 @@ fn explicit_and_local_dates_are_anchored_without_inventing_years_or_weeks() {
     assert!(anchor("我们这个周末约好见面", date).is_none());
     assert!(anchor("我们下个月约好见面", date).is_none());
     assert!(anchor("明天我会见你", None).is_none());
+    assert!(anchor("I will open next Monday.", None).is_none());
+    for routine in [
+        "我答应每个星期二开店", "周二我会开店", "我承诺每逢周日值班",
+        "I'll open on Tuesday mornings.", "I will open every Tuesday.",
+    ] {
+        let note = anchor(routine, date).unwrap();
+        assert_eq!(note.text, routine);
+        assert_eq!(note.expires_on, None);
+    }
     let note = super::super::RememberNote::parse("档案交付|用户答应2026-12-05来交接档案。").unwrap();
     assert!(note
         .grounded("请记住我答应后天来交接档案。", TODAY)

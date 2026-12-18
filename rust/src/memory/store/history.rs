@@ -8,7 +8,7 @@ use crate::api::character_memory::{
 use crate::memory::calendar::utc_day;
 use crate::memory::commands::ForgetTarget;
 use crate::memory::input::{
-    ambiguous, meta, signal, statements, Signal, MAX_NOTE, MOMENT_LIFETIME,
+    ambiguous, meta, scene_direction, sentences, signal, statements, Signal, MAX_NOTE, MOMENT_LIFETIME,
 };
 use crate::memory::observer::{Message, Thread};
 use crate::memory::terms::index;
@@ -87,6 +87,14 @@ pub(super) fn index_message(text: &str, local_date: &str, authorized: bool) -> I
                         expiry = Some(end);
                     }
                 }
+            }
+        }
+        // The user's direction can identify who played which part. Keep it as
+        // a searchable quotation, never as evidence of the ensuing dialogue.
+        if !meta(&text) {
+            for line in sentences(&text).filter(|line| scene_direction(line) && line.chars().count() <= MAX_NOTE) {
+                raw.push(line);
+                anchored.push(line.to_owned());
             }
         }
     }

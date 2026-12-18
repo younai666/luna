@@ -1,5 +1,5 @@
 use super::calendar::{anchor, dates, day};
-use super::input::{filler, grounded, meta, question, signal, starts, subject_boundary, Signal};
+use super::input::{filler, grounded, has_scene_direction, meta, question, signal, starts, subject_boundary, Signal};
 use super::terms::{normalize, terms, topic_key};
 
 pub(crate) struct RememberNote {
@@ -59,6 +59,7 @@ impl RememberNote {
         let stated = request_body(request);
         if !self.matches_request(request)
             || meta(request)
+            || has_scene_direction(stated)
             || question(request)
             || signal(&self.fact) == Some(Signal::Moment)
             || !matches!(signal(stated), Some(Signal::Fact))
@@ -77,6 +78,7 @@ impl RememberNote {
         let fact = anchor(&self.fact, day(local_date))?;
         let source = anchor(context, day(local_date))?;
         if meta(&self.fact)
+            || has_scene_direction(request_body(context))
             || signal(&self.fact) == Some(Signal::Moment)
             || !dates(&fact.text).is_subset(&dates(&source.text))
             || !(self.matches_request(context) || grounded(&fact.text, &[&source.text]))

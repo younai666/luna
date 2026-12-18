@@ -309,11 +309,17 @@ pub(in super::super) fn group_clause_cut(
 
 pub(super) const LONG_BUBBLE: usize = 42;
 
-pub(super) fn is_overlong(text: &str) -> bool {
+// Half-width Latin text fits roughly twice as many characters per line.
+pub(super) fn bubble_width(text: &str) -> usize {
     text.chars()
         .filter(|c| !c.is_whitespace())
-        .nth(LONG_BUBBLE - 1)
-        .is_some()
+        .map(|c| if c.is_ascii() { 1usize } else { 2 })
+        .sum::<usize>()
+        .div_ceil(2)
+}
+
+pub(super) fn is_overlong(text: &str) -> bool {
+    bubble_width(text) >= LONG_BUBBLE
 }
 
 /// Local fallback split for overlong single-line non-protected bubbles.
@@ -326,7 +332,7 @@ pub(super) fn overlong_split(text: &str) -> Option<Vec<String>> {
     while parts.len() < MAX_PARTS {
         let Some(index) = parts
             .iter()
-            .position(|part| natural_cut(part, LONG_BUBBLE, &[]).is_some())
+            .position(|part| is_overlong(part) && natural_cut(part, LONG_BUBBLE, &[]).is_some())
         else {
             break;
         };

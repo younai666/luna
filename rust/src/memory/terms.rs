@@ -232,6 +232,23 @@ impl Keywords {
             .join(" OR ")
     }
 
+    // Expand only raw-history retrieval. A related spelling must not count
+    // as proof of a fact, an exact entity match or a reason to revive a note.
+    pub fn history_expression(&self) -> String {
+        let mut expression = self.expression();
+        for word in self.query_terms().into_iter().filter_map(history_variant).take(12) {
+            expression.push_str(&format!(" OR \"{word}\""));
+        }
+        expression
+    }
+
+    pub fn grade_history(&self, text: &str, explicit: bool) -> Match {
+        let mut tokens = terms(text);
+        let variants: Vec<_> = tokens.iter().filter_map(|term| history_variant(term)).collect();
+        tokens.extend(variants);
+        self.grade_indexed(&normalize(text), tokens.iter().map(String::as_str), explicit)
+    }
+
     pub fn query_terms(&self) -> Vec<&str> {
         let mut seen = BTreeSet::new();
         let mut tokens = Vec::new();
@@ -281,5 +298,15 @@ impl Keywords {
                 && (exact_phrase || count >= 3 && (coverage >= 0.5 || count * 2 >= target.len()));
         }
         best
+    }
+}
+
+fn history_variant(word: &str) -> Option<String> {
+    if word.len() < 5 || !word.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    match word.strip_suffix('s') {
+        Some(stem) => (!stem.ends_with('s') && meaningful(stem)).then(|| stem.to_owned()),
+        None => Some(format!("{word}s")),
     }
 }

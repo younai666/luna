@@ -11,6 +11,15 @@ pub(crate) struct ProactiveMemorySummary {
     pub expires_on: Option<String>,
 }
 
+impl ProactiveMemorySummary {
+    pub(crate) fn due_on(&self, day: &str) -> bool {
+        self.expires_on.as_deref().map_or_else(
+            || self.kind == 1 && self.content.contains(day),
+            |date| date == day,
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct StoredChatTurn {
     pub is_user: bool,

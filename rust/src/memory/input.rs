@@ -470,6 +470,25 @@ pub(super) fn sentences(text: &str) -> impl Iterator<Item = &str> {
         .filter(|part| !part.is_empty())
 }
 
+// Only explicit scene directions change the source of the following lines.
+// Talking about attending a rehearsal is an ordinary event.
+pub(super) fn scene_direction(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase().replace('’', "'");
+    starts(&lower, &[
+        "假装你", "假装我", "你假装", "在剧情里", "陪我演", "陪我排练", "我们来演",
+        "角色设定", "扮演", "你来扮演", "pretend ", "let's pretend ", "can you pretend ",
+        "in this story", "roleplay:", "let's roleplay", "let's rehearse", "can we rehearse",
+    ])
+}
+
+pub(super) fn evidence_sentences(text: &str) -> impl Iterator<Item = &str> {
+    sentences(text).take_while(|part| !scene_direction(part))
+}
+
+pub(crate) fn has_scene_direction(text: &str) -> bool {
+    sentences(text).any(scene_direction)
+}
+
 pub(super) struct Statement<'a> {
     pub raw: &'a str,
     pub anchored: Anchored,
@@ -482,7 +501,7 @@ pub(super) fn statements<'a>(
 ) -> impl Iterator<Item = Statement<'a>> {
     let blocked = meta(text);
     let local = day(local_date);
-    sentences(text)
+    evidence_sentences(text)
         .filter_map(move |raw| {
             if blocked || raw.chars().count() > 480 {
                 return None;
@@ -504,7 +523,7 @@ pub(super) fn fact_statements<'a>(
 
     let blocked = meta(text);
     let local = day(local_date);
-    sentences(text)
+    evidence_sentences(text)
         .filter_map(move |raw| {
             let fact = if asks_to_remember(raw) {
                 request_body(raw)
@@ -526,13 +545,13 @@ pub(super) fn fact_statements<'a>(
 
 pub(super) fn memory_noise(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
-    starts(
+    scene_direction(text) || starts(
         &lower,
         &[
-            "假装", "在剧情里", "陪我演", "角色设定", "扮演", "好耶", "笑死", "绷不住",
+            "好耶", "笑死", "绷不住",
             "太好笑", "太搞笑", "这个表情", "这张表情", "发个表情", "发张表情",
             "来张表情", "发一个表情", "帮我测试", "测一下", "做个测试", "我在测试",
-            "pretend ", "in this story", "roleplay:", "this sticker", "this meme", "this is a test",
+            "this sticker", "this meme", "this is a test",
         ],
     )
 }

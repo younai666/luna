@@ -26,7 +26,7 @@ mod tests;
 
 pub(crate) use commands::{asks_to_remember, ForgetTarget, RememberNote};
 pub(crate) use expressions::{ExpressionHabit, ExpressionScope};
-pub(crate) use input::question;
+pub(crate) use input::{has_scene_direction, question};
 pub(crate) use group_observer::archive::group_recent_threads;
 pub(crate) use jobs::{observe, observe_group, reflect, refresh};
 pub(crate) use recall::{dialogue_context, group_dialogue_context, DialogueContext, GroupDialogueContext, RecallQuery};

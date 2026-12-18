@@ -578,6 +578,8 @@ pub(super) fn format_with_proactive(
                 "current_at": format!("{} {}", curr_clock.local_date, curr_clock.hhmm),
                 "elapsed": crate::api::chat_completion::format_elapsed(delta),
             });
+        } else if delta > chrono::TimeDelta::zero() {
+            context["time_gap"] = json!({"elapsed_seconds":delta.num_seconds()});
         }
     }
     let my_last_spoke_ms = group

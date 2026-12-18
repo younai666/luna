@@ -105,7 +105,8 @@ fn compact_context_preserves_attribution_and_explicit_evidence() {
     };
     ctx.compact();
     assert_eq!(ctx.recent_background.len(),1);
-    assert_eq!(ctx.observations,["她不吃香菜","你近期自述：周五面试"]);
+    assert!(ctx.impression.is_empty());
+    assert_eq!(ctx.observations,["不吃香菜","她不吃香菜","你近期自述：周五面试"]);
     assert_eq!(ctx.earlier_user_words,["周五面试"]);
     for text in ["我最爱香菜，逗你玩的", "我搬到巴黎了，说着玩的", "我喜欢咖啡，开玩笑的"] {
         assert!(super::super::input::signal(text).is_none());

@@ -25,7 +25,7 @@ use crate::jni_bridge::{
     JbyteArray, JniEnv,
 };
 use crate::living_timeline::{
-    advance_live_state_0token, apply_reactive_replan, detect_schedule_mutation,
+    advance_live_state_0token, apply_reactive_replan,
     ensure_daily_plan_with_runner, format_live_timeline_tail, load_live_state,
     merge_slot_with_priority, resolve_local_clock, PlanSource, ScheduleMutationCue, TimelineSlot,
 };
@@ -135,14 +135,18 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
     // Evening 20:00 via pure 0-token advance -> updates live state cleanly.
     let t3 = ts_ms(2026, 12, 5, 20, 0);
     let call = store.read_with(|db| {
-        crate::living_timeline::call_timeline_note(db, &card.id, t3, 8 * 60)
+        crate::living_timeline::call_timeline_note(db, &card.id, t3, 8 * 60, true)
     }).unwrap();
     assert!(call.contains("淮海路步道"));
     assert_eq!(load_live_state(&store, &card.id).unwrap().unwrap(), live2);
     let (plan3, live3) = advance_live_state_0token(&store, &card.id, t3, 8 * 60)
         .unwrap()
         .unwrap();
-    assert_eq!(call, crate::living_timeline::format_live_timeline_tail(t3, 8 * 60, None, &plan3, &live3));
+    assert_eq!(call, format_live_timeline_tail(t3, 8 * 60, true, &plan3, &live3));
+    assert!(call.contains("作息参考") && call.contains("后续计划：听黑胶准备睡"));
+    assert!(!call.contains("晒太阳看画册"));
+    let ongoing = format_live_timeline_tail(t3, 8 * 60, false, &plan3, &live3);
+    assert!(ongoing.contains("淮海路步道") && !ongoing.contains("听黑胶"));
     assert_eq!(live3.location, "淮海路步道");
     assert_eq!(load_live_state(&store, &card.id).unwrap().unwrap().location, "淮海路步道");
 
@@ -210,8 +214,7 @@ fn reactive_replanning_respects_priority_order() {
 
     // End-to-end reactive replanning in SQLite:
     let t_overtime = ts_ms(2026, 12, 5, 19, 10);
-    let cue = detect_schedule_mutation("今晚我可能要加班赶项目了", "抱抱你，我也陪你熬会")
-        .expect("should detect overtime cue");
+    let cue = ScheduleMutationCue::from_directive("工作室|加班赶图|专注|busy|normal|neutral").unwrap();
     let (plan, live) = apply_reactive_replan(
         &store,
         &card,
@@ -225,11 +228,13 @@ fn reactive_replanning_respects_priority_order() {
     .unwrap();
     assert_eq!(live.source, PlanSource::ChatMutation);
     assert!(live.activity.contains("加班"));
+    assert!(format_live_timeline_tail(t_overtime, 480, false, &plan, &live).contains("对话更新"));
+    assert!(!plan.slots.last().unwrap().activity.contains("加班"));
     // Earlier morning slot remains untouched (StaticRoutine).
     assert_eq!(plan.slots[0].source, PlanSource::StaticRoutine);
 
     // Now attempting a lower-priority MemoryPlan replan over the same slot MUST NOT overwrite ChatMutation!
-    let lower_cue = detect_schedule_mutation("今天在家躺平", "好呀").unwrap();
+    let lower_cue = ScheduleMutationCue::from_directive("家里|看书|平静").unwrap();
     let (_, live_after) = apply_reactive_replan(
         &store,
         &card,
@@ -247,6 +252,27 @@ fn reactive_replanning_respects_priority_order() {
     apply_reactive_replan(&store, &card, t_overtime + 120_000, 480, Some(&semantic), PlanSource::ChatMutation, None).unwrap();
     let live = load_live_state(&store, &card.id).unwrap().unwrap();
     assert_eq!((live.location.as_str(), live.activity.as_str(), live.mood.as_str()), ("排练厅","试琴","轻松"));
+}
+
+#[tokio::test]
+async fn personal_plans_and_undated_promises_do_not_rewrite_the_roles_day() {
+    let fixture = TempFixture::new("plan_source");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto { id: "plan_source".into(), ..Default::default() };
+    let today = "2026-12-05";
+    let ctx = RoleProactiveContext {
+        memories: vec![
+            ProactiveMemorySummary { kind: 0, content: "我今天要参加面试".into(), expires_on: Some(today.into()) },
+            ProactiveMemorySummary { kind: 1, content: "今晚一起看电影".into(), expires_on: None },
+            ProactiveMemorySummary { kind: 1, content: "从2026-12-05改到下周".into(), expires_on: Some("2026-12-12".into()) },
+        ],
+        ..Default::default()
+    };
+    assert!(ctx.memories[0].due_on(today));
+    assert!(!ctx.memories[2].due_on(today));
+    let (plan, _) = ensure_daily_plan_with_runner(&store, &card, &ctx, "", ts_ms(2026, 12, 5, 9, 0), 480,
+        |_, _| async { Err("offline".into()) }).await.unwrap();
+    assert!(plan.slots.iter().all(|slot| slot.source != PlanSource::MemoryPlan));
 }
 
 #[tokio::test]
@@ -1161,7 +1187,6 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
 
     // Drop unused imports cleanly
     let _ = (
-        format_live_timeline_tail,
         resolve_local_clock,
         ProactiveMemorySummary {
             kind: 0,
@@ -1215,7 +1240,7 @@ async fn cold_chat_keeps_its_activity_when_daily_plan_arrives() {
         ..Default::default()
     };
     let now = ts_ms(2026, 12, 5, 19, 10);
-    let cue = detect_schedule_mutation("今晚我可能要加班赶项目了", "抱抱你，我也陪你熬会").unwrap();
+    let cue = ScheduleMutationCue::from_directive("工作室|加班赶图|专注").unwrap();
     let (pending, _) = apply_reactive_replan(
         &store,
         &card,

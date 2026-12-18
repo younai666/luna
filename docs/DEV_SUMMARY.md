@@ -1,6 +1,29 @@
 # Luna developer summary
 
-## Local continuity and maintenance · after 4022
+## Evidence and time continuity · December 15, 2026 (JST)
+
+- Short positive gaps now reach DM, group and call context without creating a new DM opening. DM continuations omit the extra outlook. Scheduled activities are labelled as references; replaced the keyword-based DM replan with the existing role state directive. Personal events can still prompt a check-in without becoming the role's activity.
+- Bare weekdays remain undated. A qualified weekday still anchors to the source's local date. Explicit rehearsal directions and the immediate performance are not observation evidence; a direction can still be retrieved as a quote. Short intact user quotes preserve adjacent sentences. Simple English singular/plural matching applies to private history retrieval, not validation of facts.
+- An automatic portrait can see its prior impression only if all its sources remain active and present. The previous impression is not a reference. Exact duplicates retain the observation rather than the subjective copy. No schema, UI, setting, periodic job or extra inference step.
+- Host experiment: 24 synthetic DM turns with a default character, simulated timestamps, 24 prior messages and a live low-effort text model. The first eight replies were replayed after correcting the test harness's card ID. The final observer attempt hit the local cap. The role stayed at night after 25 seconds, distinguished a two-day gap, used Pip, followed the requested language changes and left the opening date and drink unspecified. It missed Second and reversed the rehearsal roles.
+- Five targeted live replays with the remaining turns restored and four observer batches recovered Second, its two clicks and who played the customer. The model still added an unconfirmed pitch and rehearsal count and sometimes appended commentary. Subsequent local checks cover questions as non-confirmation and hypothetical archive sources; they are not a new live run. Across both experiments: 64 upstream completions including auxiliary work, 89,021 input and 9,020 output tokens. No real audio, Android run or field-duration claim for this pass.
+
+- Final product checkout: `./tool/check.ps1 -Bridge` matched 19 bindings, Rust all-targets check passed, 522 Rust tests passed (15 ignored), Flutter analysis clean and 321 tests passed. Live experiments ran outside the product checkout.
+
+## Local protocol and conversation audit · December 15, 2026 (JST)
+
+Not published. Text only for live inference, with synthetic identities. No recurring model calls or extra configuration.
+
+- Private replies retain authored line breaks, distinguish an explicit no-op from malformed segmentation, and measure Latin text more narrowly. Language continuity, imaginative details, distinct alternatives and relevance of the character's own routine are guidance, not output rewrites. A missing message timestamp now uses the supplied device clock. A foreground empty answer offers manual retry; no automatic second purchase.
+- OpenAI-compatible typed reasoning is excluded from visible text and speech. Voice accepts compatible leaf URLs and more catalogue layouts, distinguishes JSON errors from raw PCM, validates WAV frames and finalizes streaming sizes. Socket tests cover missing or corrupt audio, late events and final-item transcription.
+- Before edits: two constrained Rust DM runs (100 + 89 turns, last 24 messages, simulated dates) and two history replays (10 + 11 turns), plus six emulator exchanges. A local request cap stopped the second run. A nickname correction misread by the observer was reproduced in a regression test. Full-history recall worked better than the short window; this is not a month of field use.
+- Initial aggregate including auxiliary calls: 310 HTTP 200 completions, 605,342 input tokens, 344,576 cached (56.9%), 39,334 output. One blind-test response contained reasoning without usable text. Relay median/p95 2.13/3.34 s, not time to first bubble. Three host runs: 20k call projection medians 175–308 µs, 10k recall 2.36–2.51 ms, 20k SQL tail 8.65–9.50 ms. No controlled cost or speed improvement claim.
+
+- Fresh Android retest: 24 successful English-input turns plus 3 manual retries (HTTP 200, output entirely reasoning), 44 inference requests including auxiliary work, 82,079 input tokens, 59,648 cached. The role recalled a renamed object, its corrected contents and the new nickname. Three switches to Chinese, a premature morning, repeated tiredness, inferred preferences and rehearsal details in an invitation remain important counterexamples. Continuous chat is not a test of persistence after restart.
+- After that debug build, clarified the distinction between conversation language and internal annotations, and between elapsed time and a planned departure. Four targeted live host replays answered in English and the immediate post-goodnight case stayed at night. These are small reconstructed samples, not a repeat of the entire 24-turn test or a guarantee against invented details.
+- Final local gate: 19 bridge files matched, Rust all targets with warnings denied, 515 passed (15 ignored), Flutter analysis clean and 321 tests passed. Six JVM recovery cases passed. On an isolated Android 15 x86_64 emulator, signed Beta 4022 → local 4023 preserved the draft on upgrade, resume and process restart. No public release, live voice, physical device or full Android restore UI test.
+
+## Earlier local continuity and maintenance · after 4022
 
 Not published. No version change, paid provider tests or remote actions. Follow [the ownership map](ARCHITECTURE.md#continuity-and-local-references) before changing message storage, presentation or recall.
 

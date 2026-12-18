@@ -207,7 +207,14 @@ pub(in crate::memory) fn impression(
     today: &str,
     clock: &Activity,
 ) -> DbResult<String> {
-    Ok(portrait_status(conn, card, today, clock)?.0)
+    Ok(portrait_status(conn, card, today, clock)?.text)
+}
+
+#[derive(Default)]
+pub(super) struct PortraitStatus {
+    pub text: String,
+    pub sources: Vec<String>,
+    pub newly_faded: Vec<String>,
 }
 
 // Decay changes when to reconsider an impression. Only invalid evidence hides it.
@@ -216,16 +223,16 @@ pub(super) fn portrait_status(
     card: &str,
     today: &str,
     clock: &Activity,
-) -> DbResult<(String, Vec<String>)> {
+) -> DbResult<PortraitStatus> {
     let (text, manual): (String, bool) = conn.query_row(
         "SELECT impression,manual_impression FROM role_memory WHERE card_id=?1",
         [card],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if manual || text.is_empty() {
-        return Ok((text, Vec::new()));
+    let mut status = PortraitStatus { text, ..Default::default() };
+    if manual || status.text.is_empty() {
+        return Ok(status);
     }
-    let mut faded = Vec::new();
     let mut query = conn.prepare_cached(&format!(
         "SELECT {ROW_FIELDS},p.faded_at_reflection,({}) AS valid_source
          FROM portrait_sources p JOIN memories m USING(card_id,note_id) WHERE p.card_id=?1",
@@ -236,13 +243,14 @@ pub(super) fn portrait_status(
     })? {
         let (record, already_faded, valid) = row?;
         if !valid || !record.current(today) {
-            return Ok((String::new(), Vec::new()));
+            return Ok(PortraitStatus::default());
         }
         if !already_faded && record.state(clock).phase() != Phase::Active {
-            faded.push(record.id);
+            status.newly_faded.push(record.id.clone());
         }
+        status.sources.push(record.id);
     }
-    Ok((text, faded))
+    Ok(status)
 }
 
 pub(super) fn id() -> DbResult<String> {

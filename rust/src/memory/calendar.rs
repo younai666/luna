@@ -117,6 +117,12 @@ pub(super) fn unresolved(text: &str) -> bool {
                 "这周",
                 "上星期",
                 "下星期",
+                "这星期",
+                "本星期",
+                "上礼拜",
+                "下礼拜",
+                "这礼拜",
+                "本礼拜",
                 "上个月",
                 "下个月",
                 "这个月",
@@ -158,15 +164,11 @@ pub(super) fn unresolved(text: &str) -> bool {
                     "every weekend",
                 ],
             ))
-        || (commitment(text)
-            && WEEKDAYS.iter().any(|(en, cn)| {
-                occurrences(&lower, en).any(|at| !lower[..at].ends_with("every "))
-                    || ["周", "星期", "礼拜"].iter().any(|prefix| {
-                        lower
-                            .match_indices(&format!("{prefix}{cn}"))
-                            .any(|(at, _)| !lower[..at].ends_with('每'))
-                    })
-            }))
+        || WEEKDAYS.iter().any(|(en, _)| {
+            occurrences(&lower, en).any(|at| {
+                ["this ", "next ", "last "].iter().any(|prefix| lower[..at].ends_with(prefix))
+            })
+        })
 }
 
 pub(super) struct Anchored {
@@ -183,6 +185,7 @@ pub(super) fn anchor(raw: &str, local: Option<NaiveDate>) -> Option<Anchored> {
             replace(&mut text, phrase, local, delta, suffix)?;
         }
         if text.contains(['周', '星', '礼']) || text.bytes().any(|ch| ch.is_ascii_alphabetic()) {
+            // A bare weekday may be a recurring duty, not a date for its first occurrence.
             let weekday = i64::from(local.weekday().num_days_from_monday());
             for (target, (english, chinese)) in WEEKDAYS.into_iter().enumerate() {
                 let difference = target as i64 - weekday;
@@ -207,23 +210,7 @@ pub(super) fn anchor(raw: &str, local: Option<NaiveDate>) -> Option<Anchored> {
                                 "",
                             )?;
                         }
-                        if scheduled && !text.contains(&format!("每{unit}{digit}")) {
-                            replace(
-                                &mut text,
-                                &format!("{unit}{digit}"),
-                                local,
-                                difference.rem_euclid(7),
-                                "",
-                            )?;
-                        }
                     }
-                }
-                if scheduled
-                    && !text
-                        .to_ascii_lowercase()
-                        .contains(&format!("every {english}"))
-                {
-                    replace(&mut text, english, local, difference.rem_euclid(7), "")?;
                 }
             }
         }

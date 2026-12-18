@@ -528,9 +528,7 @@ fn due_for_role(
 }
 
 pub(crate) fn has_due_commitment(role_ctx: &RoleProactiveContext, today: &str) -> bool {
-    role_ctx.memories.iter().any(|m| {
-        m.expires_on.as_deref() == Some(today) || (m.kind == 1 && m.content.contains(today))
-    })
+    role_ctx.memories.iter().any(|m| m.due_on(today))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -819,7 +817,7 @@ fn build_stage2_prompt(
 
     append_user_identity(&mut system);
 
-    let timeline_tail = format_live_timeline_tail(now_ms, offset_minutes, None, plan, live);
+    let timeline_tail = format_live_timeline_tail(now_ms, offset_minutes, true, plan, live);
     let last_user_at = role_ctx.recent_turns.iter().filter(|turn| turn.is_user)
         .map(|turn| turn.sent_at_ms)
         .chain(pending_turns.iter().filter(|(user, _, _)| *user).map(|(_, _, at)| *at))

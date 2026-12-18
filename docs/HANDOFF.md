@@ -9,6 +9,16 @@ Branch `codex/luna-continuity` starts at the public Beta commit `8106254`. The f
 - Calls project the private schedule without a writer lock. Test an interrupted opening as well as a mid-call time change. One visible call record belongs to the caller, not the first speaker; individual utterances remain context, not feed bubbles.
 - Local gate: `./tool/check.ps1 -Bridge` after bootstrapping the pinned tools. Linux CI uses the same default checks without the optional offline generator. Rebuild both sides together after DTO changes.
 
+### Follow-up · December 15, 2026 (JST)
+
+- Keep elapsed time separate from scheduling. A short positive gap belongs only in the dynamic tail. Midnight and the 20-minute DM separator still govern check-ins. Calls use the connection instant only for opening, then actual utterances. The previous schedule slot is not proof of an activity.
+- In DMs, only a role's explicit state directive updates its activity. Do not infer it by matching words in either speaker's text. Keep late-chat recovery and group state isolation. Personal reminders must not replace the role's schedule.
+- Rehearsal directions can be retrieved as user quotes, not as facts. The observer can see the scene boundary without a citable ID. Verify a multi-turn scene after the original directions leave the prompt; later implicit continuation and invented sensory details remain model-dependent. No backfill or deletion of old notes.
+- Next acceptance: test longitudinal recall with a restart, ambiguous corrections, and a real interrupted call. The host replay recovered the named tin and the correct speaker, but also invented a pitch difference and a repeat count. Do not convert these examples into scripted dialogue.
+- Preserve authored DM pacing. An explicit `no_split` or unchanged segmentation is success, not a reason to force a split. A user asking for a different pace and a tester preferring fewer bubbles are not the same thing. No typing-delay or character-card migration.
+- Test a nickname change after its source leaves the prompt, not just with history visible. Observer corrections can quote the entire original user statement; the proposed paraphrase is not evidence. The restricted-window run still needs a longitudinal retest.
+- Voice compatibility was checked with local fixtures. Before distribution, verify speech, transcription and interrupted live playback with actual supported services and Android audio hardware. The local x86_64 upgrade build number is test-only; keep public versioning and assets unchanged.
+
 ## Luna Beta 0.1.9 · December 14, 2026 (JST)
 
 `v1.0.12` · Android `1.0.12+4022` · `com.luna.luna.beta` · [release notes](releases/v1.0.12.md) · [verification](DEV_SUMMARY.md) · [voice lifecycle](ARCHITECTURE.md#voice-messages-and-calls).

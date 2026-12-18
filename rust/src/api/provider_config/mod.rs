@@ -22,7 +22,7 @@ pub(crate) use http::{
     MAX_RESPONSE_BYTES,
 };
 pub(crate) use image::{image_request_config, is_image_provider_ready_internal};
-pub(crate) use models::{memory_context_threshold, sanitize_model_id, text_request_config};
+pub(crate) use models::{catalog_items, memory_context_threshold, sanitize_model_id, text_request_config};
 #[cfg(test)]
 pub(crate) use storage::STATE_TEST_LOCK;
 pub(crate) use storage::{backup_state, ensure_headless_storage, storage_dir_clone};
@@ -323,7 +323,7 @@ fn default_character_card_id() -> String {
     "luna_default".to_string()
 }
 
-const DEFAULT_IMMERSIVE_PROMPT: &str = "正文就是你发的消息。换行即另发一条，节奏随你，对方指定条数时照做。起了话头或答应马上讲的事，别只留预告。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "正文就是你发的消息。换行即另发一条，节奏随你，对方指定条数时照做。答应马上讲的事就讲完。一个说法够用就停，给备选或简称时要有实际区别。";
 
 impl Default for PersonaConfigDto {
     fn default() -> Self {

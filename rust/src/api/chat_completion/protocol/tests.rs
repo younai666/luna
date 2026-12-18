@@ -211,6 +211,12 @@ fn modes(requests: &[Value]) -> Vec<(bool, Option<&str>)> {
 
 #[tokio::test]
 async fn http_ok_does_not_deliver_failed_or_empty_openai_json() {
+    let parts = json!({"choices":[{"message":{"content":[
+        {"type":"reasoning","text":"private"},
+        {"type":"text","text":"visible"},
+        {"type":"thinking","text":"private"}
+    ]}}]});
+    assert_eq!(extract_openai_reply(&parts).unwrap(), "visible");
     let truncated = json!({"choices":[{
         "message":{"content":"partial reply"}, "finish_reason":"length"
     }]});
