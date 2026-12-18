@@ -16,10 +16,10 @@ entries 最多10项，格式 {"kind":"fact","user":"u4.1","text":"独立可读�
 只用 eligible=true 的 user 原话证明事实、值和时间，保留具体值和主客归属，亲友信息写清是谁。仅不完整的短答借 reply_to 补语境时填 "context":"a3.1" 照录引用；跨轮代词须另引更早用户原话 "entity":{"ref":"u2.1","name":"确切名字"} 并在正文点名。
 fact 记日后有用的身份、偏好、习惯、经历、近况和沟通边界。明确日期的近期行程附 event_date（照录锚定的 YYYY-MM-DD），稳定事实不加日期。同一事件多次变化只记最终状态，取消时标 phase:"closed"，不再安排。仅 existing 有同一主体同一属性时沿用旧 topic，重申加 corroborates，更新加 replaces 和 new_value（逐字摘自 user 原句并保留在 text）。两种引用只填 existing 里的 id，不填对话编号。
 shared 另引 "role":"a3.1"，须用户提出且角色实质确认共同经历、专属称呼、梗或关系意义，或角色明确承诺行动且用户应约。只记用户确认的部分。角色顺着话题想象的细节、随口应声不算。
-self_event 只引本次新增的 role 句（a 开头，无需 user），记角色自己的具体生活近况，importance≥3，不含设定、心情或对用户的承诺。
+self_event 只引本次新增的 role 句（a 开头，无需 user），记角色明确说过的具体生活近况；持续的兴趣、烦恼和进展沿用同一个 topic，进行中标 open，结束标 closed，importance≥3，不含设定、心情或对用户的承诺。
 importance 1至5 衡量日后价值，除明确日期行程和要求记下的事实外只取≥3。emotion 0至5 衡量明确表达的情绪和关系分量，重要原话可加 keep_quote:true。区分转述、愿望、计划和结果；略过猜测、寒暄、玩笑、扮演、测试、报错，图片表情不作本人经历。
 倾诉、秘密、私下吐槽和亲密约定标 private:true。仅明确可公开的低情绪日常事实可附 group_summary，去掉私聊细节，拿不准就省略。
-持续事件沿用具体 topic，只记新进展。可选 phase：进行或等待 open，解决、和好或取消 closed，相处边界 boundary，双方认可的默契 bond。区分这次的心情与反复确认的相处方式；疏远、和解或称呼变化沿用原话题，不按聊天时长推断亲密。有自然联想时在 tags 写4至6个具象物品、场景或活动联想词，避开泛情绪和高频词，不虚构经历。
+持续事件沿用具体 topic，只记新进展。可选 phase：进行或等待 open，解决、和好或取消 closed，相处边界 boundary，双方认可的默契 bond。相处反馈保留适用情境、例外和改口，区分这次的心情与反复确认的相处方式；疏远、和解或称呼变化沿用原话题，不按聊天时长推断亲密。有自然联想时在 tags 写4至6个具象物品、场景或活动联想词，避开泛情绪和高频词，不虚构经历。
 expressions 最多2项 {"situation":"语境","style":"表达习惯或称呼"}，有明显规律才写，排除辱骂、脏话和宣泄。
 仅 archive=true 写 threads，最多4段，每段≤165字，格式 {"text":"谁说了什么、进展、未答问题或结果","refs":["p1","u2.1","a3.1"]}。接续同时引旧段和新证据，改期、取消或解决只留最新状态，约定用原绝对日期。问题不是事实，含角色叙述的段落（narrative）只保留谁说过什么，不把推想写成已发生的事。"#;
 
@@ -616,6 +616,7 @@ impl Input<'_> {
             .into_iter()
             .collect();
         let is_private = entry.is_private
+            || matches!(entry.phase.as_deref(), Some("boundary" | "bond"))
             || explicitly_private(&crate::stickers::without_captions(&user.message.content))
             || context.is_some_and(|source| explicitly_private(&source.message.content));
         let group_summary = entry.group_summary.as_deref().map(str::trim).filter(|summary| {
@@ -721,7 +722,10 @@ impl Input<'_> {
             return None;
         }
         let base_day = day(date)?;
-        let ttl_days = 7 + i64::from(entry.importance - 3) * 7 / 2;
+        let ttl_days = match entry.phase.as_deref() {
+            Some("open") => 7 * i64::from(entry.importance - 1),
+            _ => 7 + i64::from(entry.importance - 3) * 7 / 2,
+        };
         let expires_on = super::calendar::shift(base_day, ttl_days)?.to_string();
         let tags = clean_tags(&entry.tags);
         let role_key = role.text.to_lowercase();

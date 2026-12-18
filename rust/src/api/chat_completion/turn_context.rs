@@ -117,10 +117,11 @@ pub(super) fn add_reactions(context: &mut Fields, interaction_context: &ChatInte
 pub(super) fn repeated_habit(turns: &[ChatTurnInput]) -> Option<&'static str> {
     let mut replies = turns
         .rsplit(|t| t.role == "user")
-        .filter_map(|exchange| exchange.last().filter(|t| t.role == "assistant"))
-        .map(|t| t.content.trim());
-    let last = [replies.next()?, replies.next()?, replies.next()?];
-    if last.iter().any(|s| s.is_empty()) {
+        .filter(|exchange| !exchange.is_empty());
+    let exchanges = [replies.next()?, replies.next()?, replies.next()?];
+    let first = exchanges.map(|e| e[0].content.trim());
+    let last = exchanges.map(|e| e.last().unwrap().content.trim());
+    if first.iter().chain(&last).any(|s| s.is_empty()) {
         return None;
     }
     if last.iter().all(|s| s.ends_with(['？', '?'])) {
@@ -136,17 +137,17 @@ pub(super) fn repeated_habit(turns: &[ChatTurnInput]) -> Option<&'static str> {
             "最近几次都先给了建议，看看对方这次想聊什么。",
         ),
     ] {
-        if last
+        if first
             .iter()
             .all(|s| patterns.iter().any(|prefix| s.starts_with(prefix)))
         {
             return Some(hint);
         }
     }
-    let opening: String = last[0].chars().take(6).collect();
+    let opening: String = first[0].chars().take(6).collect();
     if opening.chars().count() == 6
         && !opening.contains(['，', ',', '！', '!', '～', '~', '\n'])
-        && last.iter().all(|s| s.starts_with(&opening))
+        && first.iter().all(|s| s.starts_with(&opening))
     {
         return Some("最近开头相似，可以换个说法。");
     }
@@ -177,6 +178,15 @@ mod tests {
             serde_json::json!({"role":"user","content":"晚安","images":[{"mime_type":"image/png"}]})
         )
         .unwrap()]));
+    }
+
+    #[test]
+    fn detects_repeated_advice_across_multi_bubble_exchanges() {
+        let turns = ["一", "二", "三"].into_iter().flat_map(|tail| {
+            [("user", "嗯"), ("assistant", "你可以试试换个时间"), ("assistant", tail)]
+                .map(|(role, content)| serde_json::from_value(serde_json::json!({ "role":role, "content":content })).unwrap())
+        }).collect::<Vec<_>>();
+        assert!(repeated_habit(&turns).unwrap().contains("建议"));
     }
 
     #[test]

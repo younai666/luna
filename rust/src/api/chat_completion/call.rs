@@ -60,8 +60,8 @@ async fn context(
     let card = card_id.to_owned();
     let day = time.date_naive().to_string();
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
-    let memory = tokio::task::spawn_blocking(move || {
-        dialogue_context(
+    let task = tokio::task::spawn_blocking(move || {
+        let mut memory = dialogue_context(
             &card,
             conversation_id.as_deref(),
             retained_start,
@@ -69,12 +69,19 @@ async fn context(
             query,
             request_id,
             deadline,
-        )
-    })
-    .await
-    .map_err(|_| "通话记忆读取中断")?
-    .map_err(|_| "无法读取通话记忆")?;
-    let tail = encode_context(runtime_context(&memory, &[], false, None, None));
+        ).map_err(|_| "无法读取通话记忆")?;
+        memory.compact();
+        let timeline = private_timeline(
+            &card, time.timestamp_millis(), time.offset().local_minus_utc() / 60, None,
+        ).map_err(|_| "无法读取通话作息")?;
+        let mut fields = runtime_context(&memory, &[], false, None, None);
+        fields.insert("live_timeline".into(), timeline.note.into());
+        Ok::<_, &str>(encode_context(fields))
+    });
+    let tail = tokio::time::timeout_at(deadline.into(), task)
+        .await
+        .map_err(|_| "通话上下文读取超时")?
+        .map_err(|_| "通话记忆读取中断")??;
     Ok((system, tail))
 }
 

@@ -369,6 +369,40 @@ pub async fn send_chat_completion(
     .unwrap_or_else(|| err_reply(0, 0, "请求已取消", String::new(), ReasoningEffort::Off))
 }
 
+struct PrivateTimeline {
+    note: String,
+    attention: Option<ReplyAttention>,
+    cold: Option<Store>,
+}
+
+// Only the normal DM scheduler may use a cold snapshot to enqueue a plan.
+// Calls use the same local projection but never start a second planning job.
+fn private_timeline(
+    card: &str,
+    now: i64,
+    offset: i32,
+    gap: Option<&str>,
+) -> Result<PrivateTimeline, String> {
+    use crate::living_timeline::{advance_live_state_0token, format_live_timeline_tail, resolve_local_clock};
+    let store = Store::current().map_err(|e| e.to_string())?;
+    let state = advance_live_state_0token(&store, card, now, offset)?;
+    Ok(match state {
+        Some((plan, live)) => PrivateTimeline {
+            note: format_live_timeline_tail(now, offset, gap, &plan, &live),
+            attention: Some(live.attention_at(now)),
+            cold: (plan.generated_at_ms == 0).then_some(store),
+        },
+        None => {
+            let clock = resolve_local_clock(now, offset);
+            PrivateTimeline {
+                note: format!("当前时间：{} {}（{}）", clock.local_date, clock.hhmm, clock.weekday_label),
+                attention: None,
+                cold: Some(store),
+            }
+        }
+    })
+}
+
 #[flutter_rust_bridge::frb(ignore)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn complete_chat_internal(
@@ -598,50 +632,25 @@ pub(crate) async fn complete_chat_internal(
     } else { None };
     let mut state_attention: Option<ReplyAttention> = None;
     let mut deferred_plan = None;
-    let live_timeline_note = if !memory_command {
-        let live = Store::current()
-            .map_err(|e| e.to_string())
-            .and_then(|store| {
-                let state = crate::living_timeline::advance_live_state_0token(
-                    &store,
-                    &timeline_card.id,
-                    timeline_now_ms,
-                    timeline_offset_minutes,
-                )?;
-                if state.as_ref().is_none_or(|(p, _)| p.generated_at_ms == 0) && followup.is_none()
-                {
-                    deferred_plan = Some((store, timeline_card.clone()));
+    let live_timeline_note = if memory_command {
+        None
+    } else {
+        match private_timeline(
+            &timeline_card.id, timeline_now_ms, timeline_offset_minutes,
+            time_gap.as_ref().map(directives::TimeGapNote::elapsed_text),
+        ) {
+            Ok(snapshot) => {
+                state_attention = snapshot.attention;
+                if followup.is_none() {
+                    deferred_plan = snapshot.cold.map(|store| (store, timeline_card.clone()));
                 }
-                Ok(state)
-            });
-        match live {
-            Ok(Some((plan, live))) => {
-                state_attention = Some(live.attention_at(timeline_now_ms));
-                Some(crate::living_timeline::format_live_timeline_tail(
-                    timeline_now_ms,
-                    timeline_offset_minutes,
-                    time_gap.as_ref().map(directives::TimeGapNote::elapsed_text),
-                    &plan,
-                    &live,
-                ))
-            }
-            Ok(None) => {
-                let clock = crate::living_timeline::resolve_local_clock(
-                    timeline_now_ms,
-                    timeline_offset_minutes,
-                );
-                Some(format!(
-                    "当前时间：{} {}（{}）",
-                    clock.local_date, clock.hhmm, clock.weekday_label
-                ))
+                Some(snapshot.note)
             }
             Err(_) => {
                 memory_unavailable = true;
                 None
             }
         }
-    } else {
-        None
     };
     memory.compact();
     let mut fields = runtime_context(&memory, &quote_catalog, allow_recall, None, time_gap.as_ref());

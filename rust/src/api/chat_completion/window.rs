@@ -16,6 +16,37 @@ pub(super) fn prepare<'a>(
     system: &str,
     note: &mut Option<String>,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let window = select(turns, retained_start, capacity, system, note)?;
+    // Deduplicate only after selection. A word outside the actual provider
+    // window, an explicit quote, or another speaker is not equivalent evidence.
+    compact_observations(window, note);
+    Ok(window)
+}
+
+fn compact_observations(window: &[ChatTurnInput], note: &mut Option<String>) {
+    let Some(raw) = note.as_deref().filter(|n| n.contains("\"observations\"")) else { return };
+    let Some(mut fields) = super::decode_context(raw) else { return };
+    let Some(background) = fields.get_mut("background").and_then(|v| v.as_object_mut()) else { return };
+    let Some(items) = background.get_mut("observations").and_then(|v| v.as_array_mut()) else { return };
+    let count = items.len();
+    items.retain(|item| {
+        let Some(words) = item.as_str().and_then(|s| s.strip_prefix("用户说「"))
+            .and_then(|s| s.strip_suffix('」')) else { return true };
+        !window.iter().any(|t| t.role == "user" && t.content.trim() == words)
+    });
+    if count == items.len() { return; }
+    if items.is_empty() { background.remove("observations"); }
+    if background.is_empty() { fields.remove("background"); }
+    *note = super::encode_context(fields);
+}
+
+fn select<'a>(
+    turns: &'a [ChatTurnInput],
+    retained_start: u32,
+    capacity: usize,
+    system: &str,
+    note: &mut Option<String>,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
     let original = fit(turns, retained_start, capacity, system, note.as_deref());
     let kept = original.as_ref().map_or(0, |window| window.len());
     if kept == turns.len()
@@ -134,6 +165,22 @@ mod tests {
     fn turn(role: &str, n: usize) -> ChatTurnInput {
         serde_json::from_value(serde_json::json!({"role":role,"content":"月".repeat(n)})).unwrap()
     }
+    #[test]
+    fn covered_words_only_disappear_for_the_same_speaker_inside_the_fitted_window() {
+        let turns = [turn("user", 3000), turn("assistant", 5), turn("user", 6)];
+        let visible = format!("用户说「{}」", turns[2].content);
+        let role = format!("用户说「{}」", turns[1].content);
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert("background".into(), serde_json::json!({
+                "observations":[visible,role], "earlier_user_words":[turns[2].content]
+            }));
+        }));
+        prepare(&turns, 0, 2048, "", &mut note).unwrap();
+        let fields = super::super::decode_context(note.as_deref().unwrap()).unwrap();
+        assert_eq!(fields["background"]["observations"],serde_json::json!([role]));
+        assert_eq!(fields["background"]["earlier_user_words"][0], turns[2].content);
+    }
+
     #[test]
     fn pressure_removes_only_style_and_only_when_it_recovers_a_turn() {
         let turns = [

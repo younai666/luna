@@ -3351,6 +3351,25 @@ fn archive_replaces_only_grounded_continuations_and_keeps_questions_out_of_facts
 }
 
 #[test]
+fn later_feedback_and_self_updates_supersede_only_their_own_topic() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    store.ensure_role(CARD).unwrap();
+    store.write_with(|db| {
+        db.execute_batch("INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on)
+            VALUES ('moon','nickname',1,0,'称呼','','都叫小月','a','',4,1,1,1,'2026-12-02','2026-12-02'),
+            ('moon','limit',0,0,'称呼','','当着同事别叫小月','b','',4,2,2,2,'2026-12-02','2026-12-02'),
+            ('moon','start',2,0,'围巾','__self__','在织围巾','c','',4,3,3,3,'2026-12-02','2026-12-02'),
+            ('moon','done',2,0,'围巾','__self__','织完围巾了','d','',4,4,4,4,'2026-12-02','2026-12-02');
+            INSERT INTO note_context(card_id,note_id,phase) VALUES ('moon','nickname','bond'),('moon','limit','boundary'),('moon','start','open'),('moon','done','closed');")?;
+        Ok(())
+    }).unwrap();
+    let lines = store.context(CARD,None,0,"2026-12-03","今天呢").unwrap().recent_background.join(" ");
+    assert!(lines.contains("当着同事别叫小月") && !lines.contains("都叫小月"), "{lines}");
+    assert!(lines.contains("你的近况，已结束") && lines.contains("织完围巾了") && !lines.contains("在织围巾"), "{lines}");
+}
+
+#[test]
 fn old_shared_experience_survives_chatter_but_not_a_correction_or_archive() {
     let fixture = Fixture::new();
     let store = fixture.open();

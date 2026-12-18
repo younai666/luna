@@ -21,12 +21,15 @@ impl Continuity {
 // A later event supersedes prior states, not timeless facts sharing its topic.
 // `before` is a SQL parameter, never user text.
 pub(super) fn current_state(before: &str) -> String {
-    format!("((m.event_on IS NULL AND m.expires_on IS NULL AND NOT EXISTS (
+    format!("((m.kind<>2 AND m.event_on IS NULL AND m.expires_on IS NULL AND NOT EXISTS (
                 SELECT 1 FROM note_context x WHERE x.card_id=m.card_id AND x.note_id=m.note_id
-                AND x.phase IN ('open','closed','boundary'))) OR NOT EXISTS (SELECT 1 FROM memories n INDEXED BY memories_by_topic JOIN note_context v USING(card_id,note_id)
-                WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject AND n.kind=m.kind
+                AND x.phase IN ('open','closed','boundary','bond'))) OR NOT EXISTS (
+                SELECT 1 FROM memories n INDEXED BY memories_by_topic LEFT JOIN note_context v USING(card_id,note_id)
+                WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject
                 AND n.retired=0 AND n.archived=0 AND n.source_scope='dm' AND n.source_at_ms<{before}
-                AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id) AND v.phase IN ('open','closed','boundary')))")
+                AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id)
+                AND ((n.kind=m.kind AND (m.kind=2 OR v.phase IN ('open','closed','boundary','bond')))
+                     OR (m.kind=1 AND v.phase='boundary'))))")
 }
 
 // One bounded stream per role. The newest grounded state wins; never feed a
@@ -46,7 +49,7 @@ pub(super) fn current(
             AND m.source_at_ms<?3 AND (m.expires_on IS NULL OR m.expires_on>=?2)
             AND (m.kind=2 OR c.phase IN ('open','closed','bond','boundary'))
             AND (c.phase IS NOT 'open' OR m.followed_up_at_ms IS NULL)
-            AND (c.phase IS NULL OR c.phase='bond' OR {current})
+            AND {current}
             ORDER BY m.source_at_ms DESC,m.row_id DESC LIMIT 32
         ), ranked AS (
             SELECT m.row_id, row_number() OVER (PARTITION BY c.phase ORDER BY
@@ -55,7 +58,7 @@ pub(super) fn current(
             WHERE c.card_id=?1 AND c.phase IN ('boundary','open') AND m.source_scope='dm'
             AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3
             AND (m.expires_on IS NULL OR m.expires_on>=?2)
-            AND (c.phase='boundary' OR (m.event_on BETWEEN ?2 AND date(?2,'+1 day') AND m.followed_up_at_ms IS NULL))
+            AND (c.phase='boundary' OR m.kind=2 OR (m.event_on BETWEEN ?2 AND date(?2,'+1 day') AND m.followed_up_at_ms IS NULL))
             AND {current}
         ), anchor AS (
             SELECT m.row_id FROM memories m JOIN note_context c USING(card_id,note_id)
@@ -90,8 +93,10 @@ pub(super) fn current(
             Some("bond") if note.role_quote.is_some() => (1, "相处片段"),
             Some("bond") if note.evidence_on.as_str() < day => (1, "过往共同经历"),
             Some("bond") => (1, "共同经历"),
-            Some("closed") => (2, "已结束，勿追问"),
+            Some("closed") if note.kind == 2 => (3, "你的近况，已结束"),
+            Some("open") if note.kind == 2 => (3, "你的近况，上次仍在进行"),
             _ if note.kind == 2 => (3, "你的近况"),
+            Some("closed") => (2, "已结束，勿追问"),
             _ => (2, "尚未结束，结果未知"),
         };
         if counts[bucket] >= 2 {
