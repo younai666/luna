@@ -134,9 +134,15 @@ async fn lazy_daily_plan_and_0token_slot_progression() {
 
     // Evening 20:00 via pure 0-token advance -> updates live state cleanly.
     let t3 = ts_ms(2026, 12, 5, 20, 0);
-    let (_, live3) = advance_live_state_0token(&store, &card.id, t3, 8 * 60)
+    let call = store.read_with(|db| {
+        crate::living_timeline::call_timeline_note(db, &card.id, t3, 8 * 60)
+    }).unwrap();
+    assert!(call.contains("淮海路步道"));
+    assert_eq!(load_live_state(&store, &card.id).unwrap().unwrap(), live2);
+    let (plan3, live3) = advance_live_state_0token(&store, &card.id, t3, 8 * 60)
         .unwrap()
         .unwrap();
+    assert_eq!(call, crate::living_timeline::format_live_timeline_tail(t3, 8 * 60, None, &plan3, &live3));
     assert_eq!(live3.location, "淮海路步道");
     assert_eq!(load_live_state(&store, &card.id).unwrap().unwrap().location, "淮海路步道");
 

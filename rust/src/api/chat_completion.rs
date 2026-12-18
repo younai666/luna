@@ -377,7 +377,7 @@ struct PrivateTimeline {
 }
 
 // Only the normal DM scheduler may use a cold snapshot to enqueue a plan.
-// Calls use the same local projection but never start a second planning job.
+// Calls read the same slot through living_timeline::call_timeline_note.
 fn private_timeline(
     card: &str,
     now: i64,
@@ -396,7 +396,7 @@ fn private_timeline(
         None => {
             let clock = resolve_local_clock(now, offset);
             PrivateTimeline {
-                note: format!("当前时间：{} {}（{}）", clock.local_date, clock.hhmm, clock.weekday_label),
+                note: clock.label(),
                 attention: None,
                 cold: Some(store),
             }

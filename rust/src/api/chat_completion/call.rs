@@ -71,11 +71,14 @@ async fn context(
             deadline,
         ).map_err(|_| "无法读取通话记忆")?;
         memory.compact();
-        let timeline = private_timeline(
-            &card, time.timestamp_millis(), time.offset().local_minus_utc() / 60, None,
-        ).map_err(|_| "无法读取通话作息")?;
+        let timeline = Store::read_current_with_deadline(deadline, |conn| {
+            let tx = conn.unchecked_transaction()?;
+            crate::living_timeline::call_timeline_note(
+                &tx, &card, time.timestamp_millis(), time.offset().local_minus_utc() / 60,
+            )
+        }).map_err(|_| "无法读取通话作息")?;
         let mut fields = runtime_context(&memory, &[], false, None, None);
-        fields.insert("live_timeline".into(), timeline.note.into());
+        fields.insert("live_timeline".into(), timeline.into());
         Ok::<_, &str>(encode_context(fields))
     });
     let tail = tokio::time::timeout_at(deadline.into(), task)

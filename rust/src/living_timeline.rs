@@ -263,6 +263,12 @@ pub(crate) struct LocalClock {
     pub hhmm: String,
 }
 
+impl LocalClock {
+    pub(crate) fn label(&self) -> String {
+        format!("当前时间：{} {}（{}）", self.local_date, self.hhmm, self.weekday_label)
+    }
+}
+
 pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalClock {
     let clamped_offset = offset_minutes.clamp(-12 * 60, 14 * 60);
     let offset = FixedOffset::east_opt(clamped_offset * 60)
@@ -663,18 +669,17 @@ fn apply_recovery(plan: &mut DailyPlan, rest_from: u16, wake_at: u16) {
     plan.slots = slots;
 }
 
-fn project_live(
-    conn: &Connection,
+fn slot_state(
     plan: &DailyPlan,
     clock: &LocalClock,
-    previous: Option<LiveCharacterState>,
+    previous: Option<&LiveCharacterState>,
     mut context: LiveContext,
     now_ms: i64,
-) -> DbResult<LiveCharacterState> {
+) -> LiveCharacterState {
     let slot_index = find_slot_index(&plan.slots, clock.minute_of_day);
     let slot = &plan.slots[slot_index];
     context.condition = slot.condition;
-    let mut live = LiveCharacterState {
+    LiveCharacterState {
         card_id: plan.card_id.clone(),
         local_date: plan.local_date.clone(),
         location: slot.location.clone(),
@@ -683,10 +688,36 @@ fn project_live(
         slot_index,
         source: slot.source,
         updated_at_ms: previous
-            .as_ref()
             .map_or(now_ms, |state| state.updated_at_ms),
         context,
+    }
+}
+
+// Calls may be interrupted or superseded while a worker is reading. Project
+// the same slot as a DM without taking a writer lock or advancing the clock.
+pub(crate) fn call_timeline_note(
+    conn: &Connection, card: &str, now: i64, offset: i32,
+) -> DbResult<String> {
+    let clock = resolve_local_clock(now, offset);
+    let Some(mut plan) = read_plan(conn, card, &clock.local_date)? else {
+        return Ok(clock.label());
     };
+    let previous = read_live(conn, card)?;
+    let context = previous.as_ref().map_or_else(LiveContext::default, |live| live.context.clone());
+    apply_night_chat(&mut plan, &context, now, offset);
+    let live = slot_state(&plan, &clock, previous.as_ref(), context, now);
+    Ok(format_live_timeline_tail(now, offset, None, &plan, &live))
+}
+
+fn project_live(
+    conn: &Connection,
+    plan: &DailyPlan,
+    clock: &LocalClock,
+    previous: Option<LiveCharacterState>,
+    context: LiveContext,
+    now_ms: i64,
+) -> DbResult<LiveCharacterState> {
+    let mut live = slot_state(plan, clock, previous.as_ref(), context, now_ms);
     if previous.as_ref() != Some(&live) && live.updated_at_ms <= now_ms {
         live.updated_at_ms = now_ms;
         write_live(conn, &live)?;
@@ -1529,10 +1560,7 @@ pub(crate) fn format_live_timeline_tail(
     live: &LiveCharacterState,
 ) -> String {
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    let mut line1 = format!(
-        "当前时间：{} {}（{}）",
-        clock.local_date, clock.hhmm, clock.weekday_label
-    );
+    let mut line1 = clock.label();
     if let Some(gap) = elapsed_gap.filter(|g| !g.trim().is_empty()) {
         line1.push_str(&format!("｜距上次对话：{gap}"));
     }
