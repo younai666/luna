@@ -1,0 +1,878 @@
+use super::*;
+
+fn register_job(
+    store: &Store,
+    job_id: &str,
+    meta: &DetachedJobMetadata,
+) -> Result<(), String> {
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO detached_jobs(
+                    job_id, kind, card_id, conversation_id, reply_turn_id,
+                    status, created_at_ms, updated_at_ms
+                 ) VALUES(?1,?2,?3,?4,?5,'running',?6,?6)",
+                params![
+                    job_id,
+                    meta.kind,
+                    meta.card_id.as_deref().unwrap_or_default(),
+                    meta.conversation_id.as_deref().unwrap_or_default(),
+                    meta.reply_turn_id,
+                    now_ms(),
+                ],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn get_detached_job_status_internal(
+    store: &Store,
+    job_id: &str,
+) -> Result<Option<DetachedJobStatusDto>, String> {
+    store
+        .read_with(|conn| {
+            conn.prepare_cached(
+                "SELECT job_id, kind, card_id, conversation_id, reply_turn_id,
+                        status, error_message, created_at_ms, updated_at_ms
+                 FROM detached_jobs WHERE job_id=?1",
+            )?
+            .query_row([job_id], |r| {
+                Ok(DetachedJobStatusDto {
+                    job_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    card_id: r.get(2)?,
+                    conversation_id: r.get(3)?,
+                    reply_turn_id: r.get(4)?,
+                    status: r.get(5)?,
+                    error_message: r.get(6)?,
+                    created_at_ms: r.get(7)?,
+                    updated_at_ms: r.get(8)?,
+                })
+            })
+            .optional()
+            .map_err(Into::into)
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn list_active_detached_jobs_internal(
+    store: &Store,
+) -> Result<Vec<DetachedJobStatusDto>, String> {
+    store
+        .read_with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT job_id, kind, card_id, conversation_id, reply_turn_id,
+                        status, error_message, created_at_ms, updated_at_ms
+                 FROM detached_jobs WHERE status='running' ORDER BY created_at_ms ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(DetachedJobStatusDto {
+                    job_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    card_id: r.get(2)?,
+                    conversation_id: r.get(3)?,
+                    reply_turn_id: r.get(4)?,
+                    status: r.get(5)?,
+                    error_message: r.get(6)?,
+                    created_at_ms: r.get(7)?,
+                    updated_at_ms: r.get(8)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct WireImageRequest {
+    prompt: String,
+    #[serde(default)]
+    is_gif: bool,
+    #[serde(default)]
+    reference_image: Option<ChatImageInput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DetachedJobMetadata {
+    #[serde(default)]
+    ready_to_type_ms: Option<i64>,
+    #[serde(default = "default_job_kind")]
+    kind: String,
+    #[serde(default)]
+    card_id: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    reply_turn_id: Option<String>,
+    request_id: Option<u32>,
+    request_process_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DetachedJobInput {
+    #[serde(flatten)]
+    meta: DetachedJobMetadata,
+    #[serde(default)]
+    attention: ReplyAttention,
+    user_text: Option<String>,
+    #[serde(default)]
+    user_message_id: Option<String>,
+    #[serde(default)]
+    user_sent_at_ms: Option<i64>,
+    #[serde(default)]
+    user_asked_for_gif: bool,
+    #[serde(default)]
+    retained_start: u32,
+    #[serde(default)]
+    system_prompt_override: Option<String>,
+    #[serde(default)]
+    local_time: Option<String>,
+    #[serde(default = "default_offset_minutes")]
+    local_offset_minutes: i32,
+    #[serde(default = "default_true")]
+    auto_generate_image: bool,
+    #[serde(default)]
+    messages: Vec<ChatTurnInput>,
+    #[serde(default)]
+    interaction_context: ChatInteractionContextDto,
+    #[serde(default)]
+    time_context: Option<ChatTimeContextDto>,
+    #[serde(default)]
+    image_request: Option<WireImageRequest>,
+}
+
+#[test]
+fn detached_input_preserves_legacy_defaults_and_quote_sources() {
+    let input: DetachedJobInput = serde_json::from_value(serde_json::json!({
+        "messages": [{"role":"user"}, {"role":"assistant","reply_quotes":[
+            {"after_bytes":0,"source":" Model ","text":"a"},
+            {"after_bytes":0,"source":"USER","text":"b"},
+            {"after_bytes":0,"source":"recalled","text":"c"},
+            {"after_bytes":0,"source":"unknown","text":"d"}
+        ]}], "time_context":{}
+    }))
+    .unwrap();
+    assert!(input.messages[0].images.is_empty() && input.messages[0].content.is_empty());
+    assert_eq!(
+        input.interaction_context,
+        ChatInteractionContextDto::default()
+    );
+    assert_eq!(input.time_context, Some(ChatTimeContextDto::default()));
+    let quotes = input.messages[1].reply_quotes.as_ref().unwrap();
+    assert!(quotes.iter().all(|q| q.image_count == 0));
+    assert_eq!(
+        quotes.iter().map(|q| q.source).collect::<Vec<_>>(),
+        [
+            ReplyQuoteSource::Assistant,
+            ReplyQuoteSource::User,
+            ReplyQuoteSource::Recalled,
+            ReplyQuoteSource::Unavailable
+        ]
+    );
+    assert!(serde_json::from_str::<ChatTurnInput>("{}").is_err());
+}
+
+fn default_job_kind() -> String {
+    "chat_reply".to_owned()
+}
+fn default_offset_minutes() -> i32 {
+    8 * 60
+}
+fn default_true() -> bool {
+    true
+}
+
+impl From<String> for ReplyQuoteSource {
+    fn from(raw: String) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "user" => Self::User,
+            "assistant" | "model" => Self::Assistant,
+            "recalled" => Self::Recalled,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct DetachedJobResultJson {
+    #[serde(default)]
+    pub resumed: bool,
+    #[serde(default)]
+    pub next_wake_epoch_ms: Option<i64>,
+    #[serde(default)]
+    pub delivery_timing: Vec<ReplyDeliveryTiming>,
+    pub ok: bool,
+    pub job_id: String,
+    pub status: String,
+    pub card_id: String,
+    pub conversation_id: String,
+    pub reply_turn_id: Option<String>,
+    pub event_id: String,
+    pub display_name: String,
+    pub avatar_path: String,
+    pub bubbles: Vec<String>,
+    pub post_image_bubbles: Vec<String>,
+    pub reaction_emoji: Option<String>,
+    pub reply_to_message_id: Option<String>,
+    pub segment_quotes: Vec<ReplySegmentQuoteDto>,
+    pub recall_directive: Option<RecallDirectiveDto>,
+    pub typing_rhythm: String,
+    pub generated_image_path: Option<String>,
+    #[serde(default)]
+    pub sticker: Option<StickerMediaDto>,
+    pub generated_image_mime: Option<String>,
+    pub generated_image_is_sprite_sheet: bool,
+    pub error_message: String,
+}
+
+const JOBS_DIR: &str = "luna_detached_jobs";
+
+fn read_job<T: serde::de::DeserializeOwned>(root: &Path, job_id: &str) -> Result<T, String> {
+    if job_id.is_empty() || job_id.len() > 100 ||
+        !job_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err("后台任务 ID 无效".into());
+    }
+    let file = fs::File::open(root.join(JOBS_DIR).join(format!("{job_id}.json")))
+        .map_err(|e| format!("无法读取后台任务：{e}"))?;
+    serde_json::from_reader(BufReader::new(file)).map_err(|e| format!("无法解析后台任务：{e}"))
+}
+
+#[test]
+fn detached_payload_reads_large_context_and_private_image_files() {
+    let root = std::env::temp_dir().join(unique_id("luna_job_test"));
+    let job_id = "job_large";
+    let directory = root.join(JOBS_DIR).join(job_id);
+    fs::create_dir_all(&directory).unwrap();
+    let first = directory.join("first.png");
+    let second = directory.join("second.jpg");
+    fs::write(&first, [0x89, 0x50, 0x4e, 0x47]).unwrap();
+    fs::write(&second, [0xff, 0xd8, 0xff]).unwrap();
+    let body = "长截图的背景资料。".repeat(50_000);
+    let json = serde_json::to_vec(&serde_json::json!({"messages": [{"role": "user", "content": body, "images": [
+        {"mime_type":"image/png", "file_path": first},
+        {"mime_type":"image/jpeg", "file_path": second},
+        {"mime_type":"image/png", "base64_data":"YQ=="}
+    ]}]})).unwrap();
+    fs::write(root.join(JOBS_DIR).join("job_large.json"), &json).unwrap();
+    assert!(json.len() > 1_048_576);
+    let mut input: DetachedJobInput = read_job(&root, job_id).unwrap();
+    assert_eq!(input.messages[0].content, body);
+    let images = &mut input.messages[0].images;
+    prepare_images(&root, job_id, images.iter_mut()).unwrap();
+    assert_eq!(images.iter().map(|image| image.base64_data.as_str()).collect::<Vec<_>>(), ["iVBORw==", "/9j/", "YQ=="]);
+    assert!(images.iter().all(|image| image.file_path.is_none()));
+    let outside = root.join("outside.png");
+    fs::write(&outside, b"outside").unwrap();
+    images[0].file_path = Some(outside.to_string_lossy().into_owned());
+    assert!(prepare_images(&root, job_id, images.iter_mut()).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+pub(crate) fn register_detached_job(data_dir: &str, job_id: &str) -> Result<Option<i64>, String> {
+    ensure_headless_storage(data_dir)?;
+    let store = Store::current().map_err(|e| e.to_string())?;
+    let meta: DetachedJobMetadata = read_job(Path::new(data_dir), job_id)?;
+    register_job(&store, job_id, &meta)?;
+    Ok(meta.ready_to_type_ms)
+}
+
+fn set_job_terminal(store: &Store, job_id: &str, status: &str, error: &str) -> Result<(), String> {
+    store.write_with(|tx| {
+        if status == "canceled" {
+            tx.execute(
+                "UPDATE background_inbox SET consumed=1 WHERE event_id=(
+                    SELECT result_json FROM detached_jobs WHERE job_id=?1)",
+                [job_id],
+            )?;
+        }
+        tx.execute(
+            "UPDATE detached_jobs SET status=?2,error_message=?3,updated_at_ms=?4
+             WHERE job_id=?1 AND (status='running' OR (?2='canceled' AND status='completed'))",
+            params![job_id, status, error, now_ms()],
+        )?;
+        Ok(())
+    }).map_err(|e| e.to_string())
+}
+
+pub(crate) fn stop_detached_job(data_dir: &str, job_id: &str, error: &str) -> Result<(), String> {
+    ensure_headless_storage(data_dir)?;
+    let store = Store::current().map_err(|e| e.to_string())?;
+    let status = if error.is_empty() { "canceled" } else { "failed" };
+    set_job_terminal(&store, job_id, status, error)
+}
+
+static ACTIVE_JOBS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct ActiveJob<'a>(&'a str);
+
+impl<'a> ActiveJob<'a> {
+    fn claim(job_id: &'a str) -> Option<Self> {
+        ACTIVE_JOBS.lock().expect("detached job registry").insert(job_id.to_owned())
+            .then(|| Self(job_id))
+    }
+}
+
+impl Drop for ActiveJob<'_> {
+    fn drop(&mut self) {
+        ACTIVE_JOBS.lock().expect("detached job registry").remove(self.0);
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum DetachedJobExecution {
+    Reply(Box<DetachedJobResultJson>),
+    State { status: String, ok: bool, error_message: String },
+}
+
+impl DetachedJobExecution {
+    fn state(status: &str, error: String) -> Self {
+        Self::State { status: status.into(), ok: status == "completed", error_message: error }
+    }
+}
+
+fn recover_job(store: &Store, job_id: &str) -> Result<Option<DetachedJobExecution>, String> {
+    type Receipt = (String, String, String, Option<String>);
+    let receipt: Option<Receipt> = store.read_with(|conn| {
+        conn.query_row(
+            "SELECT j.status,j.error_message,j.result_json,i.payload_json FROM detached_jobs j
+             LEFT JOIN background_inbox i ON i.event_id=j.result_json AND i.consumed=0
+             WHERE j.job_id=?1 AND j.status<>'running'", [job_id],
+             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).optional().map_err(Into::into)
+    }).map_err(|e| e.to_string())?;
+    let Some((status, error, legacy_result, json)) = receipt else { return Ok(None) };
+    if status != "completed" {
+        return Ok(Some(DetachedJobExecution::state(&status, error)));
+    }
+    let mut reply = if let Some(json) = json {
+        let payload: InboxPayload = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let Some((card, _)) = character_reply_context(Some(&payload.card_id)) else {
+            return Ok(Some(DetachedJobExecution::state(&status, error)));
+        };
+        detached_result(job_id, display_name_for_card(&card), card.avatar_path, payload)
+    } else if legacy_result.starts_with('{') {
+        let mut reply: DetachedJobResultJson = serde_json::from_str(&legacy_result).map_err(|e| e.to_string())?;
+        // Old receipts may outlive their consumed inbox rows.
+        reply.delivery_timing.clear();
+        reply
+    } else {
+        return Ok(Some(DetachedJobExecution::state(&status, error)));
+    };
+    reply.resumed = true;
+    Ok(Some(DetachedJobExecution::Reply(Box::new(reply))))
+}
+
+pub(crate) async fn execute_detached_job(data_dir: &str, job_id: &str) -> Result<DetachedJobExecution, String> {
+    ensure_headless_storage(data_dir)?;
+    let store = Store::current().map_err(|e| e.to_string())?;
+    let Some(_claim) = ActiveJob::claim(job_id) else {
+        return Ok(DetachedJobExecution::state("in_flight", String::new()));
+    };
+    if let Some(result) = recover_job(&store, job_id)? {
+        return Ok(result);
+    }
+    let root = Path::new(data_dir);
+    let result = async {
+        let input: DetachedJobInput = read_job(root, job_id)?;
+        register_job(&store, job_id, &input.meta)?;
+        let request = input.meta.bound_request();
+        // Wrapping the full operation also cancels time spent queued behind a
+        // role's other work. The final SQLite commit shares this request lock.
+        match request_tasks::run(request, execute_registered_job(&store, job_id, input, root, request)).await {
+            Some(Ok(Some(reply))) => Ok(DetachedJobExecution::Reply(Box::new(reply))),
+            Some(Err(error)) => Err(error),
+            Some(Ok(None)) | None => {
+                set_job_terminal(&store, job_id, "canceled", "")?;
+                Ok(DetachedJobExecution::state("canceled", String::new()))
+            }
+        }
+    }.await;
+    if let Err(error) = &result {
+        set_job_terminal(&store, job_id, "failed", error)?;
+    }
+    result
+}
+
+#[test]
+fn duplicate_claim_does_not_release_the_owner() {
+    let job_id = "job_claim_fixture";
+    let owner = ActiveJob::claim(job_id).unwrap();
+    assert!(ActiveJob::claim(job_id).is_none());
+    assert!(ActiveJob::claim(job_id).is_none());
+    drop(owner);
+    assert!(ActiveJob::claim(job_id).is_some());
+}
+
+impl DetachedJobMetadata {
+    fn bound_request(&self) -> Option<u32> {
+        self.request_id.filter(|_| self.request_process_id.as_deref() == Some(request_tasks::process_id()))
+    }
+}
+
+fn prepare_images<'a>(
+    root: &Path, job_id: &str, images: impl Iterator<Item = &'a mut ChatImageInput>,
+) -> Result<(), String> {
+    let mut remaining = MAX_REQUEST_BASE64_BYTES;
+    let mut private_root = None;
+    for image in images {
+        if let Some(path) = image.file_path.take() {
+            if private_root.is_none() {
+                private_root = Some(root.join(JOBS_DIR).join(job_id).canonicalize()
+                    .map_err(|e| format!("无法读取任务图片目录：{e}"))?);
+            }
+            let canonical = fs::canonicalize(path).map_err(|e| format!("无法读取任务图片：{e}"))?;
+            if !canonical.starts_with(private_root.as_ref().unwrap()) || !canonical.is_file() {
+                return Err("任务图片不在私有任务目录内".into());
+            }
+            let file = fs::File::open(canonical).map_err(|e| format!("无法打开任务图片：{e}"))?;
+            let max_bytes = remaining.min(MAX_IMAGE_BASE64_CHARS) / 4 * 3;
+            image.base64_data = encode_downloaded_image(file, max_bytes)?.1;
+        }
+        remaining = remaining.checked_sub(image.base64_data.len()).ok_or("任务图片总量超出限制")?;
+    }
+    Ok(())
+}
+
+async fn execute_registered_job(
+    store: &Store, job_id: &str, mut input: DetachedJobInput, data_root: &Path, request: Option<u32>,
+) -> Result<Option<DetachedJobResultJson>, String> {
+    // Old queued work may still carry a foreground-only continuation.
+    if input.meta.kind == "short_followup" || input.interaction_context.short_followup.is_some() {
+        return Ok(None);
+    }
+    let (card, _) = character_reply_context(input.meta.card_id.as_deref())
+        .ok_or_else(|| "该会话的角色卡已删除".to_string())?;
+    let card_id = card.id.clone();
+    let display_name = display_name_for_card(&card);
+    let created_ms = now_ms();
+    let user_sent_at = input.user_sent_at_ms.unwrap_or(created_ms);
+    let next_wake = record_user_activity_internal(
+        store, &card_id, user_sent_at, input.local_offset_minutes, secure_random_u64(),
+    )?;
+    let lock = role_flight_lock(&card_id);
+    let _guard = lock.lock().await;
+    if input.meta.kind == "quick_reply" {
+        let text = input.user_text.as_deref().ok_or("缺少快捷回复内容")?;
+        return execute_quick_reply(
+            store, job_id, data_root, card, text, user_sent_at, input.local_offset_minutes, next_wake,
+        ).await;
+    }
+    let conversation_id = input.meta.conversation_id.take().filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("chat_{card_id}"));
+
+    if input.meta.kind == "image_gen" {
+        let mut req = input.image_request.ok_or("缺少生图请求参数")?;
+        prepare_images(data_root, job_id, req.reference_image.iter_mut())?;
+        let cid = card_id.clone();
+        let img_res = tokio::task::spawn_blocking(move || {
+            generate_luna_image(req.prompt, req.is_gif, req.reference_image, None, Some(cid))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let done_ms = now_ms();
+        let (event_prefix, path, mime, error) = if img_res.ok {
+            let path = save_generated_image_file(
+                data_root,
+                &conversation_id,
+                &img_res.mime_type,
+                &img_res.base64_data,
+            )?;
+            (
+                "evt_img",
+                Some(path),
+                Some(img_res.mime_type),
+                String::new(),
+            )
+        } else {
+            ("evt_img_err", None, None, img_res.error_message)
+        };
+        let mut payload = InboxPayload {
+            group: None,
+            delivery_timing: Vec::new(),
+            silent_completion: false,
+            followup_delay_sec: None,
+            followup_sustain: None,
+            event_id: unique_id(event_prefix),
+            kind: "detached_image".into(),
+            card_id,
+            conversation_id,
+            reply_turn_id: input.meta.reply_turn_id,
+            user_message_id: input.user_message_id,
+            user_text: None,
+            user_sent_at_ms: input.user_sent_at_ms,
+            voice_requested: None,
+            ai_segments: Vec::new(),
+            post_image_segments: Vec::new(),
+            reaction_emoji: None,
+            reply_to_message_id: None,
+            segment_quotes: Vec::new(),
+            recall_directive: None,
+            typing_rhythm: "Steady".into(),
+            generated_image_path: path,
+            sticker: None,
+            generated_image_mime: mime,
+            generated_image_is_sprite_sheet: img_res.ok && img_res.is_sprite_sheet_for_gif,
+            image_failed: !img_res.ok,
+            cached_input_tokens: None,
+            total_input_tokens: None,
+            created_at_ms: done_ms,
+            local_offset_minutes: input.local_offset_minutes,
+            ok: img_res.ok,
+            error_message: error,
+        };
+        payload.schedule(store, input.attention, created_ms)?;
+        return finish_detached_job(store, job_id, display_name, card.avatar_path, payload, request);
+    }
+
+    // Default: `"chat_reply"`
+    let mut interaction_ctx = input.interaction_context;
+    if interaction_ctx.single_user_message_id.is_none() {
+        interaction_ctx.single_user_message_id = input.user_message_id.clone();
+    }
+    let local_time = input
+        .local_time
+        .or_else(|| Some(rfc3339_from_ms(created_ms, input.local_offset_minutes)));
+
+    prepare_images(data_root, job_id, input.messages.iter_mut().flat_map(|turn| &mut turn.images))?;
+    let reply = complete_chat_internal(
+        input.messages,
+        Some(conversation_id.clone()),
+        input.retained_start,
+        input.system_prompt_override,
+        None,
+        Some(card_id.clone()),
+        interaction_ctx,
+        local_time,
+        input.time_context,
+        request,
+    )
+    .await;
+
+    let outcome = if reply.ok && input.auto_generate_image {
+        if let Some(img_req) = reply.image_gen_request.clone() {
+            let is_gif = img_req.is_gif || input.user_asked_for_gif;
+            resolve_detached_image(
+                data_root,
+                &conversation_id,
+                card_id.clone(),
+                img_req.prompt,
+                is_gif,
+            )
+            .await
+        } else {
+            DetachedImageOutcome::default()
+        }
+    } else {
+        DetachedImageOutcome::default()
+    };
+
+    let done_ms = now_ms();
+    let event_id = unique_id("evt_rep");
+    let rhythm_str = typing_rhythm_label(reply.typing_rhythm).to_owned();
+    let quotes = reply.segment_quotes.unwrap_or_default();
+    let recall = reply.recall_directive;
+
+    let mut payload = InboxPayload {
+        group: None,
+        delivery_timing: Vec::new(),
+        silent_completion: reply.silent_completion,
+        followup_delay_sec: reply.followup_delay_sec,
+        followup_sustain: reply.followup_sustain,
+        event_id,
+        kind: "detached_reply".to_owned(),
+        card_id,
+        conversation_id,
+        reply_turn_id: input.meta.reply_turn_id,
+        user_message_id: input.user_message_id,
+        user_text: None,
+        user_sent_at_ms: input.user_sent_at_ms,
+        voice_requested: reply.voice_requested,
+        ai_segments: reply.segments,
+        post_image_segments: reply.post_image_segments,
+        reaction_emoji: reply.reaction_emoji,
+        reply_to_message_id: reply.reply_to_message_id,
+        segment_quotes: quotes,
+        recall_directive: recall,
+        typing_rhythm: rhythm_str,
+        generated_image_path: outcome.path,
+        sticker: reply.sticker,
+        generated_image_mime: outcome.mime,
+        generated_image_is_sprite_sheet: outcome.is_sprite_sheet,
+        image_failed: outcome.failed,
+        cached_input_tokens: reply.cached_input_tokens,
+        total_input_tokens: reply.total_input_tokens,
+        created_at_ms: done_ms,
+        local_offset_minutes: input.local_offset_minutes,
+        ok: reply.ok,
+        error_message: reply.error_message,
+    };
+    payload.schedule(
+        store,
+        input.attention,
+        input.meta.ready_to_type_ms.unwrap_or(created_ms),
+    )?;
+    finish_detached_job(store, job_id, display_name, card.avatar_path, payload, request)
+}
+
+fn finish_detached_job(
+    store: &Store,
+    job_id: &str,
+    display_name: String,
+    avatar_path: String,
+    payload: InboxPayload,
+    request: Option<u32>,
+) -> Result<Option<DetachedJobResultJson>, String> {
+    let event_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let status = if payload.ok { "completed" } else { "failed" };
+    let result = store
+        .write(request, |tx| {
+            // Store only a receipt. The inbox remains the source of the result
+            // payload and is also where GIF finalization updates its path.
+            let updated = tx.execute(
+                "UPDATE detached_jobs SET status=?2,error_message=?3,result_json=?4,updated_at_ms=?5
+                 WHERE job_id=?1 AND status='running'",
+                params![job_id, status, payload.error_message, payload.event_id, payload.created_at_ms],
+            )?;
+            if updated == 1 { write_inbox_event(tx, &payload, &event_json)?; }
+            Ok(updated == 1)
+        });
+    if !matches!(result, Ok(true)) {
+        if let Some(path) = &payload.generated_image_path {
+            let _ = fs::remove_file(path);
+        }
+    }
+    match result {
+        Ok(true) => Ok(Some(detached_result(job_id, display_name, avatar_path, payload))),
+        Ok(false) => Ok(None),
+        Err(_) if request_tasks::cancelled(request) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(super) fn detached_result(
+    job_id: &str,
+    display_name: String,
+    avatar_path: String,
+    mut payload: InboxPayload,
+) -> DetachedJobResultJson {
+    payload.clean_assistant_text();
+    DetachedJobResultJson {
+        resumed: false,
+        next_wake_epoch_ms: None,
+        delivery_timing: payload.delivery_timing,
+        ok: payload.ok,
+        job_id: job_id.to_owned(),
+        status: if payload.ok { "completed" } else { "failed" }.to_owned(),
+        card_id: payload.card_id,
+        conversation_id: payload.conversation_id,
+        reply_turn_id: payload.reply_turn_id,
+        event_id: payload.event_id,
+        display_name,
+        avatar_path,
+        bubbles: payload.ai_segments,
+        post_image_bubbles: payload.post_image_segments,
+        reaction_emoji: payload.reaction_emoji,
+        reply_to_message_id: payload.reply_to_message_id,
+        segment_quotes: payload.segment_quotes,
+        recall_directive: payload.recall_directive,
+        typing_rhythm: payload.typing_rhythm,
+        generated_image_path: payload.generated_image_path,
+        sticker: payload.sticker,
+        generated_image_mime: payload.generated_image_mime,
+        generated_image_is_sprite_sheet: payload.generated_image_is_sprite_sheet,
+        error_message: payload.error_message,
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "existing headless quick-reply dispatch inputs")]
+async fn execute_quick_reply(
+    store: &Store,
+    job_id: &str,
+    data_root: &Path,
+    card: crate::api::provider_config::CharacterCardDto,
+    user_text: &str,
+    user_sent_at_ms: i64,
+    local_offset_minutes: i32,
+    next_wake: Option<i64>,
+) -> Result<Option<DetachedJobResultJson>, String> {
+    let trimmed_text = user_text.trim();
+    if trimmed_text.is_empty() {
+        return Err("快捷回复内容不能为空".to_string());
+    }
+    let display_name = display_name_for_card(&card);
+
+    let clock = crate::living_timeline::resolve_local_clock(user_sent_at_ms, local_offset_minutes);
+    let role_ctx = store
+        .role_context_for_proactive(&card.id, &clock.local_date, user_sent_at_ms, 14)
+        .map_err(|e| e.to_string())?;
+    let conversation_id = role_ctx
+        .conversation_id
+        .clone()
+        .unwrap_or_else(|| format!("chat_proactive_{}", card.id));
+
+    let user_message_id = format!("msg_{job_id}");
+    let mut turns = Vec::new();
+    let mut previous_msg_at: Option<i64> = None;
+
+    for t in &role_ctx.recent_turns {
+        let role = if t.is_user { "user" } else { "assistant" };
+        let sent_rfc =
+            (t.sent_at_ms > 0).then(|| rfc3339_from_ms(t.sent_at_ms, local_offset_minutes));
+        if t.sent_at_ms > 0 {
+            previous_msg_at = Some(t.sent_at_ms);
+        }
+        turns.push(ChatTurnInput {
+            role: role.to_owned(),
+            content: t.content.clone(),
+            images: Vec::new(),
+            reply_quotes: None,
+            reply_targets: None,
+            message_times: Some(vec![ChatMessageTimeInput {
+                after_bytes: t.content.len() as u32,
+                sent_at: sent_rfc,
+            }]),
+        });
+    }
+    for (is_user, text, ts) in pending_turns_for_card(store, &card.id)? {
+        let role = if is_user { "user" } else { "assistant" };
+        previous_msg_at = Some(ts);
+        turns.push(ChatTurnInput {
+            role: role.to_owned(),
+            content: text.clone(),
+            images: Vec::new(),
+            reply_quotes: None,
+            reply_targets: None,
+            message_times: Some(vec![ChatMessageTimeInput {
+                after_bytes: text.len() as u32,
+                sent_at: Some(rfc3339_from_ms(ts, local_offset_minutes)),
+            }]),
+        });
+    }
+
+    let current_rfc = rfc3339_from_ms(user_sent_at_ms, local_offset_minutes);
+    let prev_rfc = previous_msg_at.map(|ts| rfc3339_from_ms(ts, local_offset_minutes));
+    let is_first = turns.is_empty();
+    turns.push(ChatTurnInput {
+        role: "user".to_owned(),
+        content: trimmed_text.to_owned(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: Some(vec![ReplyTargetInput {
+            message_id: user_message_id.clone(),
+            after_bytes: trimmed_text.len() as u32,
+            photo_index: None,
+        }]),
+        message_times: Some(vec![ChatMessageTimeInput {
+            after_bytes: trimmed_text.len() as u32,
+            sent_at: Some(current_rfc.clone()),
+        }]),
+    });
+
+    let attention = advance_live_state_0token(store, &card.id, user_sent_at_ms, local_offset_minutes)?
+        .map_or(ReplyAttention::Regular, |(_, live)| live.attention_at(user_sent_at_ms))
+        .with_chat_gap(previous_msg_at.map(|at| user_sent_at_ms - at));
+    let reply = complete_chat_internal(
+        turns,
+        Some(conversation_id.clone()),
+        0,
+        None,
+        None,
+        Some(card.id.clone()),
+        ChatInteractionContextDto {
+            short_followup: None,
+            single_user_message_id: Some(user_message_id.clone()),
+            consecutive_reactions: 0,
+            last_recall_at_ms: None,
+            user_turns_since_recall: None,
+            ..Default::default()
+        },
+        Some(current_rfc.clone()),
+        Some(ChatTimeContextDto {
+            is_first_turn: is_first,
+            current_message_at: Some(current_rfc),
+            previous_message_at: prev_rfc,
+            current_user_text: trimmed_text.to_owned(),
+        }),
+        None,
+    )
+    .await;
+
+    let outcome = if reply.ok {
+        if let Some(img_req) = reply.image_gen_request.clone() {
+            resolve_detached_image(
+                data_root,
+                &conversation_id,
+                card.id.clone(),
+                img_req.prompt,
+                img_req.is_gif,
+            )
+            .await
+        } else {
+            DetachedImageOutcome::default()
+        }
+    } else {
+        DetachedImageOutcome::default()
+    };
+
+    let done_ms = now_ms();
+    let mut payload = InboxPayload {
+        group: None,
+        delivery_timing: Vec::new(),
+        silent_completion: reply.silent_completion,
+        followup_delay_sec: reply.followup_delay_sec,
+        followup_sustain: reply.followup_sustain,
+        event_id: unique_id("evt_qr"),
+        kind: "quick_reply".to_owned(),
+        card_id: card.id.clone(),
+        conversation_id,
+        reply_turn_id: Some(job_id.to_owned()),
+        user_message_id: Some(user_message_id),
+        user_text: Some(trimmed_text.to_owned()),
+        user_sent_at_ms: Some(user_sent_at_ms),
+        voice_requested: reply.voice_requested,
+        ai_segments: reply.segments,
+        post_image_segments: reply.post_image_segments,
+        reaction_emoji: reply.reaction_emoji,
+        reply_to_message_id: reply.reply_to_message_id,
+        segment_quotes: reply.segment_quotes.unwrap_or_default(),
+        recall_directive: reply.recall_directive,
+        typing_rhythm: typing_rhythm_label(reply.typing_rhythm).to_owned(),
+        generated_image_path: outcome.path,
+        sticker: reply.sticker,
+        generated_image_mime: outcome.mime,
+        generated_image_is_sprite_sheet: outcome.is_sprite_sheet,
+        image_failed: outcome.failed,
+        cached_input_tokens: reply.cached_input_tokens,
+        total_input_tokens: reply.total_input_tokens,
+        created_at_ms: done_ms,
+        local_offset_minutes,
+        ok: reply.ok,
+        error_message: reply.error_message,
+    };
+    payload.schedule(
+        store,
+        attention,
+        user_sent_at_ms + reply_reading_ms(attention, trimmed_text.chars().count() as u32, 0),
+    )?;
+
+    // Recompute next wake cleanly if proactive is enabled.
+    let pstate = load_proactive_state(store, &card.id)?;
+    let effective_wake = if pstate.enabled {
+        let plan = load_daily_plan(store, &card.id, done_ms, local_offset_minutes)?;
+        compute_next_wake_at_ms(
+            &pstate, plan.as_ref(), has_due_commitment(&role_ctx, &clock.local_date),
+            done_ms, local_offset_minutes, secure_random_u64(),
+        ).or(next_wake)
+    } else {
+        None
+    };
+
+    let mut result = finish_detached_job(store, job_id, display_name, card.avatar_path, payload, None)?;
+    if let Some(result) = &mut result {
+        result.next_wake_epoch_ms = effective_wake;
+    }
+    Ok(result)
+}

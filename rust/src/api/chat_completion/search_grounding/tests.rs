@@ -1,0 +1,476 @@
+use super::{plan as plan_current, *};
+use crate::api::chat_completion::{ChatImageInput, ReplyQuoteInput};
+
+fn turn(role: &str, text: &str) -> ChatTurnInput {
+    ChatTurnInput {
+        role: role.into(),
+        content: text.into(),
+        images: vec![],
+        reply_targets: None,
+        message_times: None,
+        reply_quotes: None,
+    }
+}
+
+fn plan(turns: &[ChatTurnInput]) -> Option<Lookup> {
+    plan_current(turns, &turns.last()?.content)
+}
+
+fn query(turns: &[ChatTurnInput]) -> SearchQuery {
+    let Some(Lookup::Explicit(query) | Lookup::Automatic(query)) = plan(turns) else {
+        panic!("expected a search")
+    };
+    query
+}
+
+#[test]
+fn screenshots_preserve_exact_terms_through_corrections_and_media() {
+    let fish = turn("user", "去搜八股鱼");
+    assert_eq!(
+        query(std::slice::from_ref(&fish)).exact_subject.as_deref(),
+        Some("八股鱼")
+    );
+    let answer = turn("assistant", "八股文就是以前八股考试的文章");
+    let corrected = turn("user", "我说的是八股鱼，不是八股文");
+    let lookup = query(&[fish, answer, corrected]);
+    assert_eq!(lookup.keywords, "八股鱼");
+    assert!(lookup.refresh);
+
+    let mut photo = turn("assistant", "给你看刚才那张图");
+    photo.images.push(ChatImageInput {
+        mime_type: "image/png".into(),
+        base64_data: "YQ==".into(),
+        file_path: None,
+        is_sticker: None,
+    });
+    let meme = turn("user", "冷崩冷崩一冷崩，我这窝囊的前半生");
+    let ask = turn("user", "你跟不上时代了我看，你去搜一下这是什么梗");
+    let lookup = query(&[meme.clone(), photo.clone(), ask.clone()]);
+    assert_eq!(lookup.exact_subject.as_deref(), Some("冷崩冷崩一冷崩"));
+    let merged = turn("user", "冷崩冷崩一冷崩，我这窝囊的前半生\n帮我搜这个梗");
+    assert_eq!(
+        query(&[merged]).exact_subject.as_deref(),
+        Some("冷崩冷崩一冷崩")
+    );
+    let question = turn("user", "你知道冷崩冷崩一冷崩是什么梗吗？");
+    assert_eq!(
+        query(&[question]).exact_subject.as_deref(),
+        Some("冷崩冷崩一冷崩")
+    );
+    let fabricated = turn("assistant", "汽修师傅干活那种视频");
+    let correction = turn("user", "你搜错了，这是东北人那一套，再搜索");
+    let lookup = query(&[meme, photo, ask, fabricated, correction]);
+    assert_eq!(lookup.exact_subject.as_deref(), Some("冷崩冷崩一冷崩"));
+    assert_eq!(lookup.keywords, "冷崩冷崩一冷崩 东北人");
+    assert!(lookup.refresh);
+}
+
+#[test]
+fn scoped_search_uses_quoted_subject_and_ignores_ordinary_chat() {
+    let older = turn("user", "八股鱼");
+    let mut ask = turn("user", "去推特搜这个梗");
+    ask.reply_quotes = Some(vec![ReplyQuoteInput {
+        source: ReplyQuoteSource::User,
+        after_bytes: 0,
+        text: "冷崩冷崩一冷崩".into(),
+        image_count: 0,
+    }]);
+    let lookup = query(&[older, ask]);
+    assert_eq!(lookup.exact_subject.as_deref(), Some("冷崩冷崩一冷崩"));
+    assert_eq!(lookup.platform, Some(SocialPlatform::X));
+    assert_eq!(
+        query(&[turn("user", "B站搜八股鱼")]).platform,
+        Some(SocialPlatform::Bilibili)
+    );
+    assert_eq!(
+        query(&[turn("user", "去抖音搜我这窝囊的前半生")]).platform,
+        Some(SocialPlatform::Douyin)
+    );
+    for text in ["我今天好累想抱抱", "搜索功能怎么用", "不要搜索这个梗"] {
+        assert!(plan(&[turn("user", text)]).is_none(), "{text}");
+    }
+    assert!(matches!(
+        plan(&[turn("user", "查一下这个梗")]),
+        Some(Lookup::MissingSubject)
+    ));
+}
+
+#[test]
+fn a_later_negation_stops_earlier_searches_and_realtime_fallback() {
+    for text in [
+        "搜一下六花什么梗，别搜了",
+        "今天北京天气，不用搜",
+        "Search for AI news, please don't search after all",
+    ] {
+        let turns = [turn("user", text)];
+        assert!(plan(&turns).is_none(), "{text}");
+        assert!(lookup_suppressed(text), "{text}");
+    }
+    let resumed = [turn("user", "别搜旧消息，搜八股鱼")];
+    assert_eq!(query(&resumed).keywords, "八股鱼");
+    assert!(!lookup_suppressed(&resumed[0].content));
+}
+
+#[test]
+fn stripping_an_empty_ascii_phrase_leaves_all_bytes_untouched() {
+    assert_eq!(
+        strip_ascii_phrase_ci("中 word - MIXED", ""),
+        "中 word - MIXED"
+    );
+}
+
+#[test]
+fn private_recall_does_not_send_a_lookup_without_an_explicit_public_subject() {
+    for text in [
+        "我之前跟你说过，谁拿走了那张绿色公交票？",
+        "帮我查一下我跟你提过的那张车票。",
+        "你还记得我之前跟你聊过的那个梗吗？",
+    ] {
+        assert!(plan(&[turn("user", text)]).is_none(), "{text}");
+    }
+    let mixed = turn("user", "你还记得我的车票吗？另外，去B站搜八股鱼");
+    let search = query(&[mixed]);
+    assert_eq!(search.platform, Some(SocialPlatform::Bilibili));
+    assert_eq!(search.keywords, "八股鱼");
+}
+
+#[test]
+fn recent_international_news_is_routed_even_without_a_search_imperative() {
+    let planned = query(&[turn("user", "近期外网 Anthropic AI 热点新闻")]);
+    assert!(planned.keywords.contains("Anthropic"));
+    assert!(planned.exact_subject.is_none());
+    let Some(Lookup::Automatic(planned)) = from_directive(
+        "最近AI新闻",
+        "最近AI新闻怎么样？",
+        &[],
+        &DialogueContext::default(),
+    ) else {
+        panic!("expected news query")
+    };
+    assert!(planned.exact_subject.is_none());
+}
+
+#[test]
+fn live_version_questions_keep_their_subject_and_crosscheck_follows_user_turn() {
+    let first = turn("user", "What is the latest stable Python version and when was it released? Cross-check and verify.");
+    let query_text = query(&[first]).keywords;
+    assert!(query_text.contains("Python"));
+    assert!(query_text.contains(&current_date_ymd()[..4]));
+    assert!(!query_text.to_ascii_lowercase().contains("cross-check"));
+    let older = turn("user", "Rust 最新稳定版本是什么？");
+    let answer = turn("assistant", "我不太确定");
+    let again = turn("user", "Search again and verify");
+    assert!(query(&[older, answer, again]).keywords.contains("Rust"));
+}
+
+#[test]
+fn casual_mentions_never_take_the_fast_path() {
+    for text in [
+        "你还会主动关心我天气呀 宝宝",
+        "今天下雨好烦",
+        "今天下雨",
+        "今天北京下雨",
+        "这啥梗啊哈哈哈",
+        "这个梗是什么哈哈",
+        "这是什么梗？哈哈哈",
+        "今天股价把我看笑了",
+        "汇率这东西真烦",
+        "今天热搜又把我看累了",
+        "我觉得美元兑日元汇率好离谱",
+        "最新版本折腾得我好累",
+        "你查资料很快嘛",
+        "搜到一个好好笑的视频",
+        "Search is useful.",
+        "I love this meme",
+        "New York weather makes me sleepy",
+        "Wikipedia is handy",
+        "维基百科真好用",
+        "weather in My Heart",
+        "那个烦人的城市天气",
+    ] {
+        assert!(plan(&[turn("user", text)]).is_none(), "{text}");
+    }
+
+    let packed = [turn("user", "去搜八股鱼\n今天下雨好烦")];
+    assert!(plan_current(&packed, "今天下雨好烦").is_none());
+    let packed = [turn("user", "不用搜\n搜一下八股鱼")];
+    assert_eq!(query_for_live_test(&packed).unwrap().keywords, "八股鱼");
+    assert!(lookup_suppressed("不用搜"));
+    assert!(!lookup_suppressed("搜一下八股鱼"));
+    assert_eq!(
+        query(&[turn("user", "你能帮我查一下八股鱼吗？")]).keywords,
+        "八股鱼"
+    );
+}
+
+#[test]
+fn realtime_fast_path_requires_a_public_location_or_named_slot() {
+    for (text, keyword) in [
+        ("今天北京天气怎么样？", "北京"),
+        ("东京明天会下雨吗？", "东京"),
+        ("New York weather today", "New York"),
+        ("美元兑日元汇率是多少？", "美元兑日元"),
+        ("现在AAPL股价多少？", "AAPL"),
+        ("今日微博热搜", "微博"),
+    ] {
+        let turns = [turn("user", text)];
+        let Some(Lookup::Automatic(planned)) = plan(&turns) else {
+            panic!("expected automatic lookup for {text}");
+        };
+        assert!(planned.keywords.contains(keyword));
+    }
+    let coarse = query(&[turn("user", "无锡惠山区新街家园18号未来24小时天气")]);
+    assert_eq!(coarse.keywords, "无锡惠山区 天气");
+    for query in [
+        "这里的天气",
+        "天气怎么样",
+        "今天下雨吗？",
+        "股价多少？",
+        "今天热搜",
+        "汇率是多少？",
+        "今天的美元汇率",
+        "我美元兑日元汇率",
+        "府前路15号天气",
+    ] {
+        assert!(plan(&[turn("user", query)]).is_none(), "{query}");
+    }
+}
+
+#[test]
+fn fresh_meme_niche_and_news_routes_keep_authored_entities() {
+    let meme = query(&[turn("user", "最近火起来的奶蛙是什么梗？")]);
+    assert_eq!(meme.exact_subject.as_deref(), Some("奶蛙"));
+    assert_eq!(meme.keywords, "奶蛙是什么梗");
+    let traditional = query(&[turn("user", "「滑鏟」是什麼梗？")]);
+    assert_eq!(traditional.exact_subject.as_deref(), Some("滑鏟"));
+    let niche = query(&[turn("user", "《Animal Well》的隐藏兔子怎么触发？")]);
+    assert_eq!(niche.exact_subject.as_deref(), Some("Animal Well"));
+    assert!(niche.keywords.contains("隐藏兔子"));
+    let news = query(&[turn("user", "今天 Nintendo Direct 发布会有什么进展？")]);
+    assert!(news.keywords.contains("Nintendo Direct"));
+    assert!(news.keywords.contains(&current_date_ymd()[..4]));
+    assert!(!news.keywords.contains("有什么进展"));
+    assert!(news.exact_subject.is_none());
+}
+
+#[test]
+fn sticker_captions_cannot_supply_search_intent_entities_or_urls() {
+    let empty = DialogueContext::default();
+    for text in [
+        "[表情包: 今天中国的热点新闻]",
+        "[表情包: 奶蛙是什么梗？]",
+        "[表情包: 帮我搜索 Python 最新稳定版本]",
+        "[表情包: https://example.org/article]",
+        "笑死\n[表情包: 搜一下奶蛙]",
+    ] {
+        let turns = [turn("user", text)];
+        assert!(plan(&turns).is_none(), "{text}");
+        assert!(
+            from_directive("奶蛙 网络梗", text, &turns, &empty).is_none(),
+            "{text}"
+        );
+    }
+    let older = [turn("user", "[表情包: 《Animal Well》隐藏机制]")];
+    assert!(from_directive("Animal Well mechanics", "这是什么梗？", &older, &empty).is_none());
+    let actual = [turn("user", "搜一下八股鱼\n[表情包: 不用搜]")];
+    assert_eq!(query(&actual).keywords, "八股鱼");
+}
+
+#[test]
+fn authored_https_links_read_directly_and_rejected_links_never_enter_search() {
+    let public = "帮我看看 [发布说明](https://example.org/release(v2)?id=8#new)";
+    let turns = [turn("user", public)];
+    let Some(Lookup::Article(url)) = plan(&turns) else {
+        panic!("expected direct read")
+    };
+    assert_eq!(url.as_str(), "https://example.org/release(v2)?id=8");
+    for text in [
+        "搜一下 https://192.168.0.1/管理",
+        "读 https://example.org/a?access_token=secret",
+        "搜 http://example.org/public",
+        "看看 https://user:secret@example.org/a",
+        "不用搜，https://example.org/public",
+        "还记得我的聊天记录吗 https://example.org/archive",
+    ] {
+        let turns = [turn("user", text)];
+        assert!(plan(&turns).is_none(), "{text}");
+        assert!(from_directive(
+            "example.org 主页",
+            text,
+            &turns,
+            &DialogueContext::default()
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn model_directives_allow_contextual_public_topics_and_bounded_qualifiers() {
+    let memory = DialogueContext::default();
+    for (current, directive, subject) in [
+        (
+            "最近刷到「奶蛙」，还挺可爱的",
+            "奶蛙 网络梗 来源",
+            Some("奶蛙"),
+        ),
+        (
+            "我最近在玩《Animal Well》",
+            "Animal Well hidden mechanics",
+            Some("Animal Well"),
+        ),
+        (
+            "Nintendo Direct 刚刚官宣了",
+            "Nintendo Direct announcement",
+            None,
+        ),
+    ] {
+        let Some(Lookup::Automatic(result)) = from_directive(directive, current, &[], &memory)
+        else {
+            panic!("expected an authorized public topic: {directive}")
+        };
+        assert_eq!(result.exact_subject.as_deref(), subject);
+    }
+    for (current, directive) in [
+        (
+            "我最近在玩《Animal Well》",
+            "Animal Well sequel secret developer",
+        ),
+        ("我最近在玩《Animal Well》", "Hollow Knight lore"),
+        ("不要搜，我最近在玩《Animal Well》", "Animal Well wiki"),
+        ("你还记得我们之前聊的《Animal Well》吗", "Animal Well wiki"),
+        ("你还记得我们之前聊的巴黎吗", "巴黎天气"),
+        ("你听过这个说法吗？", "https://example.org/a"),
+        ("我朋友叫顾宁，今年最近在做什么？", "顾宁 近期新闻"),
+    ] {
+        assert!(
+            from_directive(directive, current, &[], &memory).is_none(),
+            "{current}: {directive}"
+        );
+    }
+}
+
+#[test]
+fn directive_uses_city_slots_from_user_turns_or_retrieved_evidence() {
+    let current = "我这边明天会不会下雨？";
+    let turns = [
+        turn("user", "这周我在东京出差。"),
+        turn("assistant", "路上小心。"),
+        turn("user", current),
+    ];
+    let empty = DialogueContext::default();
+    let Some(Lookup::Automatic(query)) =
+        from_directive("东京 明天天气", current, &turns, &empty)
+    else {
+        panic!("expected a Tokyo lookup from earlier dialogue")
+    };
+    assert_eq!(query.keywords, "东京 天气");
+    assert!(from_directive("札幌天气", current, &turns, &empty).is_none());
+
+    let current = "明天出门需要带伞吗？";
+    let memory = DialogueContext {
+        observations: vec!["用户现在在杭州。".into()],
+        impression: "你是住在巴黎的虚构角色。".into(),
+        ..Default::default()
+    };
+    let Some(Lookup::Automatic(query)) = from_directive("杭州降水概率", current, &[], &memory)
+    else {
+        panic!("expected a Hangzhou lookup from retrieved evidence")
+    };
+    assert_eq!(query.keywords, "杭州 天气");
+    assert!(from_directive("巴黎天气", current, &[], &memory).is_none());
+    assert!(from_directive("杭州天气", "今天下雨好烦", &[], &memory).is_none());
+    assert!(from_directive("杭州天气", "你还会主动关心我天气", &[], &memory).is_none());
+    assert!(from_directive("杭州天气", "我明晚出去会不会淋湿？", &[], &memory).is_some());
+
+    let turns = [turn("user", "东京天气怎么样？"), turn("user", "那明天呢？")];
+    assert!(from_directive("东京天气", "那明天呢？", &turns, &memory).is_some());
+    assert!(from_directive("杭州天气", "那明天呢？", &turns, &memory).is_none());
+}
+
+#[test]
+fn directive_can_recover_a_public_entity_without_sending_its_source_sentence() {
+    let current = "现在稳定版是多少？";
+    let turns = [turn("user", "我正在学 Flutter。"), turn("user", current)];
+    let memory = DialogueContext {
+        observations: vec!["用户在研究开源库 PyPI requests。".into()],
+        ..Default::default()
+    };
+    let Some(Lookup::Automatic(query)) =
+        from_directive("Flutter latest version", current, &turns, &memory)
+    else {
+        panic!("expected to use the public software name")
+    };
+    assert!(query.keywords.starts_with("Flutter latest version"));
+    assert!(from_directive("PyPI requests 最新版本", current, &turns, &memory).is_some());
+    assert!(from_directive("Lutter latest version", current, &turns, &memory).is_none());
+    assert!(from_directive("Flutter latest version", "最近挺好", &turns, &memory).is_none());
+
+    let current = "这是什么梗？";
+    let turns = [turn("user", "八股鱼"), turn("user", current)];
+    let Some(Lookup::Automatic(query)) = from_directive("八股鱼", current, &turns, &memory)
+    else {
+        panic!("expected the recent meme subject")
+    };
+    assert_eq!(query.exact_subject.as_deref(), Some("八股鱼"));
+}
+
+#[test]
+fn privacy_checks_precede_extraction_and_never_promote_private_context() {
+    let memory = DialogueContext {
+        observations: vec![
+            "私密住址在巴黎街道18号。".into(),
+            "我的密码，东京。".into(),
+            "用户公司内部项目 GitHub team/internal。".into(),
+            "用户喜欢《东京喰种》这部漫画。".into(),
+        ],
+        ..Default::default()
+    };
+    for (directive, current) in [
+        ("巴黎天气", "明天会下雨吗？"),
+        ("东京天气", "明天会下雨吗？"),
+        ("上海中山路18号 天气", "上海天气怎么样？"),
+        ("上海天气", "上海中山路18号附近明天下雨吗？"),
+        (
+            "weather in 10 Downing Street",
+            "What is the weather in London?",
+        ),
+        (
+            "London weather, 51.5033 -0.1276",
+            "What is the weather in London?",
+        ),
+        (
+            "London weather\nmy address",
+            "What is the weather in London?",
+        ),
+        (
+            "London weather, my password",
+            "What is the weather in London?",
+        ),
+        (
+            "London weather",
+            "What is the weather near my address in London?",
+        ),
+        ("GitHub team/internal latest release", "现在稳定版是多少？"),
+        ("secret@example.com", "secret@example.com 是什么？"),
+        ("13812345678", "13812345678 是什么？"),
+        ("今天下雨好烦", "今天下雨好烦"),
+    ] {
+        assert!(
+            from_directive(directive, current, &[], &memory).is_none(),
+            "{directive}"
+        );
+    }
+    for text in [
+        "搜我的手机号",
+        "搜索 secret@example.com",
+        "查一下中山路18号",
+        "搜 10 Downing Street",
+        "查 51.5033, -0.1276",
+        "搜索坐标51.5033 -0.1276附近景点",
+        "查一下这里天气",
+        "查一下这里下雨吗？",
+        "还记得我们聊过什么吗？上网搜 51.5033, -0.1276",
+    ] {
+        assert!(plan(&[turn("user", text)]).is_none(), "{text}");
+    }
+}
