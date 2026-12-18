@@ -120,11 +120,17 @@ abstract final class _LunaMemoryBridge {
     required bool idle,
     required int requestId,
   }) async {
+    final ready = _LunaModelBridge.isLiveProviderReadyFor(cardId);
+    if (ready &&
+        Platform.isAndroid &&
+        await LunaBackgroundBridge.deferReflection(cardId)) {
+      return;
+    }
     final changed = await reflectCharacterMemory(
       cardId: cardId,
       today: _today,
       idle: idle,
-      allowRemote: _LunaModelBridge.isLiveProviderReadyFor(cardId),
+      allowRemote: ready,
       requestId: requestId,
     );
     if (changed && _LunaProfileBridge.activeCharacterCard.id == cardId) {

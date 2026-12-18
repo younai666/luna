@@ -46,7 +46,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
         );
         stateAttention = live?.attention;
       } catch (error) {
-        LunaDiagnostics.record(LunaEvent.memoryFailed);
+        LunaDiagnostics.record(LunaEvent.memoryReadFailed, detail: '读取角色实时状态');
       }
       if (_disposed ||
           revision != turn.readingRevision ||
@@ -309,7 +309,7 @@ extension _LunaReplyDelivery on LunaChatEngine {
               );
             }
           }),
-          LunaEvent.memoryFailed,
+          LunaEvent.memoryWriteFailed,
         );
         turn.checkinDelivery = null;
       }

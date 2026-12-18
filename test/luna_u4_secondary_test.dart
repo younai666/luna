@@ -13,6 +13,9 @@ import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/moments.dart';
+import 'package:luna/src/rust/api/play.dart';
+import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/screens/play_screen.dart';
 import 'package:luna/src/rust/api/provider_config.dart' show PersonaLibraryDto;
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
@@ -41,6 +44,16 @@ Widget _wrap(Widget child) {
 }
 
 class _MomentsApi extends MomentDraftsFixture {
+  int nicknameReads = 0;
+  @override
+  Future<String> crateApiGroupChatGetUserNickname() async {
+    nicknameReads++;
+    return '小满';
+  }
+
+  @override
+  Future<String> crateApiGroupChatGetUserGender() async => '';
+
   Completer<List<MomentDto>>? firstPage;
   Completer<void>? pending;
   bool failPublish = false;
@@ -117,13 +130,141 @@ class _UnavailableMomentsApi extends _MomentsApi {
   }
 }
 
+class _PlayApi extends RustLibApi {
+  final calls = <List<String>>[];
+  PlayDto? saved;
+  bool fail = false;
+
+  @override
+  Future<List<PlayHeadDto>> crateApiPlayListPlays() async => [?saved?.head];
+
+  @override
+  Future<PlayDto> crateApiPlayLoadPlay({required int id}) async => saved!;
+
+  @override
+  Future<PlayDto> crateApiPlayRunPlay({
+    int? id,
+    required int revision,
+    required bool encounter,
+    required List<String> cast,
+    required String text,
+    required bool direction,
+  }) async {
+    calls.add(cast);
+    if (fail) throw '网络失败';
+    return saved = PlayDto(
+      head: PlayHeadDto(
+        id: 1,
+        revision: revision + 1,
+        encounter: encounter,
+        title: encounter ? '小徐：几点了？' : '旧钟',
+      ),
+      cast: cast,
+      lines: [
+        const PlayLineDto(speaker: '', name: '', text: '雨停了', at: 10),
+        const PlayLineDto(speaker: 'a', name: '小徐', text: '几点了？', at: 12),
+        if (!encounter)
+          const PlayLineDto(speaker: 'b', name: '小田', text: '十二点', at: 13),
+      ],
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  testWidgets(
+    'first chat model setup hides tuning until requested and fits compact screens',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(LunaRustBridge.useMockMemoryApi(_MomentsApi()));
+      await tester.pumpWidget(
+        _wrap(const TextModelConfigScreen(fromChat: true)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('连接聊天模型'), findsOneWidget);
+      expect(find.text('思考强度'), findsNothing);
+      expect(find.text('上下文长度'), findsNothing);
+      await tester.tap(find.text('高级设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('思考强度'), findsOneWidget);
+      expect(find.text('上下文长度'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
   setUp(() {
     LunaRustBridge.appearanceConfig.value = lunaDefaultAppearance.copyWith(
       surfaceStyle: 'standard',
       chatBgImagePath: '',
       settingsBgImagePath: '',
     );
+  });
+
+  testWidgets(
+    'Encounter begins inline, reopening is free and failure restores text',
+    (tester) async {
+      final api = _PlayApi();
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(_wrap(const PlayScreen()));
+      await tester.pumpAndSettle();
+      expect(api.calls, isEmpty);
+      await tester.tap(find.text('打个招呼'));
+      await tester.pumpAndSettle();
+      expect(find.text('小徐：几点了？'), findsOneWidget);
+      expect(find.text('小剧场！'), findsOneWidget);
+      await tester.tap(find.text('回一句'));
+      await tester.pumpAndSettle();
+      expect(api.calls, hasLength(1));
+      expect(find.text('雨停了'), findsOneWidget);
+      api.fail = true;
+      await tester.enterText(find.byType(TextField), '刚刚十二点。');
+      await tester.pump();
+      await tester.tap(find.text('发送'));
+      await tester.pumpAndSettle();
+      expect(api.calls, hasLength(2));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '刚刚十二点。',
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Inline cast, pause, resume and finish never run an extra act', (
+    tester,
+  ) async {
+    final original = LunaRustBridge.personaLibrary.value;
+    addTearDown(() => LunaRustBridge.personaLibrary.value = original);
+    final other = await LunaRustBridge.createCharacterCardEntry(name: '小田');
+    final api = _PlayApi();
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+    await tester.pumpWidget(_wrap(const PlayScreen()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Luna'));
+    await tester.tap(find.text('小田'));
+    await tester.pump();
+    await tester.tap(find.text('开演'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(api.calls.single, [original.cards.first.id, other.id]);
+    await tester.tap(find.text('暂停'));
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('十二点'), findsNothing);
+    await tester.tap(find.text('继续'));
+    await tester.pump(const Duration(milliseconds: 1250));
+    expect(find.text('几点了？'), findsOneWidget);
+    await tester.tap(find.text('看完本幕'));
+    await tester.pumpAndSettle();
+    expect(find.text('十二点'), findsOneWidget);
+    expect(find.text('下一幕'), findsOneWidget);
+    expect(api.calls, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets(
@@ -178,8 +319,10 @@ void main() {
       expect(tester.state(feed), same(state));
       if (key == LunaHomePage.tabMomentsKey) {
         expect(find.text('动态8'), findsOneWidget);
+        expect(find.text('小满'), findsNWidgets(2));
       }
     }
+    expect(api.nicknameReads, 1);
     expect(api.requests, [null]);
   });
 

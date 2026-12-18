@@ -134,7 +134,7 @@ fn localized_sticker_labels_use_the_same_media_boundary() {
         let mut parsed = extract_silent_directives(&raw);
         let query = parsed.take_sticker_query().unwrap();
         assert_eq!(query.keyword, "猫爪比耶看戏", "{tag}");
-        assert!(!query.allow_fallback);
+        assert!(!query.allow_slot);
         assert_eq!(parsed.visible.text, "我去翻翻", "{tag}");
         assert_eq!(parsed.post_image.text, "这张放哪了？", "{tag}");
         assert_eq!(sanitize_assistant_history_content(&raw), "我去翻翻 这张放哪了？", "{tag}");

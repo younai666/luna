@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'luna_photo_picker.dart';
 import 'luna_voice.dart';
 
 // No URL or key is carried over to a different host, even after editing settings.
@@ -180,15 +181,88 @@ class LiveConversation extends VoiceSocket {
     required this.save,
     required this.onFailure,
     required this.onOpeningRejected,
+    required this.onPhotoRejected,
   });
   final void Function(String) caption;
   final Future<void> Function(String, bool) save;
   final void Function(String) onFailure;
-  final void Function() onOpeningRejected;
+  final void Function() onOpeningRejected, onPhotoRejected;
   final _ready = Completer<void>();
   _SpokenTurn? _turn;
   bool _quiet = true;
   bool _greetingPending = false;
+  bool _speaking = false, _hasAudio = false;
+  int _photoSeq = 0;
+  String? _photoId;
+  bool _photoReady = false, _photoResponse = false;
+
+  Future<void> sharePhoto(
+    LunaEncodedPhoto image,
+    Future<void> Function() savePhoto,
+  ) async {
+    if (closed) return;
+    final ali = config.provider == VoiceProvider.ali;
+    if (ali && !_hasAudio) throw '请先打开麦克风';
+    if (_photoId != null) throw '上一张照片还在发送';
+    final id = 'luna_photo_${++_photoSeq}';
+    // Keep the photo behind any earlier speech still being transcribed.
+    final saved = _persist.then((_) async {
+      if (closed) return false;
+      try {
+        await savePhoto();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+    _persist = saved.then<void>((_) {});
+    final recorded = await saved;
+    if (closed) return;
+    if (!recorded) throw '通话照片未保存';
+    _photoId = id;
+    _quiet = false;
+    if (ali) {
+      // Semantic VAD commits the frame together with the next audio turn.
+      send({
+        'type': 'input_image_buffer.append',
+        'event_id': id,
+        'image': image.base64Data,
+      });
+      return;
+    }
+    send({
+      'type': 'conversation.item.create',
+      'event_id': id,
+      'item': {
+        'type': 'message',
+        'role': 'user',
+        'id': id,
+        'content': [
+          {
+            'type': 'input_image',
+            'image_url': 'data:${image.mimeType};base64,${image.base64Data}',
+          },
+        ],
+      },
+    });
+  }
+
+  void _respondToPhoto() {
+    if (!_photoReady ||
+        _turn != null ||
+        _greetingPending ||
+        _speaking ||
+        closed ||
+        _photoResponse) {
+      return;
+    }
+    _photoReady = false;
+    _photoResponse = true;
+    send({
+      'type': 'response.create',
+      'event_id': 'luna_photo_reply_$_photoSeq',
+    });
+  }
 
   // The session already has the role, prior conversation and call context.
   void greet() {
@@ -221,8 +295,11 @@ class LiveConversation extends VoiceSocket {
     await _ready.future.timeout(const Duration(seconds: 12));
   }
 
-  void mic(Uint8List pcm) =>
-      send({'type': 'input_audio_buffer.append', 'audio': base64Encode(pcm)});
+  void mic(Uint8List pcm) {
+    send({'type': 'input_audio_buffer.append', 'audio': base64Encode(pcm)});
+    _hasAudio = true;
+  }
+
   void fail(String error) {
     if (closed) return;
     close();
@@ -248,19 +325,43 @@ class LiveConversation extends VoiceSocket {
     switch (e['type']) {
       case 'session.updated':
         if (!_ready.isCompleted) _ready.complete();
+      case 'conversation.item.added':
+      case 'conversation.item.created':
+        if (_photoId != null && e['item']?['id'] == _photoId) {
+          _photoId = null;
+          _photoReady = !_speaking;
+          _quiet = false;
+          _respondToPhoto();
+        }
       case 'error':
-        if (e['error']?['event_id'] == 'luna_opening') {
+        final cause = e['error']?['event_id'];
+        if (cause is String && cause.startsWith('luna_photo_')) {
+          if (cause == _photoId) _photoId = null;
+          if (cause.startsWith('luna_photo_reply_')) _photoResponse = false;
+          onPhotoRejected();
+          return;
+        }
+        if (cause == 'luna_opening') {
           _greetingPending = false;
           _quiet = false;
           onOpeningRejected();
+          _respondToPhoto();
           return;
         }
         fail('实时服务拒绝请求，请检查模型、音色与权限');
       case 'input_audio_buffer.speech_started':
+        _speaking = true;
+        _photoReady = false;
+        _photoResponse = false;
         _quiet = false;
         caption('');
         if (turn != null) _interrupt(turn);
       case 'input_audio_buffer.committed':
+        _speaking = false;
+        if (config.provider == VoiceProvider.ali && _photoId != null) {
+          _photoId = null;
+          _photoResponse = true;
+        }
         _quiet = false;
         final id = e['item_id'] as String;
         if (_inputs.containsKey(id) || _transcribed.contains(id)) return;
@@ -298,6 +399,7 @@ class LiveConversation extends VoiceSocket {
         _quiet = false;
         if (lateGreeting) {
           send({'type': 'response.cancel'});
+          _respondToPhoto();
           return;
         }
         if (turn != null) _interrupt(turn);
@@ -326,11 +428,18 @@ class LiveConversation extends VoiceSocket {
       case 'response.done':
         final response = e['response'];
         if (turn == null || turn.id != response['id']) return;
+        final photo = _photoResponse;
+        _photoResponse = false;
         if (response['status'] == 'cancelled') {
           _interrupt(turn);
           return;
         }
         if (response['status'] != 'completed' || !turn.audio) {
+          if (photo) {
+            _interrupt(turn);
+            onPhotoRejected();
+            return;
+          }
           fail('实时语音生成失败');
           return;
         }
@@ -354,6 +463,7 @@ class LiveConversation extends VoiceSocket {
       }
       _turn = null;
       _record(turn.transcript, false);
+      _respondToPhoto();
     } catch (_) {
       if (_turn == turn) fail('通话音频播放失败');
     }

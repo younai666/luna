@@ -1,13 +1,161 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/models/luna_chat_models.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 
 void main() {
+  testWidgets('IME, expanding editor and panel handoff follow only the tail', (
+    tester,
+  ) async {
+    final panel = ValueNotifier(0.0);
+    final height = ValueNotifier(56.0);
+    addTearDown(panel.dispose);
+    addTearDown(height.dispose);
+    addTearDown(tester.view.resetViewInsets);
+    final rows = [
+      for (var i = 0; i < 60; i++)
+        LunaChatMessage(
+          id: 'm$i',
+          text: '消息$i',
+          sender: LunaMessageSender.user,
+        ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: LunaChatFeed(
+            conversationId: 'ime',
+            messages: rows,
+            drawerHeightListenable: panel,
+            inputBarHeightListenable: height,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final pos = tester.state<ScrollableState>(find.byType(Scrollable)).position;
+    final last = find.byKey(LunaChatFeed.userBubbleKey('m59'));
+    final initial = tester.getBottomLeft(last).dy;
+    for (final inset in [70, 140, 230]) {
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: inset * tester.view.devicePixelRatio,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(pos.extentAfter, closeTo(0, .5));
+    }
+    final raised = tester.getBottomLeft(last).dy;
+    expect(raised, closeTo(initial - 222, 1));
+    panel.value = 230;
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(last).dy, closeTo(raised, .5));
+    height.value = 104;
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(last).dy, closeTo(raised - 48, .5));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 410));
+    await tester.pumpAndSettle();
+    final old = pos.pixels;
+    expect(pos.extentAfter, greaterThan(200));
+    panel.value = 300;
+    height.value = 126;
+    await tester.pumpAndSettle();
+    expect(pos.pixels, closeTo(old, .5));
+  });
+
+  testWidgets(
+    'gallery pages across senders, locks on zoom and pulls down to close',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('luna_gallery_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/pixel.png')
+        ..writeAsBytesSync(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4lxLyHwAG0AK2KKWOEgAAAABJRU5ErkJggg==',
+          ),
+        );
+      final photo = LunaPickedPhoto(path: file.path, name: 'pixel');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LunaChatFeed(
+              conversationId: 'photos',
+              messages: [
+                LunaChatMessage(
+                  id: 'mine',
+                  sender: LunaMessageSender.user,
+                  text: '',
+                  photos: [photo],
+                ),
+                LunaChatMessage(
+                  id: 'gone',
+                  sender: LunaMessageSender.ai,
+                  text: '',
+                  photos: [photo],
+                  recall: (text: '', atMs: 1000),
+                ),
+                LunaChatMessage(
+                  id: 'theirs',
+                  sender: LunaMessageSender.ai,
+                  text: '',
+                  photos: [photo],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byWidgetPredicate((w) => w is Hero && w.tag == ('mine', 0)),
+      );
+      await tester.pumpAndSettle();
+      final pages = find.byType(PageView);
+      final controller = tester.widget<PageView>(pages).controller!;
+      expect(controller.page, 0);
+      expect(
+        tester.widget<PageView>(pages).childrenDelegate.estimatedChildCount,
+        2,
+      );
+      await tester.drag(pages, const Offset(-560, 0));
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      final viewer = find.byType(InteractiveViewer);
+      Future<void> doubleTap() async {
+        await tester.tap(viewer);
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.tap(viewer);
+        await tester.pumpAndSettle();
+      }
+
+      await doubleTap();
+      expect(tester.widget<InteractiveViewer>(viewer).panEnabled, isTrue);
+      await tester.drag(viewer, const Offset(540, 0));
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      await doubleTap();
+      expect(tester.widget<InteractiveViewer>(viewer).panEnabled, isFalse);
+      final cancelled = await tester.startGesture(tester.getCenter(viewer));
+      await cancelled.moveBy(const Offset(0, 40));
+      await cancelled.moveBy(const Offset(0, 160));
+      await tester.pump();
+      await cancelled.cancel();
+      await tester.pumpAndSettle();
+      expect(viewer, findsOneWidget);
+      expect(controller.page, 1);
+      await tester.drag(viewer, const Offset(0, 210));
+      await tester.pumpAndSettle();
+      expect(viewer, findsNothing);
+    },
+  );
+
   testWidgets(
     'prepending variable height history keeps the current bubble anchored',
     (tester) async {

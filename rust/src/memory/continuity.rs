@@ -59,7 +59,7 @@ pub(super) fn current(
             AND {current}
         ), anchor AS (
             SELECT m.row_id FROM memories m JOIN note_context c USING(card_id,note_id)
-            WHERE m.card_id=?1 AND m.kind=1 AND c.phase='bond' AND m.source_scope='dm'
+            WHERE m.card_id=?1 AND (m.kind=1 OR m.note_id LIKE 'import:%') AND c.phase='bond' AND m.source_scope='dm'
             AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3 AND m.evidence_on<?2
             AND (m.expires_on IS NULL OR m.expires_on>=?2) AND (m.pinned OR m.importance>=4)
             AND NOT EXISTS (SELECT 1 FROM memories n INDEXED BY memories_by_topic
@@ -87,6 +87,7 @@ pub(super) fn current(
         }
         let (bucket, label) = match phase.as_deref() {
             Some("boundary") => (0, "相处边界"),
+            Some("bond") if note.role_quote.is_some() => (1, "相处片段"),
             Some("bond") if note.evidence_on.as_str() < day => (1, "过往共同经历"),
             Some("bond") => (1, "共同经历"),
             Some("closed") => (2, "已结束，勿追问"),
@@ -103,6 +104,10 @@ pub(super) fn current(
         } else {
             &mut result.relationship
         };
+        if note.id.starts_with("import:") {
+            target.push(note.wire_text());
+            continue;
+        }
         target.push(format!(
             "{} · {}：{}",
             note.evidence_on,

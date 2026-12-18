@@ -323,6 +323,12 @@ pub(super) fn scrub_leaked_directives(
             .strip_suffix('\n')
             .unwrap_or(line)
             .trim_end_matches('\r');
+        let inside_fence = fence.inside();
+        let raw_line = if inside_fence {
+            raw_line
+        } else {
+            crate::api::voice::strip_history_prefix(raw_line)
+        };
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             if preserve_layout && !line.is_empty() && !out.is_empty() {
@@ -332,7 +338,6 @@ pub(super) fn scrub_leaked_directives(
             continue;
         }
         let quote = pending.take().flatten();
-        let inside_fence = fence.inside();
         if !inside_fence
             && (super::sticker::bare_command(trimmed)
                 || super::syntax::bare_web_search_command(trimmed)

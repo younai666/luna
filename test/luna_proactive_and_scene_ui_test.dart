@@ -38,7 +38,7 @@ void main() {
     messenger.setMockMethodCallHandler(bgChannel, null);
   });
 
-  testWidgets('我 and 特殊 show level-appropriate rows in light and dark themes', (
+  testWidgets('我 opens proactive messages directly in light and dark themes', (
     tester,
   ) async {
     final originalAppearance = LunaRustBridge.appearanceConfig.value;
@@ -57,8 +57,7 @@ void main() {
         chatBgImagePath: '',
         settingsBgColor: bgColor,
         settingsBgImagePath: '',
-        customColorMask:
-            LunaCustomColorBit.chatBg | LunaCustomColorBit.homeBg,
+        customColorMask: LunaCustomColorBit.chatBg | LunaCustomColorBit.homeBg,
       );
 
       await tester.pumpWidget(
@@ -69,6 +68,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -500));
+      await tester.pumpAndSettle();
       final appearanceRect = tester.getRect(
         find.byKey(SettingsScreen.appearanceEntryKey),
       );
@@ -82,15 +83,14 @@ void main() {
       expect(updateRect.top, greaterThan(specialRect.bottom));
       expect(specialRect.size, appearanceRect.size);
       expect(specialRect.left, appearanceRect.left);
-      expect(find.text('特殊'), findsOneWidget);
-      expect(find.text('AI主动发消息'), findsNothing);
+      expect(find.text('主动消息'), findsOneWidget);
+      expect(find.text('角色表情'), findsOneWidget);
       expect(
         find.descendant(
           of: specialEntry,
           matching: find.byWidgetPredicate(
             (w) =>
-                w is LunaGlyph &&
-                w.drawsSameGlyph(const LunaGlyph.sparkleStar()),
+                w is LunaGlyph && w.drawsSameGlyph(const LunaGlyph.proactive()),
           ),
         ),
         findsOneWidget,
@@ -98,18 +98,9 @@ void main() {
 
       await tester.tap(specialEntry);
       await tester.pumpAndSettle();
-      expect(find.byKey(SpecialSettingsScreen.screenKey), findsOneWidget);
-      expect(find.text('特殊'), findsOneWidget);
-      expect(find.text('AI主动发消息'), findsOneWidget);
-      expect(find.text('已关闭'), findsOneWidget);
-      expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is LunaGlyph && w.drawsSameGlyph(const LunaGlyph.proactive()),
-        ),
-        findsOneWidget,
-      );
-      await tester.tap(find.byKey(SpecialSettingsScreen.backButtonKey));
+      expect(find.byKey(ProactiveSettingsScreen.screenKey), findsOneWidget);
+      expect(find.text('主动消息'), findsOneWidget);
+      await tester.tap(find.byKey(ProactiveSettingsScreen.backButtonKey));
       await tester.pumpAndSettle();
       expect(find.byKey(SettingsScreen.screenKey), findsOneWidget);
     }
@@ -186,8 +177,6 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(SettingsScreen.specialEntryKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(SpecialSettingsScreen.proactiveEntryKey));
       await tester.pumpAndSettle();
       expect(find.byKey(ProactiveSettingsScreen.screenKey), findsOneWidget);
 
@@ -309,17 +298,17 @@ void main() {
       await tester.pump();
       await tester.tap(find.byKey(PersonaScreen.saveButtonKey));
       await tester.pumpAndSettle();
-      expect(
-        LunaRustBridge.sceneForCard(defaultCard.id),
-        '住在老街公寓，周末爱逛花市与旧书店。',
-      );
+      expect(LunaRustBridge.sceneForCard(defaultCard.id), '住在老街公寓，周末爱逛花市与旧书店。');
 
       // Open AI 帮写场景 overlay smoothly.
       await tester.tap(find.byKey(PersonaScreen.aiSceneButtonKey));
       await tester.pumpAndSettle();
       expect(find.byKey(PersonaScreen.aiSceneDialogKey), findsOneWidget);
       expect(find.byKey(PersonaScreen.aiSceneHintFieldKey), findsOneWidget);
-      expect(find.byKey(PersonaScreen.aiSceneGenerateButtonKey), findsOneWidget);
+      expect(
+        find.byKey(PersonaScreen.aiSceneGenerateButtonKey),
+        findsOneWidget,
+      );
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       expect(find.byKey(PersonaScreen.aiSceneDialogKey), findsNothing);
@@ -371,8 +360,7 @@ void main() {
       expect(
         calls.any(
           (c) =>
-              c.method == 'clearRoleNotification' &&
-              c.arguments == 'role_deep',
+              c.method == 'clearRoleNotification' && c.arguments == 'role_deep',
         ),
         isTrue,
       );

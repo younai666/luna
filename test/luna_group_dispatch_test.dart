@@ -663,6 +663,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(LunaGroupMentionPicker.everyoneKey));
         await tester.pump(const Duration(milliseconds: 16));
+        final editor = tester.getRect(field);
         await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
         final positions = <double>[];
         for (var frame = 0; frame < 24; frame++) {
@@ -682,9 +683,10 @@ void main() {
           }
         }
         expect(positions.length, greaterThan(2));
+        expect(positions.first, closeTo(editor.left, 2));
         expect(
           positions.first,
-          greaterThan(positions.last + 5),
+          lessThan(positions.last - 5),
           reason: 'send $i: $positions',
         );
         expect(api.history(_oak), hasLength(i + 1));

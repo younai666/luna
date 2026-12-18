@@ -159,7 +159,8 @@ async fn assert_group_api_commit_order() {
     assert_eq!(list_chat_groups().unwrap().len(), 1);
 
     let utc_hour = (crate::memory::now_ms().div_euclid(3_600_000).rem_euclid(24)) as i32;
-    let daytime_offset = (12 - utc_hour) * 60;
+    // Noon starts the weekday busy slot; this fixture needs two available speakers.
+    let daytime_offset = (11 - utc_hour) * 60;
     let input = |id: &str, content: &str, mentions: Vec<String>| GroupUserMessageInput {
         message_id: id.into(), sender_name: "我".into(), content: content.into(), mentioned_card_ids: mentions,
         is_mention_all: false, sticker: None, photo_count: 0, reply_to_message_id: None, local_offset_minutes: daytime_offset,
@@ -777,6 +778,34 @@ fn an_old_catalog_cannot_restore_an_old_endpoint() {
 }
 
 #[test]
+fn mixed_text_catalog_requires_explicit_selection_and_keeps_it_on_refresh() {
+    let _lock = STATE_TEST_LOCK.lock().unwrap();
+    let previous = std::mem::take(&mut *state_mutex().lock().unwrap());
+    let dir = STORAGE_DIR.lock().unwrap().take();
+    let protocol = ApiProtocol::OpenAiCompatible;
+    let body = r#"{"data":[{"id":"a-image-only"},{"id":"b-chat"}]}"#;
+    let url = serve_once_raw(
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes(),
+    );
+    let draft = fetch_remote_models(protocol, format!("{url}v1"), None, None);
+    assert!(draft.ok, "{}", draft.message);
+    assert!(draft.primary_model.is_empty());
+    assert_eq!(draft.models.len(), 2);
+
+    let saved = load_provider_config(None);
+    let refresh = || merge_and_persist_fetched_models(
+        None, saved.protocol, &saved.base_url, draft.models.clone(),
+    ).unwrap().1;
+    assert!(refresh().is_empty());
+    assert!(load_provider_config(None).primary_model.is_empty());
+    state_mutex().lock().unwrap().default_models.primary_model = "b-chat".into();
+    assert_eq!(refresh(), "b-chat");
+    assert_eq!(load_provider_config(None).primary_model, "b-chat");
+    *state_mutex().lock().unwrap() = previous;
+    *STORAGE_DIR.lock().unwrap() = dir;
+}
+
+#[test]
 fn image_model_lookup_keeps_text_provider_settings() {
     use std::io::{BufRead, Write};
     use std::net::TcpListener;
@@ -801,7 +830,7 @@ fn image_model_lookup_keeps_text_provider_settings() {
             used_image_key |= line.eq_ignore_ascii_case("Authorization: Bearer image-provider-test\r\n");
         }
         assert!(used_image_key);
-        let body = r#"{"data":[{"id":"image-model"}]}"#;
+        let body = r#"{"data":[{"id":"chat-only"},{"id":"image-model"}]}"#;
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -818,7 +847,9 @@ fn image_model_lookup_keeps_text_provider_settings() {
     );
     assert!(result.ok, "{}", result.message);
     server.join().unwrap();
-    assert_eq!(result.models[0].id, "image-model");
+    assert!(result.primary_model.is_empty());
+    assert_eq!(result.models.len(), 2);
+    assert!(result.models.iter().any(|m| m.id == "image-model"));
     let after = load_provider_config(None);
     assert_eq!(after.base_url, before.base_url);
     assert_eq!(after.protocol, before.protocol);

@@ -21,6 +21,7 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_send_motion.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
 export 'package:luna/models/luna_chat_models.dart' show LunaOutgoingMessage;
@@ -38,6 +39,7 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.onChanged,
     this.onSend,
     this.onSubmit,
+    this.sendMotion,
     this.onVoice,
     this.closeComposer,
     this.photos = const [],
@@ -54,6 +56,7 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.inputFormatters,
   });
 
+  final LunaSendMotion? sendMotion;
   final TextEditingController? controller;
   final FocusNode? focusNode;
   final ValueChanged<String>? onChanged;
@@ -105,7 +108,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
   late final TextEditingController _internalController;
   late final FocusNode _internalFocusNode;
-  final GlobalKey _textFieldKey = GlobalKey();
   final GlobalKey _composerBodyKey = GlobalKey();
   double _lastReportedBarHeight = _minBarHeight;
 
@@ -119,14 +121,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   late final AnimationController _focusController;
   // Upward launch coupled to the composer glass.
   late final AnimationController _sendLaunchController;
-  // Coupled liquid eject recoil on the typing bar when launching a message.
-  AnimationController? _ejectController;
   // Decaying capillary surface ripple on tap/toggle/send impulses.
   AnimationController? _rippleController;
-  // Silky upward float-out ghost text so multiline -> single-line collapse
-  // glides like liquid honey instead of hard-cutting to a hollow empty box.
-  AnimationController? _ghostSendController;
-
   final _InputRepaintNotifier _transientRepaint = _InputRepaintNotifier();
   final ValueNotifier<Offset?> _touchNotifier = ValueNotifier<Offset?>(null);
 
@@ -135,7 +131,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
   bool _ejectWasMultiline = false;
   bool _submitting = false;
   bool _voice = false;
-  String? _ghostSendText;
 
   void _notifyTransient() => _transientRepaint.tick();
 
@@ -176,15 +171,8 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     if (_sendLaunchController.isAnimating) {
       _sendLaunchController.value = 0.0;
     }
-    if (_ejectController case final controller? when controller.isAnimating) {
-      controller.value = 0.0;
-    }
     if (_rippleController case final controller? when controller.isAnimating) {
       controller.value = 0.0;
-    }
-    if (_ghostSendText != null) {
-      _ghostSendController!.value = 0.0;
-      _ghostSendText = null;
     }
   }
 
@@ -233,38 +221,19 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
 
     HapticFeedback.lightImpact();
     _ejectWasMultiline = wasMultilineOrExpanded;
-    if (_tickersEnabled && _isAppActive) {
+    final animate = !MediaQuery.disableAnimationsOf(context);
+    if (animate && _tickersEnabled && _isAppActive) {
       _sendLaunchController.forward(from: 0.0);
-      if (_ejectController == null) {
-        setState(() {
-          _ejectController = AnimationController(
-            vsync: this,
-            duration: const Duration(milliseconds: 360),
-          )..addListener(_notifyTransient);
-        });
-      }
-      _ejectController!.forward(from: 0.0);
-      if (wasMultilineOrExpanded && text.isNotEmpty) {
-        setState(() => _ghostSendText = rawText);
-        final ghost = _ghostSendController ??=
-            AnimationController(
-              vsync: this,
-              duration: const Duration(milliseconds: 210),
-            )..addStatusListener((status) {
-              if (status == AnimationStatus.completed && mounted) {
-                setState(() => _ghostSendText = null);
-              }
-            });
-        ghost.forward(from: 0.0);
-      }
     }
     if (submit == null) {
       widget.onSend?.call(message);
       _effectiveController.clear();
       widget.onChanged?.call('');
     }
-    _wakeSheen();
-    _triggerRipple();
+    if (animate) {
+      _wakeSheen();
+      _triggerRipple();
+    }
   }
 
   @override
@@ -415,9 +384,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     _pressController.dispose();
     _focusController.dispose();
     _sendLaunchController.dispose();
-    _ejectController?.dispose();
     _rippleController?.dispose();
-    _ghostSendController?.dispose();
     _transientRepaint.dispose();
     _touchNotifier.dispose();
     super.dispose();
@@ -436,7 +403,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
             ? widget.onClearDraft
             : null,
       ),
-      key: _textFieldKey,
       controller: _effectiveController,
       focusNode: _effectiveFocusNode,
       inputFormatters: widget.inputFormatters,
@@ -476,7 +442,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     final selected = widget.stickersOpen;
     return _ComposerButton(
       key: LiquidGlassInputBar.stickerButtonKey,
-      label: selected ? '键盘' : '表情包',
+      label: selected ? '键盘' : '我的表情',
       onTap: widget.onStickers,
       child: AnimatedSwitcher(
         duration: duration,
@@ -635,18 +601,16 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     final bool isLiquid =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
 
-    final eject = _ejectController ?? kAlwaysDismissedAnimation;
+    // Keep the transform mounted: the editor, focus and glass share one launch.
     return AnimatedBuilder(
-      animation: eject,
+      animation: _sendLaunchController,
       builder: (BuildContext context, Widget? child) {
-        final double t = eject.value;
-        if (t <= 0.0005 || t >= 0.9995) return child!;
+        final double t = _sendLaunchController.value;
         final double u = math.pow(t, 0.55).toDouble();
-        final double wave =
-            (math.sin(u * math.pi) * math.cos(u * math.pi * 0.62) * 1.45).clamp(
-              -0.15,
-              1.0,
-            );
+        final double wave = t == 1
+            ? 0
+            : (math.sin(u * math.pi) * math.cos(u * math.pi * 0.62) * 1.45)
+                  .clamp(-0.15, 1.0);
         // When collapsing from multiline, avoid vertical scaleY stretch fighting
         // AnimatedSize's downward exhale; keep a gentle release lift & horizontal breath.
         final double liftY = (_ejectWasMultiline ? -2.6 : -4.8) * wave;
@@ -758,74 +722,12 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                         constraints: const BoxConstraints(
                           minHeight: _minBarHeight,
                         ),
-                        child: Stack(
-                          alignment: Alignment.bottomCenter,
-                          children: <Widget>[
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _buildReplyPreview(),
-                                if (!_voice && _hasPhotos) _buildPhotoStrip(),
-                                _buildComposerRow(),
-                              ],
-                            ),
-                            if (_ghostSendText != null)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: AnimatedBuilder(
-                                    animation: _ghostSendController!,
-                                    builder:
-                                        (BuildContext context, Widget? child) {
-                                          final double gt = Curves.easeOutCubic
-                                              .transform(
-                                                _ghostSendController!.value
-                                                    .clamp(0.0, 1.0),
-                                              );
-                                          final double opacity = (1.0 - gt)
-                                              .clamp(0.0, 1.0);
-                                          if (opacity <= 0.005) {
-                                            return const SizedBox.shrink();
-                                          }
-                                          return FadeTransition(
-                                            opacity:
-                                                AlwaysStoppedAnimation<double>(
-                                                  opacity,
-                                                ),
-                                            child: Transform.translate(
-                                              offset: Offset(0.0, -16.0 * gt),
-                                              child: child,
-                                            ),
-                                          );
-                                        },
-                                    child: Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        54.0,
-                                        14.0,
-                                        96.0,
-                                        14.0,
-                                      ),
-                                      child: Align(
-                                        alignment: Alignment.bottomLeft,
-                                        child: Text(
-                                          _ghostSendText!,
-                                          maxLines: 4,
-                                          overflow: TextOverflow.fade,
-                                          style: TextStyle(
-                                            color:
-                                                LunaBackdropStyle.glassForegroundOf(
-                                                  context,
-                                                ),
-                                            fontSize: 16,
-                                            height: 1.38,
-                                            fontWeight: FontWeight.w400,
-                                            letterSpacing: 0.15,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _buildReplyPreview(),
+                            if (!_voice && _hasPhotos) _buildPhotoStrip(),
+                            _buildComposerRow(),
                           ],
                         ),
                       ),
@@ -919,12 +821,18 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                           const SizedBox(width: 9),
                         ],
                         Expanded(
-                          child: LunaReplyExcerpt(
-                            source: source,
-                            inComposer: true,
-                            color: isStandard
-                                ? scheme.onSurfaceVariant
-                                : foreground,
+                          child: AnimatedSwitcher(
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 150),
+                            child: LunaReplyExcerpt(
+                              key: ValueKey(source.id),
+                              source: source,
+                              inComposer: true,
+                              color: isStandard
+                                  ? scheme.onSurfaceVariant
+                                  : foreground,
+                            ),
                           ),
                         ),
                         Semantics(
@@ -976,11 +884,19 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
         : const Duration(milliseconds: 190);
     Widget fade(bool active, Widget child) => IgnorePointer(
       ignoring: !active,
-      child: AnimatedOpacity(
-        duration: duration,
-        opacity: active ? 1 : 0,
-        curve: active ? Curves.easeOutCubic : Curves.easeInCubic,
-        child: child,
+      child: ExcludeSemantics(
+        excluding: !active,
+        child: AnimatedSlide(
+          offset: active ? Offset.zero : Offset(0, _voice ? -.08 : .08),
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          child: AnimatedOpacity(
+            duration: duration,
+            opacity: active ? 1 : 0,
+            curve: active ? Curves.easeOutCubic : Curves.easeInCubic,
+            child: child,
+          ),
+        ),
       ),
     );
     final foreground = LunaBackdropStyle.glassForegroundOf(context);
@@ -1041,6 +957,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
               // The outer composer owns the height animation. Keep one mounted
               // editor so rapid reversals preserve focus, selection and draft.
               child: Stack(
+                key: widget.sendMotion?.editor,
                 alignment: Alignment.center,
                 children: [
                   Positioned(
@@ -1098,24 +1015,27 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
     child: Align(
       alignment: Alignment.centerLeft,
-      child: SingleChildScrollView(
-        key: LiquidGlassInputBar.photoStripKey,
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 10,
-          children: [
-            for (final photo in widget.photos)
-              _AttachedPhotoCard(
-                key: ValueKey(photo.path),
-                photo: photo,
-                onRemove: () {
-                  HapticFeedback.selectionClick();
-                  widget.onRemovePhoto?.call(photo);
-                },
-              ),
-          ],
+      child: KeyedSubtree(
+        key: widget.sendMotion?.photos,
+        child: SingleChildScrollView(
+          key: LiquidGlassInputBar.photoStripKey,
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 10,
+            children: [
+              for (final photo in widget.photos)
+                _AttachedPhotoCard(
+                  key: ValueKey(photo.path),
+                  photo: photo,
+                  onRemove: () {
+                    HapticFeedback.selectionClick();
+                    widget.onRemovePhoto?.call(photo);
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     ),

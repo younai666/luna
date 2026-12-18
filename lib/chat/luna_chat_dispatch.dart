@@ -158,6 +158,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       final bool previousTurnIsSameRole =
           turns.isNotEmpty && turns.last.role == role;
       final text = switch (msg) {
+        LunaChatMessage(isSystemEvent: true) => '（初遇时：${msg.text}）',
         LunaChatMessage(isUser: true) when msg.text.trim().isNotEmpty =>
           msg.text.trim(),
         LunaChatMessage(isUser: true) when msg.hasPhotos && images.isEmpty =>
@@ -174,7 +175,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       };
       final body = [
         if (text.isNotEmpty)
-          msg.voicePath != null
+          msg.isUser && msg.voicePath != null
               ? '[语音] $text'
               : msg.callId != null
               ? '[通话] $text'
@@ -229,7 +230,10 @@ extension _LunaChatDispatch on LunaChatEngine {
             )
           : null;
       final hasTextTarget = msg.hasText || msg.hasSticker;
-      final target = msg.isUser && (hasTextTarget || images.isNotEmpty)
+      final target =
+          msg.isUser &&
+              !msg.isCallTranscript &&
+              (hasTextTarget || images.isNotEmpty)
           ? ReplyTargetInput(
               messageId: msg.id,
               afterBytes: mergedTextBytes,

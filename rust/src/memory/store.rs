@@ -9,6 +9,7 @@ pub(crate) use migration::{
 };
 mod proactive;
 mod records;
+mod transfer;
 
 pub(crate) use proactive::{ProactiveMemorySummary, RoleProactiveContext};
 

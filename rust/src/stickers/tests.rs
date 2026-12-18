@@ -207,7 +207,7 @@ fn retrieval_prioritizes_relevance_and_respects_taste_exclusions_and_delivery_co
                 };
                 assert_eq!(ranked("偷笑", &[]), ["simple", "film"]);
                 assert_eq!(ranked("偷笑", &["simple".into()]), ["film"]);
-                assert_eq!(ranked("静静看海", &[]), ["simple", "film"]);
+                assert!(ranked("静静看海", &[]).is_empty());
                 selection::record_delivery(tx, &card.id, "simple", 40_000)?;
                 selection::record_delivery(tx, &card.id, "simple", 40_000)?;
                 assert_eq!(
@@ -228,22 +228,23 @@ fn retrieval_prioritizes_relevance_and_respects_taste_exclusions_and_delivery_co
 }
 
 #[test]
-fn only_protocol_stickers_fall_back_when_the_library_has_no_match() {
+fn neither_protocol_nor_localized_stickers_guess_when_the_library_has_no_match() {
     with_store(|store| {
         let card = CharacterCardDto::default();
         store.write_with(|tx| {
             add(tx, StickerLibraryScope::Ai, vec![item("cat", 1)])?;
             tag_ai(tx, "cat", &labels("冷淡极简", "偷笑的猫咪"))
         }).unwrap();
+        let menu = StickerMenu::default();
         let mut request = StickerQuery {
             keyword: "猫咪".into(),
-            allow_fallback: false,
+            allow_slot: false,
         };
-        assert!(retrieve(store, &card, &request, &[]).unwrap().is_some());
+        assert!(menu.retrieve(store, &card, &request, &[]).unwrap().is_some());
         request.keyword = "量子棱镜".into();
-        assert!(retrieve(store, &card, &request, &[]).unwrap().is_none());
-        request.allow_fallback = true;
-        assert!(retrieve(store, &card, &request, &[]).unwrap().is_some());
+        assert!(menu.retrieve(store, &card, &request, &[]).unwrap().is_none());
+        request.allow_slot = true;
+        assert!(menu.retrieve(store, &card, &request, &[]).unwrap().is_none());
     });
 }
 
@@ -278,7 +279,7 @@ fn sticker_keywords_cover_short_chinese_phrases_and_prefer_emotion_neighbors() {
                 assert_eq!(rank("叹气"), ["blue"]);
                 assert_eq!(rank("气鼓鼓"), ["mad"]);
                 assert_eq!(rank("不好意思"), ["shy"]);
-                assert_eq!(rank("特别鼓鼓"), ["mad"]);
+                assert!(rank("特别鼓鼓").is_empty());
                 assert_eq!(rank("伤心"), ["blue"]);
                 Ok(())
             })
@@ -287,47 +288,69 @@ fn sticker_keywords_cover_short_chinese_phrases_and_prefer_emotion_neighbors() {
 }
 
 #[test]
-fn imported_sticker_is_usable_before_tagging_and_summary_stays_small_and_scoped() {
+fn menu_slots_bind_to_recognized_images_not_gallery_order_or_shared_emotions() {
     with_store(|store| {
         let card = CharacterCardDto::default();
-        store
-            .write_with(|tx| {
-                add(tx, StickerLibraryScope::User, vec![item("private", 1)])?;
-                tag_user(tx, &item("private", 1).sha256, &labels("二次元", "小猫"))?;
-                assert!(!ready(tx)?);
-                assert!(label_summary(tx)?.is_empty());
+        let menu = store.write_with(|tx| {
+            add(tx, StickerLibraryScope::User, vec![item("private", 1)])?;
+            tag_user(tx, &item("private", 1).sha256, &labels("二次元", "小猫"))?;
+            add(tx, StickerLibraryScope::Ai, vec![item("pending", 2)])?;
+            let mut unknown = labels("其他", "模糊不清的画面");
+            unknown.emotion = "含义不明".into();
+            add(tx, StickerLibraryScope::Ai, vec![item("unknown", 5)])?;
+            tag_ai(tx, "unknown", &unknown)?;
+            assert!(!ready(tx)?);
+            assert!(StickerMenu::suggest(tx, &card, "开心", &[], Default::default())?.labels.is_empty());
+            assert!(selection::ranked_ids(tx, &card, "脸红", &[], 60_000).is_empty());
+            add(tx, StickerLibraryScope::Ai, vec![item("joke", 3), item("cat", 4)])?;
+            let mut joke = labels("抽象熊猫头", "配字：你可真棒，熊猫翻白眼");
+            joke.tags = vec!["反讽".into(), "偷笑".into()];
+            tag_ai(tx, "joke", &joke)?;
+            tag_ai(tx, "cat", &labels("软萌猫狗", "小猫捂嘴偷笑"))?;
+            assert_eq!(selection::ranked_ids(tx, &card, "开心", &[], 60_000), ["cat"]);
+            assert!(selection::ranked_ids(tx, &card, "安慰小猫", &[], 60_000).is_empty());
+            assert!(selection::ranked_ids(tx, &card, "抽象熊猫头", &[], 60_000).is_empty());
+            let menu = StickerMenu::suggest(tx, &card, "小猫", &[], Default::default())?;
+            assert_eq!(menu.labels, ["1:开心·软萌猫狗·笑死·小猫捂嘴偷笑", "2:开心·抽象熊猫头·反讽·配字：你可真棒，熊猫翻白眼"]);
+            tx.execute("UPDATE stickers SET sort_order=99 WHERE sticker_id='cat'", [])?;
+            Ok(menu)
+        }).unwrap();
+        let pick = |keyword: &str, allow_slot, excluded: &[String]| {
+            let query = StickerQuery { keyword: keyword.into(), allow_slot };
+            menu.retrieve(store, &card, &query, excluded).unwrap().and_then(|m| m.sticker_id)
+        };
+        assert_eq!(pick("2", true, &[]).as_deref(), Some("joke"));
+        assert!(pick("2", false, &[]).is_none());
+        assert!(pick("2", true, &["joke".into()]).is_none());
+        assert!(pick("3", true, &[]).is_none());
+        store.write_with(|tx| {
+            delete(tx, StickerLibraryScope::Ai, vec!["joke".into()])?;
+            record_delivery(tx, &card.id, "cat", crate::memory::now_ms())
+        }).unwrap();
+        assert!(pick("2", true, &[]).is_none());
+        assert!(pick("1", true, &[]).is_none());
+    });
+}
 
-                add(tx, StickerLibraryScope::Ai, vec![item("pending", 2)])?;
-                assert!(ready(tx)?);
-                assert!(label_summary(tx)?.is_empty());
-                assert_eq!(
-                    selection::ranked_ids(tx, &card, "脸红", &[], 60_000),
-                    ["pending"]
-                );
-                let mut label = labels("二次元", "小猫");
-                label.tags = [
-                    "偷笑",
-                    "看热闹",
-                    "挠头",
-                    "恭喜",
-                    "拍手",
-                    "开心",
-                    "兴奋",
-                    "搞怪",
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-                tag_ai(tx, "pending", &label)?;
-                let summary = label_summary(tx)?;
-                assert_eq!(summary.len(), 8);
-                assert!(summary.contains(&"开心".into()) && summary.contains(&"偷笑".into()));
-                assert!(!summary.contains(&"笑死".into()) && !summary.contains(&"小猫".into()));
-                delete(tx, StickerLibraryScope::Ai, vec!["pending".into()])?;
-                assert!(label_summary(tx)?.is_empty());
-                Ok(())
-            })
-            .unwrap();
+#[test]
+fn suggestions_respect_character_taste_recent_delivery_and_menu_budget() {
+    with_store(|store| {
+        let card = CharacterCardDto { character_setting: "不喜欢土味".into(), ..Default::default() };
+        store.write_with(|tx| {
+            for (i, emotion) in ["惊喜", "害羞", "点赞", "失落", "安慰", "生气", "疑惑", "偷笑"]
+                .into_iter().enumerate() {
+                let mut label = labels(if i == 0 { "土味" } else { "其他" }, emotion);
+                label.emotion = emotion.into();
+                add(tx, StickerLibraryScope::Ai, vec![item(emotion, i)])?;
+                tag_ai(tx, emotion, &label)?;
+            }
+            record_delivery(tx, &card.id, "点赞", crate::memory::now_ms())?;
+            let menu = StickerMenu::suggest(tx, &card, "安慰", &["害羞".into()], Default::default())?;
+            assert_eq!(menu.labels.len(), 4);
+            assert!(menu.labels[0].starts_with("1:安慰"));
+            assert!(menu.labels.iter().all(|label| !label.contains("土味") && !label.contains("点赞") && !label.contains("害羞")));
+            Ok(())
+        }).unwrap();
     });
 }
 

@@ -62,7 +62,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
     if (_maintaining.add(conversationId)) {
       runLunaDetached(
         _drainMaintenance(conversationId),
-        LunaEvent.memoryFailed,
+        LunaEvent.memoryObserveFailed,
       );
     }
   }
@@ -380,7 +380,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         }
       }
     } catch (_) {
-      LunaDiagnostics.record(LunaEvent.memoryFailed);
+      LunaDiagnostics.record(LunaEvent.memoryReadFailed);
     }
     // A stale index is not permission to materialize an unbounded transcript.
     // Keep the latest complete exchanges until reconciliation catches up.
@@ -402,7 +402,7 @@ extension _LunaConversationMaintenance on LunaChatEngine {
         if (_disposed || LunaRustBridge.characterCard(cardId) == null) return;
         runLunaDetached(
           _reflectMemory(cardId, idle: !doNow),
-          LunaEvent.memoryFailed,
+          LunaEvent.memoryReflectFailed,
         );
       },
     );

@@ -225,8 +225,7 @@ pub(super) fn fetch_remote_models(
                 remote_models,
             )?
         } else {
-            let primary = remote_models[0].id.clone();
-            (remote_models, primary)
+            (remote_models, String::new())
         };
         Ok(model_catalog_success(
             status_code,
@@ -588,12 +587,8 @@ pub(super) fn merge_and_persist_fetched_models(
         combined.extend(remote_models);
         combined.truncate(MAX_MODELS_CATALOG);
 
+        // A mixed catalog is not a model selection. Keep only the user's choice.
         guard.models = combined;
-        if guard.primary_model.is_empty() {
-            if let Some(first) = guard.models.first() {
-                guard.primary_model = first.id.clone();
-            }
-        }
 
         Ok((guard.models.clone(), guard.primary_model.clone()))
     })

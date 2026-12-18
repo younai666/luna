@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
-import 'dart:io' show FileSystemException, Platform;
+import 'dart:io' show File, FileSystemException, Platform;
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
@@ -20,6 +20,7 @@ import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/luna_typing_rhythm.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
+import 'package:luna/src/rust/api/play.dart';
 import 'package:luna/src/rust/api/private_chat.dart';
 import 'package:luna/src/rust/api/proactive.dart' as rust_proactive;
 import 'package:luna/src/rust/api/provider_config.dart';
@@ -439,12 +440,7 @@ class LunaChatEngine extends ChangeNotifier {
       return true;
     } catch (error) {
       final code = error is PlatformException ? error.code : null;
-      final message = switch (code) {
-        'CAMERA_PERMISSION_DENIED' => '未允许使用相机',
-        'GALLERY_PERMISSION_DENIED' => '未允许访问相册',
-        'CAMERA_UNAVAILABLE' => '相机不可用',
-        _ => '暂时无法添加这张图片',
-      };
+      final message = LunaPhotoPicker.errorMessage(error);
       if (code == null || !code.endsWith('_PERMISSION_DENIED')) {
         LunaDiagnostics.record(LunaEvent.storageFailed);
       }
@@ -711,11 +707,21 @@ class LunaChatEngine extends ChangeNotifier {
       return cached.visible;
     }
 
+    // Older calls only stored individual turns. Anchor one outgoing record
+    // at the last turn, unless a real record exists (even across pages).
+    Map<String, LunaChatMessage>? calls;
+    for (final message in messages) {
+      final call = message.callId;
+      if (call == null || call == LunaVoice.activeCall) continue;
+      calls ??= {};
+      if (calls[call]?.isCallRecord != true) calls[call] = message;
+    }
     List<LunaChatMessage>? visible;
     for (var i = 0; i < messages.length; i++) {
       final message = messages[i];
       final next = switch (message) {
         _ when message.replyDeferred => null,
+        _ when message.isCallTranscript => null,
         _ when recall?.id == message.id => recall,
         _ when reaction?.messageId == message.id => message.copyWith(
           reactionEmoji: reaction!.emoji,
@@ -724,6 +730,21 @@ class LunaChatEngine extends ChangeNotifier {
       };
       if (!identical(next, message)) visible ??= messages.sublist(0, i);
       if (next != null) visible?.add(next);
+      if (message.callId case final call?
+          when !message.isCallRecord && identical(calls?[call], message)) {
+        visible ??= messages.sublist(0, i + 1);
+        visible.add(
+          LunaChatMessage(
+            id: call,
+            callId: call,
+            sender: LunaMessageSender.user,
+            text: '语音通话',
+            sentAtMs: message.sentAtMs,
+            sentAtOffsetMinutes: message.sentAtOffsetMinutes,
+            localDate: message.localDate,
+          ),
+        );
+      }
     }
     final result = visible ?? messages;
     _feedProjection = (
@@ -742,7 +763,11 @@ class LunaChatEngine extends ChangeNotifier {
             ?.where((message) => message.id == sourceId)
             .firstOrNull ??
         earlierQuote(conversationId, sourceId);
-    return source != null && source.isUser && !source.isRecalled
+    return source != null &&
+            source.isUser &&
+            !source.isRecalled &&
+            !source.isCallTranscript &&
+            !source.isCallRecord
         ? source.id
         : null;
   }
@@ -892,11 +917,73 @@ class LunaChatEngine extends ChangeNotifier {
                 session.inboxQueue.isEmpty);
   }
 
-  Future<void> appendCallLine(
+  // An encounter has one persistent contact ID. If saving was interrupted,
+  // retry the pending history commit rather than inserting a second copy.
+  Future<void> adoptEncounter(PlayDto encounter) async {
+    await _historyReady;
+    if (_disposed || _historyLoadFailed || !encounter.head.encounter) {
+      throw '会话不可用';
+    }
+    final head = encounter.head;
+    final card = await encounterContact(id: head.id, revision: head.revision);
+    if (LunaRustBridge.characterCard(card.id) == null) {
+      await LunaRustBridge.saveCharacterCardEntry(card, setActive: false);
+    }
+    if (_disposed) throw '会话不可用';
+    if (conversationForCard(card.id) == null) {
+      final id = 'chat_${++_conversationSeq}';
+      _conversations.insert(
+        0,
+        LunaConversationSummary(id: id, title: card.name, characterCardId: card.id),
+      );
+      final history = <LunaChatMessage>[];
+      for (final line in encounter.lines) {
+        final at = DateTime.fromMillisecondsSinceEpoch(line.at);
+        history.add(LunaChatMessage(
+          id: 'msg_${++_messageSeq}',
+          sender: line.speaker == 'me' ? LunaMessageSender.user : LunaMessageSender.ai,
+          text: line.text,
+          isSystemEvent: line.speaker.isEmpty,
+          sentAtMs: line.at,
+          sentAtOffsetMinutes: at.timeZoneOffset.inMinutes,
+          localDate: at.toIso8601String().substring(0, 10),
+        ));
+      }
+      _stageChatMessages(id, history);
+    }
+    if (!await _persistChatChanges()) throw '聊天记录未保存，请重试';
+    _emit();
+    await deletePlay(id: head.id, revision: head.revision);
+  }
+
+  Future<String> appendCallLine(
     String card,
     String call,
     String text, {
     required bool user,
+    LunaPickedPhoto? photo,
+  }) => _appendCallMessage(card, call, text, user: user, photo: photo);
+
+  Future<void> finishCall(
+    String card,
+    String call,
+    Duration elapsed, {
+    required bool userInitiated,
+  }) => _appendCallMessage(
+    card,
+    call,
+    '通话时长 ${callDuration(elapsed)}',
+    user: userInitiated,
+    record: true,
+  );
+
+  Future<String> _appendCallMessage(
+    String card,
+    String call,
+    String text, {
+    required bool user,
+    LunaPickedPhoto? photo,
+    bool record = false,
   }) async {
     if (_disposed ||
         !isRoleHistoryReady(card) ||
@@ -905,6 +992,21 @@ class LunaChatEngine extends ChangeNotifier {
     }
     final existing = conversationForCard(card);
     final id = existing?.id ?? 'chat_${++_conversationSeq}';
+    final photos = photo == null
+        ? const <LunaPickedPhoto>[]
+        : await LunaChatStorage.persistConversationPhotos(
+            conversationId: id,
+            photos: [photo],
+          );
+    if (photo != null &&
+        (_disposed ||
+            LunaVoice.activeCall != call ||
+            conversationForCard(card)?.id != existing?.id)) {
+      if (photos.single.path != photo.path) {
+        await File(photos.single.path).delete();
+      }
+      throw StateError('通话已结束或会话已改变');
+    }
     if (existing == null) {
       _conversations.insert(
         0,
@@ -914,11 +1016,13 @@ class LunaChatEngine extends ChangeNotifier {
     }
     final now = clock.now();
     _endFollowupChain();
+    final messageId = record ? call : 'msg_${++_messageSeq}';
     _stageChatMessages(id, [
       if (existing == null) ?_opening(card),
       ...?_messagesByConversation[id],
       LunaChatMessage(
-        id: 'msg_${++_messageSeq}',
+        id: messageId,
+        photos: photos,
         sender: user ? LunaMessageSender.user : LunaMessageSender.ai,
         text: text,
         callId: call,
@@ -926,41 +1030,52 @@ class LunaChatEngine extends ChangeNotifier {
         sentAtOffsetMinutes: now.timeZoneOffset.inMinutes,
         localDate: now.toIso8601String().substring(0, 10),
       ),
-    ]);
+    ], memoryChanged: !record);
     _emit();
-    if (user && LunaRustBridge.hasMemoryStorage) {
+    if (!record && user && LunaRustBridge.hasMemoryStorage) {
       runLunaDetached(
         _recordUserActivityAndSyncSchedule(card, id, now),
         LunaEvent.backgroundFailed,
       );
     }
     if (!await _persistChatChanges()) throw StateError('通话记录未保存');
-    if (!_disposed) _scheduleMaintenance(id);
+    if (!record && !_disposed) _scheduleMaintenance(id);
+    return messageId;
   }
 
   ({List<ChatTurnInput> turns, int start}) callHistory(
     String card,
-    String call,
-  ) {
+    String call, {
+    Map<String, LunaEncodedPhoto> photos = const {},
+  }) {
     final id = conversationForCard(card)?.id;
-    final messages = visibleMessagesForCard(card);
+    // Call context needs the speakers' actual words, not the feed's call record.
+    final messages = id == null
+        ? [?_opening(card)]
+        : [
+            for (final m
+                in _messagesByConversation[id] ?? const <LunaChatMessage>[])
+              if (!m.replyDeferred && !m.isCallRecord) m,
+          ];
     final skip = math.max(0, messages.length - 48);
     return (
       start: (_prefixes[id]?.count ?? 0) + skip,
-      turns: callTurns(messages.skip(skip), call),
+      turns: callTurns(messages.skip(skip), call, photos: photos),
     );
   }
 
   // Channel changes are prompt metadata, never new chat or memory entries.
   static List<ChatTurnInput> callTurns(
     Iterable<LunaChatMessage> messages,
-    String call,
-  ) {
+    String call, {
+    Map<String, LunaEncodedPhoto> photos = const {},
+  }) {
     final history = messages
         .where(
           (m) =>
               !m.isRecalled &&
-              m.hasText &&
+              !m.isCallRecord &&
+              (m.hasText || m.isUser && m.hasPhotos && m.callId != null) &&
               m.replyState != LunaReplyState.failed,
         )
         .toList();
@@ -986,16 +1101,23 @@ class LunaChatEngine extends ChangeNotifier {
       turns.add(
         ChatTurnInput(
           role: m.isUser ? 'user' : 'assistant',
-          content: '$label${m.text}',
-          images: const [],
+          content: '$label${m.hasText ? m.text : '（分享了一张照片）'}',
+          images: [
+            if (m.callId == call && m.isUser && m.hasPhotos)
+              if (photos[m.id] case final image?)
+                ChatImageInput(
+                  mimeType: image.mimeType,
+                  base64Data: image.base64Data,
+                ),
+          ],
         ),
       );
     }
     return turns;
   }
 
-  Future<void> sendSticker(String cardId, StickerDto sticker) async {
-    if (_disposed || !_historyHydrated || _historyLoadFailed) return;
+  Future<String?> sendSticker(String cardId, StickerDto sticker) async {
+    if (_disposed || !_historyHydrated || _historyLoadFailed) return null;
     final previousId = conversationForCard(cardId)?.id;
     final targetId = previousId ?? 'chat_${++_conversationSeq}';
     bool sent = false;
@@ -1008,18 +1130,20 @@ class LunaChatEngine extends ChangeNotifier {
           _openCardId != cardId ||
           (previousId != null &&
               previousId != conversationForCard(cardId)?.id)) {
-        return;
+        return null;
       }
       sent = _sendUserMessage(
         cardId: cardId,
         sticker: attachment,
         reservedConversationId: targetId,
       );
+      return sent ? _conversationEntryMessageId : null;
     } on FileSystemException {
       LunaDiagnostics.record(LunaEvent.storageFailed);
       if (!_disposed && _openCardId == cardId) {
         onToast?.call('无法发送表情包', isError: true);
       }
+      return null;
     } finally {
       if (!sent && previousId == null) {
         await LunaChatStorage.deleteConversationMedia(targetId);

@@ -233,6 +233,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
     }
     final before = _composer.text;
     final mentions = _composer.mentions;
+    final origin = sendMotion.measure(withPhotos: message.photos.isNotEmpty);
     try {
       final sent = await _groups.send(
         _id,
@@ -241,6 +242,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
         isMentionAll: _composer.isMentionAll,
       );
       if (!sent) return false;
+      if (mounted) sendMotion.commit(_groups.lastLocalSendFor(_id), origin);
       if (!mounted) {
         if (_draft case final draft?) {
           _drafts.update(
@@ -279,12 +281,14 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
   }
 
   Future<void> _sendSticker(StickerDto sticker) async {
+    final origin = sendMotion.sticker;
     try {
       if (await _groups.send(
         _id,
         const LunaOutgoingMessage(text: ''),
         sticker: sticker,
       )) {
+        if (mounted) sendMotion.commit(_groups.lastLocalSendFor(_id), origin);
         HapticFeedback.lightImpact();
       }
     } catch (_) {
@@ -446,6 +450,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                   card.id: card.avatarPath,
                               };
                               return LunaChatFeed(
+                                sendMotion: sendMotion,
                                 conversationId: _ready ? _id : null,
                                 conversationEntryMessageId: _groups
                                     .lastLocalSendFor(_id),
@@ -527,6 +532,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                           child: ExcludeSemantics(
                             excluding: !composerDrawer.isPanel,
                             child: LunaComposerPanel(
+                              sendMotion: sendMotion,
                               drawer: visiblePanel,
                               onAlbum: _attachPhoto,
                               onCamera: () => _attachPhoto(capture: true),
@@ -585,6 +591,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                               },
                             ),
                             LiquidGlassInputBar(
+                              sendMotion: sendMotion,
                               key: ValueKey(_id),
                               controller: _composer,
                               focusNode: composerFocus,
@@ -599,6 +606,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                   ? null
                                   : (text, bytes) async {
                                       final quote = _draft?.quoteId;
+                                      final origin = sendMotion.measure();
                                       final sent = await _groups.send(
                                         _id,
                                         LunaOutgoingMessage(
@@ -607,6 +615,12 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                         ),
                                         voice: bytes,
                                       );
+                                      if (mounted && sent) {
+                                        sendMotion.commit(
+                                          _groups.lastLocalSendFor(_id),
+                                          origin,
+                                        );
+                                      }
                                       if (mounted &&
                                           sent &&
                                           quote != null &&
@@ -650,9 +664,8 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                         final bool isStandard =
                             LunaThemeScope.surfaceStyleOf(context) ==
                             LunaSurfaceStyle.standard;
-                        final prism.ColorScheme scheme = prism.Theme.of(
-                          context,
-                        ).colorScheme;
+                        final prism.ColorScheme scheme = prism.Theme.of(context)
+                            .colorScheme;
                         final Color color = unread.mentionsUser
                             ? (isStandard
                                   ? scheme.onPrimaryContainer

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:luna/screens/persona_screen.dart';
+import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
@@ -220,6 +222,25 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
                 child: Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: _identityFields(context),
+                ),
+              ),
+            if (widget._edit == _GroupEdit.create &&
+                options.length < _minimumSelection)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: LunaSurface(
+                    borderRadius: prism.AppCorner.xl,
+                    child: LunaSettingsRow(
+                      title: '添加角色',
+                      icon: (color) => LunaGlyph.plus(color: color),
+                      onTap: () => Navigator.of(context).push<bool>(
+                        LunaGlassPageRoute<bool>(
+                          builder: (_) => const PersonaScreen(isCreating: true),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             SliverList.builder(

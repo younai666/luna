@@ -14,7 +14,7 @@ class LunaCallService : Service() {
         fun openIntent(context: android.content.Context) = Intent(context, MainActivity::class.java)
             .setAction(OPEN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         const val END = "luna.endCall"
-        var onReady: (() -> Unit)? = null
+        @Volatile var onReady: (() -> Unit)? = null
         var onEnd: (() -> Unit)? = null
     }
     private var lock: PowerManager.WakeLock? = null

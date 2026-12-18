@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, revision INTEGER NOT NULL,
+    encounter INTEGER NOT NULL, title TEXT NOT NULL, story TEXT NOT NULL, updated INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_encounter ON plays(encounter) WHERE encounter=1;

@@ -15,6 +15,13 @@ export 'voice_provider.dart';
 typedef VoiceStyle = ({String voice, double speed});
 typedef VoiceSubmit = Future<bool> Function(String text, Uint8List wav);
 
+String callDuration(Duration elapsed) {
+  String pair(int n) => n.toString().padLeft(2, '0');
+  final time =
+      '${pair(elapsed.inMinutes % 60)}:${pair(elapsed.inSeconds % 60)}';
+  return elapsed.inHours == 0 ? time : '${pair(elapsed.inHours)}:$time';
+}
+
 class VoiceConfig {
   const VoiceConfig(
     this.base,
@@ -74,15 +81,23 @@ class VoiceConfig {
   factory VoiceConfig.decode(String value) {
     final data = jsonDecode(value) as Map<String, dynamic>;
     final styles = data['styles'] as Map<String, dynamic>;
+    final base = data['base'] as String;
+    final provider = VoiceProvider.of(base);
+    // Older releases saved the generic defaults for Breeze. Never replace a custom ID.
+    final breeze = provider == VoiceProvider.breeze;
     return VoiceConfig(
-      data['base'] as String,
+      base,
       data['key'] as String,
-      data['tts'] as String,
-      data['stt'] as String,
+      breeze && data['tts'] == VoiceProvider.compatible.tts
+          ? provider.tts
+          : data['tts'] as String,
+      breeze ? '' : data['stt'] as String,
       {
         for (final e in styles.entries)
           e.key: (
-            voice: e.value[0] as String,
+            voice: breeze && e.value[0] == VoiceProvider.compatible.voice
+                ? ''
+                : e.value[0] as String,
             speed: (e.value[1] as num).toDouble(),
           ),
       },

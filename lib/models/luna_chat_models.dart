@@ -184,6 +184,9 @@ class LunaChatMessage {
   final ReplyDeliveryTiming? deliveryTiming;
 
   bool get isUser => !isSystemEvent && sender == LunaMessageSender.user;
+  // The call itself owns the call ID. Speech and photos have their own msg_* IDs.
+  bool get isCallRecord => id == callId;
+  bool get isCallTranscript => callId != null && !isCallRecord && !hasPhotos;
   bool get hasText => text.trim().isNotEmpty;
   bool get hasPhotos => photos.isNotEmpty;
   bool get hasSticker => sticker != null;

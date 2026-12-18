@@ -295,7 +295,13 @@ abstract final class LunaGlyphs {
 
   static const prism_icons.Glyph globeLink = prism_icons.Glyph([
     prism_icons.GlyphCircle(12, 12, 8.5),
-    prism_icons.GlyphOval(8.4, 3.6, 15.6, 20.4, role: prism_icons.GlyphRole.detail),
+    prism_icons.GlyphOval(
+      8.4,
+      3.6,
+      15.6,
+      20.4,
+      role: prism_icons.GlyphRole.detail,
+    ),
     prism_icons.GlyphPolyline([
       prism_icons.GlyphVertex(3.8, 12),
       prism_icons.GlyphVertex(20.2, 12),
@@ -509,13 +515,29 @@ abstract final class LunaGlyphs {
   static const prism_icons.Glyph pin = prism_icons.Glyphs.pin;
 
   static const prism_icons.Glyph rename = prism_icons.Glyph([
-    prism_icons.GlyphPath(
-      'M15.4 4.8L19.2 8.6L9.0 18.8L4.4 19.6L5.2 15.0Z',
-    ),
+    prism_icons.GlyphPath('M15.4 4.8L19.2 8.6L9.0 18.8L4.4 19.6L5.2 15.0Z'),
     prism_icons.GlyphPolyline([
       prism_icons.GlyphVertex(13.2, 7.0),
       prism_icons.GlyphVertex(17.0, 10.8),
     ], role: prism_icons.GlyphRole.detail),
+  ]);
+
+  static const prism_icons.Glyph unarchive = prism_icons.Glyph([
+    prism_icons.GlyphPolyline([
+      prism_icons.GlyphVertex(4, 10),
+      prism_icons.GlyphVertex(4, 20, 2),
+      prism_icons.GlyphVertex(20, 20, 2),
+      prism_icons.GlyphVertex(20, 10),
+    ]),
+    prism_icons.GlyphPolyline([
+      prism_icons.GlyphVertex(8, 8),
+      prism_icons.GlyphVertex(12, 4),
+      prism_icons.GlyphVertex(16, 8),
+    ]),
+    prism_icons.GlyphPolyline([
+      prism_icons.GlyphVertex(12, 4),
+      prism_icons.GlyphVertex(12, 15),
+    ]),
   ]);
 
   static const prism_icons.Glyph archive = prism_icons.Glyph([
@@ -537,12 +559,7 @@ abstract final class LunaGlyphs {
       'M6.0 5.4C6.0 4.3 6.9 3.6 8.0 3.6H16.0C17.1 3.6 18.0 4.3 18.0 5.4'
       'V20.2L12.0 16.6L6.0 20.2Z',
     ),
-    prism_icons.GlyphCircle(
-      12.0,
-      9.6,
-      1.8,
-      role: prism_icons.GlyphRole.detail,
-    ),
+    prism_icons.GlyphCircle(12.0, 9.6, 1.8, role: prism_icons.GlyphRole.detail),
   ]);
 
   static const prism_icons.Glyph chatTab = prism_icons.Glyph([
@@ -567,7 +584,7 @@ abstract final class LunaGlyphs {
     ),
   ]);
 
-  /// Five-petal sakura blossom for the Moments（「朋友圈」）tab — outline when
+  /// Five-petal sakura blossom for the middle tab — outline when
   /// idle, solid blossom with cut-out center pistil when active.
   static const prism_icons.Glyph sakura = prism_icons.Glyph([
     prism_icons.GlyphPath(
@@ -580,12 +597,7 @@ abstract final class LunaGlyphs {
       'C4.77 14.35 1.96 13.06 2.77 10.87 L4.82 9.67 L3.87 7.49 '
       'C4.49 5.24 7.53 5.85 9.88 9.09 Z',
     ),
-    prism_icons.GlyphCircle(
-      12,
-      12,
-      1.95,
-      role: prism_icons.GlyphRole.detail,
-    ),
+    prism_icons.GlyphCircle(12, 12, 1.95, role: prism_icons.GlyphRole.detail),
   ]);
 
   static const prism_icons.Glyph momentsTab = sakura;
@@ -603,12 +615,7 @@ abstract final class LunaGlyphs {
       'C18.9 6.0 19.8 6.8 19.8 8.0V17.4C19.8 18.6 18.9 19.5 17.7 19.5H6.3'
       'C5.1 19.5 4.2 18.6 4.2 17.4Z',
     ),
-    prism_icons.GlyphCircle(
-      12,
-      12.7,
-      3.3,
-      role: prism_icons.GlyphRole.detail,
-    ),
+    prism_icons.GlyphCircle(12, 12.7, 3.3, role: prism_icons.GlyphRole.detail),
   ]);
 
   static const prism_icons.Glyph addPerson = prism_icons.Glyph([
@@ -795,12 +802,16 @@ abstract final class LunaGlyphs {
       'M12 3.8C7.5 3.8 3.8 7.5 3.8 12C3.8 16.5 7.5 20.2 12 20.2'
       'C16.5 20.2 20.2 16.5 20.2 12C20.2 7.5 16.5 3.8 12 3.8Z',
     ),
-    prism_icons.GlyphPolyline([
-      prism_icons.GlyphVertex(12, 7.4),
-      prism_icons.GlyphVertex(15.0, 12.0, 0.5),
-      prism_icons.GlyphVertex(12, 16.6),
-      prism_icons.GlyphVertex(9.0, 12.0, 0.5),
-    ], closed: true, role: prism_icons.GlyphRole.detail),
+    prism_icons.GlyphPolyline(
+      [
+        prism_icons.GlyphVertex(12, 7.4),
+        prism_icons.GlyphVertex(15.0, 12.0, 0.5),
+        prism_icons.GlyphVertex(12, 16.6),
+        prism_icons.GlyphVertex(9.0, 12.0, 0.5),
+      ],
+      closed: true,
+      role: prism_icons.GlyphRole.detail,
+    ),
   ]);
 
   static const prism_icons.Glyph bell = prism_icons.Glyph([
@@ -876,10 +887,7 @@ abstract final class LunaGlyphs {
 
   static const prism_icons.Glyph autoTheme = prism_icons.Glyph([
     prism_icons.GlyphCircle(12, 12, 8.5, role: prism_icons.GlyphRole.line),
-    prism_icons.GlyphPath(
-      'M12 3.5A8.5 8.5 0 0 1 12 20.5Z',
-      solid: true,
-    ),
+    prism_icons.GlyphPath('M12 3.5A8.5 8.5 0 0 1 12 20.5Z', solid: true),
   ]);
 
   static const prism_icons.Glyph droplet = prism_icons.Glyph([
@@ -995,11 +1003,8 @@ class LunaGlyph extends StatelessWidget {
         key: key,
       );
 
-  const LunaGlyph.wordmark({
-    Key? key,
-    double height = 24.0,
-    Color? color,
-  }) : this._(size: height, color: color, isWordmark: true, key: key);
+  const LunaGlyph.wordmark({Key? key, double height = 24.0, Color? color})
+    : this._(size: height, color: color, isWordmark: true, key: key);
 
   const LunaGlyph.backArrow({Key? key, double size = 21.0, Color? color})
     : this._(glyph: LunaGlyphs.backArrow, size: size, color: color, key: key);
@@ -1087,6 +1092,9 @@ class LunaGlyph extends StatelessWidget {
 
   const LunaGlyph.rename({Key? key, double size = 18.0, Color? color})
     : this._(glyph: LunaGlyphs.rename, size: size, color: color, key: key);
+
+  const LunaGlyph.unarchive({Key? key, double size = 18.0, Color? color})
+    : this._(glyph: LunaGlyphs.unarchive, size: size, color: color, key: key);
 
   const LunaGlyph.archive({Key? key, double size = 18.0, Color? color})
     : this._(glyph: LunaGlyphs.archive, size: size, color: color, key: key);
@@ -1207,9 +1215,7 @@ class LunaGlyph extends StatelessWidget {
     Color? color,
     bool expanded = false,
   }) : this._(
-         glyph: expanded
-             ? LunaGlyphs.expandOpen
-             : LunaGlyphs.expandCollapsed,
+         glyph: expanded ? LunaGlyphs.expandOpen : LunaGlyphs.expandCollapsed,
          size: size,
          color: color,
          key: key,

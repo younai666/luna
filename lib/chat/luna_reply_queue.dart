@@ -381,8 +381,9 @@ extension _LunaReplyQueue on LunaChatEngine {
             timeContext: timeContext,
             allMessages: [
               for (final message in throughUser)
-                if (message.replyTurnId == turn.id ||
-                    message.replyTurnId == null)
+                if (!message.isCallRecord &&
+                    (message.replyTurnId == turn.id ||
+                        message.replyTurnId == null))
                   message,
             ],
           );

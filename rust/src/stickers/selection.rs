@@ -17,12 +17,11 @@ const EMOTION_NEIGHBORS: &[&[&str]] = &[
         "开心", "高兴", "快乐", "兴奋", "偷笑", "笑死", "哈哈", "大笑", "傻笑", "得意",
     ],
     &["难过", "伤心", "委屈", "哭哭", "流泪", "失落", "沮丧"],
-    &[
-        "喜欢", "爱心", "心动", "亲亲", "贴贴", "抱抱", "宠溺", "安慰",
-    ],
+    &["喜欢", "爱心", "心动", "亲亲", "贴贴", "宠溺"],
+    &["抱抱", "安慰", "安抚", "拍拍", "摸摸头"],
     &["无语", "吐槽", "嫌弃", "尴尬", "黑线", "白眼", "汗颜"],
     &["疑惑", "困惑", "不解", "迷茫", "问号", "懵了", "发懵"],
-    &["惊讶", "惊喜", "震惊", "吃惊", "吓到", "目瞪口呆"],
+    &["惊讶", "震惊", "吃惊", "目瞪口呆"],
     &["生气", "气愤", "愤怒", "气鼓鼓", "气炸", "暴躁", "发火"],
     &["害羞", "脸红", "腼腆", "羞涩", "不好意思"],
     &["疲惫", "困倦", "想睡", "困困", "没精神", "累了"],
@@ -88,6 +87,10 @@ pub(crate) fn playful_context(text: &str) -> bool {
             "别偷",
             "不要存",
             "别再发",
+            "别发表情",
+            "不要发表情",
+            "不用发表情",
+            "no sticker",
             "严肃点",
             "请认真",
             "求救",
@@ -100,14 +103,17 @@ pub(crate) fn playful_context(text: &str) -> bool {
     )
 }
 
-fn derive_taste(card: &CharacterCardDto) -> Taste {
-    let persona = format!(
+fn persona_text(card: &CharacterCardDto) -> String {
+    format!(
         "{}\n{}\n{}",
         card.description, card.character_setting, card.chat_style
     )
-    .to_lowercase();
+    .to_lowercase()
+}
+
+fn temperament(persona: &str) -> (bool, f64) {
     let cold = mentions(
-        &persona,
+        persona,
         &[
             "高冷",
             "寡言",
@@ -119,9 +125,26 @@ fn derive_taste(card: &CharacterCardDto) -> Taste {
         ],
     );
     let playful = mentions(
-        &persona,
+        persona,
         &["活泼", "俏皮", "爱开玩笑", "搞怪", "斗图", "playful"],
     );
+    let tendency = if cold {
+        0.48
+    } else if playful {
+        0.88
+    } else {
+        0.68
+    };
+    (cold, tendency)
+}
+
+pub(crate) fn usage_tendency(card: &CharacterCardDto) -> f64 {
+    temperament(&persona_text(card)).1
+}
+
+fn derive_taste(card: &CharacterCardDto) -> Taste {
+    let persona = persona_text(card);
+    let (cold, tendency) = temperament(&persona);
     let soft = mentions(&persona, &["温柔", "软萌", "可爱", "gentle", "sweet"]);
     let mut preferred = BTreeSet::new();
     let mut avoid = BTreeSet::new();
@@ -162,13 +185,6 @@ fn derive_taste(card: &CharacterCardDto) -> Taste {
         preferred.insert("软萌猫狗".to_owned());
     }
     preferred.retain(|vibe| !avoid.contains(vibe));
-    let tendency = if cold {
-        0.48
-    } else if playful {
-        0.88
-    } else {
-        0.68
-    };
     Taste {
         preferred,
         avoid,
@@ -211,46 +227,149 @@ pub(super) fn taste(store: &Store, card: &CharacterCardDto) -> DbResult<Taste> {
 
 pub(crate) struct StickerQuery {
     pub keyword: String,
-    pub allow_fallback: bool,
+    pub allow_slot: bool,
 }
 
-pub(crate) fn retrieve(
-    store: &Store,
-    card: &CharacterCardDto,
-    query: &StickerQuery,
-    excluded: &[String],
-) -> DbResult<Option<StickerMediaDto>> {
-    retrieve_with_style(store, card, query, excluded, &BTreeMap::new())
+#[derive(Default)]
+pub(crate) struct StickerMenu {
+    pub labels: Vec<String>,
+    ids: Vec<String>,
+    style: BTreeMap<String, f64>,
 }
 
-pub(crate) fn retrieve_with_style(
-    store: &Store, card: &CharacterCardDto, query: &StickerQuery, excluded: &[String],
-    style: &BTreeMap<String, f64>,
-) -> DbResult<Option<StickerMediaDto>> {
-    let taste = taste(store, card)?;
-    let matches =
-        store.read_with(|conn| rank(conn, &card.id, &taste, query, excluded, now_ms(), style))?;
-    let sum = matches.iter().map(|(score, _)| *score).sum::<f64>();
-    let mut draw = random_unit() * sum;
-    for (score, item) in matches {
-        draw -= score;
-        if draw <= 0.0 {
-            return Ok(Some(item));
+enum Search<'a> {
+    Suggest(&'a str),
+    Keyword(&'a str),
+    Exact(&'a str),
+}
+
+struct Candidate {
+    score: f64,
+    emotion: String,
+    vibe: String,
+    usage: Option<String>,
+    media: StickerMediaDto,
+}
+
+impl StickerMenu {
+    // Numbers belong to this request, never to the mutable gallery order.
+    pub(crate) fn suggest(
+        conn: &Connection,
+        card: &CharacterCardDto,
+        context: &str,
+        excluded: &[String],
+        style: BTreeMap<String, f64>,
+    ) -> DbResult<Self> {
+        let mut menu = Self {
+            style,
+            ..Self::default()
+        };
+        let mut seen = BTreeSet::new();
+        let choices = rank(
+            conn,
+            &card.id,
+            &derive_taste(card),
+            Search::Suggest(context),
+            excluded,
+            now_ms(),
+            &menu.style,
+        )?;
+        for item in choices {
+            if !seen.insert((item.emotion.clone(), item.vibe.clone())) {
+                continue;
+            }
+            let Some(id) = item.media.sticker_id else {
+                continue;
+            };
+            let description: String = item
+                .media
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .chars()
+                .take(24)
+                .collect();
+            menu.ids.push(id);
+            let mut label = format!("{}:{}·{}", menu.ids.len(), item.emotion, item.vibe);
+            if let Some(usage) = item.usage {
+                label.push('·');
+                label.push_str(&usage);
+            }
+            menu.labels.push(format!("{label}·{description}"));
+            if menu.ids.len() == 4 {
+                break;
+            }
         }
+        Ok(menu)
     }
-    Ok(None)
+
+    pub(crate) fn retrieve(
+        &self,
+        store: &Store,
+        card: &CharacterCardDto,
+        query: &StickerQuery,
+        excluded: &[String],
+    ) -> DbResult<Option<StickerMediaDto>> {
+        let keyword = query.keyword.trim();
+        let request = if keyword.bytes().all(|b| b.is_ascii_digit()) {
+            let Some(id) = keyword
+                .parse::<usize>()
+                .ok()
+                .filter(|_| query.allow_slot)
+                .and_then(|slot| slot.checked_sub(1))
+                .and_then(|index| self.ids.get(index))
+            else {
+                return Ok(None);
+            };
+            Search::Exact(id)
+        } else {
+            Search::Keyword(keyword)
+        };
+        let taste = taste(store, card)?;
+        let matches = store.read_with(|conn| {
+            rank(
+                conn,
+                &card.id,
+                &taste,
+                request,
+                excluded,
+                now_ms(),
+                &self.style,
+            )
+        })?;
+        let mut draw = random_unit() * matches.iter().map(|item| item.score).sum::<f64>();
+        for item in matches {
+            draw -= item.score;
+            if draw <= 0.0 {
+                return Ok(Some(item.media));
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn rank(
     conn: &Connection,
     card: &str,
     taste: &Taste,
-    request: &StickerQuery,
+    request: Search<'_>,
     excluded: &[String],
     now: i64,
     style: &BTreeMap<String, f64>,
-) -> DbResult<Vec<(f64, StickerMediaDto)>> {
-    let keyword = request.keyword.trim().to_lowercase();
+) -> DbResult<Vec<Candidate>> {
+    let suggesting = matches!(request, Search::Suggest(_));
+    let (keyword, id) = match request {
+        Search::Suggest(text) => (
+            text.trim()
+                .chars()
+                .take(240)
+                .collect::<String>()
+                .to_lowercase(),
+            None,
+        ),
+        Search::Keyword(text) => (text.trim().to_lowercase(), None),
+        Search::Exact(id) => (String::new(), Some(id)),
+    };
     let tokens = terms::terms(&keyword);
     let query_vibe = category(&keyword);
     let neighbors: Vec<_> = EMOTION_NEIGHBORS
@@ -268,10 +387,12 @@ fn rank(
             coalesce(p.affinity,0),p.stolen_at_ms,p.last_sent_at_ms
          FROM stickers s LEFT JOIN ai_stickers_fts f ON f.rowid=s.rowid
          LEFT JOIN role_sticker_pocket p ON p.sticker_id=s.sticker_id AND p.card_id=?1
-         WHERE s.library_scope='ai' AND (p.last_sent_at_ms IS NULL OR p.last_sent_at_ms<=?2)
+         WHERE s.library_scope='ai' AND s.tagged_at_ms IS NOT NULL AND s.emotion<>'含义不明'
+           AND (p.last_sent_at_ms IS NULL OR p.last_sent_at_ms<=?2)
+           AND (?3 IS NULL OR s.sticker_id=?3)
          ORDER BY s.sticker_id",
     ))?;
-    let mut rows = query.query(params![card, now - 45 * MINUTE])?;
+    let mut rows = query.query(params![card, now - 45 * MINUTE, id])?;
     let mut best_tier = 0;
     let mut scored = Vec::new();
     while let Some(row) = rows.next()? {
@@ -282,6 +403,15 @@ fn rank(
         }
 
         let emotion: String = row.get(12)?;
+        if id.is_some() {
+            return Ok(vec![Candidate {
+                score: 1.0,
+                emotion,
+                vibe,
+                usage: None,
+                media: sticker.media(),
+            }]);
+        }
         let tags = row
             .get::<_, Option<String>>(13)?
             .map(|json| serde_json::from_str::<Vec<String>>(&json))
@@ -290,7 +420,7 @@ fn rank(
         let fields = tags
             .iter()
             .map(String::as_str)
-            .chain([emotion.as_str(), vibe.as_str()]);
+            .chain(std::iter::once(emotion.as_str()));
         let exact_label = !keyword.is_empty()
             && fields
                 .clone()
@@ -311,23 +441,28 @@ fn rank(
             .iter()
             .any(|cues| mentions(&emotion, cues) || tags.iter().any(|tag| mentions(tag, cues)));
         let related_style = query_vibe != "其他" && vibe == query_vibe;
-        // Raw label matching also covers old rows whose FTS terms omitted a
-        // short word. Keep partial matches and fallbacks below exact phrases.
-        let tier = if exact_label || phrase_match {
-            3
-        } else if coverage >= 0.5 {
-            2
-        } else if related_emotion || related_style || matching > 0 {
-            1
-        } else {
-            0
-        };
-        if tier < best_tier || (tier == 0 && !request.allow_fallback) {
-            continue;
-        }
-        if tier > best_tier {
-            best_tier = tier;
-            scored.clear();
+        // A visual style or a shared object alone cannot establish the joke.
+        let sensitive = matches!(vibe.as_str(), "抽象熊猫头" | "阴阳怪气" | "土味");
+        if !suggesting {
+            if sensitive && sticker.description.as_deref() != Some(keyword.as_str()) {
+                continue;
+            }
+            let tier = if exact_label || phrase_match {
+                3
+            } else if related_emotion {
+                2
+            } else if matching >= 2 && coverage >= 0.6 && neighbors.is_empty() && !related_style {
+                1
+            } else {
+                continue;
+            };
+            if tier < best_tier {
+                continue;
+            }
+            if tier > best_tier {
+                best_tier = tier;
+                scored.clear();
+            }
         }
 
         let lexical = 5.0 * coverage
@@ -345,19 +480,40 @@ fn rank(
         let cooldown = sent.map_or(0.0, |at| {
             (1.0 - (now - at) as f64 / (12 * 60 * MINUTE) as f64).max(0.0)
         });
-        // Keep weighted selection positive even for a loosely matched,
-        // previously disliked image that is still eligible.
+        let variety = if suggesting {
+            random_unit()
+                - 1.5 * f64::from(sensitive && !related_style && !taste.preferred.contains(&vibe))
+        } else {
+            0.0
+        };
         let score = 3.0
             + lexical
+            + variety
             + affinity
             + freshness
             + f64::from(taste.preferred.contains(&vibe))
             + style.get(&vibe).copied().unwrap_or_default()
             - cooldown;
-        scored.push((score.max(0.25), sticker.media()));
+        let usage = tags.into_iter().find(|tag| {
+            tag != &emotion
+                && tag.chars().count() <= 6
+                && !sticker
+                    .description
+                    .as_deref()
+                    .is_some_and(|desc| desc.contains(tag))
+        });
+        scored.push(Candidate {
+            score: score.max(0.25),
+            emotion,
+            vibe,
+            usage,
+            media: sticker.media(),
+        });
     }
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    scored.truncate(3);
+    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+    if !suggesting {
+        scored.truncate(3);
+    }
     Ok(scored)
 }
 
@@ -450,13 +606,17 @@ pub(super) fn ranked_ids(
     excluded: &[String],
     now: i64,
 ) -> Vec<String> {
-    let request = StickerQuery {
-        keyword: keyword.to_owned(),
-        allow_fallback: true,
-    };
-    rank(conn, &card.id, &derive_taste(card), &request, excluded, now, &BTreeMap::new())
-        .unwrap()
-        .into_iter()
-        .map(|(_, item)| item.sticker_id.unwrap())
-        .collect()
+    rank(
+        conn,
+        &card.id,
+        &derive_taste(card),
+        Search::Keyword(keyword),
+        excluded,
+        now,
+        &BTreeMap::new(),
+    )
+    .unwrap()
+    .into_iter()
+    .map(|item| item.media.sticker_id.unwrap())
+    .collect()
 }

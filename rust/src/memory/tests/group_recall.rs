@@ -413,3 +413,34 @@ fn dm_group_activity_and_explicit_quotes_only_include_participated_turns() {
     assert!(search("芦苇").is_empty());
     assert!(search("云海").is_empty());
 }
+
+#[tokio::test]
+async fn transfer_keeps_private_history_out_of_groups_and_checkins() {
+    let f = Fixture::new();
+    let store = f.open();
+    let notes = super::super::transfer::parse(
+        CARD,
+        "月",
+        "我们在白沙湾相识。\n2020-01-02 用户去医院复查。",
+        false,
+    )
+    .await
+    .unwrap();
+    store.import_notes(CARD, notes, TODAY, OLD).unwrap();
+    store
+        .write_with(|db| {
+            setup_group(db, "river", "河边群")?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(group_recall(&store, "白沙湾相识 医院复查").is_empty());
+    let proactive = store
+        .role_context_for_proactive(CARD, TODAY, i64::MAX, 5)
+        .unwrap();
+    assert!(proactive.memories.is_empty());
+    assert!(proactive
+        .continuity
+        .relationship
+        .join("")
+        .contains("白沙湾"));
+}

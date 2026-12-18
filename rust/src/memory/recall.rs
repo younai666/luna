@@ -69,7 +69,7 @@ impl DialogueContext {
         self.recent_background.retain(|line| seen.insert(line.clone()));
         seen.extend(self.impression.lines().map(|line| line.trim().to_owned()));
         for line in &self.recent_background {
-            if let Some(("相处边界" | "共同经历" | "已结束，勿追问" | "尚未结束，结果未知" | "你的近况", text)) =
+            if let Some(("相处边界" | "相处片段" | "共同经历" | "过往共同经历" | "已结束，勿追问" | "尚未结束，结果未知" | "你的近况", text)) =
                 line.split_once(" · ").and_then(|(_, entry)| entry.split_once('：'))
             {
                 seen.insert(text.to_owned());
@@ -479,13 +479,7 @@ fn pure_tag_allowed(
     note: &Memory,
     query: &RecallQuery,
 ) -> DbResult<bool> {
-    let core_text = format!(
-        "{} {} {} {}",
-        note.topic,
-        note.subject,
-        note.content,
-        note.role_quote.as_deref().unwrap_or("")
-    );
+    let core_text = format!("{} {} {}", note.topic, note.subject, note.content);
     if query.keywords.grade(&core_text, query.explicit).relevance > 0.0 {
         return Ok(true);
     }

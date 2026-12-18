@@ -868,7 +868,7 @@ async fn prepare_current(
         }
     }
     let at = now_ms();
-    let Some((context, window, after, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)) = store.read_with(|db| {
+    let Some((context, window, after, persona, condition, live, away_members, sticker_menu, recall_allowed)) = store.read_with(|db| {
         let tx = db.unchecked_transaction()?;
         if !storage::active(&tx, group)?.is_some_and(|active| active.id == turn)
             || !storage::is_member(&tx, group, card)?
@@ -909,15 +909,21 @@ async fn prepare_current(
                 away_members.push(formatter::AwayMember { name: member.nickname.clone(), status });
             }
         }
-        let (used, _) = storage::sticker_context(&tx, group, turn, false)?;
-        let sticker_allowed = used < slot.sticker_budget && crate::stickers::ready(&tx)?;
-        let sticker_labels = if sticker_allowed { crate::stickers::label_summary(&tx)? } else { vec![] };
+        let allow_repeat = slot.sticker_budget == 3 && director::sticker_duel(&context.user);
+        let (used, excluded) = storage::sticker_context(&tx, group, turn, allow_repeat)?;
+        let sticker_menu = if used < slot.sticker_budget && crate::stickers::playful_context(&context.user.content) {
+            let cue = formatter::body(after.last().unwrap_or(&context.user));
+            let styles = social::style_weights(&tx, group, card, at)?;
+            crate::stickers::StickerMenu::suggest(&tx, &persona, &cue, &excluded, styles)?
+        } else {
+            crate::stickers::StickerMenu::default()
+        };
         let recall_allowed = !slot.active.plan.as_ref().expect("planned slot").self_followup
             && context.event.is_none() && !slot.plan.brief
             && slot.active.plan.as_ref().expect("planned slot").speakers[0].card_id == card
             && crate::proactive_engine::secure_random_u64().is_multiple_of(45)
             && !storage::recent_recall(&tx, group, at - 60 * 60_000)?;
-        Ok(Some((context, window, after, persona, condition, live, away_members, sticker_allowed, sticker_labels, recall_allowed)))
+        Ok(Some((context, window, after, persona, condition, live, away_members, sticker_menu, recall_allowed)))
     })?
     else {
         return finish_empty(
@@ -1017,6 +1023,7 @@ async fn prepare_current(
     };
     let plan_ref = slot.active.plan.as_ref().expect("active speaker has a plan");
     let image_policy = images::ImagePolicy::from_turn(&context.user, plan_ref.image_speakers.as_deref());
+    let sticker_allowed = !sticker_menu.labels.is_empty();
     let prefers_sticker = image_policy.prefers_library_sticker();
     let image = image_policy.permission(
         card,
@@ -1046,7 +1053,7 @@ async fn prepare_current(
             live: Some(&live),
             condition,
             sticker_allowed,
-            sticker_labels: &sticker_labels,
+            sticker_labels: &sticker_menu.labels,
             sticker_requested: sticker_allowed && prefers_sticker,
             image,
             recall_allowed,
@@ -1092,10 +1099,9 @@ async fn prepare_current(
         let plan = current.active.plan.as_ref().expect("planned slot");
         let candidate = match parsed.take_sticker_query().filter(|_| sticker_allowed) {
             Some(query) if !request_tasks::cancelled(request) => {
-                let (used, mut excluded, styles) = store.read_with(|db| {
+                let (used, mut excluded) = store.read_with(|db| {
                     let allow_repeat = slot.sticker_budget == 3 && director::sticker_duel(&context.user);
-                    let (used, excluded) = storage::sticker_context(db, group, turn, allow_repeat)?;
-                    Ok((used, excluded, social::style_weights(db, group, card, at)?))
+                    storage::sticker_context(db, group, turn, allow_repeat)
                 })?;
                 // Count prepared stickers until their individual bubbles land.
                 let reserved = pending.values().filter_map(|entry| match entry {
@@ -1105,7 +1111,7 @@ async fn prepare_current(
                     .filter_map(|row| row.sticker_id.clone()).collect::<Vec<_>>();
                 if used as usize + reserved.len() < slot.sticker_budget as usize {
                     excluded.extend(reserved);
-                    crate::stickers::retrieve_with_style(store, &persona, &query, &excluded, &styles)?
+                    sticker_menu.retrieve(store, &persona, &query, &excluded)?
                 } else {
                     None
                 }

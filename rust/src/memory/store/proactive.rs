@@ -258,7 +258,7 @@ impl Store {
         {
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {},coalesce(event_on,expires_on) AS event_date FROM memories m WHERE card_id=?1 AND m.kind IN (0,1) AND retired=0 AND archived=0
-                 AND m.source_scope='dm' AND m.source_at_ms<?3 AND m.followed_up_at_ms IS NULL AND {current}
+                 AND m.source_scope='dm' AND m.note_id NOT LIKE 'import:%' AND m.source_at_ms<?3 AND m.followed_up_at_ms IS NULL AND {current}
                  AND NOT EXISTS(SELECT 1 FROM note_context c WHERE c.card_id=m.card_id AND c.note_id=m.note_id
                     AND (c.phase IN ('closed','boundary','bond') OR (c.phase='open' AND coalesce(m.event_on,m.expires_on) IS NULL)))
                  AND (expires_on IS NULL OR expires_on>=?2)

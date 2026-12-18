@@ -4,8 +4,91 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
+import 'package:luna/widgets/luna_send_motion.dart';
 
 void main() {
+  testWidgets(
+    'a fast reply shares the launch frame without delaying delivery',
+    (tester) async {
+      final motion = LunaSendMotion();
+      final user = _message('mine', 1000, sender: LunaMessageSender.user);
+      final ai = _message('reply', 1100);
+      await _pumpFeed(tester, [], motion: motion);
+      motion.commit(user.id, const Rect.fromLTWH(120, 450, 200, 52));
+      await _pumpFeed(tester, [user, ai], motion: motion);
+      expect(_bubble(ai), findsOneWidget);
+      double opacity(LunaChatMessage msg) =>
+          tester.widget<FadeTransition>(_entrance(msg)).opacity.value;
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacity(user), greaterThan(0));
+      expect(opacity(ai), 0);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(opacity(ai), greaterThan(0));
+      await tester.pumpAndSettle();
+      expect(_entrance(ai), findsNothing);
+    },
+  );
+
+  testWidgets('a recalled emoji keeps its original size while fading out', (
+    tester,
+  ) async {
+    final msg = _message('😂', 1000);
+    await _pumpFeed(tester, [msg]);
+    await tester.pumpAndSettle();
+    final before = tester.getRect(find.text(msg.text));
+    await _pumpFeed(tester, [
+      msg.copyWith(text: '', recall: (text: msg.text, atMs: 1100)),
+    ]);
+    expect(tester.getRect(find.text(msg.text)), before);
+    await tester.pumpAndSettle();
+    expect(find.text(msg.text), findsNothing);
+    expect(find.byKey(LunaChatFeed.recalledBubbleKey(msg.id)), findsOneWidget);
+  });
+
+  testWidgets('standalone emoji use graphemes and never join text bubbles', (
+    tester,
+  ) async {
+    _useTallView(tester);
+    final before = _message('before', 1000);
+    final after = _message('after', 2000);
+    final singles = [
+      _message('👨‍👩‍👧‍👦', 1200, reaction: '👍'),
+      _message('👍🏽🇨🇳', 1300),
+      _message('❤️#️⃣🥲', 1400, sender: LunaMessageSender.user),
+    ];
+    final normal = [
+      for (final text in ['1', '1️', '❤︎', '去吗😊', '😅😅😅😅'])
+        _message(text, 3000),
+      LunaChatMessage(
+        id: 'quote',
+        text: '🎉',
+        sender: LunaMessageSender.user,
+        replyToMessageId: before.id,
+      ),
+    ];
+    await _pumpFeed(tester, [before, ...singles, after, ...normal]);
+    for (final (i, msg) in singles.indexed) {
+      expect(tester.widget<Container>(_bubble(msg)).decoration, isNull);
+      expect(
+        tester.widget<Text>(find.text(msg.text)).style!.fontSize,
+        [64, 48, 38][i],
+      );
+    }
+    expect(
+      find.byKey(LunaChatFeed.reactionBadgeKey(singles.first.id)),
+      findsOneWidget,
+    );
+    for (final msg in normal) {
+      expect(
+        tester.widget<Container>(_bubble(msg)).decoration,
+        isA<BoxDecoration>(),
+        reason: msg.text,
+      );
+    }
+    _expectSide(tester, before, top: 22, bottom: 22);
+    expect(_radius(tester, after).topLeft.x, 22);
+  });
+
   testWidgets('group reactions aggregate and clear the next bubble', (
     tester,
   ) async {
@@ -280,6 +363,7 @@ void _useTallView(WidgetTester tester) {
 Future<void> _pumpFeed(
   WidgetTester tester,
   List<LunaChatMessage> messages, {
+  LunaSendMotion? motion,
   bool reduceMotion = false,
   bool group = false,
 }) => tester.pumpWidget(
@@ -291,6 +375,7 @@ Future<void> _pumpFeed(
     home: Scaffold(
       body: LunaChatFeed(
         conversationId: 'grouping',
+        sendMotion: motion,
         messages: messages,
         groupSpeakerFor: group
             ? (message) => (name: message.senderName ?? '群友', avatarPath: '')

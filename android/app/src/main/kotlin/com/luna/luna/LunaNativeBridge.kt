@@ -50,6 +50,30 @@ internal object LunaNativeBridge {
         jobId: ByteArray
     ): ByteArray
 
+    private external fun nativeDream(
+        storageDir: ByteArray,
+        cardId: ByteArray,
+        textVaultJson: ByteArray?,
+        nowMs: Long,
+        localOffsetMinutes: Int
+    ): ByteArray
+
+    // A null vault is a local planning request, never a provider call.
+    fun dream(context: Context, cardId: String, execute: Boolean): JSONObject {
+        ensureLoaded()
+        val text = if (execute) LunaVaultAccess.loadVaultPayloadJsonBytes(context, "text") else null
+        return try {
+            val now = System.currentTimeMillis()
+            val result = parseJsonObject(nativeDream(
+                context.filesDir.path.toByteArray(), cardId.toByteArray(), text, now, localOffsetMinutes(now)
+            ))
+            check(result.getBoolean("ok")) { "Memory reflection failed" }
+            result
+        } finally {
+            text?.fill(0)
+        }
+    }
+
     private external fun nativeExecuteProactiveTick(
         storageDir: ByteArray,
         textVaultJson: ByteArray,

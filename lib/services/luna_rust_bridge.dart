@@ -166,7 +166,7 @@ class LunaRustBridge {
     try {
       await _LunaMemoryBridge.loadMemoryVault();
     } catch (_) {
-      LunaDiagnostics.record(LunaEvent.memoryFailed);
+      LunaDiagnostics.record(LunaEvent.memoryReadFailed);
     }
   }
 
@@ -174,7 +174,7 @@ class LunaRustBridge {
     try {
       await finishPendingCharacterDeletions();
     } catch (_) {
-      LunaDiagnostics.record(LunaEvent.memoryFailed);
+      LunaDiagnostics.record(LunaEvent.memoryWriteFailed);
     }
   }
 

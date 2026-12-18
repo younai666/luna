@@ -188,7 +188,8 @@ class _LunaGroupDetailsScreenState extends State<LunaGroupDetailsScreen> {
                 avatarPaths: {
                   for (final card in library.cards) card.id: card.avatarPath,
                 },
-                showAdd: members.length < LunaGroupEditorScreen.maximumMembers,
+                showAdd: canAdd,
+                showRemove: canRemove,
                 onOpen: _working ? null : widget.onOpenRole,
                 onAdd: !_working && canAdd
                     ? () => _pickMembers(add: true)
@@ -299,6 +300,7 @@ class _MemberGrid extends StatelessWidget {
     required this.members,
     required this.avatarPaths,
     required this.showAdd,
+    required this.showRemove,
     required this.onOpen,
     required this.onAdd,
     required this.onRemove,
@@ -307,6 +309,7 @@ class _MemberGrid extends StatelessWidget {
   final List<GroupMemberDto> members;
   final Map<String, String> avatarPaths;
   final bool showAdd;
+  final bool showRemove;
   final ValueChanged<String>? onOpen;
   final VoidCallback? onAdd;
   final VoidCallback? onRemove;
@@ -379,16 +382,17 @@ class _MemberGrid extends StatelessWidget {
                     icon: LunaGlyph.plus(size: 19, color: ink),
                   ),
                 ),
-              SizedBox(
-                width: width,
-                child: _MemberControl(
-                  controlKey: LunaGroupDetailsScreen.removeKey,
-                  size: size,
-                  label: '移除成员',
-                  onTap: onRemove,
-                  icon: LunaGlyph.minus(size: 19, color: ink),
+              if (showRemove)
+                SizedBox(
+                  width: width,
+                  child: _MemberControl(
+                    controlKey: LunaGroupDetailsScreen.removeKey,
+                    size: size,
+                    label: '移除成员',
+                    onTap: onRemove,
+                    icon: LunaGlyph.minus(size: 19, color: ink),
+                  ),
                 ),
-              ),
             ],
           );
         },

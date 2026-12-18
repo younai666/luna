@@ -794,9 +794,10 @@ class _ThemeLivePreview extends StatelessWidget {
             : ClipPath(
                 key: const Key('luna_appearance_chat_preview_clip'),
                 clipper: ShapeBorderClipper(shape: prism.AppShape.all(18)),
-                child: LunaWallpaperAvailability(
+                child: LunaWallpaperAvailability.backdrop(
                   path: config.chatBgImagePath,
-                  builder: (BuildContext context, String? existingPath) {
+                  sampleOver: chatResolved.chatBackgroundColor,
+                  builder: (context, existingPath, light) {
                     final Color chatColor = chatResolved.chatBackgroundColor;
                     final Brightness chatCanvasBrightness = existingPath != null
                         ? chatResolved.brightness
@@ -820,7 +821,7 @@ class _ThemeLivePreview extends StatelessWidget {
                     final Color aiFill = effectiveChat.aiBubbleColor;
                     final Color accent = effectiveChat.accentColor;
                     final Color inputFill = isLiquid
-                        ? (LunaColors.isLight(chatColor) && existingPath == null
+                        ? ((light?.light ?? LunaColors.isLight(chatColor))
                               ? const Color(0x99FFFFFF)
                               : const Color(0x5218181D))
                         : prism.SurfaceLevel.floatingOf(
@@ -829,7 +830,10 @@ class _ThemeLivePreview extends StatelessWidget {
                             alpha: existingPath != null ? 0.88 : 1.0,
                           );
                     final Color inputText = existingPath != null && isLiquid
-                        ? LunaColors.pureWhite.withValues(alpha: 0.72)
+                        ? (light?.light == true
+                                  ? LunaColors.ivoryForeground
+                                  : LunaColors.pureWhite)
+                              .withValues(alpha: 0.72)
                         : chatScheme.onSurfaceVariant;
                     final String placeholder = '发一条消息…';
 
@@ -853,8 +857,10 @@ class _ThemeLivePreview extends StatelessWidget {
                                           LunaCoverFileImage(
                                             path: existingPath,
                                           ),
-                                          const ColoredBox(
-                                            color: Color(0x88000000),
+                                          DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              gradient: light!.scrim,
+                                            ),
                                           ),
                                         ],
                                       )
@@ -937,6 +943,7 @@ class _ThemeLivePreview extends StatelessWidget {
                                       ),
                                       const SizedBox(width: 8),
                                       LunaBackdropStyle(
+                                        lightWallpaper: light?.light ?? false,
                                         solidColor: existingPath == null
                                             ? chatColor
                                             : null,

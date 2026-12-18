@@ -72,7 +72,8 @@ class PrivateChatFixture extends Fake implements PrivateChatDatabase {
         .take(before.toInt())
         .where(
           (row) =>
-              row.sender == PrivateChatSender.user || row.replyTurnId == null,
+              row.id != row.callId &&
+              (row.sender == PrivateChatSender.user || row.replyTurnId == null),
         );
     return PrivateChatPrefixDto(
       indexedRows: earlier.length,

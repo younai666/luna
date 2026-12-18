@@ -141,7 +141,7 @@ LiquidGlassCircleButton lunaSettingsSaveButton({
 );
 
 /// Renders either the user's custom chat or settings backdrop (solid color or
-/// persisted wallpaper image with a gentle dark readability scrim).
+/// persisted wallpaper image with adaptive chat contrast).
 class LunaPageBackdrop extends StatelessWidget {
   const LunaPageBackdrop({
     super.key,
@@ -196,9 +196,10 @@ class LunaPageBackdrop extends StatelessWidget {
     final imagePath = isChat
         ? config.chatBgImagePath
         : config.settingsBgImagePath;
-    return LunaWallpaperAvailability(
+    return LunaWallpaperAvailability.backdrop(
       path: imagePath,
-      builder: (context, existingPath) {
+      sampleOver: isChat ? baseColor : null,
+      builder: (context, existingPath, light) {
         final Brightness canvasBrightness = existingPath != null
             ? baseResolved.brightness
             : (LunaColors.isLight(baseColor)
@@ -219,6 +220,7 @@ class LunaPageBackdrop extends StatelessWidget {
           body,
           baseColor: baseColor,
           imagePath: existingPath,
+          light: light,
         );
         final Widget surfaced = prism.SurfaceScope(
           level: prism.SurfaceLevel.page,
@@ -263,15 +265,17 @@ class LunaPageBackdrop extends StatelessWidget {
     Widget body, {
     required Color baseColor,
     required String? imagePath,
+    required LunaWallpaperLight? light,
   }) {
     final hasImage = imagePath != null;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: !hasImage && LunaColors.isLight(baseColor)
+      value: light?.light ?? (!hasImage && LunaColors.isLight(baseColor))
           ? lunaLightUiOverlayStyle
           : lunaDarkUiOverlayStyle,
       child: LunaBackdropStyle(
         solidColor: hasImage ? null : baseColor,
+        lightWallpaper: light?.light ?? false,
         adaptiveGlass: isChat || adaptiveGlass,
         child: AnimatedContainer(
           duration: preview == null && !reduceMotion
@@ -297,8 +301,14 @@ class LunaPageBackdrop extends StatelessWidget {
                             path: imagePath,
                             errorBuilder: (_, _, _) => const SizedBox.shrink(),
                           ),
-                          const IgnorePointer(
-                            child: ColoredBox(color: Color(0x88000000)),
+                          IgnorePointer(
+                            child: light == null
+                                ? const ColoredBox(color: Color(0x88000000))
+                                : DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: light.scrim,
+                                    ),
+                                  ),
                           ),
                         ],
                       )
@@ -355,6 +365,8 @@ class LunaSettingsRow extends StatelessWidget {
     this.titleColor,
     this.subtitle,
     this.trailingText,
+    this.wrapValue = false,
+    this.wrapTitle = false,
     this.trailing,
     this.highlightValue = false,
     this.verticalPadding = 17,
@@ -371,6 +383,8 @@ class LunaSettingsRow extends StatelessWidget {
   final Color? titleColor;
   final String? subtitle;
   final String? trailingText;
+  final bool wrapValue;
+  final bool wrapTitle;
   final Widget? trailing;
   final bool highlightValue;
   final double verticalPadding;
@@ -444,6 +458,20 @@ class LunaSettingsRow extends StatelessWidget {
                 48.0,
                 (availW - _actionSize * actions.length - 120.0) * 0.48,
               );
+              final valueStyle = TextStyle(
+                color: valueColor,
+                fontSize: 13.5,
+                fontWeight: highlightValue ? FontWeight.w600 : FontWeight.w400,
+              );
+              final stackValue =
+                  wrapValue &&
+                  value.isNotEmpty &&
+                  measureLunaTextWidth(
+                        value,
+                        DefaultTextStyle.of(context).style.merge(valueStyle),
+                        textScaler: MediaQuery.textScalerOf(context),
+                      ) >
+                      trailingMaxW;
               return Row(
                 mainAxisSize: MainAxisSize.max,
                 children: <Widget>[
@@ -451,9 +479,7 @@ class LunaSettingsRow extends StatelessWidget {
                     resolvedLeading ??
                         SizedBox(
                           width: 22,
-                          child: Center(
-                            child: icon!(titleColor ?? foreground),
-                          ),
+                          child: Center(child: icon!(titleColor ?? foreground)),
                         ),
                     const SizedBox(width: 12),
                   ],
@@ -464,14 +490,20 @@ class LunaSettingsRow extends StatelessWidget {
                       children: <Widget>[
                         Text(
                           title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          maxLines: wrapTitle ? null : 1,
+                          overflow: wrapTitle
+                              ? TextOverflow.clip
+                              : TextOverflow.ellipsis,
                           style: TextStyle(
                             color: titleColor ?? foreground,
                             fontSize: 15.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                        if (stackValue) ...[
+                          const SizedBox(height: 2),
+                          Text(value, style: valueStyle, softWrap: true),
+                        ],
                         if (sub.isNotEmpty) ...[
                           const SizedBox(height: 2),
                           Text(
@@ -490,12 +522,9 @@ class LunaSettingsRow extends StatelessWidget {
                   if (actions.isNotEmpty) ...[
                     const SizedBox(width: 4),
                     for (final action in actions)
-                      SizedBox.square(
-                        dimension: _actionSize,
-                        child: action,
-                      ),
+                      SizedBox.square(dimension: _actionSize, child: action),
                   ],
-                  if (value.isNotEmpty) ...[
+                  if (value.isNotEmpty && !stackValue) ...[
                     const SizedBox(width: 8),
                     ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: trailingMaxW),
@@ -504,13 +533,7 @@ class LunaSettingsRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,
-                        style: TextStyle(
-                          color: valueColor,
-                          fontSize: 13.5,
-                          fontWeight: highlightValue
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
+                        style: valueStyle,
                       ),
                     ),
                   ],

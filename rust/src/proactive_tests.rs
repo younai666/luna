@@ -857,6 +857,8 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let canceled_requests = Arc::new(AtomicUsize::new(0));
     let stalled_requests = canceled_requests.clone();
+    let dream_calls = Arc::new(AtomicUsize::new(0));
+    let dream_counter = dream_calls.clone();
     let addr = rt.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -864,6 +866,7 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
             for _ in 0..10 {
                 if let Ok((mut sock, _)) = listener.accept().await {
                     let stalled_requests = stalled_requests.clone();
+                    let dream_counter = dream_counter.clone();
                     tokio::spawn(async move {
                         use tokio::io::{AsyncReadExt, AsyncWriteExt};
                         let mut buf = vec![0u8; 32768];
@@ -874,7 +877,17 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
                             std::future::pending::<()>().await;
                             return;
                         }
-                        let reply = if req.contains("\"slots\"") {
+                        let portrait;
+                        let reply = if req.contains("海边捡贝壳") {
+                            dream_counter.fetch_add(1, Ordering::SeqCst);
+                            let payload: serde_json::Value = serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+                            let input = payload["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
+                            let notes: serde_json::Value = serde_json::from_str(input).unwrap();
+                            let shell = notes["notes"].as_array().unwrap().iter()
+                                .find(|n| n["voice"].as_str().unwrap().contains("贝壳")).unwrap();
+                            portrait = json!({"refs":[shell["id"]],"impression":"我想起你喜欢在海边捡贝壳。"}).to_string();
+                            &portrait
+                        } else if req.contains("\"slots\"") {
                             r#"{"slots":[{"start":"00:00","end":"08:00","label":"夜间","location":"家","activity":"休息","mood":"平静"},{"start":"08:00","end":"12:00","label":"上午","location":"花店","activity":"修剪花枝","mood":"愉快"},{"start":"12:00","end":"18:00","label":"午后","location":"花店","activity":"接待客人","mood":"温柔"},{"start":"18:00","end":"24:00","label":"晚间","location":"家","activity":"看书喝茶","mood":"放松"}]}"#
                         } else if req.contains("跳过请只回复 SKIP") || req.contains("SKIP") {
                             "刚好路过花店\n顺手买了枝洋甘菊"
@@ -1112,6 +1125,32 @@ fn headless_jni_roundtrip_and_vault_zeroize() {
         let out_vec = &*(out_arr as *const Vec<u8>);
         let parsed: serde_json::Value = serde_json::from_slice(out_vec).unwrap();
         assert_eq!(parsed["ok"], true);
+
+        // A cold worker sees only the card ID. Repeated planning and delivery
+        // must not multiply calls or put a reflection into the user's inbox.
+        let store = Store::current().unwrap();
+        let at = ts_ms(2026, 12, 5, 2, 0);
+        for note in ["喜欢去海边捡贝壳", "每周三练吉他", "最近搬到了杭州"] {
+            store.save_note(&cid, None, note, 5, false, "2026-12-05", at).unwrap();
+        }
+        let mut dream = |execute: bool| {
+            let mut card = cid.as_bytes().to_vec();
+            let mut text = vault_payload.as_bytes().to_vec();
+            let result = crate::jni_bridge::Java_com_luna_luna_LunaNativeBridge_nativeDream(
+                env, std::ptr::null_mut(), (&raw mut dir_vec).cast(), (&raw mut card).cast(),
+                if execute { (&raw mut text).cast() } else { std::ptr::null_mut() }, at, 480,
+            );
+            serde_json::from_slice::<serde_json::Value>(&*(result as *const Vec<u8>)).unwrap()
+        };
+        assert!(dream(false)["delay_ms"].as_i64().unwrap() > 0);
+        assert_eq!(dream_calls.load(Ordering::SeqCst), 0);
+        let first = dream(true);
+        assert_eq!(first["changed"], true, "{first}");
+        assert_eq!(dream(true)["changed"], false);
+        assert_eq!(dream_calls.load(Ordering::SeqCst), 1);
+        assert!(store.vault(&cid, "小星", "2026-12-05").unwrap().summary.contains("贝壳"));
+        assert!(text_request_config(Some(&cid), None).unwrap().1.is_empty());
+        assert!(list_pending_inbox_events().unwrap().is_empty());
     }
 
     // Drop unused imports cleanly

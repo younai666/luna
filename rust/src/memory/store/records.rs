@@ -133,7 +133,31 @@ impl Memory {
         }
     }
 
+    // The original exchange stays visible in the vault. Only the user side
+    // can support a portrait, even when the role made a genuine promise.
+    pub fn portrait_text(&self) -> String {
+        if self.role_quote.is_some() {
+            format!("用户说「{}」", self.user_words())
+        } else {
+            self.display_text()
+        }
+    }
+
     pub fn wire_text(&self) -> String {
+        if let Some(role) = self.role_quote.as_deref().filter(|r| {
+            (self.role_first || self.expires_on.is_some()) && crate::memory::input::commitment(r)
+        }) {
+            return format!("{}；角色当时的约定（不代表已发生）「{role}」", self.portrait_text());
+        }
+        self.portrait_text()
+    }
+
+    fn display_text(&self) -> String {
+        if self.id.starts_with("import:") {
+            let text = super::super::input::prompt_text(&self.content);
+            let date = if text.contains(&self.evidence_on) { "" } else { &self.evidence_on };
+            return format!("过往资料{date}（以近况为准）：{text}");
+        }
         if self.kind == 2 {
             return format!("你近期自述：{}", self.content);
         }
@@ -164,7 +188,7 @@ impl Memory {
         };
         MemoryEntryDto {
             id: self.id.clone(),
-            content: self.wire_text(),
+            content: if self.id.starts_with("import:") {self.content.clone()} else {self.display_text()},
             editable_content: self.content.clone(),
             importance: self.importance,
             pinned: self.pinned,
@@ -192,28 +216,31 @@ pub(super) fn portrait_status(
     card: &str,
     today: &str,
     clock: &Activity,
-) -> DbResult<(String, bool)> {
+) -> DbResult<(String, Vec<String>)> {
     let (text, manual): (String, bool) = conn.query_row(
         "SELECT impression,manual_impression FROM role_memory WHERE card_id=?1",
         [card],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if manual || text.is_empty() {
-        return Ok((text, false));
+        return Ok((text, Vec::new()));
     }
-    let mut faded = false;
+    let mut faded = Vec::new();
     let mut query = conn.prepare_cached(&format!(
-        "SELECT {ROW_FIELDS},p.faded_at_reflection
-         FROM portrait_sources p JOIN memories m USING(card_id,note_id) WHERE p.card_id=?1"
+        "SELECT {ROW_FIELDS},p.faded_at_reflection,({}) AS valid_source
+         FROM portrait_sources p JOIN memories m USING(card_id,note_id) WHERE p.card_id=?1",
+        super::maintenance::portrait_source()
     ))?;
     for row in query.query_map([card], |r| {
-        Ok((Memory::read(r)?, r.get::<_, bool>("faded_at_reflection")?))
+        Ok((Memory::read(r)?, r.get::<_, bool>("faded_at_reflection")?, r.get::<_, bool>("valid_source")?))
     })? {
-        let (record, already_faded) = row?;
-        if !record.current(today) || record.archived {
-            return Ok((String::new(), true));
+        let (record, already_faded, valid) = row?;
+        if !valid || !record.current(today) {
+            return Ok((String::new(), Vec::new()));
         }
-        faded |= !already_faded && record.state(clock).phase() != Phase::Active;
+        if !already_faded && record.state(clock).phase() != Phase::Active {
+            faded.push(record.id);
+        }
     }
     Ok((text, faded))
 }
@@ -552,7 +579,7 @@ impl Store {
             let mut matched: Vec<Memory> = Vec::new();
             for record in query.query_map(params![card, source_at, today], Memory::read)? {
                 let record = record?;
-                if target.matches(&record.topic) || target.matches(&record.wire_text()) {
+                if target.matches(&record.topic) || target.matches(&record.display_text()) {
                     if matched.first().is_some_and(|first| {
                         first.kind != record.kind || first.normalized != record.normalized
                     }) {

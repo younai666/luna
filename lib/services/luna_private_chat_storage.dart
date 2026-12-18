@@ -69,15 +69,31 @@ abstract final class LunaPrivateChatStorage {
     LunaHistoryPrefix? previous,
     String? draftQuote,
     bool resolveQuotes = true,
+    bool forFeed = false,
   }) async {
     final db = await _database;
-    final page = await db.page(
-      conversationId: id,
-      before: _int64(previous?.before),
-      limit: pageSize,
-    );
-    var cursor = page.nextBefore;
-    final rows = page.messages.map(_decodeMessage).toList();
+    // A long call can fill a whole page with hidden speech. Keep older
+    // bubbles reachable even when the initial viewport cannot scroll.
+    var cursor = _int64(previous?.before);
+    final pages = <List<LunaChatMessage>>[];
+    var bubbles = 0;
+    do {
+      final page = await db.page(
+        conversationId: id,
+        before: cursor,
+        limit: pageSize,
+      );
+      cursor = page.nextBefore;
+      final chunk = page.messages.map(_decodeMessage).toList();
+      pages.add(chunk);
+      if (!forFeed) break;
+      bubbles += chunk
+          .where((m) => !m.isCallTranscript && !m.replyDeferred)
+          .length;
+    } while (cursor != null && bubbles < 24);
+    final rows = pages.length == 1
+        ? pages.single
+        : [for (final page in pages.reversed) ...page];
     // A retry must own the entire failed send, even at a page boundary.
     final group = rows.firstOrNull?.failedReplyGroupId;
     if (group != null) {
@@ -363,6 +379,7 @@ abstract final class LunaPrivateChatStorage {
         id: message.id,
         sender: message.isUser ? PrivateChatSender.user : PrivateChatSender.ai,
         text: message.text,
+        isSystemEvent: message.isSystemEvent ? true : null,
         voicePath: message.voicePath,
         callId: message.callId,
         photos: [
@@ -454,6 +471,7 @@ abstract final class LunaPrivateChatStorage {
         ),
         _ => null,
       },
+      isSystemEvent: row.isSystemEvent ?? false,
       senderCardId: row.senderCardId,
       senderName: row.senderName,
       mentionedCardIds: row.mentionedCardIds,

@@ -101,7 +101,7 @@ pub(super) fn save_character_card(
     Ok(library)
 }
 
-pub(super) fn new_card_id() -> Result<String, String> {
+pub(crate) fn new_card_id() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| "无法生成角色卡 ID".to_string())?;

@@ -17,10 +17,21 @@ extension _LunaChatHistory on LunaChatEngine {
     }
   }
 
-  void _stageChatMessages(String id, List<LunaChatMessage> messages) {
+  void _stageChatMessages(
+    String id,
+    List<LunaChatMessage> messages, {
+    bool memoryChanged = true,
+  }) {
     final before = _messagesByConversation[id] ?? const [];
     _messagesByConversation[id] = List.unmodifiable(messages);
-    _historyRevisions.update(id, (revision) => revision + 1, ifAbsent: () => 1);
+    // A display-only call record must not cancel indexing of the last utterance.
+    if (memoryChanged) {
+      _historyRevisions.update(
+        id,
+        (revision) => revision + 1,
+        ifAbsent: () => 1,
+      );
+    }
     if (!LunaChatStorage.isPersistenceAvailable) return;
     if (LunaPrivateChatStorage.messageEdit(id, before, messages)
         case final edit?) {
@@ -45,6 +56,7 @@ extension _LunaChatHistory on LunaChatEngine {
               )
             : await LunaPrivateChatStorage.loadPage(
                 id,
+                forFeed: true,
                 draftQuote: draft?.quoteId,
               );
         if (!_disposed && _conversation(id) != null) {
@@ -61,7 +73,11 @@ extension _LunaChatHistory on LunaChatEngine {
   Future<void> _loadOlder(String id) => _loadingOlder.putIfAbsent(id, () async {
     try {
       final prefix = _prefixes[id]!;
-      final page = await LunaPrivateChatStorage.loadPage(id, previous: prefix);
+      final page = await LunaPrivateChatStorage.loadPage(
+        id,
+        previous: prefix,
+        forFeed: true,
+      );
       if (_disposed || _prefixes[id]?.before != prefix.before) return;
       // Merge into the *current* tail. A send or delivery may have happened
       // during the page read. Loading old rows is not a database edit.
@@ -270,7 +286,7 @@ extension _LunaChatHistory on LunaChatEngine {
     if (_conversations.isNotEmpty) {
       final conversations = _conversations.toList(growable: false);
       _memoryReconciliation = _reconcileMemory(conversations);
-      runLunaDetached(_backfillMemory(conversations), LunaEvent.memoryFailed);
+      runLunaDetached(_backfillMemory(conversations), LunaEvent.memoryWriteFailed);
     }
   }
 }

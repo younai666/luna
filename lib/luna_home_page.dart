@@ -21,6 +21,7 @@ import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/theme/luna_monet.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_floating_navigation_dock.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -33,7 +34,7 @@ import 'luna_chat_screen.dart';
 
 /// Root 3-tab shell hosting:
 /// - Tab 0 (`Luna`): WeChat-style character message list
-/// - Tab 1 (`朋友圈`): Reserved moments screen
+/// - Tab 1 (`朋友圈`): Local Moments timeline
 /// - Tab 2 (`我`): Global settings & management hub
 /// Floating above all tabs is [LunaFloatingNavigationDock].
 class LunaHomePage extends StatefulWidget {
@@ -66,6 +67,8 @@ class _LunaHomePageState extends State<LunaHomePage>
   ({String id, LunaGlassPageRoute<void> route})? _activeGroupRoute;
   int _groupLinkGeneration = 0;
   bool _showingShare = false;
+  late final Future<void> _profileReady;
+
   bool get _android => !kIsWeb && Platform.isAndroid;
 
   @override
@@ -79,6 +82,8 @@ class _LunaHomePageState extends State<LunaHomePage>
       },
     );
     _groups = _engine.groupChats;
+    _profileReady = LunaUserProfile.load();
+    runLunaDetached(_profileReady, LunaEvent.storageFailed);
     LunaBackgroundBridge.ensureHandlerRegistered();
     LunaBackgroundBridge.onNotificationDeepLink = _handleNotificationDeepLink;
     LunaBackgroundBridge.onGroupNotificationDeepLink = _consumeGroupDeepLink;
@@ -274,7 +279,6 @@ class _LunaHomePageState extends State<LunaHomePage>
     setState(() => _selectedTab = nextIndex);
     if (nextIndex == 2) {
       runLunaDetached(LunaStickerLibrary.ai.load(), LunaEvent.storageFailed);
-      runLunaDetached(LunaUserProfile.load(), LunaEvent.storageFailed);
     }
     for (int i = 0; i < _tabCount; i++) {
       final AnimationController ctrl = _tabOpacities[i];
@@ -283,7 +287,7 @@ class _LunaHomePageState extends State<LunaHomePage>
       } else if (i == nextIndex) {
         ctrl.animateTo(1.0, curve: prism.Easing.standardDecelerate);
       } else {
-        ctrl.animateTo(0.0, curve: prism.fadeTabCurve);
+        ctrl.animateBack(0.0, curve: Curves.easeOut);
       }
     }
   }
@@ -488,7 +492,7 @@ class _LunaHomePageState extends State<LunaHomePage>
               onDeleteGroup: (id) => _manageGroup(id, delete: true),
             ),
           ),
-          const MomentsScreen(),
+          MomentsScreen(profileReady: _profileReady),
           const SettingsScreen(embeddedInTab: true),
         ];
 
@@ -529,8 +533,9 @@ class _LunaHomePageState extends State<LunaHomePage>
                         ? resolved
                         : LunaThemeResolver.resolve(
                             appearance,
-                            platformBrightness:
-                                MediaQuery.platformBrightnessOf(context),
+                            platformBrightness: MediaQuery.platformBrightnessOf(
+                              context,
+                            ),
                             systemAccent: LunaMonetService.systemAccent.value,
                             brightnessOverride: canvasBrightness,
                           );
@@ -586,7 +591,11 @@ class _LunaCrossFadeTabSlot extends StatelessWidget {
     final bool disable = MediaQuery.disableAnimationsOf(context);
     return AnimatedBuilder(
       animation: animation,
-      child: RepaintBoundary(child: child),
+      // The tab scales outside the cached layer; glass needs its screen coordinates each frame.
+      child: LiquidGlassTransformScope(
+        repaint: animation,
+        child: RepaintBoundary(child: child),
+      ),
       builder: (context, cachedChild) {
         final double v = animation.value.clamp(0.0, 1.0);
         final bool hidden = !active && v <= 0.004;

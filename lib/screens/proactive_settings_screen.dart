@@ -20,7 +20,7 @@ import 'package:luna/widgets/luna_group_avatar.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
-/// Settings for 「特殊 → AI主动发消息」.
+/// Per-role and group proactive messages.
 ///
 /// All per-role toggles and optional enhanced keepalive mode default to OFF
 /// to guarantee explicit user consent and zero surprise BYOK API spending.
@@ -61,7 +61,6 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
   final Set<String> _busyCardIds = <String>{};
   final _busyGroupIds = <String>{};
   List<GroupDetailsDto> _groups = const [];
-  final _groupConfigs = <String, ProactiveGroupConfigDto>{};
   bool _togglingKeepalive = false;
 
   @override
@@ -98,20 +97,15 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
     await LunaRustBridge.ensureInitialized();
     if (!mounted || !LunaRustBridge.hasMemoryStorage) return;
     try {
-      final (summaries, configs) = await (
+      final (summaries, _) = await (
         LunaGroupBridge.list(),
-        LunaGroupBridge.proactiveConfigs(clock.now()),
+        LunaGroupBridge.loadProactiveGroups(clock.now()),
       ).wait;
       final details = await Future.wait(
         summaries.map((group) => LunaGroupBridge.details(group.groupId)),
       );
       if (!mounted) return;
-      setState(() {
-        _groups = details;
-        _groupConfigs.addEntries(
-          configs.map((config) => MapEntry(config.groupId, config)),
-        );
-      });
+      setState(() => _groups = details);
     } catch (_) {
       LunaDiagnostics.record(LunaEvent.storageFailed);
     }
@@ -122,13 +116,9 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
     setState(() {});
     var saved = false;
     try {
-      final config = await LunaGroupBridge.setProactiveEnabled(
-        id,
-        enabled,
-        clock.now(),
-      );
+      await LunaGroupBridge.setProactiveEnabled(id, enabled, clock.now());
       saved = true;
-      if (mounted) setState(() => _groupConfigs[id] = config);
+      if (mounted) setState(() {});
       await LunaBackgroundBridge.syncGroupProactiveSchedule(id);
       if (!enabled) await LunaBackgroundBridge.clearGroupNotification(id);
       if (enabled &&
@@ -316,7 +306,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
       controller: _scrollController,
       adaptiveGlass: true,
       header: LunaGlassPageHeader(
-        title: 'AI主动发消息',
+        title: '主动消息',
         backButtonKey: ProactiveSettingsScreen.backButtonKey,
         backRimAngleRad: -0.28,
         onBack: () => Navigator.of(context).maybePop(),
@@ -472,10 +462,10 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                                           ProactiveSettingsScreen.groupSwitchKey(
                                             details.group.groupId,
                                           ),
-                                      value:
-                                          _groupConfigs[details.group.groupId]
-                                              ?.enabled ==
-                                          true,
+                                      value: LunaGroupBridge
+                                          .enabledProactiveGroups
+                                          .value!
+                                          .contains(details.group.groupId),
                                       enabled: !_busyGroupIds.contains(
                                         details.group.groupId,
                                       ),

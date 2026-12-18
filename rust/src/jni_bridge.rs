@@ -132,6 +132,31 @@ pub(crate) fn jni_exec_proactive_tick(
     }))
 }
 
+fn dream(
+    storage: &[u8],
+    id: &[u8],
+    vault: Option<&[u8]>,
+    at: i64,
+    offset: i32,
+) -> crate::memory::DbResult<serde_json::Value> {
+    let id = std::str::from_utf8(id)?;
+    if vault.is_some() {
+        ensure_headless_storage(std::str::from_utf8(storage)?)?;
+    }
+    let Some((card, _)) = character_reply_context(Some(id)) else {
+        return Ok(json!({"ok":true})); // Removed while queued.
+    };
+    let Some(text) = vault else {
+        let delay = Store::current()?.dream_delay(&card, at, offset)?;
+        return Ok(json!({"ok":true, "delay_ms":delay}));
+    };
+    let _guard = HeadlessVaultGuard::enter(text, &[])?;
+    let today = crate::living_timeline::resolve_local_clock(at, offset).local_date;
+    // Rebuild from current sources under the same per-card flight as manual refresh.
+    let changed = runtime()?.block_on(crate::memory::reflect(card.id, today, true, false, true, None))?;
+    Ok(json!({"ok":true, "changed":changed}))
+}
+
 pub(crate) fn jni_list_proactive_schedules(
     storage_dir: &[u8],
     now_ms: i64,
@@ -382,6 +407,27 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteD
     let job = read_jbyte_array(env, job_id);
     let res = jni_exec_detached_job(&dir, &text_vault, &image_vault, &job);
     write_jbyte_array(env, &res)
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeDream(
+    env: JniEnv,
+    _class: Jobject,
+    storage: JbyteArray,
+    card: JbyteArray,
+    text_vault: JbyteArray,
+    now_ms: i64,
+    offset: i32,
+) -> JbyteArray {
+    let dir = read_jbyte_array(env, storage);
+    let id = read_jbyte_array(env, card);
+    let text = read_jbyte_array(env, text_vault);
+    let vault = (!text_vault.is_null()).then_some(text.as_slice());
+    let response = match dream(&dir, &id, vault, now_ms, offset) {
+        Ok(result) => json_ok(&result),
+        Err(error) => json_err(&error.to_string()),
+    };
+    write_jbyte_array(env, &response)
 }
 
 #[no_mangle]

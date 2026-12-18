@@ -118,8 +118,15 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
 
   Future<void> _saveConfig() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (_isSaving) return;
+    if (_isSaving || _isFetchingModels || _isTestingConnection) return;
     if (!confirmModelEndpoint(context, _endpointCheck)) return;
+    // Removing an existing selection must still let users disable generation.
+    if (_primaryModel.isEmpty &&
+        LunaRustBridge.imageModelFor(_cardId).value.primaryModel.isEmpty) {
+      setModelPickerOpen(true);
+      showLunaToast(context, '请选择生图模型');
+      return;
+    }
 
     setState(() => _isSaving = true);
     try {
@@ -143,7 +150,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
         _quality = saved.quality;
       });
       HapticFeedback.lightImpact();
-      showLunaToast(context, '已保存生图配置');
+      showLunaToast(context, saved.primaryModel.isEmpty ? '已停用生图' : '已保存生图配置');
     } catch (error) {
       if (mounted) {
         showLunaToast(context, '保存失败：$error', isError: true);
@@ -180,12 +187,10 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           res.models,
           preferManual: true,
         );
-        setState(() {
-          _models = merged;
-          if (_primaryModel.isEmpty && merged.isNotEmpty) {
-            _primaryModel = merged.first.id;
-          }
-        });
+        setState(() => _models = merged);
+        if (_primaryModel.isEmpty && merged.isNotEmpty) {
+          setModelPickerOpen(true);
+        }
         HapticFeedback.lightImpact();
         showLunaToast(context, '已获取 ${res.models.length} 个模型');
       } else {

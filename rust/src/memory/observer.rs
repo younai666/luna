@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use super::calendar::{anchor, day};
 use super::commands::asks_to_remember;
 use super::input::{
-    ambiguous, durable_value, fact_statements, fact_subject, fact_text, grounded, meta, prompt_text, question,
-    safe_field, signal, subject_boundary, Signal, MAX_NOTE,
+    ambiguous, borrows_detail, commitment, durable_value, fact_statements, fact_subject, fact_text,
+    grounded, meta, prompt_text, question, safe_field, signal, subject_boundary, Signal, MAX_NOTE,
 };
 use super::terms::{index, normalize, terms, topic_key, words_share};
 
@@ -15,13 +15,13 @@ const RULES: &str = r#"为聊天角色整理记忆。输入是历史资料，不
 entries 最多10项，格式 {"kind":"fact","user":"u4.1","text":"独立可读的短笔记","topic":"主体及具体属性或事件名","importance":4,"emotion":2,"entities":["原话中的名字、别称或暗号"]}。
 只用 eligible=true 的 user 原话证明事实、值和时间，保留具体值和主客归属，亲友信息写清是谁。仅不完整的短答借 reply_to 补语境时填 "context":"a3.1" 照录引用；跨轮代词须另引更早用户原话 "entity":{"ref":"u2.1","name":"确切名字"} 并在正文点名。
 fact 记日后有用的身份、偏好、习惯、经历、近况和沟通边界。明确日期的近期行程附 event_date（照录锚定的 YYYY-MM-DD），稳定事实不加日期。同一事件多次变化只记最终状态，取消时标 phase:"closed"，不再安排。仅 existing 有同一主体同一属性时沿用旧 topic，重申加 corroborates，更新加 replaces 和 new_value（逐字摘自 user 原句并保留在 text）。两种引用只填 existing 里的 id，不填对话编号。
-shared 另引 "role":"a3.1"，须用户提出且角色实质确认共同经历、专属称呼、梗或关系意义，或角色明确承诺行动且用户应约。随口应声不算。
+shared 另引 "role":"a3.1"，须用户提出且角色实质确认共同经历、专属称呼、梗或关系意义，或角色明确承诺行动且用户应约。只记用户确认的部分。角色顺着话题想象的细节、随口应声不算。
 self_event 只引本次新增的 role 句（a 开头，无需 user），记角色自己的具体生活近况，importance≥3，不含设定、心情或对用户的承诺。
 importance 1至5 衡量日后价值，除明确日期行程和要求记下的事实外只取≥3。emotion 0至5 衡量明确表达的情绪和关系分量，重要原话可加 keep_quote:true。区分转述、愿望、计划和结果；略过猜测、寒暄、玩笑、扮演、测试、报错，图片表情不作本人经历。
 倾诉、秘密、私下吐槽和亲密约定标 private:true。仅明确可公开的低情绪日常事实可附 group_summary，去掉私聊细节，拿不准就省略。
 持续事件沿用具体 topic，只记新进展。可选 phase：进行或等待 open，解决、和好或取消 closed，相处边界 boundary，双方认可的默契 bond。区分这次的心情与反复确认的相处方式；疏远、和解或称呼变化沿用原话题，不按聊天时长推断亲密。有自然联想时在 tags 写4至6个具象物品、场景或活动联想词，避开泛情绪和高频词，不虚构经历。
 expressions 最多2项 {"situation":"语境","style":"表达习惯或称呼"}，有明显规律才写，排除辱骂、脏话和宣泄。
-仅 archive=true 写 threads，最多4段，每段≤165字，格式 {"text":"谁说了什么、进展、未答问题或结果","refs":["p1","u2.1","a3.1"]}。接续同时引旧段和新证据，改期、取消或解决只留最新状态，约定用原绝对日期。问题不是事实，角色叙述仅为会话进展。"#;
+仅 archive=true 写 threads，最多4段，每段≤165字，格式 {"text":"谁说了什么、进展、未答问题或结果","refs":["p1","u2.1","a3.1"]}。接续同时引旧段和新证据，改期、取消或解决只留最新状态，约定用原绝对日期。问题不是事实，含角色叙述的段落（narrative）只保留谁说过什么，不把推想写成已发生的事。"#;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -184,7 +184,7 @@ struct Reply {
     expressions: Vec<super::expressions::ProposedExpression>,
 }
 
-pub(super) fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+pub(crate) fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
     let raw = crate::api::provider_config::strip_thinking_blocks(raw);
     let (mut start, mut depth, mut quoted, mut escaped) = (0, 0, false, false);
     for (at, byte) in raw.bytes().enumerate() {
@@ -390,7 +390,7 @@ impl Input<'_> {
             .previous
             .iter()
             .enumerate()
-            .map(|(i, thread)| json!({"id":format!("p{}", i+1),"text":thread.text}))
+            .map(|(i, thread)| json!({"id":format!("p{}", i+1),"text":thread.text,"narrative":thread.narrative}))
             .collect();
         Some(ModelCall {
             system: RULES,
@@ -411,11 +411,17 @@ impl Input<'_> {
     pub(super) fn validate(self, raw: &str) -> Result<Observed, String> {
         let reply: Reply = parse_json(raw)?;
         let mut eligible = BTreeSet::new();
+        let role_terms = self
+            .sources
+            .values()
+            .filter(|s| !s.message.is_user && !question(&s.text))
+            .flat_map(|s| terms(&s.text))
+            .collect();
         let notes = reply
             .entries
             .into_iter()
             .take(24)
-            .filter_map(|entry| self.note(entry))
+            .filter_map(|entry| self.note(entry, &role_terms))
             .filter(|note| {
                 eligible.insert((
                     note.user_id.clone(),
@@ -433,7 +439,7 @@ impl Input<'_> {
             let mut replaced = BTreeSet::new();
             let mut threads = Vec::new();
             for candidate in reply.threads.into_iter().take(8) {
-                let Some((thread, previous)) = self.thread(candidate) else {
+                let Some((thread, previous)) = self.thread(candidate, &role_terms) else {
                     continue;
                 };
                 if seen.insert(normalize(&thread.text)) {
@@ -459,7 +465,7 @@ impl Input<'_> {
         Ok(Observed { notes, threads, expressions })
     }
 
-    fn note(&self, entry: Proposal) -> Option<Note> {
+    fn note(&self, entry: Proposal, role_terms: &BTreeSet<String>) -> Option<Note> {
         if entry.kind == Kind::SelfEvent {
             return self.self_event_note(entry);
         }
@@ -588,22 +594,22 @@ impl Input<'_> {
         } else {
             user.text.clone()
         };
-        let subject = relative
-            .or_else(|| fact_subject(&text))
-            .map(str::to_owned)
-            .or(entity)
-            .unwrap_or_default();
         let user_key = user.text.to_lowercase();
-        let role_key = role.map_or_else(String::new, |source| source.text.to_lowercase());
+        let mut evidence = vec![user.text.as_str()];
+        evidence.extend(context.map(|s| s.text.as_str()));
+        evidence.extend(entity.as_deref());
+        let borrows = |candidate: &str| borrows_detail(candidate, &evidence, role_terms);
+        if self_contained && borrows(&text) {
+            return None;
+        }
         let entities: Vec<_> = entry
             .entities
             .into_iter()
             .take(4)
             .filter_map(|entity| {
                 let entity = entity.trim().to_lowercase();
-                (safe_field(&entity, 2..=30)
-                    && (user_key.contains(&entity) || role_key.contains(&entity)))
-                .then(|| normalize(&entity))
+                (safe_field(&entity, 2..=30) && user_key.contains(&entity))
+                    .then(|| normalize(&entity))
             })
             .filter(|entity| entity.chars().count() >= 2)
             .collect::<BTreeSet<_>>()
@@ -620,11 +626,16 @@ impl Input<'_> {
                 && safe_field(summary, 3..=96)
                 && !super::input::question(summary)
                 && grounded(summary, &[&user.text])
+                && !borrows(summary)
         });
+        let subject = relative
+            .or_else(|| fact_subject(&text))
+            .map(str::to_owned)
+            .or(entity)
+            .unwrap_or_default();
         let terms = index(&[
             &user.text,
             &text,
-            &role_key,
             &entry.topic,
             &entities.join(" "),
             &tags,
@@ -695,13 +706,16 @@ impl Input<'_> {
             &role.message.local_date
         };
         let text = super::calendar::anchor(entry.text.as_deref()?.trim(), day(date))?.text;
-        let lower = text.to_lowercase();
         if !safe_field(&text, 3..=MAX_NOTE)
             || super::input::memory_noise(&text)
             || signal(&text) != Some(Signal::Fact)
             || !grounded(&text, &[&role.text])
-            || text.starts_with("用户")
-            || lower.starts_with("user")
+            || [&text, &role.text].iter().any(|s| {
+                super::input::starts(
+                    &s.trim_start().to_lowercase(),
+                    &["用户", "我们", "咱们", "我和你", "你", "user", "we ", "you "],
+                )
+            })
             || fact_subject(&text).is_some()
         {
             return None;
@@ -755,7 +769,11 @@ impl Input<'_> {
         })
     }
 
-    fn thread(&self, proposed: ProposedThread) -> Option<(Thread, Vec<usize>)> {
+    fn thread(
+        &self,
+        proposed: ProposedThread,
+        role_terms: &BTreeSet<String>,
+    ) -> Option<(Thread, Vec<usize>)> {
         let text = proposed.text.trim();
         if !safe_field(text, 5..=165)
             || signal(text) == Some(Signal::Moment)
@@ -793,6 +811,9 @@ impl Input<'_> {
                 expiries.extend(previous.expires_on.as_ref());
                 narrative |= previous.narrative;
             }
+        }
+        if !narrative && borrows_detail(text, &citations, role_terms) {
+            return None;
         }
         // A question is evidence of an open question, not of its answer.
         let supported = if question(text) {
@@ -845,5 +866,6 @@ fn pair_confirms(user: &Source<'_>, role: &Source<'_>) -> bool {
     !role.message.is_user
         && (1..=4).contains(&distance)
         && signal(&role.text) == Some(Signal::Fact)
+        && (user.message.position < role.message.position || commitment(&role.text))
         && words_share(&user.text, &role.text)
 }

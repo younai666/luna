@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -29,6 +30,7 @@ import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
+import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_composer_drawer.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
@@ -297,6 +299,48 @@ void main() {
       );
     },
   );
+
+  testWidgets('Home plus glass stays centered during tab return', (
+    tester,
+  ) async {
+    final appearance = LunaRustBridge.appearanceConfig;
+    final previous = appearance.value;
+    addTearDown(() => appearance.value = previous);
+    appearance.value = previous.copyWith(surfaceStyle: 'liquid_glass');
+    await tester.pumpWidget(const LunaApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(LunaHomePage.tabMeKey));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(LunaHomePage.tabLunaKey));
+    await tester.pump();
+
+    final button = find.byKey(LunaChatListScreen.plusButtonKey);
+    final plus = find.descendant(
+      of: button,
+      matching: _glyph(const LunaGlyph.plus()),
+    );
+    final glass = find.ancestor(
+      of: button,
+      matching: find.byType(LiquidGlassBackdrop),
+    );
+    final render = tester.renderObject<RenderLiquidGlassBackdrop>(glass);
+    final geometry = tester.widget<LiquidGlassBackdrop>(glass).geometryBuilder;
+    // The shader uses screen coordinates at paint time, not current layout bounds.
+    Offset? paintedCenter;
+    render.geometryBuilder = (size) {
+      final shape = geometry(size);
+      if (render.debugDoingThisPaint) {
+        paintedCenter = render.localToGlobal(shape.barRect.center);
+      }
+      return shape;
+    };
+    await tester.pump(const Duration(milliseconds: 16));
+    final movingCenter = tester.getCenter(plus);
+    expect(paintedCenter, offsetMoreOrLessEquals(movingCenter));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(plus), isNot(movingCenter));
+    expect(paintedCenter, offsetMoreOrLessEquals(tester.getCenter(plus)));
+  });
 
   testWidgets(
     'LunaApp renders 3-tab home with floating Liquid Glass dock and enters single-role chat page cleanly',
@@ -762,6 +806,7 @@ void main() {
       final greeting = find.text('刚下班');
       await tester.enterText(find.byType(TextField), text);
       await tester.pumpAndSettle();
+      final editor = tester.getRect(find.byType(TextField));
       final before = tester.getTopLeft(greeting);
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
       await tester.pump();
@@ -769,7 +814,9 @@ void main() {
       final start = tester.getTopLeft(sent);
       expect(tester.getTopLeft(greeting), before);
       await tester.pump(const Duration(milliseconds: 240));
-      expect(start.dx, greaterThan(tester.getTopLeft(sent).dx + 5));
+      expect(start.dx, closeTo(editor.left, 2));
+      expect(start.dy, inInclusiveRange(editor.top - 4, editor.bottom));
+      expect(start.dx, lessThan(tester.getTopLeft(sent).dx - 5));
       expect(start.dy, greaterThan(tester.getTopLeft(sent).dy + 20));
       await _finishDemoReply(tester);
       await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
@@ -1401,6 +1448,55 @@ void main() {
     },
   );
 
+  testWidgets(
+    'compact model summaries and options show distinct model suffixes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final provider = LunaRustBridge.providerConfig;
+      final previous = provider.value;
+      addTearDown(() => provider.value = previous);
+      const id = 'shared-model-family-2026-chat';
+      await LunaRustBridge.saveCustomizeConfig(
+        cardId: LunaRustBridge.activeCharacterCard.id,
+        protocol: ApiProtocol.openAiCompatible,
+        baseUrl: 'https://api.example.com/v1',
+        primaryModel: id,
+        models: const [
+          ModelCatalogEntry(
+            id: id,
+            displayName: id,
+            ownedBy: '',
+            isManual: true,
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(theme: buildLunaTheme(), home: const CustomizeScreen()),
+      );
+      await tester.pumpAndSettle();
+      void expectVisible(int count) {
+        final labels = find.text(id);
+        expect(labels, findsNWidgets(count));
+        for (final label in tester.renderObjectList<RenderParagraph>(labels)) {
+          expect(label.didExceedMaxLines, isFalse);
+        }
+      }
+
+      expectVisible(1);
+      await tester.tap(find.byKey(CustomizeScreen.textModelEntryKey));
+      await tester.pumpAndSettle();
+      expectVisible(1);
+      await tester.tap(find.byKey(CustomizeScreen.primaryModelRowKey));
+      await tester.pumpAndSettle();
+      expectVisible(2);
+    },
+  );
+
   testWidgets('Text model selection check follows the accent color', (
     WidgetTester tester,
   ) async {
@@ -1791,9 +1887,10 @@ void main() {
       expect(find.text('上下文阈值'), findsNothing);
       expect(find.text('选择模型'), findsOneWidget);
       expect(find.text('模型目录'), findsNothing);
-      final imageRow = find.byKey(ImageModelConfigScreen.primaryModelRowKey);
-      await tester.tap(imageRow);
+      await tester.tap(find.byKey(ImageModelConfigScreen.saveButtonKey));
       await tester.pumpAndSettle();
+      expect(find.text('请选择生图模型'), findsOneWidget);
+      expect(find.text('已保存生图配置'), findsNothing);
       await tester.tap(find.byKey(LunaModelPicker.addKey));
       await tester.pumpAndSettle();
       await tester.enterText(

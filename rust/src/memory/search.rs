@@ -65,7 +65,7 @@ impl MemorySearch {
             JOIN role_memory r ON r.card_id=m.card_id WHERE m.card_id=?1 AND r.deleted=0
             AND m.archived=0 AND m.retired=0 AND (expires_on IS NULL OR expires_on>=?2)
             AND (?3 IS NULL OR m.evidence_on BETWEEN ?3 AND ?4 OR m.event_on BETWEEN ?3 AND ?4)
-            AND (r.cleared_at_ms=0 OR m.source_at_ms>r.cleared_at_ms) AND {visible}
+            AND (r.cleared_at_ms=0 OR m.source_at_ms>r.cleared_at_ms OR m.note_id LIKE 'import:%') AND {visible}
             ORDER BY {order} LIMIT 18"
         ))?;
         let mut output = Vec::new();
@@ -84,6 +84,7 @@ impl MemorySearch {
                 if !meta(&line) {
                     output.push(match source_citation(&tx, &note.source_scope)? {
                         Some(label) => format!("{} · {label} {line}", note.evidence_on),
+                        None if note.id.starts_with("import:") => line,
                         None => format!("{} · {line}", note.evidence_on),
                     });
                 }

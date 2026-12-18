@@ -60,7 +60,7 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("本地记忆读写失败：{error}"))
 }
 
 async fn ask(card: &str, call: ModelCall) -> Result<String, String> {
@@ -68,7 +68,9 @@ async fn ask(card: &str, call: ModelCall) -> Result<String, String> {
         .acquire()
         .await
         .expect("memory request semaphore");
-    complete_memory_json(card, call.system, call.data.to_string(), call.max_tokens).await
+    complete_memory_json(card, call.system, call.data.to_string(), call.max_tokens)
+        .await
+        .map_err(|error| format!("记忆模型请求失败：{error}"))
 }
 
 #[derive(Clone, Copy)]

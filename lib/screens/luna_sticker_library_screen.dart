@@ -27,7 +27,7 @@ class _LunaStickerLibraryScreenState extends State<LunaStickerLibraryScreen> {
 
   LunaStickerLibrary get _library =>
       widget.ai ? LunaStickerLibrary.ai : LunaStickerLibrary.user;
-  String get _title => widget.ai ? '表情集' : '表情包';
+  String get _title => widget.ai ? '角色表情' : '我的表情';
 
   @override
   void initState() {
@@ -93,9 +93,8 @@ class _LunaStickerLibraryScreenState extends State<LunaStickerLibraryScreen> {
               final bool isStandard =
                   LunaThemeScope.surfaceStyleOf(context) ==
                   LunaSurfaceStyle.standard;
-              final prism.ColorScheme scheme = prism.Theme.of(
-                context,
-              ).colorScheme;
+              final prism.ColorScheme scheme = prism.Theme.of(context)
+                  .colorScheme;
               final Color accent = isStandard
                   ? scheme.primary
                   : Theme.of(context).colorScheme.primary;

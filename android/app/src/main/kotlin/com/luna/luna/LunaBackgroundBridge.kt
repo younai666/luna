@@ -263,6 +263,21 @@ internal class LunaBackgroundBridge(
 
                 "openBatteryPermissionSettings" -> openBatteryPermissionSettings(result)
 
+                "deferReflection" -> {
+                    val cardId = call.arguments as String
+                    if (!LunaDreamWorker.enabled(appContext)) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    tasks.executeIo(LunaNativeBridge.boundedDispatcher) {
+                        try {
+                            tasks.postSuccess(result, LunaDreamWorker.schedule(appContext, cardId))
+                        } catch (error: Exception) {
+                            tasks.postError(result, "DREAM_SCHEDULE", error.toString())
+                        }
+                    }
+                }
+
                 "isEnhancedKeepaliveEnabled" -> {
                     result.success(LunaRoleRegistry.isEnhancedKeepaliveEnabled(activity))
                 }
@@ -272,6 +287,7 @@ internal class LunaBackgroundBridge(
                         ?: call.argument<Boolean>("enabled")
                         ?: false
                     LunaRoleRegistry.setEnhancedKeepaliveEnabled(activity, enabled)
+                    if (!enabled) LunaDreamWorker.cancel(appContext)
                     LunaKeepaliveService.syncState(activity, fromForeground = true)
                     result.success(true)
                 }

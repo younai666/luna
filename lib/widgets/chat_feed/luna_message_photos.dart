@@ -47,17 +47,30 @@ class _StickerBubble extends StatelessWidget {
   }
 }
 
+extension _FeedPhotos on _LunaChatFeedState {
+  // Enumerate only on tap. Never trigger a history read or decode the whole album.
+  List<LunaGalleryPhoto> _gallery() => [
+    for (final message in widget.messages)
+      if (!message.isRecalled)
+        for (final (index, photo) in message.photos.indexed)
+          if (photo.path.isNotEmpty)
+            (path: photo.path, tag: (message.id, index)),
+  ];
+}
+
 class _PhotoBubbleGroup extends StatelessWidget {
   const _PhotoBubbleGroup({
     required this.photos,
     required this.messageId,
     required this.maxWidth,
+    required this.gallery,
     required this.alignRight,
     this.onReply,
   });
 
   final List<LunaPickedPhoto> photos;
   final String messageId;
+  final List<LunaGalleryPhoto> Function() gallery;
   final double maxWidth;
   final bool alignRight;
   final VoidCallback? onReply;
@@ -67,7 +80,9 @@ class _PhotoBubbleGroup extends StatelessWidget {
     if (photos.length == 1) {
       return _PhotoPreviewBubble(
         photo: photos.first,
-        heroTag: alignRight ? null : (messageId, 0),
+        gallery: gallery,
+        outgoing: alignRight,
+        heroTag: (messageId, 0),
         width: math.min(220.0, maxWidth),
         height: 176.0,
         onReply: onReply,
@@ -85,7 +100,9 @@ class _PhotoBubbleGroup extends StatelessWidget {
           for (final (index, photo) in photos.indexed)
             _PhotoPreviewBubble(
               photo: photo,
-              heroTag: alignRight ? null : (messageId, index),
+              gallery: gallery,
+              outgoing: alignRight,
+              heroTag: (messageId, index),
               width: tileSize,
               height: tileSize,
               onReply: onReply,
@@ -100,13 +117,17 @@ class _PhotoPreviewBubble extends StatelessWidget {
   const _PhotoPreviewBubble({
     required this.photo,
     required this.heroTag,
+    required this.outgoing,
+    required this.gallery,
     required this.width,
     required this.height,
     this.onReply,
   });
 
   final LunaPickedPhoto photo;
-  final Object? heroTag;
+  final Object heroTag;
+  final bool outgoing;
+  final List<LunaGalleryPhoto> Function() gallery;
   final double width;
   final double height;
   final VoidCallback? onReply;
@@ -123,9 +144,9 @@ class _PhotoPreviewBubble extends StatelessWidget {
     final prism.ColorScheme? scheme = isStandard
         ? prism.Theme.of(context).colorScheme
         : null;
-    final Color fill = scheme?.surfaceContainerHighest ?? const Color(0xFF141416);
-    final Color iconColor =
-        scheme?.onSurfaceVariant ?? LunaColors.pureWhite;
+    final Color fill =
+        scheme?.surfaceContainerHighest ?? const Color(0xFF141416);
+    final Color iconColor = scheme?.onSurfaceVariant ?? LunaColors.pureWhite;
     final Color borderColor =
         scheme?.outlineVariant.withValues(alpha: 0.36) ??
         LunaColors.userBubbleBorder;
@@ -151,23 +172,15 @@ class _PhotoPreviewBubble extends StatelessWidget {
       ),
     );
     final tag = heroTag;
-    if (tag == null || photo.path.isEmpty) {
-      return onReply == null
-          ? preview
-          : LunaPhotoActions(
-              path: photo.path,
-              onReply: onReply,
-              child: preview,
-            );
-    }
+    if (photo.path.isEmpty) return preview;
     void open() {
       LunaDiagnostics.record(LunaEvent.mediaOpened);
-      showLunaPhotoViewer(context, photo.path, tag);
+      showLunaPhotoViewer(context, gallery(), tag);
     }
 
     return Semantics(
       button: true,
-      label: '放大 AI 图片',
+      label: outgoing ? '放大图片' : '放大 AI 图片',
       child: LunaPhotoActions(
         path: photo.path,
         onTap: open,

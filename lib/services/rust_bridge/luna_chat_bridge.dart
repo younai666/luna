@@ -292,7 +292,7 @@ abstract final class _LunaChatBridge {
       timeContext: timeContext,
     );
     if (result.memoryUnavailable) {
-      LunaDiagnostics.record(LunaEvent.memoryFailed);
+      LunaDiagnostics.record(LunaEvent.memoryRecallFailed);
     }
     return result;
   }

@@ -11,6 +11,7 @@ import 'package:luna/screens/voice_call_screen.dart';
 import 'package:luna/screens/model_config_controls.dart';
 import 'package:luna/screens/voice_model_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_voice.dart';
 import 'package:luna/services/voice_socket.dart';
@@ -72,30 +73,38 @@ class _Speech extends DeepSeekSpeech {
 }
 
 class _Live extends LiveConversation {
-  _Live()
+  _Live({VoiceConfig? config, VoidCallback? rejected})
     : super(
-        const VoiceConfig(
-          'https://api.openai.com',
-          'fixture',
-          '',
-          '',
-          {},
-          realtime: 'gpt-realtime',
-        ),
+        config ??
+            const VoiceConfig(
+              'https://api.openai.com',
+              'fixture',
+              '',
+              '',
+              {},
+              realtime: 'gpt-realtime',
+            ),
         'card',
         caption: (_) {},
         save: (text, user) async => fail('unexpected transcript'),
         onFailure: fail,
         onOpeningRejected: () {},
+        onPhotoRejected: rejected ?? () => fail('unexpected photo rejection'),
       );
   final sent = <String>[];
   @override
-  void send(Map<String, dynamic> event) => sent.add(event['type'] as String);
+  void send(Map<String, dynamic> event) {
+    sent.add(event['type'] as String);
+    events.add(event);
+  }
+
+  final events = <Map<String, dynamic>>[];
 }
 
 class _Api extends RustLibApi {
   int transcripts = 0, answers = 0, syntheses = 0;
   final openings = <bool>[];
+  final history = <List<ChatTurnInput>>[];
   final cancelled = <int>[];
   late final first = Completer<String>();
   String? heard;
@@ -104,6 +113,16 @@ class _Api extends RustLibApi {
   @override
   void crateApiLunaCoreCancelLunaRequest({required int id}) =>
       cancelled.add(id);
+  final catalogs = <String>[];
+  @override
+  Future<List<String>> crateApiVoiceVoiceModels({
+    required String base,
+    required String key,
+  }) async {
+    catalogs.add(base);
+    return ['breeze-tts-2', 'breeze-tts-1'];
+  }
+
   @override
   Future<String> crateApiVoiceTranscribeVoice({
     required String base,
@@ -137,6 +156,7 @@ class _Api extends RustLibApi {
     required bool opening,
   }) async* {
     openings.add(opening);
+    history.add(messages);
     yield ++answers == 1 ? await first.future : '第二句';
   }
 
@@ -145,15 +165,42 @@ class _Api extends RustLibApi {
 }
 
 class _Conversation extends Fake implements LunaChatEngine {
-  final lines = <String>[];
   @override
-  Future<void> appendCallLine(
+  void Function(String, {bool isError})? get onToast => null;
+
+  final lines = <String>[];
+  final messages = <LunaChatMessage>[];
+  final records = <(String, bool)>[];
+  @override
+  Future<void> finishCall(
+    String card,
+    String call,
+    Duration elapsed, {
+    required bool userInitiated,
+  }) async {
+    records.add((call, userInitiated));
+  }
+
+  @override
+  Future<String> appendCallLine(
     String card,
     String call,
     String text, {
     required bool user,
+    LunaPickedPhoto? photo,
   }) async {
-    lines.add(text);
+    if (photo == null) lines.add(text);
+    final id = 'm${messages.length}';
+    messages.add(
+      LunaChatMessage(
+        id: id,
+        sender: user ? LunaMessageSender.user : LunaMessageSender.ai,
+        callId: call,
+        text: text,
+        photos: [?photo],
+      ),
+    );
+    return id;
   }
 
   @override
@@ -161,8 +208,12 @@ class _Conversation extends Fake implements LunaChatEngine {
   @override
   ({List<ChatTurnInput> turns, int start}) callHistory(
     String card,
-    String call,
-  ) => (turns: <ChatTurnInput>[], start: 0);
+    String call, {
+    Map<String, LunaEncodedPhoto> photos = const {},
+  }) => (
+    turns: LunaChatEngine.callTurns(messages, call, photos: photos),
+    start: 0,
+  );
 }
 
 void main() {
@@ -276,6 +327,63 @@ void main() {
     expect(sliderY(), base);
     expect(find.text('暗潮'), findsOneWidget);
   });
+  test('only Breeze replaces obsolete compatible defaults', () {
+    VoiceConfig decoded(String base) => VoiceConfig.decode(
+      VoiceConfig(base, 'fixture', 'tts-1', 'whisper-1', {
+        'card': (voice: 'alloy', speed: 1.25),
+        'other': (voice: 'voc_custom', speed: .95),
+      }).encode(),
+    );
+    final breeze = decoded('https://api.breeze.blue/v1');
+    expect(breeze.provider, VoiceProvider.breeze);
+    expect(breeze.tts, 'breeze-tts-2');
+    expect(breeze.stt, isEmpty);
+    expect(breeze.style('card'), (voice: '', speed: 1.25));
+    expect(breeze.style('other').voice, 'voc_custom');
+    final compatible = decoded('https://api.breeze.blue.example.org/v1');
+    expect(compatible.provider, VoiceProvider.compatible);
+    expect(compatible.tts, 'tts-1');
+    expect(compatible.stt, 'whisper-1');
+    expect(compatible.style('card').voice, 'alloy');
+  });
+
+  testWidgets('Breeze fetch and selection never leak into DeepSeek', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: VoiceModelScreen(cardId: 'card')),
+    );
+    await tester.pumpAndSettle();
+    final address = find.byType(TextField).first;
+    final secret = find.byType(TextField).at(1);
+    await tester.enterText(address, 'https://api.breeze.blue/v1');
+    await tester.pumpAndSettle();
+    await tester.enterText(secret, 'fixture');
+    expect(find.text('识别模型'), findsNothing);
+    expect(find.text('音色 ID'), findsOneWidget);
+    final button = find.byKey(const Key('luna_voice_fetch'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(api.catalogs, ['https://api.breeze.blue/v1']);
+    await tester.tap(find.byTooltip('选择模型'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('breeze-tts-1'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField).at(2)).controller!.text,
+      'breeze-tts-1',
+    );
+    await tester.enterText(address, 'https://api.deepseek.com');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(secret).controller!.text, isEmpty);
+    expect(find.text('海星'), findsOneWidget);
+    expect(find.text('音色 ID'), findsNothing);
+    expect(find.text('获取模型'), findsNothing);
+    expect(find.text('合成模型'), findsNothing);
+    expect(api.catalogs, hasLength(1));
+  });
+
   testWidgets(
     'DeepSeek hides irrelevant fields and clears stale credentials on provider switch',
     (tester) async {
@@ -383,6 +491,7 @@ void main() {
       },
       onFailure: fail,
       onOpeningRejected: () => fail('unexpected rejection'),
+      onPhotoRejected: () => fail('unexpected photo rejection'),
     );
     session.handle({'type': 'session.updated'});
     session.handle({'type': 'input_audio_buffer.committed', 'item_id': 'late'});
@@ -729,6 +838,7 @@ void main() {
       expect(find.byTooltip('挂断'), findsOneWidget);
       expect(calls.where((c) => c == 'call'), hasLength(1));
       expect(calls, isNot(contains('end')));
+      expect(chat.records, isEmpty);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(tile, findsOneWidget);
@@ -737,6 +847,7 @@ void main() {
       expect(tile, findsNothing);
       expect(find.text('其他页面'), findsOneWidget);
       expect(LunaVoice.activeCall, isNull);
+      expect(chat.records.single.$2, isTrue);
     },
   );
   test(
@@ -776,7 +887,10 @@ void main() {
     },
   );
 
-  Future<_Conversation> dial(WidgetTester tester) async {
+  Future<_Conversation> dial(
+    WidgetTester tester, {
+    bool connected = true,
+  }) async {
     final chat = _Conversation();
     await tester.pumpWidget(
       MaterialApp(
@@ -791,9 +905,168 @@ void main() {
     );
     await tester.tap(find.text('拨打'));
     await tester.pumpAndSettle();
-    expect(calls, contains('call'));
+    expect(calls.contains('call'), connected);
     return chat;
   }
+
+  testWidgets('microphone denial does not create a completed call', (
+    tester,
+  ) async {
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call.method);
+      return call.method == 'permission' ? false : null;
+    });
+    final chat = await dial(tester, connected: false);
+    expect(chat.records, isEmpty);
+    expect(find.text('拨打'), findsOneWidget);
+  });
+
+  const media = MethodChannel('com.luna.luna/media');
+  const frame = LunaEncodedPhoto(mimeType: 'image/jpeg', base64Data: 'YWJj');
+  test(
+    'live images use session transport, yield to speech and isolate rejection',
+    () async {
+      var rejected = false;
+      final live = _Live(rejected: () => rejected = true);
+      await live.sharePhoto(frame, () async {});
+      final item = live.events.single['item'];
+      expect(
+        item['content'].single['image_url'],
+        'data:image/jpeg;base64,YWJj',
+      );
+      live.handle({'type': 'conversation.item.added', 'item': item});
+      expect(live.sent, ['conversation.item.create', 'response.create']);
+      live.handle({
+        'type': 'response.created',
+        'response': {'id': 'photo'},
+      });
+      live.handle({
+        'type': 'response.done',
+        'response': {'id': 'photo', 'status': 'failed'},
+      });
+      expect(rejected, isTrue);
+      expect(live.closed, isFalse);
+      rejected = false;
+      live.handle({'type': 'input_audio_buffer.speech_started'});
+      await live.sharePhoto(frame, () async {});
+      live.handle({
+        'type': 'conversation.item.added',
+        'item': live.events.last['item'],
+      });
+      expect(live.sent.where((e) => e == 'response.create'), hasLength(1));
+      await live.sharePhoto(frame, () async {});
+      live.handle({
+        'type': 'error',
+        'error': {'event_id': live.events.last['event_id']},
+      });
+      expect(rejected, isTrue);
+      expect(live.closed, isFalse);
+      live.close();
+      final ali = _Live(
+        config: const VoiceConfig(
+          'https://dashscope.aliyuncs.com',
+          'fixture',
+          '',
+          '',
+          {},
+          realtime: 'qwen3.5-omni-flash-realtime',
+        ),
+      );
+      await expectLater(ali.sharePhoto(frame, () async {}), throwsA('请先打开麦克风'));
+      ali.mic(Uint8List(16));
+      await ali.sharePhoto(frame, () async {});
+      expect(ali.sent, [
+        'input_audio_buffer.append',
+        'input_image_buffer.append',
+      ]);
+      expect(ali.events.last['image'], frame.base64Data);
+      ali.close();
+    },
+  );
+
+  Future<void> pickCallPhoto(WidgetTester tester) async {
+    messenger.setMockMethodCallHandler(
+      media,
+      (event) async => switch (event.method) {
+        'pickPhoto' => {'path': '/test.jpg', 'name': 'test.jpg'},
+        'encodePhotoForVision' => {
+          'mimeType': 'image/jpeg',
+          'base64': frame.base64Data,
+        },
+        _ => null,
+      },
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(media, null));
+    await tester.tap(find.bySemanticsLabel('分享照片'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('相册'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('speaking as the photo arrives combines both into one reply', (
+    tester,
+  ) async {
+    final chat = await dial(tester);
+    await pickCallPhoto(tester);
+    LunaVoice.events.add(const MethodCall('speech'));
+    LunaVoice.events.add(MethodCall('utterance', _wav()));
+    api.first.complete('看到了');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final turns = api.history.last;
+    expect(turns.first.images.single.base64Data, frame.base64Data);
+    expect(turns.last.content, '语音1');
+    expect(api.openings.where((v) => !v), hasLength(1));
+    expect(chat.lines.first, '语音1');
+    await tester.tap(find.byTooltip('挂断'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'photo in a call uses one visual reply and is not replayed on the next turn',
+    (tester) async {
+      final chat = await dial(tester);
+      await pickCallPhoto(tester);
+      expect(chat.messages.single.photos.single.name, 'test.jpg');
+      expect(chat.messages.single.hasText, isFalse);
+      api.first.complete('看到了');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(api.history.last.last.images.single.base64Data, frame.base64Data);
+      expect(api.openings.where((v) => !v), hasLength(1));
+      LunaVoice.events.add(const MethodCall('speech'));
+      LunaVoice.events.add(MethodCall('utterance', _wav()));
+      await tester.pumpAndSettle();
+      expect(api.history.last.expand((m) => m.images), isEmpty);
+      expect(api.history.last.first.content, contains('分享了一张照片'));
+      await tester.tap(find.byTooltip('挂断'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('cancelling picker or finishing the call first sends nothing', (
+    tester,
+  ) async {
+    final chat = await dial(tester);
+    final pick = Completer<Object?>();
+    messenger.setMockMethodCallHandler(
+      media,
+      (event) async => event.method == 'capturePhoto' ? pick.future : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(media, null));
+    for (final action in ['相册', '拍照']) {
+      await tester.tap(find.bySemanticsLabel('分享照片'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+    LunaVoice.events.add(const MethodCall('ended'));
+    pick.complete({'path': '/late.jpg', 'name': 'late.jpg'});
+    await tester.pumpAndSettle();
+    expect(chat.messages, isEmpty);
+    expect(chat.records.single.$2, isTrue);
+    expect(api.openings.where((v) => !v), isEmpty);
+  });
 
   testWidgets(
     'connected call greets once, overlay access and restore do not redial',
@@ -812,6 +1085,7 @@ void main() {
       expect(find.text('开启跨应用小窗'), findsNothing);
       expect(api.openings, [true]);
       expect(chat.lines, ['你到家了？']);
+      expect(chat.records, isEmpty);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       LunaVoice.events.add(const MethodCall('expand'));
@@ -821,7 +1095,9 @@ void main() {
       expect(api.openings, [true]);
       expect(calls.where((c) => c == 'call'), hasLength(1));
       await tester.tap(find.byTooltip('挂断'));
+      LunaVoice.events.add(const MethodCall('ended'));
       await tester.pumpAndSettle();
+      expect(chat.records, [(chat.messages.single.callId, true)]);
     },
   );
 

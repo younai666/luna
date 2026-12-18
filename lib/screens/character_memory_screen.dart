@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +19,8 @@ import 'package:luna/widgets/luna_glass_switch.dart';
 import 'package:luna/widgets/luna_liquid_droplet_button.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
+
+part 'memory_transfer.dart';
 
 Color _muted(BuildContext context) {
   if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
@@ -498,11 +502,19 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
             Expanded(child: Text(entry.content, style: _memoryStyle(context))),
             if (entry.activation != MemoryActivation.active)
               IconButton(
-                tooltip: entry.pendingReview ? '确认变更' : '激活记忆',
+                tooltip: entry.pendingReview
+                    ? '确认变更'
+                    : entry.activation == MemoryActivation.archived
+                    ? '移出归档'
+                    : '激活记忆',
                 onPressed: busy
                     ? null
                     : () => _setArchived(vault, entry, false),
-                icon: LunaGlyph.pulseBolt(size: 17, color: _muted(context)),
+                icon: entry.pendingReview
+                    ? LunaGlyph.check(size: 17, color: _muted(context))
+                    : entry.activation == MemoryActivation.archived
+                    ? LunaGlyph.unarchive(size: 17, color: _muted(context))
+                    : LunaGlyph.pulseBolt(size: 17, color: _muted(context)),
               ),
             if (entry.activation != MemoryActivation.archived)
               IconButton(
@@ -754,18 +766,34 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      LiquidGlassCircleButton(
-                        key: CharacterMemoryScreen.addButtonKey,
-                        rimAngleRad: 0.52,
-                        motion: LiquidButtonMotion.composeJelly,
+                      LunaLiquidDropletButton<_Action>(
+                        buttonKey: CharacterMemoryScreen.addButtonKey,
+                        size: 46,
+                        rotateIconOnOpen: true,
+                        enabled: !busy,
                         semanticsLabel: '新增记忆',
-                        onTap: () => _editEntry(context, vault),
-                        child: LunaGlyph.plus(
-                          size: 19,
-                          color: busy
-                              ? _muted(context)
-                              : LunaBackdropStyle.glassForegroundOf(context),
-                        ),
+                        iconBuilder: (_, color) =>
+                            LunaGlyph.plus(size: 19, color: color),
+                        actionsBuilder: (_) => [
+                          LunaFluidMenuAction(
+                            value: _Action.add,
+                            label: '新增记忆',
+                            icon: (color) => LunaGlyph.plus(color: color),
+                          ),
+                          LunaFluidMenuAction(
+                            value: _Action.load,
+                            label: '导入记忆',
+                            icon: (color) => LunaGlyph.downArrow(color: color),
+                          ),
+                          LunaFluidMenuAction(
+                            value: _Action.save,
+                            label: '导出记忆',
+                            icon: (color) => LunaGlyph.upArrow(color: color),
+                          ),
+                        ],
+                        onSelected: (action) => action == _Action.add
+                            ? _editEntry(context, vault)
+                            : _transfer(action, vault),
                       ),
                       const SizedBox(width: 7),
                       LunaLiquidDropletButton<bool>(
@@ -780,6 +808,15 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                             LunaGlyph.more(color: busy ? _muted(ctx) : color),
                         actionsBuilder: (_) => <LunaFluidMenuAction<bool>>[
                           LunaFluidMenuAction<bool>(
+                            value: false,
+                            label: '撤销导入',
+                            enabled: vault.entries.any(
+                              (e) => e.id.startsWith('import:'),
+                            ),
+                            icon: (color) =>
+                                LunaGlyph.refresh(color: color, size: 18),
+                          ),
+                          LunaFluidMenuAction<bool>(
                             itemKey: CharacterMemoryScreen.clearAllKey,
                             value: true,
                             label: '清空此角色记忆',
@@ -792,6 +829,8 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                         onSelected: (clear) {
                           if (clear) {
                             unawaited(_handleClearFromMenu(vault));
+                          } else {
+                            unawaited(_transfer(_Action.undo, vault));
                           }
                         },
                       ),
@@ -1016,7 +1055,12 @@ class _MemoryEditorState extends State<_MemoryEditor> {
               LunaSettingsRow(
                 title: '查看原消息',
                 icon: (c) => LunaGlyph.bubble(color: c),
-                onTap: () => showChatSource(context, detail.conversationId!, detail.messageId!, title: '记忆来源'),
+                onTap: () => showChatSource(
+                  context,
+                  detail.conversationId!,
+                  detail.messageId!,
+                  title: '记忆来源',
+                ),
               ),
             if (detail.audience.isNotEmpty)
               ValueListenableBuilder(
@@ -1155,27 +1199,34 @@ class _MemoryEditorState extends State<_MemoryEditor> {
       ),
     );
 
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-      constraints: const BoxConstraints(maxWidth: 460),
-      child: isStandard
-          ? LunaSurface(
-              level: prism.SurfaceLevel.floatingOf(scheme),
-              borderRadius: prism.AppCorner.xxl,
-              borderSide: LunaSurface.floatingBorderSideOf(
-                context,
-                alwaysOnPureBlack: true,
-              ),
-              shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
-              child: content,
-            )
-          : LiquidGlassCard(
-              overlayStyle: LiquidGlassOverlayStyle.frosted,
-              frostStrength: 0.44,
-              rimIntensity: 0.62,
-              child: content,
-            ),
-    );
+    return _memoryDialog(context, content);
   }
+}
+
+Widget _memoryDialog(BuildContext context, Widget content) {
+  final isStandard =
+      LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+  final scheme = prism.Theme.of(context).colorScheme;
+  return Dialog(
+    backgroundColor: Colors.transparent,
+    insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+    constraints: const BoxConstraints(maxWidth: 460),
+    child: isStandard
+        ? LunaSurface(
+            level: prism.SurfaceLevel.floatingOf(scheme),
+            borderRadius: prism.AppCorner.xxl,
+            borderSide: LunaSurface.floatingBorderSideOf(
+              context,
+              alwaysOnPureBlack: true,
+            ),
+            shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
+            child: content,
+          )
+        : LiquidGlassCard(
+            overlayStyle: LiquidGlassOverlayStyle.frosted,
+            frostStrength: 0.44,
+            rimIntensity: 0.62,
+            child: content,
+          ),
+  );
 }

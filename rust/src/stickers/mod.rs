@@ -13,7 +13,7 @@ mod tagging;
 
 pub(crate) use media::{archive, archive_group, clear_group_media};
 pub(crate) use selection::{
-    feedback, playful_context, record_delivery, retrieve, retrieve_with_style, StickerQuery,
+    feedback, playful_context, record_delivery, usage_tendency, StickerMenu, StickerQuery,
 };
 pub(crate) use tagging::{schedule_group, schedule_library, schedule_user};
 
@@ -156,26 +156,10 @@ fn set_order(conn: &Connection, rows: impl Iterator<Item = StickerDto>) -> DbRes
 
 pub(crate) fn ready(conn: &Connection) -> DbResult<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM stickers WHERE library_scope='ai')",
+        "SELECT EXISTS(SELECT 1 FROM stickers WHERE library_scope='ai' AND tagged_at_ms IS NOT NULL AND emotion<>'含义不明')",
         [],
         |row| row.get(0),
     )?)
-}
-
-pub(crate) fn label_summary(conn: &Connection) -> DbResult<Vec<String>> {
-    let mut query = conn.prepare_cached(
-        "WITH catalog AS (
-            SELECT emotion,tags FROM stickers
-            WHERE library_scope='ai' AND tagged_at_ms IS NOT NULL
-         ), labels(word,emotion) AS (
-            SELECT emotion,1 FROM catalog UNION ALL
-            SELECT tag.value,0 FROM catalog, json_each(catalog.tags) tag
-         )
-         SELECT word FROM labels WHERE length(word) BETWEEN 2 AND 12
-         GROUP BY word ORDER BY count(*) DESC,max(emotion) DESC,word LIMIT 8",
-    )?;
-    let rows = query.query_map([], |row| row.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 #[derive(Clone, Debug, Deserialize)]

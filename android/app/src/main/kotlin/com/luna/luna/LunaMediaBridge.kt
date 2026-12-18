@@ -154,7 +154,11 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                         call.argument<String>("scope") == "ai",
                     )
                     if (call.method == "importStickers") {
-                        beginMedia(MediaRequest(Acquisition.STICKERS, result, options))
+                        // ACTION_OPEN_DOCUMENT grants access only to selected URIs.
+                        beginMedia(
+                            MediaRequest(Acquisition.STICKERS, result, options),
+                            requirePermission = false,
+                        )
                     } else if (call.method == "importSharedStickers") {
                         val share = pendingShares.firstOrNull { it.id == call.argument<Int>("shareId") }
                         if (share == null || share.uris.isEmpty()) {
@@ -188,7 +192,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
                                 LunaDetachedJobFiles.mediaDirectory(activity, it)
                             }
                             val encoded = if (call.method == "encodePhotoForVision") {
-                                encodePhotoForVision(path, destination)
+                                encodePhotoForVision(path, destination, call.argument<Boolean>("compactJpeg") == true)
                             } else {
                                 encodePhotoSlicesForVision(path, call.argument<Int>("count") ?: 0, destination)
                             }
@@ -985,7 +989,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         return bounds
     }
 
-    private fun encodePhotoForVision(rawPath: String, destination: File?): Map<String, Any> {
+    private fun encodePhotoForVision(rawPath: String, destination: File?, compactJpeg: Boolean): Map<String, Any> {
         val file = resolveVisionPhoto(rawPath)
         val bounds = visionPhotoBounds(file)
         val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
@@ -997,7 +1001,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
         // Preserve crisp lossless pixels for moderately sized PNG/JPEG/WEBP/GIF
         // (e.g. screenshots with small text), otherwise resize + JPEG-compress.
-        if (passthroughMime != null &&
+        if (!compactJpeg && passthroughMime != null &&
             file.length() <= VISION_RAW_PASSTHROUGH_BYTES &&
             longEdge <= VISION_MAX_LONG_EDGE_PX
         ) {
@@ -1008,6 +1012,7 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
 
         val decoded = BitmapFactory.decodeFile(file.absolutePath, visionDecodeOptions(longEdge))
             ?: throw IllegalStateException("Failed to decode image.")
+        if (compactJpeg) return encodeVisionJpeg(decoded, destination, compact = true)
         val encoded = encodeVisionJpeg(decoded, destination).toMutableMap()
         // Screenshots may be sliced. Leave animated and other formats on the
         // existing whole-image path.
@@ -1060,19 +1065,32 @@ internal class LunaMediaBridge(private val activity: Activity, private val tasks
         }
     }
 
-    private fun encodeVisionJpeg(decoded: Bitmap, destination: File?): Map<String, Any> {
+    private fun encodeVisionJpeg(decoded: Bitmap, destination: File?, compact: Boolean = false): Map<String, Any> {
         var scaled: Bitmap = decoded
         try {
             val curLong = maxOf(decoded.width, decoded.height)
-            if (curLong > VISION_MAX_LONG_EDGE_PX) {
-                val ratio = VISION_MAX_LONG_EDGE_PX.toFloat() / curLong.toFloat()
+            val edge = if (compact) 960 else VISION_MAX_LONG_EDGE_PX
+            if (curLong > edge) {
+                val ratio = edge.toFloat() / curLong.toFloat()
                 val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
                 val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
                 scaled = decoded.scale(targetW, targetH)
             }
             return writeVisionPhoto("image/jpeg", destination) { output ->
-                check(scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, output)) {
-                    "Failed to compress photo."
+                // Qwen realtime accepts JPEG only, at most 256 KiB after base64.
+                if (compact) {
+                    val frame = ByteArrayOutputStream()
+                    for (quality in intArrayOf(80, 60, 40, 25)) {
+                        frame.reset()
+                        check(scaled.compress(Bitmap.CompressFormat.JPEG, quality, frame))
+                        if (frame.size() <= 192 * 1024) break
+                    }
+                    check(frame.size() <= 192 * 1024) { "Realtime image too large." }
+                    frame.writeTo(output)
+                } else {
+                    check(scaled.compress(Bitmap.CompressFormat.JPEG, VISION_JPEG_QUALITY, output)) {
+                        "Failed to compress photo."
+                    }
                 }
             }
         } finally {

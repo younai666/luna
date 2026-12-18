@@ -1467,7 +1467,7 @@ fn group_output_uses_existing_quote_recall_and_sticker_directives() {
     let mut parsed = group_directive_draft(&clean);
     let query = parsed.take_sticker_query().unwrap();
     assert_eq!(query.keyword, "笑猫");
-    assert!(query.allow_fallback);
+    assert!(query.allow_slot);
     let pieces = parsed.pieces(true, false, &["user-id".into()], false);
     assert_eq!(pieces.len(), 3);
     assert_eq!(pieces[0].content, "我到啦");

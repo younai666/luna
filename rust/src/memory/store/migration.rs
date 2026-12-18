@@ -29,7 +29,9 @@ const GROUP_HISTORY_CUT_VERSION: i64 = GROUP_PHOTO_DESC_VERSION + 1;
 const EXPRESSION_VERSION: i64 = GROUP_HISTORY_CUT_VERSION + 1;
 const CONTINUITY_VERSION: i64 = EXPRESSION_VERSION + 1;
 const CONTINUITY_INDEX_VERSION: i64 = CONTINUITY_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = CONTINUITY_INDEX_VERSION + 1;
+const MOMENTS_INDEX_VERSION: i64 = CONTINUITY_INDEX_VERSION + 1;
+const IMPORT_VERSION: i64 = MOMENTS_INDEX_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = IMPORT_VERSION + 1;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -312,7 +314,13 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
     tx.execute_batch("CREATE INDEX IF NOT EXISTS memories_dm_recent ON memories(card_id,source_at_ms DESC,row_id DESC)
         WHERE retired=0 AND archived=0 AND source_scope='dm';
         CREATE INDEX IF NOT EXISTS context_phase ON note_context(card_id,phase,note_id);
-        CREATE INDEX IF NOT EXISTS moments_author ON moments(author,id DESC);")?;
+        CREATE INDEX IF NOT EXISTS moments_author ON moments(author,id DESC);
+        CREATE TABLE IF NOT EXISTS memory_imports (
+            card_id TEXT NOT NULL, note_id TEXT NOT NULL, batch TEXT NOT NULL, imported INTEGER NOT NULL,
+            PRIMARY KEY(card_id,note_id),
+            FOREIGN KEY(card_id,note_id) REFERENCES memories(card_id,note_id) ON DELETE CASCADE
+        ) WITHOUT ROWID;")?;
+    tx.execute_batch(include_str!("plays.sql"))?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

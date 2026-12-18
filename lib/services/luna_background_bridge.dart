@@ -323,6 +323,9 @@ class LunaBackgroundBridge {
   static Future<bool> isEnhancedKeepaliveEnabled() =>
       _invoke<bool>('isEnhancedKeepaliveEnabled', fallback: false);
 
+  static Future<bool> deferReflection(String cardId) async =>
+      await _channel.invokeMethod<bool>('deferReflection', cardId) == true;
+
   static Future<bool> setEnhancedKeepaliveEnabled(bool enabled) =>
       _invoke<bool>(
         'setEnhancedKeepaliveEnabled',

@@ -236,70 +236,46 @@ fn dm_sticker_labels_are_injected_only_when_needed() {
         sha256: "abc".into(),
         description: Some("偷笑".into()),
     };
-    assert!(!should_inject_sticker_labels(
-        true,
-        &[],
-        "今天天气不错",
-        false,
-        false,
-        Some(1)
-    ));
-    assert!(should_inject_sticker_labels(
-        true,
-        &[sticker.clone()],
-        "今天天气不错",
-        false,
-        false,
-        Some(1)
-    ));
-    assert!(should_inject_sticker_labels(
-        true,
-        &[],
-        "来斗图呀",
-        false,
-        false,
-        Some(1)
-    ));
-    assert!(should_inject_sticker_labels(
-        true,
-        &[],
-        "发个表情包看看",
-        false,
-        false,
-        Some(1)
-    ));
-    assert!(!should_inject_sticker_labels(
-        true,
-        &[],
-        "别发表情包了",
-        false,
-        false,
-        Some(1)
-    ));
-    assert!(should_inject_sticker_labels(
-        true,
-        &[],
-        "哈哈哈",
-        false,
-        false,
-        Some(0)
-    ));
-    assert!(!should_inject_sticker_labels(
-        true,
-        &[],
-        "哈哈哈",
-        false,
-        true,
-        Some(0)
-    ));
-    assert!(!should_inject_sticker_labels(
-        false,
-        &[sticker],
-        "斗图",
-        false,
-        false,
-        Some(0)
-    ));
+    let card = CharacterCardDto::default();
+    let mut context = ChatInteractionContextDto::default();
+    assert!(!should_inject_sticker_labels(&card, "哈哈哈", &context, true, Some(0)));
+    assert!(!should_inject_sticker_labels(&card, "今天天气不错", &context, false, None));
+
+    context.previous_ai_sticker_id = Some("last".into());
+    assert!(!should_inject_sticker_labels(&card, "哈哈哈", &context, false, Some(0)));
+    for text in ["来斗图呀", "发个表情包看看", "难过，发个表情包安慰我"] {
+        assert!(should_inject_sticker_labels(&card, text, &context, false, None));
+    }
+    context.current_stickers = Some(vec![sticker]);
+    assert!(should_inject_sticker_labels(&card, "", &context, true, Some(255)));
+    for text in ["别发表情包了", "请认真听我说"] {
+        assert!(!should_inject_sticker_labels(&card, text, &context, false, Some(0)));
+    }
+    let slot = parse_model_reply("笑死我了[[STICKER:2]]").take_sticker_query().unwrap();
+    assert!(slot.allow_slot);
+    assert_eq!(slot.keyword, "2");
+}
+
+#[test]
+fn spontaneous_sticker_offers_follow_the_character_and_tone() {
+    let context = ChatInteractionContextDto::default();
+    let offers = |style: &str, text: &str| {
+        let card = CharacterCardDto { chat_style: style.into(), ..Default::default() };
+        (0..=u8::MAX).filter(|&roll| {
+            should_inject_sticker_labels(&card, text, &context, false, Some(roll))
+        }).count()
+    };
+    let chat = "刚起床，准备吃早饭";
+    let ordinary = offers("", chat);
+    assert!((74..=80).contains(&ordinary));
+    assert!(offers("高冷寡言", chat) < ordinary);
+    assert!(offers("俏皮活泼", chat) > ordinary);
+    for text in ["哈哈哈哈", "逗你的", "贴贴🥰"] {
+        assert!(offers("", text) > ordinary);
+    }
+    for text in ["最近有点难过", "哈哈，其实我很焦虑", "我们认真谈谈"] {
+        assert!(offers("俏皮活泼", text) < 24);
+    }
 }
 
 #[test]
@@ -1135,6 +1111,28 @@ fn silent_directive_extractor_tolerates_single_brackets_malformed_json_and_never
 }
 
 #[test]
+fn voice_history_labels_are_not_delivery_instructions_or_spoken_text() {
+    let body = "唔...哼，知道了知道了，你就仗着是这个是吧……";
+    let raw = format!("[语音] {body}");
+    let (spoken, text) = crate::api::voice::choice(&raw, true);
+    assert!(!spoken);
+    assert_eq!(parse_model_reply(&text).visible.text, body);
+    assert_eq!(clean_assistant_display(&raw), body);
+    assert_eq!(sanitize_assistant_history_content(&raw), body);
+    assert_eq!(proactive_reply_body(&raw).0, body);
+    assert!(!parse_model_reply("[语音]").has_delivery());
+
+    let (spoken, text) = crate::api::voice::choice("[[VOICE]][[QREF:2]]【语音】好\n［语音条］ 等我", true);
+    assert!(spoken);
+    let parsed = parse_model_reply(&text);
+    assert_eq!(parsed.visible.text, "好\n等我");
+    assert_eq!(parsed.visible.quotes, [(0, 2)]);
+    for literal in ["点击[语音]播放", "（语音）", "[语音设置] 页面", "`[语音]`", "```txt\n[语音] 原样\n```"] {
+        assert_eq!(clean_assistant_display(literal), literal);
+    }
+}
+
+#[test]
 fn sanitize_chat_turn_purifies_assistant_history_without_touching_user_text() {
     let dirty_assistant = sanitize_chat_turn(ChatTurnInput {
             message_times: None,
@@ -1151,10 +1149,10 @@ fn sanitize_chat_turn_purifies_assistant_history_without_touching_user_text() {
         reply_quotes: None,
         reply_targets: None,
         role: "user".to_string(),
-        content: "你怎么发了个[用户发送了一张图片]".to_string(),
+        content: "[语音] 你怎么发了个[用户发送了一张图片]".to_string(),
         images: Vec::new(),
     });
-    assert_eq!(user_turn.content, "你怎么发了个[用户发送了一张图片]");
+    assert_eq!(user_turn.content, "[语音] 你怎么发了个[用户发送了一张图片]");
 }
 
 #[test]

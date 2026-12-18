@@ -464,7 +464,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         starter.weather.clone()
     };
     let seed = wave.payload.seed;
-    let (mut window, mut excluded, old, stickers_ready, sticker_labels) = store.read_with(|db| {
+    let (mut window, mut excluded, old) = store.read_with(|db| {
         let tx = db.unchecked_transaction()?;
         let window = storage::prompt_window(&tx, group_id)?;
         let (_, excluded) = storage::sticker_context(&tx, group_id, &wave.id, false)?;
@@ -473,7 +473,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
         } else {
             None
         };
-        Ok((window, excluded, old, crate::stickers::ready(&tx)?, crate::stickers::label_summary(&tx)?))
+        Ok((window, excluded, old))
     })?;
     for id in window.messages
         .iter()
@@ -511,8 +511,7 @@ async fn prepare(store: &Store, group_id: &str, wave: &Wave) -> DbResult<VecDequ
                 old: old.as_ref().filter(|_| first),
                 scene_exchange,
                 mention_user: mention_user && !has_ping,
-                allow_sticker: stickers_ready && !has_sticker,
-                sticker_labels: &sticker_labels,
+                allow_sticker: !has_sticker,
                 can_react: let_react && !first,
             },
             &excluded,
@@ -588,7 +587,6 @@ struct Scene<'a> {
     scene_exchange: bool,
     mention_user: bool,
     allow_sticker: bool,
-    sticker_labels: &'a [String],
     can_react: bool,
 }
 
@@ -646,8 +644,17 @@ async fn draft(
         None,
         scene.at,
     );
-    let memory =
-        store.read_with(|db| storage::social_context(db, group_id, &card.id, &date, &query))?;
+    let (memory, sticker_menu) = store.read_with(|db| {
+        let memory = storage::social_context(db, group_id, &card.id, &date, &query)?;
+        let menu = if scene.allow_sticker && crate::stickers::playful_context(&query_text) {
+            let style = social::style_weights(db, group_id, &card.id, scene.at)?;
+            let cue = previous.map(formatter::body);
+            crate::stickers::StickerMenu::suggest(db, card, cue.as_deref().unwrap_or(&query_text), excluded, style)?
+        } else {
+            crate::stickers::StickerMenu::default()
+        };
+        Ok((memory, menu))
+    })?;
     let prompt = formatter::format_with_proactive(
         card,
         group,
@@ -662,8 +669,8 @@ async fn draft(
             now: scene.at,
             live: Some(&candidate.live),
             condition: candidate.live.condition_at(scene.at),
-            sticker_allowed: scene.allow_sticker,
-            sticker_labels: scene.sticker_labels,
+            sticker_allowed: !sticker_menu.labels.is_empty(),
+            sticker_labels: &sticker_menu.labels,
             sticker_requested: false,
             image: is_image_provider_ready_internal(&card.id).then_some(formatter::ImagePermission::Blocked),
             recall_allowed: false,
@@ -690,10 +697,8 @@ async fn draft(
     };
     let clean = formatter::clean_reply(&raw, card, group);
     let mut parsed = group_directive_draft(&clean);
-    let media = if let Some(query) = parsed.take_sticker_query().filter(|_| scene.allow_sticker) {
-        let style =
-            store.read_with(|db| social::style_weights(db, group_id, &card.id, scene.at))?;
-        crate::stickers::retrieve_with_style(store, card, &query, excluded, &style)?
+    let media = if let Some(query) = parsed.take_sticker_query().filter(|_| !sticker_menu.labels.is_empty()) {
+        sticker_menu.retrieve(store, card, &query, excluded)?
     } else {
         None
     };

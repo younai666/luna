@@ -3,6 +3,11 @@ part of '../luna_chat_feed.dart';
 class _LunaMessageBubble extends StatefulWidget {
   const _LunaMessageBubble({
     required this.message,
+    required this.animateEntrance,
+    required this.origin,
+    required this.replyLead,
+    required this.emojiCount,
+    required this.gallery,
     required this.characterDisplayName,
     required this.borderRadius,
     required this.groupMotion,
@@ -23,6 +28,11 @@ class _LunaMessageBubble extends StatefulWidget {
   });
 
   final LunaChatMessage message;
+  final bool animateEntrance;
+  final Rect? origin;
+  final Duration replyLead;
+  final int emojiCount;
+  final List<LunaGalleryPhoto> Function() gallery;
   final String characterDisplayName;
   final BorderRadius borderRadius;
   final Duration groupMotion;
@@ -50,7 +60,14 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     with SingleTickerProviderStateMixin {
   late final GlobalKey _textKey = GlobalKey();
   AnimationController? _recallMotion;
-  ({String text, BorderRadius radius, double height})? _outgoingRecall;
+  ({
+    String text,
+    BorderRadius radius,
+    double height,
+    bool user,
+    int emojiCount,
+  })?
+  _outgoingRecall;
 
   @override
   void didUpdateWidget(covariant _LunaMessageBubble oldWidget) {
@@ -62,6 +79,8 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         previousBox.hasSize) {
       _outgoingRecall = (
         text: oldWidget.message.text,
+        user: oldWidget.message.isUser,
+        emojiCount: oldWidget.emojiCount,
         radius: oldWidget.borderRadius,
         height: previousBox.size.height,
       );
@@ -118,12 +137,14 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     const action = '撤回了一条消息';
     final Color pillFill = isStandard
         ? (hasWallpaper
-              ? const Color(0x66000000)
+              ? (LunaColors.isLight(foreground)
+                    ? const Color(0x66000000)
+                    : const Color(0x66FFFFFF))
               : scheme.surfaceContainerHigh)
         : foreground.withAlpha(0x14);
     final Color pillText = isStandard
         ? (hasWallpaper
-              ? LunaColors.primaryText.withValues(alpha: 0.88)
+              ? foreground.withValues(alpha: 0.88)
               : scheme.onSurfaceVariant)
         : foreground.withValues(alpha: 0.63);
     final style = _bubbleTextStyle.copyWith(
@@ -200,17 +221,22 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
     }
     final oldBubble = ExcludeSemantics(
       child: IgnorePointer(
-        child: _textBubbleFrame(
-          maxWidth: maxWidth,
-          color: bubbleColor,
-          border: border,
-          radius: outgoing.radius,
-          child: Text(
-            outgoing.text,
-            textWidthBasis: TextWidthBasis.longestLine,
-            style: _bubbleTextStyle.copyWith(color: bubbleForeground),
-          ),
-        ),
+        child: outgoing.emojiCount > 0
+            ? _emojiFrame(
+                maxWidth,
+                Text(outgoing.text, style: _emojiStyle(outgoing.emojiCount)),
+              )
+            : _textBubbleFrame(
+                maxWidth: maxWidth,
+                color: bubbleColor,
+                border: border,
+                radius: outgoing.radius,
+                child: Text(
+                  outgoing.text,
+                  textWidthBasis: TextWidthBasis.longestLine,
+                  style: _bubbleTextStyle.copyWith(color: bubbleForeground),
+                ),
+              ),
       ),
     );
     return AnimatedBuilder(
@@ -248,11 +274,15 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                   left: 0,
                   right: 0,
                   child: Align(
-                    alignment: Alignment.topLeft,
+                    alignment: outgoing.user
+                        ? Alignment.topRight
+                        : Alignment.topLeft,
                     child: FadeTransition(
                       opacity: AlwaysStoppedAnimation<double>(1.0 - fadeOut),
                       child: Transform.scale(
-                        alignment: Alignment.topLeft,
+                        alignment: outgoing.user
+                            ? Alignment.topRight
+                            : Alignment.topLeft,
                         scale: 1.0 - 0.10 * fadeOut,
                         child: oldBubble,
                       ),
@@ -280,13 +310,24 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           fontSize: 13,
           height: 1.3,
           letterSpacing: 0,
-          shadows: hasWallpaper
-              ? const <Shadow>[Shadow(color: Color(0xCC000000), blurRadius: 4)]
-              : null,
+          shadows: LunaBackdropStyle.wallpaperShadowsOf(context),
         ),
       ),
     );
   }
+
+  TextStyle _emojiStyle(int count) => TextStyle(
+    fontSize: const [0.0, 64.0, 48.0, 38.0][count],
+    height: 1.2,
+    color: LunaBackdropStyle.pageForegroundOf(context),
+  );
+
+  Widget _emojiFrame(double maxWidth, Widget? child, {Key? key}) => Container(
+    key: key,
+    constraints: BoxConstraints(maxWidth: maxWidth),
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: child,
+  );
 
   Widget _textBubbleFrame({
     Key? key,
@@ -440,7 +481,16 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
   @override
   Widget build(BuildContext context) {
     final LunaChatMessage message = widget.message;
-    if (message.isSystemEvent) return _groupNotice(message.text);
+    Widget entrance(Widget child) => _AnimatedMessageBubble(
+      isUser: message.isUser,
+      isSticker: message.hasSticker,
+      isSystemEvent: message.isSystemEvent,
+      animateEntrance: widget.animateEntrance,
+      origin: widget.origin,
+      replyLead: widget.replyLead,
+      child: child,
+    );
+    if (message.isSystemEvent) return entrance(_groupNotice(message.text));
     final bool isSelecting = widget.isSelecting;
     final bool canSelect =
         message.voicePath == null &&
@@ -462,7 +512,10 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
               ? resolved.userBubbleForeground
               : resolved.aiBubbleForeground)
         : LunaColors.onFill(bubbleColor);
-    final textStyle = _bubbleTextStyle.copyWith(color: foreground);
+    final emoji = widget.emojiCount > 0;
+    final textStyle = emoji
+        ? _emojiStyle(widget.emojiCount)
+        : _bubbleTextStyle.copyWith(color: foreground);
     final Border? border = isStandard
         ? ((overWallpaper || (!message.isUser && resolved.pureBlack))
               ? Border.all(
@@ -502,7 +555,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           onDismiss: widget.onDismissSelection,
           onReply: widget.onReply,
         );
-      } else if (message.callId != null) {
+      } else if (message.isCallRecord) {
         textChild = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -531,10 +584,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
                   children: _mentionSpans(
                     message.text,
                     ranges,
-                    LunaColors.accentOnFill(
-                      resolved.accentColor,
-                      bubbleColor,
-                    ),
+                    LunaColors.accentOnFill(resolved.accentColor, bubbleColor),
                   ),
                 ),
                 key: canSelect ? _textKey : null,
@@ -548,32 +598,34 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           ? null
           : _buildReplyExcerpt(foreground, bubbleColor);
 
-      final Widget capsule = _GroupTransition<BorderRadius>(
-        value: widget.borderRadius,
-        duration: widget.groupMotion,
-        lerp: (a, b, t) => BorderRadius.lerp(a, b, t)!,
-        child: quote == null
-            ? textChild
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  quote,
-                  if (textChild != null) ...[
-                    const SizedBox(height: 7),
-                    textChild,
-                  ],
-                ],
+      final Widget capsule = emoji
+          ? _emojiFrame(maxWidth, textChild, key: key)
+          : _GroupTransition<BorderRadius>(
+              value: widget.borderRadius,
+              duration: widget.groupMotion,
+              lerp: (a, b, t) => BorderRadius.lerp(a, b, t)!,
+              child: quote == null
+                  ? textChild
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        quote,
+                        if (textChild != null) ...[
+                          const SizedBox(height: 7),
+                          textChild,
+                        ],
+                      ],
+                    ),
+              builder: (context, radius, child) => _textBubbleFrame(
+                key: key,
+                maxWidth: maxWidth,
+                color: bubbleColor,
+                border: border,
+                radius: radius,
+                child: child,
               ),
-        builder: (context, radius, child) => _textBubbleFrame(
-          key: key,
-          maxWidth: maxWidth,
-          color: bubbleColor,
-          border: border,
-          radius: radius,
-          child: child,
-        ),
-      );
+            );
 
       if (canSelect) {
         return GestureDetector(
@@ -616,6 +668,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
           ],
           if (message.hasPhotos)
             _PhotoBubbleGroup(
+              gallery: widget.gallery,
               photos: message.photos,
               messageId: message.id,
               maxWidth: maxWidth,
@@ -707,6 +760,7 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
             );
     }
 
+    content = entrance(content);
     final onRetry = widget.onRetry;
     final row = Align(
       alignment: message.isUser ? Alignment.centerRight : Alignment.centerLeft,

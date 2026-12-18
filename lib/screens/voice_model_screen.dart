@@ -85,9 +85,13 @@ class _VoiceModelScreenState extends State<VoiceModelScreen>
   String? busy;
   List<String> models = [];
   String read(int i) => fields[i].text.trim();
-  List<String> suggestions(int i) => models
-      .where((id) => VoiceProvider.matches(id, synthesis: i == 2))
-      .toList();
+  List<String> suggestions(int i) {
+    if (provider == VoiceProvider.breeze) return i == 2 ? models : const [];
+    return models
+        .where((id) => VoiceProvider.matches(id, synthesis: i == 2))
+        .toList();
+  }
+
   void addressChanged(String address) {
     previewAudio = null;
     if (read(1).isNotEmpty &&
@@ -355,8 +359,7 @@ class _VoiceModelScreenState extends State<VoiceModelScreen>
             Flexible(
               child: Text(
                 options[current] ?? current,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
                 style: TextStyle(
                   color: LunaBackdropStyle.glassForegroundOf(context),
                   fontSize: 15,
@@ -447,7 +450,11 @@ class _VoiceModelScreenState extends State<VoiceModelScreen>
                     (v) => fields[4].text = v,
                   )
                 else
-                  field(4, '角色音色', ink),
+                  field(
+                    4,
+                    provider == VoiceProvider.breeze ? '音色 ID' : '角色音色',
+                    ink,
+                  ),
                 const LunaGlassCardDivider(),
                 Padding(
                   padding: const EdgeInsets.symmetric(

@@ -252,7 +252,8 @@ class _LunaChatScreenState extends State<LunaChatScreen>
     unawaited(_composerDrafts.flush());
     Navigator.of(context).push<void>(
       LunaGlassPageRoute<void>(
-        builder: (_) => TextModelConfigScreen(cardId: widget.cardId),
+        builder: (_) =>
+            TextModelConfigScreen(cardId: widget.cardId, fromChat: true),
       ),
     );
     return false;
@@ -265,6 +266,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
     }
     final photos = _composerPhotos;
     final quoteId = _composerDraft?.quoteId;
+    final origin = sendMotion.measure(withPhotos: photos.isNotEmpty);
     final ok = widget.engine.sendMessage(
       cardId: widget.cardId,
       scope: scope,
@@ -273,6 +275,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
       quoteId: quoteId,
     );
     if (!ok) return false;
+    sendMotion.commit(widget.engine.conversationEntryMessageId, origin);
     widget.engine.cancelComposerPhotoPick(scope);
     _composerController.clear();
     _activateComposerScope();
@@ -362,6 +365,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                               ValueListenableBuilder<_ChatFeedView>(
                                 valueListenable: _feedView,
                                 builder: (context, feed, _) => LunaChatFeed(
+                                  sendMotion: sendMotion,
                                   conversationId: feed.conversationId,
                                   conversationEntryMessageId:
                                       feed.entryMessageId,
@@ -423,22 +427,27 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                         child: ExcludeSemantics(
                           excluding: !composerDrawer.isPanel,
                           child: LunaComposerPanel(
+                            sendMotion: sendMotion,
                             drawer: visiblePanel,
                             onCall: _startCall,
                             onAlbum: _attachComposerPhoto,
                             onCamera: () => _attachComposerPhoto(capture: true),
                             onManageStickers: openStickerLibrary,
-                            onSticker: (item) {
+                            onSticker: (item) async {
                               if (!_readyToSend()) return;
                               HapticFeedback.lightImpact();
-                              unawaited(
-                                widget.engine.sendSticker(widget.cardId, item),
+                              final origin = sendMotion.sticker;
+                              final id = await widget.engine.sendSticker(
+                                widget.cardId,
+                                item,
                               );
+                              if (mounted) sendMotion.commit(id, origin);
                             },
                           ),
                         ),
                       ),
                       child: LiquidGlassInputBar(
+                        sendMotion: sendMotion,
                         key: ValueKey(widget.cardId),
                         controller: _composerController,
                         focusNode: composerFocus,
@@ -450,6 +459,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                             : (text, bytes) async {
                                 if (!_readyToSend()) return false;
                                 final quote = _composerDraft?.quoteId;
+                                final origin = sendMotion.measure();
                                 final sent = await widget.engine.sendVoice(
                                   widget.cardId,
                                   text,
@@ -457,6 +467,10 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                                   quote,
                                 );
                                 if (sent && mounted) {
+                                  sendMotion.commit(
+                                    widget.engine.conversationEntryMessageId,
+                                    origin,
+                                  );
                                   if (quote != null &&
                                       _composerDraft?.quoteId == quote) {
                                     _cancelQuote();

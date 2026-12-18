@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::api::character_memory::MemoryMaintenanceDto;
 use crate::memory::input::{grounded, has, meta};
-use crate::memory::lifecycle::{spacing, Event};
+use crate::memory::lifecycle::{spacing, Event, Phase};
 use crate::memory::observer::{Kind, Mode, Note, Observed, Plan, Topic};
 use crate::memory::portrait::{Plan as PortraitPlan, Reflection, REFLECTION_THRESHOLD};
 use crate::memory::terms::{normalize, terms};
@@ -246,7 +246,8 @@ impl Store {
             return Ok(None);
         }
         let clock = Activity::read(&tx, card, today)?;
-        let (previous, stale) = super::records::portrait_status(&tx, card, today, &clock)?;
+        let (previous, faded_sources) = super::records::portrait_status(&tx, card, today, &clock)?;
+        let stale = stored != previous || !faded_sources.is_empty();
         let (points, mut notes) = portrait_candidates(&tx, card, &clock, stale)?;
         if points < REFLECTION_THRESHOLD
             && !(force && (points > 0 || stored != previous))
@@ -258,10 +259,15 @@ impl Store {
                 return Ok(None);
             }
         }
+        // Corroborating details never qualify a pass on their own.
+        if notes.iter().any(|n| n.pending) {
+            add_related_days(&tx, card, &clock, &mut notes)?;
+        }
         Ok(Some(PortraitPlan {
             card: card.to_owned(),
             revision,
             previous,
+            faded_sources,
             notes,
             activity: clock,
         }))
@@ -290,22 +296,74 @@ impl Store {
                     [&plan.card],
                 )?;
                 for id in output.sources {
-                    tx.execute("INSERT INTO portrait_sources(card_id,note_id) VALUES(?1,?2)",params![plan.card,id])?;
+                    let faded = plan.notes.iter().any(|n| n.id == id && n.state(&plan.activity).phase() != Phase::Active);
+                    tx.execute("INSERT INTO portrait_sources(card_id,note_id,faded_at_reflection) VALUES(?1,?2,?3)",
+                        params![plan.card,id,faded])?;
+                }
+            } else {
+                // A no-change reply also acknowledges dormant sources omitted from
+                // the prompt. Otherwise every subsequent idle pass would pay again.
+                for id in &plan.faded_sources {
+                    tx.execute("UPDATE portrait_sources SET faded_at_reflection=1 WHERE card_id=?1 AND note_id=?2",
+                        params![plan.card,id])?;
                 }
             }
             let mut prepared = tx.prepare_cached(
                 "UPDATE memories SET pending=0 WHERE card_id=?1 AND note_id=?2 AND pending=1",
             )?;
             for note in &plan.notes {
-                if note.state(&plan.activity).phase() != crate::memory::lifecycle::Phase::Active {
-                    tx.execute("UPDATE portrait_sources SET faded_at_reflection=1 WHERE card_id=?1 AND note_id=?2 AND faded_at_reflection=0",
-                        params![plan.card,note.id])?;
-                }
                 prepared.execute(params![plan.card, note.id])?;
             }
             Ok(true)
         })
     }
+}
+
+const PORTRAIT_LIMIT: usize = 24;
+
+// Use the same supersession rule as live recall. A resolved issue must not
+// become a permanent trait just because the earlier note was more salient.
+pub(super) fn portrait_source() -> String {
+    let current = crate::memory::continuity::current_state(&i64::MAX.to_string());
+    format!("m.source_scope='dm' AND m.archived=0 AND m.retired=0 AND m.kind IN (0,1)
+        AND m.expires_on IS NULL AND {current}")
+}
+
+fn add_related_days(
+    conn: &Connection,
+    card: &str,
+    activity: &Activity,
+    notes: &mut Vec<Memory>,
+) -> DbResult<()> {
+    let limit = PORTRAIT_LIMIT.min(notes.len() + 4);
+    if notes.len() == limit {
+        return Ok(());
+    }
+    let mut query = conn.prepare_cached(&format!(
+        "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1 AND {}
+         AND importance=3 AND emotion<4 AND pinned=0 AND evidence_count=1
+         ORDER BY source_at_ms DESC,row_id DESC LIMIT 40", portrait_source()
+    ))?;
+    let anchors = notes.len();
+    for row in query.query_map([card], Memory::read)? {
+        let detail = row?;
+        if detail.state(activity).phase() != Phase::Active
+            || meta(&detail.content)
+            || notes.iter().any(|n| n.subject == detail.subject && n.normalized == detail.normalized)
+        {
+            continue;
+        }
+        if notes[..anchors].iter().any(|n| {
+            n.pending && n.subject == detail.subject && n.evidence_on != detail.evidence_on
+                && (n.topic == detail.topic || crate::memory::terms::words_share(&n.content, &detail.content))
+        }) {
+            notes.push(detail);
+            if notes.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn portrait_candidates(
@@ -315,25 +373,25 @@ fn portrait_candidates(
     reconsider: bool,
 ) -> DbResult<(u32, Vec<Memory>)> {
     let mut query = conn.prepare_cached(&format!("SELECT {ROW_FIELDS},EXISTS(SELECT 1 FROM portrait_sources p WHERE p.card_id=m.card_id AND p.note_id=m.note_id) AS was_source FROM memories m
-        WHERE card_id=?1 AND archived=0 AND retired=0 AND expires_on IS NULL AND m.kind IN (0,1)
-        AND (pinned=1 OR importance>=4 OR evidence_count>=2 OR (importance>=3 AND emotion>=4))
-        ORDER BY pinned DESC,pending DESC,importance+emotion+min(evidence_count-1,3) DESC,updated_at_ms DESC
-        LIMIT 80"))?;
+        WHERE m.card_id=?1 AND {}
+        AND (pinned=1 OR importance>=4 OR evidence_count>=2 OR (importance>=3 AND emotion>=4) OR was_source)
+        ORDER BY pinned DESC,pending DESC,was_source DESC,importance+emotion+min(evidence_count-1,3) DESC,updated_at_ms DESC
+        LIMIT 80", portrait_source()))?;
     let mut points = 0;
     let mut eligible = Vec::new();
     for row in query.query_map([card], |r| {
         Ok((Memory::read(r)?, r.get::<_, bool>("was_source")?))
     })? {
         let (note, was_source) = row?;
-        let retained = reconsider
-            && was_source
-            && note.state(activity).phase() == crate::memory::lifecycle::Phase::Faded;
-        if (note.portrait_eligible(activity) || retained) && !meta(&note.wire_text()) {
-            if note.pending {
+        let phase = note.state(activity).phase();
+        let retained = was_source && (phase == Phase::Active || reconsider && phase == Phase::Faded);
+        let eligible_now = note.portrait_eligible(activity);
+        if (eligible_now || retained) && !meta(&note.wire_text()) {
+            if note.pending && eligible_now {
                 points += note.salience();
             }
             eligible.push(note);
-            if eligible.len() == 24 {
+            if eligible.len() == PORTRAIT_LIMIT {
                 break;
             }
         }

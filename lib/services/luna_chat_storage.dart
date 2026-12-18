@@ -902,7 +902,7 @@ class LunaChatStorage {
   static List<LunaChatMessage> messagesForMemory(
     List<LunaChatMessage> history,
   ) => history
-      .where((message) => message.replyTurnId == null)
+      .where((message) => message.replyTurnId == null && !message.isCallRecord)
       .toList(growable: false);
 
   static Iterable<LunaChatMessage> deferredReplyMessages(

@@ -237,7 +237,7 @@ fn check(path: &Path, version: i64, expected: &[String]) -> DbResult<Connection>
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let actual = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
     // Only additive tables/indexes since v22. Still check every trigger and view.
-    let upgrade = matches!((actual, version), (22 | 23, 24));
+    let upgrade = matches!((actual, version), (22..=25, SCHEMA_VERSION));
     if actual != version && !upgrade {
         return Err("备份数据库版本不兼容".into());
     }
@@ -571,6 +571,13 @@ mod tests {
         assert!(restore(&destination, &cache, "test password")?.contains("媒体文件缺失"));
         fs::create_dir_all(root.join("luna_chat_media/chat"))?;
         fs::write(root.join(voice), b"clip")?;
+        db.execute_batch("DROP TABLE plays; PRAGMA user_version=25;")?;
+        export(&root, &cache, "test password", &state)?;
+        restore(&destination, &cache, "test password")?;
+        {
+            let upgraded = Connection::open(cache.join("prepared").join(DB[0].0))?;
+            assert!(!upgraded.prepare("SELECT 1 FROM plays")?.exists([])?);
+        }
         db.execute_batch("DROP TABLE moment_draft_photo; DROP TABLE moment_drafts; DROP TABLE moment_comment_links;
             DROP INDEX moments_recent; PRAGMA user_version=23;
             INSERT INTO moments(author,body,created_ms) VALUES('','旧动态',1);

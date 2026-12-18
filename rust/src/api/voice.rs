@@ -33,6 +33,24 @@ pub(crate) fn choice(text: &str, enabled: bool) -> (bool, String) {
     (spoken, text.replace(MARKER, ""))
 }
 
+// A copied history label is not a request to synthesize speech.
+pub(crate) fn strip_history_prefix(mut line: &str) -> &str {
+    loop {
+        let start = line.trim_start();
+        let (body, close) = match start.chars().next() {
+            Some('[') => (&start[1..], ']'),
+            Some('【') => (&start['【'.len_utf8()..], '】'),
+            Some('［') => (&start['［'.len_utf8()..], '］'),
+            _ => return line,
+        };
+        let Some((label, rest)) = body.split_once(close) else { return line };
+        if !matches!(label.trim(), "语音" | "语音条") {
+            return line;
+        }
+        line = rest.trim_start();
+    }
+}
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::RequestBuilder;
 
@@ -44,6 +62,7 @@ enum Provider {
     Volcano,
     MiniMax,
     Eleven,
+    Breeze,
 }
 struct Service {
     provider: Provider,
@@ -71,6 +90,7 @@ impl Service {
             "openspeech.bytedance.com" => Provider::Volcano,
             "api.minimaxi.com" | "api.minimax.io" => Provider::MiniMax,
             "api.elevenlabs.io" => Provider::Eleven,
+            "api.breeze.blue" => Provider::Breeze,
             _ => Provider::Compatible,
         };
         let root = if provider == Provider::Compatible {
@@ -89,7 +109,11 @@ impl Service {
     }
     fn request(&self, path: &str) -> Result<RequestBuilder, String> {
         let client = provider_http_client()?;
-        let url = format!("{}/{path}", self.root);
+        let url = if self.provider == Provider::Breeze && path == "models" {
+            format!("{}/v1/models", self.root)
+        } else {
+            format!("{}/{path}", self.root)
+        };
         let req = if path == "models" {
             client.get(url)
         } else {
@@ -98,7 +122,7 @@ impl Service {
         .timeout(Duration::from_secs(35));
         let key = self.key.trim();
         Ok(match self.provider {
-            Provider::Eleven => req.header("xi-api-key", key),
+            Provider::Eleven | Provider::Breeze => req.header("xi-api-key", key),
             Provider::Volcano => req.header("X-Api-Key", key).header(
                 "X-Api-Request-Id",
                 crate::background_inbox::unique_id("voice"),
@@ -137,14 +161,31 @@ async fn receive(req: reqwest::RequestBuilder) -> Result<Vec<u8>, String> {
 }
 
 pub async fn voice_models(base: String, key: String) -> Result<Vec<String>, String> {
-    let raw = receive(Service::new(base, key)?.request("models")?).await?;
-    let root: Value = serde_json::from_slice(&raw).map_err(|_| "模型列表无效")?;
-    let mut ids: Vec<_> = root["data"]
-        .as_array()
-        .ok_or("模型列表无效")?
-        .iter()
-        .filter_map(|v| v["id"].as_str().map(str::to_owned))
-        .collect();
+    let service = Service::new(base, key)?;
+    let raw = receive(service.request("models")?).await?;
+    parse_voice_models(service.provider, &raw)
+}
+
+fn parse_voice_models(provider: Provider, raw: &[u8]) -> Result<Vec<String>, String> {
+    let root: Value = serde_json::from_slice(raw).map_err(|_| "模型列表无效")?;
+    let mut ids: Vec<String> = if provider == Provider::Breeze {
+        let items = root.as_array().ok_or("Breeze 未返回模型列表，请检查语音配置")?;
+        items.iter()
+            .filter(|item| item["can_do_text_to_speech"] != false)
+            .map(|item| {
+                item["model_id"].as_str().map(str::trim)
+                    .filter(|id| !id.is_empty()).map(str::to_owned)
+                    .ok_or("Breeze 模型缺少 ID")
+            })
+            .collect::<Result<_, _>>()?
+    } else {
+        root["data"]
+            .as_array()
+            .ok_or("模型列表无效")?
+            .iter()
+            .filter_map(|v| v["id"].as_str().map(str::to_owned))
+            .collect()
+    };
     ids.sort();
     ids.dedup();
     Ok(ids)
@@ -255,7 +296,7 @@ fn synthesis_request(
             "voice_setting":{"voice_id":voice,"speed":speed},
             "audio_setting":{"format":"wav","channel":1,"sample_rate":24000}
         })),
-        Provider::Eleven => {
+        Provider::Eleven | Provider::Breeze => {
             if !voice.bytes().all(|c| c.is_ascii_alphanumeric() || c==b'_' || c==b'-') {
                 return Err("请填写有效的音色 ID".into());
             }
@@ -271,7 +312,7 @@ fn decode_speech(p: Provider, raw: Vec<u8>) -> Result<Vec<u8>, String> {
         Provider::Ali | Provider::Volcano => return frames(&raw, p == Provider::Ali),
         // A streamed WAV may have unknown chunk sizes. Android's extractor needs a
         // finalized file, so build its RIFF header after receiving all PCM frames.
-        Provider::DeepSeek | Provider::Eleven => return pcm_wav(&raw),
+        Provider::DeepSeek | Provider::Eleven | Provider::Breeze => return pcm_wav(&raw),
         Provider::MiniMax => {
             let v: Value = serde_json::from_slice(&raw).map_err(|_| "合成响应无效")?;
             let hex = v["data"]["audio"]
@@ -332,7 +373,7 @@ fn recognition_request(
     audio: Vec<u8>,
 ) -> Result<RequestBuilder, String> {
     let req = match service.provider {
-        Provider::MiniMax => return Err("该服务仅支持语音合成".into()),
+        Provider::MiniMax | Provider::Breeze => return Err("该服务仅支持语音合成".into()),
         Provider::Ali => service.request("compatible-mode/v1/chat/completions")?.json(&json!({
             "model":model, "messages":[{"role":"user","content":[{"type":"input_audio",
             "input_audio":{"data":format!("data:audio/wav;base64,{}",STANDARD.encode(audio))}}]}]
@@ -383,6 +424,8 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(tts.url().as_str(), "https://api.deepseek.com/v1/tools/tts");
+        assert_eq!(tts.headers()["authorization"], "Bearer fixture");
+        assert!(!tts.headers().contains_key("xi-api-key"));
         assert_eq!(
             serde_json::from_slice::<Value>(tts.body().unwrap().as_bytes().unwrap()).unwrap(),
             json!({"text":"早安","voice_id":"tide","format":"pcm"})
@@ -398,6 +441,8 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(asr.url().path(), "/v1/tools/asr");
+        assert_eq!(asr.headers()["authorization"], "Bearer fixture");
+        assert!(!asr.headers().contains_key("xi-api-key"));
         let form = std::str::from_utf8(asr.body().unwrap().as_bytes().unwrap()).unwrap();
         assert!(
             form.contains("name=\"file\"")
@@ -405,6 +450,46 @@ mod tests {
                 && !form.contains("deepseek-flash")
         );
     }
+    #[test]
+    fn breeze_catalog_and_speech_use_native_routes() {
+        for base in ["https://api.breeze.blue", "https://api.breeze.blue/v1/"] {
+            let service = Service::new(base.into(), "fixture".into()).unwrap();
+            let list = service.request("models").unwrap().build().unwrap();
+            assert_eq!(list.method(), reqwest::Method::GET);
+            assert_eq!(list.url().as_str(), "https://api.breeze.blue/v1/models");
+            assert_eq!(list.headers()["xi-api-key"], "fixture");
+            assert!(!list.headers().contains_key("authorization"));
+            let speech = synthesis_request(&service, "breeze-tts-2", "voc_demo", 1.0, "你好")
+                .unwrap().build().unwrap();
+            assert_eq!(speech.method(), reqwest::Method::POST);
+            assert_eq!(speech.url().as_str(), "https://api.breeze.blue/v1/text-to-speech/voc_demo?output_format=pcm_24000");
+            assert_eq!(speech.headers()["xi-api-key"], "fixture");
+            let body: Value = serde_json::from_slice(speech.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body, json!({"model_id":"breeze-tts-2", "text":"你好"}));
+            assert_eq!(&decode_speech(service.provider, vec![1,2]).unwrap()[44..], &[1,2]);
+            assert!(recognition_request(&service, "whisper-1", vec![]).is_err());
+        }
+        let proxy = Service::new("https://api.breeze.blue.example.org/v1".into(), "fixture".into()).unwrap();
+        let req = proxy.request("models").unwrap().build().unwrap();
+        assert_eq!(req.url().path(), "/v1/models");
+        assert!(req.headers().contains_key("authorization"));
+        assert!(!req.headers().contains_key("xi-api-key"));
+    }
+
+    #[test]
+    fn breeze_catalog_is_isolated_from_compatible_providers() {
+        let raw = br#"[{"model_id":"breeze-tts-2","name":"Display name","can_do_text_to_speech":true},
+            {"model_id":"not-synthesis","can_do_text_to_speech":false}]"#;
+        assert_eq!(parse_voice_models(Provider::Breeze, raw).unwrap(), ["breeze-tts-2"]);
+        assert!(parse_voice_models(Provider::Breeze, b"[]").unwrap().is_empty());
+        assert!(parse_voice_models(Provider::Breeze, br#"[{"name":"Display only"}]"#).is_err());
+        assert!(parse_voice_models(Provider::Compatible, raw).is_err());
+        let compatible = br#"{"data":[{"id":"whisper-1","can_do_text_to_speech":false},
+            {"id":"tts-1","model_id":"ignore"},{"id":"tts-1"}]}"#;
+        assert_eq!(parse_voice_models(Provider::Compatible, compatible).unwrap(), ["tts-1","whisper-1"]);
+        assert!(parse_voice_models(Provider::Breeze, compatible).is_err());
+    }
+
     #[test]
     fn native_requests_keep_their_origin_and_auth() {
         for (host, path, auth) in [

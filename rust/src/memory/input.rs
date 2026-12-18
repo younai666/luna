@@ -1,5 +1,5 @@
 use super::calendar::{anchor, day, Anchored};
-use super::terms::{normalize, words_share};
+use super::terms::{normalize, terms, words_share};
 
 pub(super) const MAX_NOTE: usize = 180;
 pub(super) const MOMENT_LIFETIME: i64 = 12 * 60 * 60 * 1000;
@@ -764,6 +764,18 @@ pub(super) fn commitment(text: &str) -> bool {
             "promised",
         ],
     )
+}
+
+// A shared word is a retrieval cue, not permission to borrow a detail from
+// the other speaker. Compare only terms actually present in the proposal.
+pub(super) fn borrows_detail(
+    text: &str,
+    evidence: &[&str],
+    role_terms: &std::collections::BTreeSet<String>,
+) -> bool {
+    terms(text).intersection(role_terms).any(|term| {
+        !evidence.iter().any(|line| line.to_lowercase().contains(term))
+    })
 }
 
 pub(super) fn grounded(text: &str, sources: &[&str]) -> bool {

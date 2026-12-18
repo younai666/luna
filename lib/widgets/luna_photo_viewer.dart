@@ -11,26 +11,25 @@ import 'package:luna/widgets/luna_cover_file_image.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_photo_actions.dart';
 
+typedef LunaGalleryPhoto = ({String path, Object tag});
+
 Future<void> showLunaPhotoViewer(
   BuildContext context,
-  String path,
+  List<LunaGalleryPhoto> photos,
   Object heroTag,
 ) {
-  return _showViewer(context, LunaOriginalFileImage(File(path)), heroTag, path);
+  final initial = photos.indexWhere((p) => p.tag == heroTag);
+  if (initial < 0) return Future.value();
+  return _showViewer(context, _PhotoViewer(photos: photos, initial: initial));
 }
 
 Future<void> showLunaMemoryPhoto(
   BuildContext context,
   MemoryImage image,
   Object heroTag,
-) => _showViewer(context, image, heroTag, null);
+) => _showViewer(context, _PhotoViewer(memory: (image: image, tag: heroTag)));
 
-Future<void> _showViewer(
-  BuildContext context,
-  ImageProvider image,
-  Object heroTag,
-  String? path,
-) {
+Future<void> _showViewer(BuildContext context, Widget viewer) {
   final reducedMotion = MediaQuery.disableAnimationsOf(context);
   final LunaResolvedTheme viewerTheme = LunaThemeResolver.resolve(
     LunaRustBridge.appearanceConfig.value,
@@ -57,16 +56,7 @@ Future<void> _showViewer(
             data: viewerTheme.prismTheme,
             child: LunaBackdropStyle(
               solidColor: LunaColors.pureBlack,
-              child: ColoredBox(
-                color: Colors.black,
-                child: SafeArea(
-                  child: _PhotoViewer(
-                    image: image,
-                    path: path,
-                    heroTag: heroTag,
-                  ),
-                ),
-              ),
+              child: viewer,
             ),
           ),
         ),
@@ -76,30 +66,53 @@ Future<void> _showViewer(
 }
 
 class _PhotoViewer extends StatefulWidget {
-  const _PhotoViewer({
-    required this.image,
-    required this.path,
-    required this.heroTag,
-  });
-  final String? path;
-  final ImageProvider image;
-  final Object heroTag;
+  const _PhotoViewer({this.photos = const [], this.initial = 0, this.memory});
+  final List<LunaGalleryPhoto> photos;
+  final int initial;
+  final ({MemoryImage image, Object tag})? memory;
 
   @override
   State<_PhotoViewer> createState() => _PhotoViewerState();
 }
 
 class _PhotoViewerState extends State<_PhotoViewer>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const double _maxZoom = 4;
   final TransformationController _transform = TransformationController();
   late final AnimationController _zoom;
+  late final _pages = PageController(initialPage: widget.initial);
+  late final _pull = AnimationController.unbounded(vsync: this);
+  bool _zoomed = false;
+
+  void _onScale() {
+    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed) setState(() => _zoomed = zoomed);
+  }
+
+  void _release([double? velocity]) {
+    if (_pull.value == 0) return;
+    if (velocity != null &&
+        (_pull.value > MediaQuery.sizeOf(context).height * .16 ||
+            (_pull.value > 24 && velocity > 850))) {
+      Navigator.of(context).maybePop();
+    } else {
+      _pull.animateTo(
+        0,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 190),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
   Animation<Matrix4>? _matrix;
   TapDownDetails? _tap;
 
   @override
   void initState() {
     super.initState();
+    _transform.addListener(_onScale);
     _zoom =
         AnimationController(
           vsync: this,
@@ -136,64 +149,115 @@ class _PhotoViewerState extends State<_PhotoViewer>
 
   @override
   void dispose() {
+    _pull.dispose();
+    _pages.dispose();
     _zoom.dispose();
     _transform.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final photo = HeroMode(
+  Widget _photo(int index) {
+    final memory = widget.memory;
+    final file = memory == null ? widget.photos[index] : null;
+    final image = HeroMode(
       enabled: !MediaQuery.disableAnimationsOf(context),
       child: Hero(
-        tag: widget.heroTag,
+        tag: memory?.tag ?? file!.tag,
         createRectTween: (begin, end) =>
             MaterialRectCenterArcTween(begin: begin, end: end),
         child: RepaintBoundary(
           child: Image(
-            image: widget.image,
+            image: memory?.image ?? LunaOriginalFileImage(File(file!.path)),
             fit: BoxFit.contain,
-            gaplessPlayback: true,
             errorBuilder: (_, _, _) =>
                 const Center(child: LunaGlyph.photo(size: 32)),
           ),
         ),
       ),
     );
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onDoubleTapDown: (details) => _tap = details,
-            onDoubleTap: _toggleZoom,
-            child: InteractiveViewer(
-              transformationController: _transform,
-              onInteractionStart: (_) => _zoom.stop(),
-              maxScale: _maxZoom,
-              child: Center(
-                child: widget.path == null
-                    ? photo
-                    : LunaPhotoActions(path: widget.path!, child: photo),
+    return Center(
+      child: file == null
+          ? image
+          : LunaPhotoActions(path: file.path, child: image),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final gallery = widget.photos.length <= 1
+        ? _photo(0)
+        : PageView.builder(
+            controller: _pages,
+            physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
+            itemCount: widget.photos.length,
+            onPageChanged: (_) {
+              _zoom.stop();
+              _transform.value = Matrix4.identity();
+            },
+            itemBuilder: (_, index) => _photo(index),
+          );
+    return AnimatedBuilder(
+      animation: _pull,
+      builder: (context, child) {
+        final dy = reduced ? 0.0 : _pull.value;
+        final fraction = (dy / MediaQuery.sizeOf(context).height).clamp(
+          0.0,
+          1.0,
+        );
+        return ColoredBox(
+          color: Colors.black.withValues(alpha: 1 - fraction),
+          child: Transform.translate(offset: Offset(0, dy), child: child),
+        );
+      },
+      child: SafeArea(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTapDown: (details) => _tap = details,
+                onDoubleTap: _toggleZoom,
+                onVerticalDragStart: _zoomed ? null : (_) => _pull.stop(),
+                onVerticalDragUpdate: _zoomed
+                    ? null
+                    : (details) {
+                        _pull.value = (_pull.value + details.delta.dy).clamp(
+                          0.0,
+                          MediaQuery.sizeOf(context).height,
+                        );
+                      },
+                onVerticalDragCancel: _zoomed ? null : _release,
+                onVerticalDragEnd: _zoomed
+                    ? null
+                    : (details) =>
+                          _release(details.velocity.pixelsPerSecond.dy),
+                child: InteractiveViewer(
+                  transformationController: _transform,
+                  panEnabled: _zoomed,
+                  onInteractionStart: (_) => _zoom.stop(),
+                  maxScale: _maxZoom,
+                  child: gallery,
+                ),
               ),
             ),
-          ),
-        ),
-        Positioned(
-          right: 12,
-          top: 8,
-          child: LiquidGlassCircleButton(
-            size: 46,
-            rimIntensity: .62,
-            semanticsLabel: '关闭图片',
-            onTap: () => Navigator.of(context).pop(),
-            child: LunaGlyph.close(
-              size: 18,
-              color: LunaBackdropStyle.glassForegroundOf(context),
+            Positioned(
+              right: 12,
+              top: 8,
+              child: LiquidGlassCircleButton(
+                size: 46,
+                rimIntensity: .62,
+                semanticsLabel: '关闭图片',
+                onTap: () => Navigator.of(context).pop(),
+                child: LunaGlyph.close(
+                  size: 18,
+                  color: LunaBackdropStyle.glassForegroundOf(context),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }

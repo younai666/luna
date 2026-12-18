@@ -88,6 +88,7 @@ class LunaModelPicker extends StatelessWidget {
           title: '选择模型',
           trailingText: primaryModel.isEmpty ? '未选择' : primaryModel,
           highlightValue: primaryModel.isNotEmpty,
+          wrapValue: primaryModel.isNotEmpty,
           icon: (color) => LunaGlyph.sparkleStar(
             size: 19.5,
             color: color,
@@ -253,6 +254,7 @@ class LunaModelOptions extends StatelessWidget {
       selected: selected,
       child: LunaSettingsRow(
         title: labels[model] ?? model,
+        wrapTitle: true,
         verticalPadding: removable ? 3 : 13,
         leading: SizedBox.square(
           dimension: 22,

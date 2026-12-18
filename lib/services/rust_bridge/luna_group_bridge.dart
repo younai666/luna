@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64, PlatformInt64Util;
 import 'package:luna/models/luna_chat_models.dart';
@@ -149,14 +150,32 @@ abstract final class LunaGroupBridge {
     return details(groupId);
   }
 
-  static Future<List<proactive.ProactiveGroupConfigDto>> proactiveConfigs(
-    DateTime now,
-  ) => _withRust(
-    () => proactive.listProactiveGroupConfigs(
-      nowMs: PlatformInt64Util.from(now.millisecondsSinceEpoch),
-      localOffsetMinutes: now.timeZoneOffset.inMinutes,
-    ),
-  );
+  static final enabledProactiveGroups = ValueNotifier<Set<String>?>(null);
+
+  static Future<void> loadProactiveGroups(DateTime now) async {
+    final before = enabledProactiveGroups.value;
+    final configs = await _withRust(
+      () => proactive.listProactiveGroupConfigs(
+        nowMs: PlatformInt64Util.from(now.millisecondsSinceEpoch),
+        localOffsetMinutes: now.timeZoneOffset.inMinutes,
+      ),
+    );
+    // A switch or deletion committed while this snapshot was loading wins.
+    if (identical(before, enabledProactiveGroups.value)) {
+      enabledProactiveGroups.value = {
+        for (final config in configs)
+          if (config.enabled) config.groupId,
+      };
+    }
+  }
+
+  static void _updateProactiveGroup(String id, bool enabled) {
+    final current = enabledProactiveGroups.value;
+    if (current == null) return;
+    enabledProactiveGroups.value = enabled
+        ? {...current, id}
+        : current.difference({id});
+  }
 
   static Future<proactive.ProactiveGroupConfigDto> proactiveConfig(
     String groupId,
@@ -173,14 +192,18 @@ abstract final class LunaGroupBridge {
     String groupId,
     bool enabled,
     DateTime now,
-  ) => _withRust(
-    () => proactive.setGroupProactiveEnabled(
-      groupId: groupId,
-      enabled: enabled,
-      nowMs: PlatformInt64Util.from(now.millisecondsSinceEpoch),
-      localOffsetMinutes: now.timeZoneOffset.inMinutes,
-    ),
-  );
+  ) async {
+    final saved = await _withRust(
+      () => proactive.setGroupProactiveEnabled(
+        groupId: groupId,
+        enabled: enabled,
+        nowMs: PlatformInt64Util.from(now.millisecondsSinceEpoch),
+        localOffsetMinutes: now.timeZoneOffset.inMinutes,
+      ),
+    );
+    _updateProactiveGroup(groupId, saved.enabled);
+    return saved;
+  }
 
   static Future<proactive.ProactiveGroupConfigDto> recordProactiveActivity(
     String groupId,
@@ -206,8 +229,10 @@ abstract final class LunaGroupBridge {
   static Future<void> clearHistory(String groupId) =>
       _clear(groupId, () => rust.clearChatGroupHistory(groupId: groupId));
 
-  static Future<void> delete(String groupId) =>
-      _clear(groupId, () => rust.deleteChatGroup(groupId: groupId));
+  static Future<void> delete(String groupId) async {
+    await _clear(groupId, () => rust.deleteChatGroup(groupId: groupId));
+    _updateProactiveGroup(groupId, false);
+  }
 
   static Future<void> observeMemory(String groupId, {required bool flush}) =>
       _withRust(() => rust.observeGroupMemory(groupId: groupId, flush: flush));

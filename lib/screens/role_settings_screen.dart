@@ -168,6 +168,7 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                           icon: (color) =>
                               LunaGlyph.customize(size: 20, color: color),
                           title: '模型',
+                          wrapValue: true,
                           trailingText: textCfg.primaryModel.isEmpty
                               ? null
                               : textCfg.primaryModel,

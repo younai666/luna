@@ -122,6 +122,16 @@ class LunaPhotoPicker {
   static final _controlCharacters = RegExp(r'[\x00-\x1F\x7F]');
   static bool _isPicking = false;
 
+  static String errorMessage(Object error) {
+    final code = error is PlatformException ? error.code : null;
+    return switch (code) {
+      'CAMERA_PERMISSION_DENIED' => '未允许使用相机',
+      'GALLERY_PERMISSION_DENIED' => '未允许访问相册',
+      'CAMERA_UNAVAILABLE' => '相机不可用',
+      _ => '暂时无法添加这张图片',
+    };
+  }
+
   /// Opens the Android system Photo Picker and returns the picked photo, or
   /// `null` if the user cancels, a pick is already active, or the platform
   /// channel is unavailable (e.g. unit tests).
@@ -176,12 +186,14 @@ class LunaPhotoPicker {
   static Future<LunaEncodedPhoto?> encodePhotoForVision(
     LunaPickedPhoto photo, {
     String? detachedJobId,
+    bool compactJpeg = false,
   }) async {
     if (photo.path.isEmpty) return null;
     try {
       final Map<Object?, Object?>? raw = await _channel
           .invokeMapMethod<Object?, Object?>('encodePhotoForVision', {
             'path': photo.path,
+            if (compactJpeg) 'compactJpeg': true,
             'jobId': ?detachedJobId,
           });
       if (raw != null) {

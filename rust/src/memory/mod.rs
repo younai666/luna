@@ -1,12 +1,14 @@
 mod calendar;
 mod commands;
 mod continuity;
+mod dream;
 mod expressions;
 mod group_observer;
 mod input;
 mod jobs;
 mod lifecycle;
 mod observer;
+pub(crate) use observer::parse_json;
 mod portrait;
 mod recall;
 mod search;
@@ -18,6 +20,7 @@ pub(crate) use store::{
 };
 pub(crate) mod terms;
 mod timeline;
+pub(crate) mod transfer;
 
 #[cfg(test)]
 mod tests;

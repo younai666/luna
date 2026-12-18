@@ -14,6 +14,7 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/luna_updates.dart';
 import 'package:luna/services/luna_user_profile.dart';
+import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
@@ -65,9 +66,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    runLunaDetached(_loadGroupSummary(), LunaEvent.storageFailed);
     if (!widget.embeddedInTab) {
       runLunaDetached(LunaUserProfile.load(), LunaEvent.storageFailed);
       runLunaDetached(LunaStickerLibrary.ai.load(), LunaEvent.storageFailed);
+    }
+  }
+
+  Future<void> _loadGroupSummary() async {
+    await LunaRustBridge.ensureInitialized();
+    if (mounted && LunaRustBridge.hasMemoryStorage) {
+      await LunaGroupBridge.loadProactiveGroups(DateTime.now());
     }
   }
 
@@ -353,7 +362,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   builder: (_, _) => LunaSettingsRow(
                     rowKey: SettingsScreen.stickerEntryKey,
                     icon: (color) => LunaGlyph.sticker(size: 20, color: color),
-                    title: '表情集',
+                    title: '角色表情',
                     trailingText: '${LunaStickerLibrary.ai.items.length} 张',
                     onTap: () =>
                         _pushScreen(const LunaStickerLibraryScreen(ai: true)),
@@ -372,13 +381,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 16.0),
-          _settingsCapsule(
-            LunaSettingsRow(
-              rowKey: SettingsScreen.specialEntryKey,
-              icon: (color) => LunaGlyph.sparkleStar(color: color),
-              title: '特殊',
-              onTap: () => _pushScreen(const SpecialSettingsScreen()),
-            ),
+          ListenableBuilder(
+            listenable: Listenable.merge([
+              LunaRustBridge.proactiveConfigs,
+              LunaGroupBridge.enabledProactiveGroups,
+            ]),
+            builder: (_, _) {
+              final groups = LunaGroupBridge.enabledProactiveGroups.value;
+              final count =
+                  LunaRustBridge.proactiveConfigs.value
+                      .where((config) => config.enabled)
+                      .length +
+                  (groups?.length ?? 0);
+              return _settingsCapsule(
+                LunaSettingsRow(
+                  rowKey: SettingsScreen.specialEntryKey,
+                  icon: (color) => LunaGlyph.proactive(color: color),
+                  title: '主动消息',
+                  trailingText:
+                      groups == null && LunaRustBridge.hasMemoryStorage
+                      ? null
+                      : count > 0
+                      ? '已开启 $count 个'
+                      : '已关闭',
+                  highlightValue: count > 0,
+                  onTap: () => _pushScreen(const ProactiveSettingsScreen()),
+                ),
+              );
+            },
           ),
           const SizedBox(height: 16.0),
           LunaSurface(
@@ -432,73 +462,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ];
       },
-    );
-  }
-}
-
-class SpecialSettingsScreen extends StatefulWidget {
-  const SpecialSettingsScreen({super.key});
-
-  static const Key screenKey = Key('luna_special_settings_screen');
-  static const Key backButtonKey = Key('luna_special_settings_back');
-  static const Key proactiveEntryKey = Key('luna_settings_proactive_entry');
-
-  @override
-  State<SpecialSettingsScreen> createState() => _SpecialSettingsScreenState();
-}
-
-class _SpecialSettingsScreenState extends State<SpecialSettingsScreen> {
-  final _scrollController = ScrollController();
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(LunaRustBridge.loadProactiveConfigs());
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return LunaSettingsPage(
-      screenKey: SpecialSettingsScreen.screenKey,
-      controller: _scrollController,
-      adaptiveGlass: true,
-      header: LunaGlassPageHeader(
-        title: '特殊',
-        backButtonKey: SpecialSettingsScreen.backButtonKey,
-        onBack: () => Navigator.of(context).maybePop(),
-      ),
-      children: <Widget>[
-        ValueListenableBuilder<List<LunaProactiveRoleConfig>>(
-          valueListenable: LunaRustBridge.proactiveConfigs,
-          builder: (_, configs, _) {
-            final enabledCount = configs
-                .where((config) => config.enabled)
-                .length;
-            return _settingsCapsule(
-              LunaSettingsRow(
-                rowKey: SpecialSettingsScreen.proactiveEntryKey,
-                icon: (color) => LunaGlyph.proactive(color: color),
-                title: 'AI主动发消息',
-                trailingText: enabledCount > 0 ? '已开启 $enabledCount 个' : '已关闭',
-                highlightValue: enabledCount > 0,
-                onTap: () {
-                  Navigator.of(context).push<void>(
-                    LunaGlassPageRoute<void>(
-                      builder: (_) => const ProactiveSettingsScreen(),
-                    ),
-                  );
-                },
-              ),
-            );
-          },
-        ),
-      ],
     );
   }
 }

@@ -16,6 +16,7 @@ import 'package:luna/widgets/luna_cute_controls.dart' show showLunaToast;
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_sticker_grid.dart';
+import 'package:luna/widgets/luna_send_motion.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
 enum LunaComposerDrawer {
@@ -32,6 +33,7 @@ double lunaComposerBottomSpacing(double safe, double keyboard, double panel) =>
 
 /// The keyboard and full-width drawer follow the same geometry in both chats.
 mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
+  final sendMotion = LunaSendMotion();
   final FocusNode composerFocus = FocusNode();
   final ValueNotifier<double> inputBarVisibleHeight = ValueNotifier<double>(
     56.0,
@@ -91,9 +93,17 @@ mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
             ? _keyboardInset
             : math.max(_keyboardHeight, _keyboardInset);
       }
-      if (_keyboardHandoff != null &&
-          _keyboardInset >= drawerHeight.value - .5) {
-        _retractDrawer();
+      if (_keyboardHandoff != null && previous != _keyboardInset) {
+        if (_keyboardInset >= drawerHeight.value - .5) {
+          _retractDrawer();
+        } else {
+          // A shorter IME can settle below the sheet. Wait only while moving.
+          _keyboardHandoff!.cancel();
+          _keyboardHandoff = Timer(
+            const Duration(milliseconds: 80),
+            _retractDrawer,
+          );
+        }
       }
     } else {
       if (previous > .5 && composerDrawer == LunaComposerDrawer.keyboard) {
@@ -293,6 +303,7 @@ class LunaComposerPanel extends StatefulWidget {
     this.onCall,
     required this.onManageStickers,
     required this.onSticker,
+    this.sendMotion,
   });
 
   static const panelKey = Key('luna_composer_panel');
@@ -304,6 +315,7 @@ class LunaComposerPanel extends StatefulWidget {
   final VoidCallback? onCall;
   final VoidCallback onManageStickers;
   final ValueChanged<StickerDto> onSticker;
+  final LunaSendMotion? sendMotion;
 
   @override
   State<LunaComposerPanel> createState() => _LunaComposerPanelState();
@@ -317,7 +329,9 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
     final Widget switcher = Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewPaddingOf(context).bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.viewPaddingOf(context).bottom,
+      ),
       child: AnimatedSwitcher(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
@@ -347,12 +361,16 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
             : ListenableBuilder(
                 key: const ValueKey('stickers'),
                 listenable: LunaStickerLibrary.user.changes,
-                builder: (_, _) => LunaStickerGrid(
-                  key: const PageStorageKey('luna_chat_sticker_grid'),
-                  items: LunaStickerLibrary.user.items,
-                  onAdd: widget.onManageStickers,
-                  onTap: widget.onSticker,
-                  showContextMenu: true,
+                builder: (_, _) => Listener(
+                  onPointerDown: (event) =>
+                      widget.sendMotion?.stickerTap = event.position,
+                  child: LunaStickerGrid(
+                    key: const PageStorageKey('luna_chat_sticker_grid'),
+                    items: LunaStickerLibrary.user.items,
+                    onAdd: widget.onManageStickers,
+                    onTap: widget.onSticker,
+                    showContextMenu: true,
+                  ),
                 ),
               ),
       ),
@@ -404,10 +422,7 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
           rimIntensity: .61,
           frostStrength: .54,
         ),
-        child: ColoredBox(
-          color: sheet.withValues(alpha: .89),
-          child: switcher,
-        ),
+        child: ColoredBox(color: sheet.withValues(alpha: .89), child: switcher),
       ),
     );
   }
@@ -493,7 +508,9 @@ class _MoreAction extends StatelessWidget {
               fill: tileFill,
               shape: prism.AppShape.all(20),
               side: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: dark ? 0.34 : 0.24),
+                color: scheme.outlineVariant.withValues(
+                  alpha: dark ? 0.34 : 0.24,
+                ),
                 width: 0.6,
               ),
               inert: onTap == null,
@@ -506,7 +523,10 @@ class _MoreAction extends StatelessWidget {
               child: SizedBox.square(
                 dimension: 62,
                 child: Center(
-                  child: Opacity(opacity: onTap == null ? 0.56 : 1.0, child: icon),
+                  child: Opacity(
+                    opacity: onTap == null ? 0.56 : 1.0,
+                    child: icon,
+                  ),
                 ),
               ),
             ),
@@ -553,7 +573,10 @@ class _MoreAction extends StatelessWidget {
                   ),
                   borderRadius: BorderRadius.circular(20),
                 ),
-                child: SizedBox.square(dimension: 62, child: Center(child: icon)),
+                child: SizedBox.square(
+                  dimension: 62,
+                  child: Center(child: icon),
+                ),
               ),
               Text(
                 title,

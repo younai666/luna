@@ -74,6 +74,8 @@ pub enum PrivateChatReplyState {
 #[serde(rename_all = "camelCase")]
 pub struct PrivateChatMessageDto {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_system_event: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
@@ -251,7 +253,12 @@ impl PrivateChatDatabase {
         let db = self.connection.lock().expect("private chat connection");
         let read = || -> rusqlite::Result<PrivateChatPrefixDto> {
             let mut indexed_rows: u32 = db.query_row(
-                "SELECT count(*) FROM private_chat_messages WHERE conversation_id=?1 AND position<?2",
+                // Call records are UI-only. Narrow the JSON reads to the call ID
+                // range of the primary key; the normal count stays index-only.
+                "SELECT count(*) - (SELECT count(*) FROM private_chat_messages
+                    WHERE conversation_id=?1 AND id GLOB 'call_*' AND position<?2
+                    AND id=json_extract(payload,'$.callId'))
+                 FROM private_chat_messages WHERE conversation_id=?1 AND position<?2",
                 params![conversation_id, before], |r| r.get(0),
             )?;
             let mut stmt = db.prepare_cached(
@@ -459,9 +466,17 @@ fn read_catalog(db: &mut Connection) -> DbResult<PrivateChatCatalogDto> {
 }
 
 fn decode_payload(payload: String) -> rusqlite::Result<PrivateChatMessageDto> {
-    serde_json::from_str(&payload).map_err(|error| {
+    let mut message: PrivateChatMessageDto = serde_json::from_str(&payload).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-    })
+    })?;
+    if message.sender == PrivateChatSender::Ai {
+        let text = message.recall.as_mut().map_or(&mut message.text, |r| &mut r.text);
+        let prefix = text.len() - crate::api::voice::strip_history_prefix(text).len();
+        if prefix > 0 {
+            text.drain(..prefix);
+        }
+    }
+    Ok(message)
 }
 
 fn read_page(

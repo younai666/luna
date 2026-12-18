@@ -15,13 +15,15 @@ enum VoiceProvider {
     'zh_female_vv_uranus_bigtts',
   ),
   miniMax('speech-2.8-hd', '', 'female-shaonv'),
-  eleven('eleven_multilingual_v2', 'scribe_v1', 'EXAVITQu4vr4xnSDxMaL');
+  eleven('eleven_multilingual_v2', 'scribe_v1', 'EXAVITQu4vr4xnSDxMaL'),
+  breeze('breeze-tts-2', '', '');
 
   const VoiceProvider(this.tts, this.stt, this.voice);
   final String tts, stt, voice;
   static VoiceProvider of(String base) =>
       switch (Uri.tryParse(base.trim())?.host) {
         'api.deepseek.com' => deepSeek,
+        'api.breeze.blue' => breeze,
         'api.openai.com' => openAI,
         'api.siliconflow.cn' || 'api.siliconflow.com' => silicon,
         'api.minimaxi.com' || 'api.minimax.io' => miniMax,
@@ -31,9 +33,11 @@ enum VoiceProvider {
         final String h when h.endsWith('.maas.aliyuncs.com') => ali,
         _ => compatible,
       };
-  bool get catalog => this == compatible || this == openAI || this == silicon;
-  bool get canHear => this != miniMax;
-  bool get localRate => this == deepSeek || this == ali || this == eleven;
+  bool get catalog =>
+      this == compatible || this == openAI || this == silicon || this == breeze;
+  bool get canHear => this != miniMax && this != breeze;
+  bool get localRate =>
+      this == deepSeek || this == ali || this == eleven || this == breeze;
   List<String> realtime(String base) => switch (this) {
     openAI => ['gpt-realtime', 'gpt-realtime-mini'],
     ali => [

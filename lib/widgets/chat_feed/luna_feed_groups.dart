@@ -28,7 +28,11 @@ extension _LunaFeedRows on _LunaChatFeedState {
       if (failedGroup != null) {
         lastFailedByGroup[failedGroup] = msg.id;
       }
-      if (i > 0 && _canGroup(messages[i - 1], msg)) {
+      groupFlags[i] = _standaloneEmojiCount(msg) << _FeedLayoutMeta.emojiShift;
+      if (i > 0 &&
+          groupFlags[i] == 0 &&
+          groupFlags[i - 1] >> _FeedLayoutMeta.emojiShift == 0 &&
+          _canGroup(messages[i - 1], msg)) {
         groupFlags[i] |= _FeedLayoutMeta.joinsPrevBit;
         groupFlags[i - 1] |= _FeedLayoutMeta.joinsNextBit;
       }
@@ -152,6 +156,12 @@ extension _LunaFeedRows on _LunaChatFeedState {
     key: earlier ? _earlierKey : _sliverKey,
     itemCount: earlier ? _earlierRows : messages.length - _earlierRows,
     addAutomaticKeepAlives: false,
+    findChildIndexCallback: (key) {
+      if (key is! ValueKey<String>) return null;
+      final index = meta.indexById[key.value];
+      if (index == null || earlier != (index < _earlierRows)) return null;
+      return earlier ? _earlierRows - 1 - index : index - _earlierRows;
+    },
     itemBuilder: (BuildContext context, int row) {
       final index = earlier ? _earlierRows - 1 - row : _earlierRows + row;
       final LunaChatMessage message = messages[index];
@@ -203,6 +213,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
       final bool animate = !reduceMotion && !message.isRecalled;
       final bool allowsSelection =
           !message.isRecalled &&
+          !message.isCallRecord &&
           !message.isSystemEvent &&
           message.id != widget.pendingRecallMessageId;
       final bool isSelecting =
@@ -211,72 +222,75 @@ extension _LunaFeedRows on _LunaChatFeedState {
           ? null
           : widget.groupSpeakerFor?.call(message);
 
-      return _AnimatedMessageBubble(
+      return _GroupTransition<EdgeInsets>(
         key: ValueKey<String>(message.id),
-        index: index,
-        isUser: message.isUser,
-        isSticker: message.hasSticker,
-        isSystemEvent: message.isSystemEvent,
-        animateEntrance: animate && freshMessage,
-        child: _GroupTransition<EdgeInsets>(
-          duration: groupMotion,
-          value: EdgeInsets.only(top: topSpacing, bottom: bottomSpacing),
-          lerp: (a, b, t) => EdgeInsets.lerp(a, b, t)!,
-          builder: (_, padding, child) =>
-              Padding(padding: padding, child: child),
-          child: _withTimeSeparator(
-            timeLabel: atCenter ? null : meta.separatorLabels[index],
-            unreadBoundary: unreadBoundary,
-            canvas: feedCanvasColor,
-            child: _withGroupSpeaker(
+        duration: groupMotion,
+        value: EdgeInsets.only(top: topSpacing, bottom: bottomSpacing),
+        lerp: (a, b, t) => EdgeInsets.lerp(a, b, t)!,
+        builder: (_, padding, child) => Padding(padding: padding, child: child),
+        child: _withTimeSeparator(
+          timeLabel: atCenter ? null : meta.separatorLabels[index],
+          unreadBoundary: unreadBoundary,
+          canvas: feedCanvasColor,
+          child: _withGroupSpeaker(
+            message: message,
+            speaker: speaker,
+            showIdentity: !(message.isUser ? joinsPrevious : continuesSpeaker),
+            groupMotion: groupMotion,
+            child: _LunaMessageBubble(
               message: message,
-              speaker: speaker,
-              showIdentity: !(message.isUser
-                  ? joinsPrevious
-                  : continuesSpeaker),
-              groupMotion: groupMotion,
-              child: _LunaMessageBubble(
-                message: message,
-                isGroupChat: widget.groupSpeakerFor != null,
-                characterDisplayName:
-                    speaker?.name ?? widget.characterDisplayName,
-                borderRadius: _bubbleRadius(
-                  isUser: message.isUser,
-                  joinsPrevious: joinsPrevious,
-                  joinsNext: joinsNext,
-                ),
-                groupMotion: groupMotion,
-                groupReactionNameFor: widget.groupReactionNameFor,
-                animateReaction: animate && freshReaction,
-                isSelecting: isSelecting,
-                selectionSessionId: _selectionSessionId,
-                initialSelection: isSelecting
-                    ? _initialSelection
-                    : const TextSelection.collapsed(offset: 0),
-                lockedTextWidth: isSelecting ? _selectingTextWidth : null,
-                onLongPressSelect: allowsSelection && message.hasText
-                    ? (TextSelection sel, double measuredWidth) =>
-                          _beginAiBubbleSelection(
-                            messageId: message.id,
-                            selection: sel,
-                            textWidth: measuredWidth,
-                          )
-                    : null,
-                onDismissSelection: _dismissAiBubbleSelection,
-                replySource: replySource,
-                onReply: allowsSelection && widget.onReply != null
-                    ? () => widget.onReply?.call(message.id)
-                    : null,
-                onRetry: canRetry && widget.onRetry != null
-                    ? () => widget.onRetry!(message.id)
-                    : null,
-                onJumpToReplySource: replySource == null
-                    ? null
-                    : () => _jumpToReplySource(replySource.id),
-                highlightGeneration: message.id == _highlightedQuoteSource
-                    ? _quoteJumpGeneration
-                    : null,
+              animateEntrance: animate && freshMessage,
+              replyLead:
+                  animate &&
+                      freshMessage &&
+                      !message.isUser &&
+                      !message.isSystemEvent
+                  ? widget.sendMotion?.replyLead ?? Duration.zero
+                  : Duration.zero,
+              origin: freshMessage && message.isUser
+                  ? widget.sendMotion?.take(message.id)
+                  : null,
+              emojiCount: flags >> _FeedLayoutMeta.emojiShift,
+              gallery: _gallery,
+              isGroupChat: widget.groupSpeakerFor != null,
+              characterDisplayName:
+                  speaker?.name ?? widget.characterDisplayName,
+              borderRadius: _bubbleRadius(
+                isUser: message.isUser,
+                joinsPrevious: joinsPrevious,
+                joinsNext: joinsNext,
               ),
+              groupMotion: groupMotion,
+              groupReactionNameFor: widget.groupReactionNameFor,
+              animateReaction: animate && freshReaction,
+              isSelecting: isSelecting,
+              selectionSessionId: _selectionSessionId,
+              initialSelection: isSelecting
+                  ? _initialSelection
+                  : const TextSelection.collapsed(offset: 0),
+              lockedTextWidth: isSelecting ? _selectingTextWidth : null,
+              onLongPressSelect: allowsSelection && message.hasText
+                  ? (TextSelection sel, double measuredWidth) =>
+                        _beginAiBubbleSelection(
+                          messageId: message.id,
+                          selection: sel,
+                          textWidth: measuredWidth,
+                        )
+                  : null,
+              onDismissSelection: _dismissAiBubbleSelection,
+              replySource: replySource,
+              onReply: allowsSelection && widget.onReply != null
+                  ? () => widget.onReply?.call(message.id)
+                  : null,
+              onRetry: canRetry && widget.onRetry != null
+                  ? () => widget.onRetry!(message.id)
+                  : null,
+              onJumpToReplySource: replySource == null
+                  ? null
+                  : () => _jumpToReplySource(replySource.id),
+              highlightGeneration: message.id == _highlightedQuoteSource
+                  ? _quoteJumpGeneration
+                  : null,
             ),
           ),
         ),
@@ -291,8 +305,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
     required Duration groupMotion,
     required Widget child,
   }) {
-    final bool onWallpaper =
-        _hasCustomChatWallpaper || LunaBackdropStyle.hasWallpaperOf(context);
+    final bool onWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
     final Color ink = LunaBackdropStyle.pageForegroundOf(context);
     Widget label(String name, double left, double right) => Padding(
       padding: EdgeInsets.only(left: left, right: right, bottom: 4),
@@ -305,9 +318,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
           fontSize: 12,
           fontWeight: FontWeight.w500,
           height: 1.2,
-          shadows: onWallpaper
-              ? const <Shadow>[Shadow(color: Color(0xCC000000), blurRadius: 4)]
-              : null,
+          shadows: LunaBackdropStyle.wallpaperShadowsOf(context),
         ),
       ),
     );
@@ -381,20 +392,19 @@ extension _LunaFeedRows on _LunaChatFeedState {
     required Widget child,
   }) {
     if (timeLabel == null && !unreadBoundary) return child;
-    final onWallpaper =
-        _hasCustomChatWallpaper || LunaBackdropStyle.hasWallpaperOf(context);
+    final onWallpaper = LunaBackdropStyle.hasWallpaperOf(context);
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard &&
         LunaThemeScope.maybeOf(context) != null;
     final Color separatorColor = onWallpaper
-        ? const Color(0xFFEAEAEF)
+        ? LunaBackdropStyle.pageForegroundOf(context)
         : isStandard
         ? prism.Theme.of(context).colorScheme.onSurfaceVariant
         : (canvas.computeLuminance() > 0.45
               ? const Color(0xFF716C66)
               : const Color(0xFF8D8C94));
     final Color unreadColor = onWallpaper
-        ? const Color(0xFFEAEAEF)
+        ? LunaBackdropStyle.pageForegroundOf(context)
         : isStandard
         ? prism.Theme.of(context).colorScheme.onSurfaceVariant
         : LunaBackdropStyle.pageForegroundOf(context).withValues(alpha: .55);
@@ -414,9 +424,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
                   fontSize: 12,
                   fontWeight: FontWeight.w500,
                   height: 1.25,
-                  shadows: onWallpaper
-                      ? const [Shadow(color: Color(0xE6000000), blurRadius: 4)]
-                      : null,
+                  shadows: LunaBackdropStyle.wallpaperShadowsOf(context),
                 ),
               ),
             ),
@@ -432,9 +440,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
                 height: 1.25,
-                shadows: onWallpaper
-                    ? const [Shadow(color: Color(0xE6000000), blurRadius: 4)]
-                    : null,
+                shadows: LunaBackdropStyle.wallpaperShadowsOf(context),
               ),
             ),
           ),
@@ -460,6 +466,38 @@ extension _LunaFeedRows on _LunaChatFeedState {
   }
 }
 
+// The SDK 3.13 analyzer rejects Unicode property escapes even with unicode:true.
+// Covered by the grapheme cases in luna_chat_bubble_grouping_test.
+final _emoji = RegExp(
+  // ignore: valid_regexps
+  r'^(?:\p{Emoji_Presentation}|[0-9#*]\uFE0F?\u20E3|'
+  r'\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}))',
+  unicode: true,
+);
+
+int _standaloneEmojiCount(LunaChatMessage message) {
+  if (message.isRecalled ||
+      message.isSystemEvent ||
+      message.hasPhotos ||
+      message.hasSticker ||
+      message.replyToMessageId != null ||
+      message.voicePath != null ||
+      message.callId != null) {
+    return 0;
+  }
+  final text = message.text.trim();
+  if (text.isEmpty || !_emoji.hasMatch(text)) return 0;
+  var count = 0;
+  for (final cluster in text.characters) {
+    if (++count > 3 ||
+        !_emoji.hasMatch(cluster) ||
+        cluster.contains('\uFE0E')) {
+      return 0;
+    }
+  }
+  return count;
+}
+
 class _FeedLayoutMeta {
   const _FeedLayoutMeta({
     required this.messages,
@@ -469,6 +507,7 @@ class _FeedLayoutMeta {
     required this.separatorLabels,
   });
 
+  static const int emojiShift = 2;
   static const int joinsPrevBit = 1 << 0;
   static const int joinsNextBit = 1 << 1;
 
@@ -481,6 +520,7 @@ class _FeedLayoutMeta {
 
 class _GroupTransition<T extends Object> extends StatefulWidget {
   const _GroupTransition({
+    super.key,
     required this.value,
     required this.duration,
     required this.lerp,
@@ -517,14 +557,15 @@ class _GroupTransitionState<T extends Object> extends State<_GroupTransition<T>>
   @override
   void didUpdateWidget(covariant _GroupTransition<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _motion?.$2.duration = widget.duration;
-    if (_target == widget.value) return;
-    final begin = _current;
-    _target = widget.value;
     if (widget.duration == Duration.zero) {
+      _target = widget.value;
       _releaseMotion();
       return;
     }
+    if (_target == widget.value) return;
+    _motion?.$2.duration = widget.duration;
+    final begin = _current;
+    _target = widget.value;
     final controller =
         _motion?.$2 ??
         (AnimationController(vsync: this, duration: widget.duration)
@@ -559,8 +600,8 @@ class _GroupTransitionState<T extends Object> extends State<_GroupTransition<T>>
 
 class _AnimatedMessageBubble extends StatefulWidget {
   const _AnimatedMessageBubble({
-    super.key,
-    required this.index,
+    this.origin,
+    required this.replyLead,
     required this.isUser,
     required this.isSticker,
     this.isSystemEvent = false,
@@ -568,7 +609,8 @@ class _AnimatedMessageBubble extends StatefulWidget {
     required this.child,
   });
 
-  final int index;
+  final Rect? origin;
+  final Duration replyLead;
   final bool isUser;
   final bool isSticker;
   final bool isSystemEvent;
@@ -594,14 +636,21 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
 
   AnimationController? _controller;
   Animation<double>? _opacity;
+  Rect? _origin;
 
   @override
   void initState() {
     super.initState();
     if (!widget.animateEntrance) return;
+    _origin = widget.origin;
     final controller = widget.isUser
         ? AnimationController.unbounded(vsync: this)
-        : AnimationController(vsync: this, duration: _aiDuration);
+        : AnimationController(
+            vsync: this,
+            lowerBound:
+                -widget.replyLead.inMicroseconds / _aiDuration.inMicroseconds,
+            duration: _aiDuration + widget.replyLead,
+          );
     _controller = controller;
     _opacity =
         (widget.isUser
@@ -638,7 +687,9 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
   @override
   Widget build(BuildContext context) {
     final controller = _controller;
-    if (controller == null) return widget.child;
+    if (controller == null || MediaQuery.disableAnimationsOf(context)) {
+      return widget.child;
+    }
 
     return FadeTransition(
       opacity: _opacity!,
@@ -648,20 +699,22 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
         builder: (context, child) {
           if (widget.isUser) {
             final double rawT = controller.value.clamp(0.0, 1.08);
-            final double launchOffsetY = widget.isSticker
-                ? 24.0
-                : (widget.index < 3 ? 140.0 : 72.0);
-            final double dx = (widget.isSticker ? 4.0 : 14.0) * (1.0 - rawT);
-            final double dy = launchOffsetY * (1.0 - rawT);
-            final double scaleX = widget.isSticker
-                ? .92 + .08 * rawT
-                : .76 + .24 * rawT;
-            final double scaleY = widget.isSticker ? scaleX : .66 + .34 * rawT;
-            return Transform(
-              alignment: Alignment.bottomRight,
-              transform: Matrix4.diagonal3Values(scaleX, scaleY, 1.0)
-                ..setTranslationRaw(dx, dy, 0.0),
-              child: child,
+            if (_origin case final source?) {
+              return _LaunchTransform(
+                source: source,
+                progress: math.min(1, rawT),
+                child: child!,
+              );
+            }
+            // Non-composer surfaces have no source in this viewport.
+            final remaining = 1 - rawT;
+            return Transform.translate(
+              offset: Offset(10 * remaining, 24 * remaining),
+              child: Transform.scale(
+                alignment: Alignment.bottomRight,
+                scale: 1 - (widget.isSticker ? .08 : .14) * remaining,
+                child: child,
+              ),
             );
           }
 
@@ -695,4 +748,69 @@ class _BubbleEntranceOpacity extends Animatable<double> {
 
   @override
   double transform(double t) => (t / rampEnd).clamp(0.0, 1.0);
+}
+
+/// The target moves as the feed scrolls and the multiline editor contracts.
+/// Resolve it at paint time; no post-frame jump or second copy of the text.
+class _LaunchTransform extends SingleChildRenderObjectWidget {
+  const _LaunchTransform({
+    required this.source,
+    required this.progress,
+    required super.child,
+  });
+  final Rect source;
+  final double progress;
+
+  @override
+  _RenderLaunch createRenderObject(BuildContext context) =>
+      _RenderLaunch(source, progress);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderLaunch renderObject) {
+    renderObject.progress = progress;
+    renderObject.markNeedsPaint();
+  }
+}
+
+class _RenderLaunch extends RenderProxyBox {
+  _RenderLaunch(this.source, this.progress);
+  final Rect source;
+  double progress;
+
+  Matrix4 get _transform {
+    final origin = globalToLocal(source.center);
+    final remaining = 1 - progress;
+    final startScale = math
+        .min(source.width / size.width, source.height / size.height)
+        .clamp(.32, .96);
+    final scale = 1 - (1 - startScale) * remaining;
+    final target = size.center(Offset.zero);
+    final left = math.min(0.0, (size.width * startScale - source.width) / 2);
+    // Lift through the feed edge before travelling across the conversation.
+    final travel = origin + Offset(left, 0) - target;
+    final lift = math.min(22.0, travel.dx.abs() * .1);
+    final delta =
+        travel * remaining +
+        target * (1 - scale) -
+        Offset(0, 4 * progress * remaining * lift);
+    return Matrix4.diagonal3Values(scale, scale, 1)
+      ..setTranslationRaw(delta.dx, delta.dy, 0);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    context.pushTransform(needsCompositing, offset, _transform, super.paint);
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) =>
+      transform.multiply(_transform);
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      result.addWithPaintTransform(
+        transform: _transform,
+        position: position,
+        hitTest: (result, local) => super.hitTest(result, position: local),
+      );
 }

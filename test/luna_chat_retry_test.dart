@@ -16,6 +16,7 @@ import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/services/luna_voice.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
@@ -393,6 +394,180 @@ Future<void> _waitFor(bool Function() ready) async {
 }
 
 void main() {
+  testWidgets('AI speaks first but the caller owns one record after hangup', (
+    tester,
+  ) async {
+    final dir = Directory.systemTemp.createTempSync('luna_call_feed_');
+    LunaChatStorage.storageDirOverride = dir.path;
+    addTearDown(() {
+      LunaVoice.activeCall = null;
+      LunaChatStorage.resetForTest();
+      dir.deleteSync(recursive: true);
+    });
+    const call = 'call_123';
+    final card = LunaRustBridge.activeCharacterCard.id;
+    final fixture = _ChatFixture();
+    await _mount(tester, fixture);
+    final engine = tester
+        .widget<LunaChatScreen>(find.byType(LunaChatScreen))
+        .engine;
+    LunaVoice.activeCall = call;
+    await tester.runAsync(() async {
+      await engine.appendCallLine(card, call, '喂？', user: false);
+      await engine.appendCallLine(card, call, '嗨。', user: true);
+      await engine.appendCallLine(card, call, '测试我什么？', user: false);
+    });
+    await tester.pumpAndSettle();
+    expect(engine.visibleMessagesForCard(card), isEmpty);
+    expect(engine.callHistory(card, call).turns.map((m) => m.role), [
+      'assistant',
+      'user',
+      'assistant',
+    ]);
+
+    LunaVoice.activeCall = null;
+    await tester.runAsync(
+      () => engine.finishCall(
+        card,
+        call,
+        const Duration(seconds: 65),
+        userInitiated: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final label = find.text('通话时长 01:05');
+    expect(label, findsOneWidget);
+    expect(
+      tester.getCenter(label).dx,
+      greaterThan(tester.getCenter(find.byType(LunaChatFeed)).dx),
+    );
+    expect(find.byKey(LunaChatFeed.userBubbleKey(call)), findsOneWidget);
+    expect(find.text('喂？'), findsNothing);
+    expect(find.text('嗨。'), findsNothing);
+    expect(find.text('测试我什么？'), findsNothing);
+    final history = await readWidgetPrivateHistory(tester);
+    final rows = history!.messagesByConversation.values.single;
+    expect(rows.last.isCallRecord, isTrue);
+    expect(LunaChatStorage.messagesForMemory(rows).map((m) => m.text), [
+      '喂？',
+      '嗨。',
+      '测试我什么？',
+    ]);
+    expect(engine.callHistory(card, 'call_next').turns, hasLength(3));
+    await _send(tester, '然后呢');
+    await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
+    final context = fixture.calls.single.messages;
+    expect(context.map((m) => m.content).join(), contains('[通话] 测试我什么？'));
+    expect(context.map((m) => m.content).join(), isNot(contains('通话时长')));
+    expect(
+      context.expand((m) => m.replyTargets ?? const []).map((t) => t.messageId),
+      [engine.conversationEntryMessageId],
+    );
+    fixture.calls.single.result.complete(_reply(['继续']));
+    await _finishMotion(tester);
+    await _flush(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await readDurableDrafts(tester);
+  });
+
+  test(
+    'old and new calls restore by call ID across pages, keeping shared photos',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('luna_call_restore_');
+      LunaChatStorage.storageDirOverride = dir.path;
+      addTearDown(() {
+        LunaChatStorage.resetForTest();
+        dir.deleteSync(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      const id = 'chat_1';
+      const count = LunaPrivateChatStorage.pageSize + 5;
+      await seedPrivateHistory(
+        LunaChatHistorySnapshot(
+          conversations: [
+            LunaConversationSummary(id: id, title: '通话', characterCardId: card),
+          ],
+          messagesByConversation: {
+            id: [
+              const LunaChatMessage(
+                id: 'before',
+                sender: LunaMessageSender.ai,
+                text: '通话前',
+              ),
+              const LunaChatMessage(
+                id: 'old',
+                sender: LunaMessageSender.ai,
+                callId: 'call_old',
+                text: '喂？',
+              ),
+              const LunaChatMessage(
+                id: 'photo',
+                sender: LunaMessageSender.user,
+                callId: 'call_old',
+                photos: [LunaPickedPhoto(path: 'photo.jpg', name: 'photo.jpg')],
+              ),
+              const LunaChatMessage(
+                id: 'between',
+                sender: LunaMessageSender.user,
+                text: '文字',
+              ),
+              for (var i = 0; i < count; i++)
+                LunaChatMessage(
+                  id: 'msg_$i',
+                  sender: LunaMessageSender.ai,
+                  callId: 'call_old',
+                  text: '转写$i',
+                ),
+            ],
+          },
+          conversationSeq: 1,
+          messageSeq: count,
+          activeConversationId: id,
+        ),
+      );
+      final engine = LunaChatEngine();
+      await engine.enterRoleChat(card);
+      await engine.finishCall(
+        card,
+        'call_2',
+        Duration.zero,
+        userInitiated: true,
+      );
+      await engine.appendCallLine(card, 'call_3', '你好', user: true);
+      await engine.finishCall(
+        card,
+        'call_3',
+        const Duration(hours: 1),
+        userInitiated: false,
+      );
+      engine.dispose();
+      final memory = _MemoryFixture(dir.path);
+      addTearDown(LunaRustBridge.useMockMemoryApi(memory));
+      final restored = LunaChatEngine();
+      addTearDown(restored.dispose);
+      await restored.enterRoleChat(card);
+      final feed = restored.visibleMessagesForCard(card);
+      expect(feed.map((m) => m.id), [
+        'before',
+        'photo',
+        'between',
+        'call_old',
+        'call_2',
+        'call_3',
+      ]);
+      expect(feed[1].photos.single.name, 'photo.jpg');
+      expect(feed[3].isUser, isTrue);
+      expect(feed[3].text, '语音通话');
+      expect(feed[4].text, '通话时长 00:00');
+      expect(feed.last.isUser, isFalse);
+      expect(feed.last.text, '通话时长 01:00:00');
+      await _waitFor(() => memory.indexed.length >= count + 5);
+      expect(memory.indexed, hasLength(count + 5));
+      expect(memory.indexed.last.content, '你好');
+      expect(memory.indexed.any((m) => m.content.contains('通话时长')), isFalse);
+    },
+  );
+
   testWidgets(
     'a queued inbox event cannot overtake a foreground reply or replay',
     (tester) async {
@@ -969,6 +1144,7 @@ void main() {
           sender: user ? LunaMessageSender.user : LunaMessageSender.ai,
           text: '内容$i',
           sentAtMs: 1780000000000 + i,
+          voicePath: i == 301 || i == 302 ? 'voice_$i.wav' : null,
           replyGroupId: failed ? 'failed' : null,
           replyState: failed ? LunaReplyState.failed : null,
           replyToMessageId: i == 310 ? 'msg_1' : null,
@@ -1020,6 +1196,8 @@ void main() {
       await _waitFor(() => fixture.calls.isNotEmpty);
       final sent = fixture.calls.single.messages;
       expect(sent.first.content, '内容300');
+      expect(sent[1].content, '内容301');
+      expect(sent[2].content, '[语音] 内容302');
       expect(fixture.retainedStarts.single, 300);
       expect(sent.expand((m) => m.replyQuotes ?? const []).single.text, '内容1');
       expect(sent.map((m) => m.content).join(' '), isNot(contains('内容407')));

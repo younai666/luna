@@ -20,7 +20,8 @@ import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_photo_viewer.dart';
 
 class MomentsScreen extends StatefulWidget {
-  const MomentsScreen({super.key});
+  const MomentsScreen({super.key, this.profileReady});
+  final Future<void>? profileReady;
   static const Key screenKey = Key('luna_moments_screen');
   @override
   State<MomentsScreen> createState() => _MomentsState();
@@ -85,6 +86,15 @@ class _MomentsState extends State<MomentsScreen> {
         more = page.length == 30;
         cursor = page.lastOrNull?.id;
       } while (!append && more && rows.length < _posts.length);
+      if (!append && _posts.isEmpty && widget.profileReady != null) {
+        // Read in parallel, but never publish a timeline with a placeholder name.
+        if (_failed) {
+          await LunaUserProfile.load();
+        } else {
+          await widget.profileReady;
+        }
+        if (!mounted || _refreshPending) return;
+      }
       if (!append) _posts.clear();
       _posts.addAll(rows);
       _more = more;

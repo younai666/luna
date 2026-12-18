@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `detail`, `share`, `storage`, `vault`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<CharacterMemoryVaultDto> loadCharacterMemory({
   required String cardId,
@@ -199,6 +199,45 @@ Future<void> setMemoryAudience({
   groups: groups,
 );
 
+Future<MemoryPreview> previewMemories({
+  required String cardId,
+  required String source,
+  required bool smart,
+}) => RustLib.instance.api.crateApiCharacterMemoryPreviewMemories(
+  cardId: cardId,
+  source: source,
+  smart: smart,
+);
+
+Future<int> importMemories({
+  required String cardId,
+  required List<PortableMemory> entries,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryImportMemories(
+  cardId: cardId,
+  entries: entries,
+  today: today,
+);
+
+Future<String> exportMemories({
+  required String cardId,
+  required bool plain,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryExportMemories(
+  cardId: cardId,
+  plain: plain,
+  today: today,
+);
+
+Future<List<MemoryBatch>> memoryBatches({required String cardId}) =>
+    RustLib.instance.api.crateApiCharacterMemoryMemoryBatches(cardId: cardId);
+
+Future<int> undoMemoryBatch({required String cardId, required String batch}) =>
+    RustLib.instance.api.crateApiCharacterMemoryUndoMemoryBatch(
+      cardId: cardId,
+      batch: batch,
+    );
+
 class CharacterMemoryVaultDto {
   final String cardId;
   final String cardName;
@@ -247,6 +286,30 @@ class CharacterMemoryVaultDto {
 }
 
 enum MemoryActivation { active, faded, archived }
+
+class MemoryBatch {
+  final String id;
+  final PlatformInt64 imported;
+  final int count;
+
+  const MemoryBatch({
+    required this.id,
+    required this.imported,
+    required this.count,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ imported.hashCode ^ count.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemoryBatch &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          imported == other.imported &&
+          count == other.count;
+}
 
 class MemoryCheckpointDto {
   final int indexedCount;
@@ -485,6 +548,24 @@ class MemoryMaintenanceDto {
           reflectionDue == other.reflectionDue;
 }
 
+class MemoryPreview {
+  final List<PortableMemory> entries;
+  final int skipped;
+
+  const MemoryPreview({required this.entries, required this.skipped});
+
+  @override
+  int get hashCode => entries.hashCode ^ skipped.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemoryPreview &&
+          runtimeType == other.runtimeType &&
+          entries == other.entries &&
+          skipped == other.skipped;
+}
+
 class NoteAudienceDto {
   final String groupId;
   final String name;
@@ -550,6 +631,53 @@ class NoteDetailDto {
           previous == other.previous &&
           projection == other.projection &&
           audience == other.audience;
+}
+
+class PortableMemory {
+  final String content;
+  final String? date;
+  final String? expiresOn;
+  final int importance;
+  final bool archived;
+  final String topic;
+  final String phase;
+  final String? conflict;
+
+  const PortableMemory({
+    required this.content,
+    this.date,
+    this.expiresOn,
+    required this.importance,
+    required this.archived,
+    required this.topic,
+    required this.phase,
+    this.conflict,
+  });
+
+  @override
+  int get hashCode =>
+      content.hashCode ^
+      date.hashCode ^
+      expiresOn.hashCode ^
+      importance.hashCode ^
+      archived.hashCode ^
+      topic.hashCode ^
+      phase.hashCode ^
+      conflict.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PortableMemory &&
+          runtimeType == other.runtimeType &&
+          content == other.content &&
+          date == other.date &&
+          expiresOn == other.expiresOn &&
+          importance == other.importance &&
+          archived == other.archived &&
+          topic == other.topic &&
+          phase == other.phase &&
+          conflict == other.conflict;
 }
 
 class RecentMemoryBackgroundDto {

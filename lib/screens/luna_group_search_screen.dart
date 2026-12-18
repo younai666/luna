@@ -29,17 +29,15 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
   Timer? _debounce;
   String? _sender;
   int _revision = 0;
-  List<GroupMessageDto> _results = const [];
+  List<GroupMessageDto>? _results;
 
   void _scheduleSearch({bool immediate = false}) {
     _debounce?.cancel();
     final revision = ++_revision;
     final query = _query.text.trim();
     final sender = _sender;
-    if (query.isEmpty && sender == null) {
-      setState(() => _results = const []);
-      return;
-    }
+    if (_results != null) setState(() => _results = null);
+    if (query.isEmpty && sender == null) return;
     _debounce = Timer(Duration(milliseconds: immediate ? 0 : 180), () async {
       try {
         final results = await LunaGroupBridge.searchMessages(
@@ -72,7 +70,7 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
     controller: _scroll,
     adaptiveGlass: true,
     header: LunaGlassPageHeader(
-      title: '查找聊天记录',
+      title: _results?.isEmpty == true ? '没有找到消息' : '查找聊天记录',
       onBack: () => Navigator.of(context).maybePop(),
     ),
     buildChildren: (context) {
@@ -80,6 +78,7 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
           LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
       final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
       final ink = LunaBackdropStyle.glassForegroundOf(context);
+      final results = _results;
       return [
         LunaSurface(
           borderRadius: prism.AppCorner.xl,
@@ -127,14 +126,14 @@ class _LunaGroupSearchScreenState extends State<LunaGroupSearchScreen> {
           duration: LunaGlassMotion.shortDuration(context),
           switchInCurve: LunaGlassMotion.ease,
           switchOutCurve: LunaGlassMotion.ease,
-          child: _results.isEmpty
+          child: results == null || results.isEmpty
               ? const SizedBox.shrink()
               : LunaSurface(
-                  key: ValueKey(_results),
+                  key: ValueKey(results),
                   borderRadius: prism.AppCorner.xl,
                   child: Column(
                     children: [
-                      for (final (index, row) in _results.indexed) ...[
+                      for (final (index, row) in results.indexed) ...[
                         if (index != 0) const LunaGlassCardDivider(),
                         _result(context, row),
                       ],

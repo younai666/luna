@@ -96,6 +96,7 @@ class _CustomizeHubState extends State<CustomizeScreen> {
       icon: icon,
       title: title,
       trailingText: model.isEmpty ? '未配置' : model,
+      wrapValue: model.isNotEmpty,
       verticalPadding: 18,
       onTap: () => _push(page),
     ),
@@ -161,7 +162,9 @@ class _CustomizeHubState extends State<CustomizeScreen> {
 
 /// Per-character text model configuration.
 class TextModelConfigScreen extends StatefulWidget {
-  const TextModelConfigScreen({super.key, this.cardId});
+  const TextModelConfigScreen({super.key, this.cardId, this.fromChat = false});
+
+  final bool fromChat;
 
   final String? cardId;
 
@@ -191,6 +194,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   bool _isFetchingModels = false;
   bool _isTestingConnection = false;
   bool _dirty = false;
+  bool _advanced = false;
 
   late EndpointValidationDto _endpointCheck;
 
@@ -356,6 +360,23 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
         : null;
   }
 
+  Future<void> _save() async {
+    if (_isFetchingModels || _isTestingConnection || _isSaving) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (widget.fromChat && _primaryModel.trim().isEmpty) {
+      setModelPickerOpen(true);
+      showLunaToast(context, '请选择聊天模型');
+      return;
+    }
+    final saved = await _persistCurrentConfig(showToast: !widget.fromChat);
+    if (!mounted || !saved || !widget.fromChat) return;
+    if (!LunaRustBridge.isLiveProviderReadyFor(_cardId)) {
+      showLunaToast(context, '请选择聊天模型', isError: true);
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
+  }
+
   Future<bool> _persistCurrentConfig({
     bool showToast = true,
     EndpointValidationDto? validatedEndpoint,
@@ -472,9 +493,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
             result.models,
             preferManual: false,
           );
-          if (_primaryModel.isEmpty && result.primaryModel.isNotEmpty) {
-            _primaryModel = result.primaryModel;
-          }
           _dirty |= !savedEndpoint;
         });
         showLunaToast(context, result.message);
@@ -547,7 +565,6 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   }
 
   Widget _buildModelCard(BuildContext context, Color accent) {
-    final ink = LunaBackdropStyle.glassForegroundOf(context);
     final busy = _isSaving || _isFetchingModels || _isTestingConnection;
     return LunaSurface(
       borderRadius: prism.AppCorner.xl,
@@ -570,57 +587,280 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
             onDelete: busy ? null : _deleteCatalogModel,
             onFetch: busy ? null : _handleFetchModels,
           ),
-          const LunaGlassCardDivider(indent: 50),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 13),
-            child: Column(
-              spacing: 10,
-              children: [
-                Row(
-                  children: [
-                    LunaGlyph.thinking(color: ink, size: 18.5),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        '思考强度',
-                        style: TextStyle(
-                          color: ink,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      LunaRustBridge.reasoningEffortLabel(_reasoningEffort),
-                      style: TextStyle(
-                        color: ink,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-                LunaSlidingLiquidSegment(
-                  labels: CustomizeScreen.reasoningEfforts
-                      .map(LunaRustBridge.reasoningEffortLabel)
-                      .toList(growable: false),
-                  selectedIndex: CustomizeScreen.reasoningEfforts.indexOf(
-                    _reasoningEffort,
-                  ),
-                  accent: accent,
-                  height: 32,
-                  fontSize: 11.4,
-                  onSelected: (index) => _selectReasoningEffort(
-                    CustomizeScreen.reasoningEfforts[index],
+          if (widget.fromChat) ...[
+            const LunaGlassCardDivider(indent: 50),
+            Semantics(
+              expanded: _advanced,
+              child: LunaSettingsRow(
+                icon: (color) => LunaGlyph.customize(color: color),
+                title: '高级设置',
+                showChevron: false,
+                trailing: AnimatedRotation(
+                  turns: _advanced ? .5 : 0,
+                  duration: LunaGlassMotion.shortDuration(context),
+                  child: LunaGlyph.expand(
+                    color: LunaBackdropStyle.glassForegroundOf(context),
                   ),
                 ),
-              ],
+                onTap: () => setState(() => _advanced = !_advanced),
+              ),
             ),
+          ],
+          LunaGlassReveal(
+            child: !widget.fromChat || _advanced
+                ? _thinking(context, accent)
+                : null,
           ),
         ],
       ),
     );
   }
+
+  Widget _thinking(BuildContext context, Color accent) {
+    final labels = CustomizeScreen.reasoningEfforts
+        .map(LunaRustBridge.reasoningEffortLabel)
+        .toList();
+    final selected = CustomizeScreen.reasoningEfforts.indexOf(_reasoningEffort);
+    void select(int index) =>
+        _selectReasoningEffort(CustomizeScreen.reasoningEfforts[index]);
+    if (_compact(context)) {
+      return _EffortPicker(
+        labels: labels,
+        selected: selected,
+        onSelect: select,
+      );
+    }
+    final ink = LunaBackdropStyle.glassForegroundOf(context);
+    return Column(
+      children: [
+        const LunaGlassCardDivider(indent: 50),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 13),
+          child: Column(
+            spacing: 10,
+            children: [
+              Row(
+                children: [
+                  LunaGlyph.thinking(color: ink, size: 18.5),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      '思考强度',
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    LunaRustBridge.reasoningEffortLabel(_reasoningEffort),
+                    style: TextStyle(
+                      color: ink,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              LunaSlidingLiquidSegment(
+                labels: labels,
+                selectedIndex: selected,
+                accent: accent,
+                height: 32,
+                fontSize: 11.4,
+                onSelected: select,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  bool _compact(BuildContext context) =>
+      MediaQuery.sizeOf(context).width <
+      360 * MediaQuery.textScalerOf(context).scale(1);
+
+  Widget _contextCard(BuildContext context, Color accent) => LunaSurface(
+    borderRadius: prism.AppCorner.xl,
+    rimIntensity: 0.60,
+    frostStrength: 0.40,
+    rimAngleRad: -0.68,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18.0, 14.0, 18.0, 14.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  LunaGlyph.context(
+                    color: LunaBackdropStyle.glassForegroundOf(context),
+                    size: 19.0,
+                  ),
+                  const SizedBox(width: 12.0),
+                  Text(
+                    '上下文长度',
+                    style: TextStyle(
+                      color: LunaBackdropStyle.glassForegroundOf(context),
+                      fontSize: 15.0,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 12.0),
+                  Expanded(
+                    child: TextField(
+                      contextMenuBuilder: buildLunaTextMenu,
+                      key: CustomizeScreen.contextLengthFieldKey,
+                      controller: _contextLengthController,
+                      textAlign: TextAlign.end,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: <TextInputFormatter>[
+                        FilteringTextInputFormatter.digitsOnly,
+                      ],
+                      style: TextStyle(
+                        color: LunaBackdropStyle.glassForegroundOf(context),
+                        fontSize: 14.0,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(vertical: 4.0),
+                        hintText: '262144',
+                        hintStyle: TextStyle(
+                          color: LunaBackdropStyle.glassForegroundOf(context)
+                              .withAlpha(0xA8),
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 11.0),
+              LunaSlidingLiquidSegment(
+                labels: CustomizeScreen.contextPresets
+                    .map((e) => e.label)
+                    .toList(growable: false),
+                selectedIndex: CustomizeScreen.contextPresets.indexWhere(
+                  (e) => e.tokens == _contextLength,
+                ),
+                accent: accent,
+                height: 34.0,
+                fontSize: 12.2,
+                onSelected: (int idx) => _selectContextPreset(
+                  CustomizeScreen.contextPresets[idx].tokens,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        const LunaGlassCardDivider(indent: 50.0),
+
+        // 上下文阈值 (auto-tracks 80% of 上下文长度; editable)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18.0, 13.0, 18.0, 13.0),
+          child: Flex(
+            direction: _compact(context) ? Axis.vertical : Axis.horizontal,
+            crossAxisAlignment: _compact(context)
+                ? CrossAxisAlignment.stretch
+                : CrossAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  LunaGlyph.customize(
+                    color: LunaBackdropStyle.glassForegroundOf(context),
+                    size: 18.5,
+                  ),
+                  const SizedBox(width: 12.0),
+                  Text(
+                    '上下文阈值',
+                    style: TextStyle(
+                      color: LunaBackdropStyle.glassForegroundOf(context),
+                      fontSize: 15.0,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 8.0),
+                  Builder(
+                    builder: (context) {
+                      final bool isStandard =
+                          LunaThemeScope.surfaceStyleOf(context) ==
+                          LunaSurfaceStyle.standard;
+                      final prism.ColorScheme scheme = prism.Theme.of(context)
+                          .colorScheme;
+                      final Color chipFill = isStandard
+                          ? (_thresholdFollows80Percent
+                                ? scheme.primaryContainer
+                                : scheme.surfaceContainerHighest)
+                          : (_thresholdFollows80Percent
+                                ? accent.withAlpha(0x30)
+                                : LunaBackdropStyle.glassForegroundOf(context)
+                                      .withAlpha(0x14));
+                      final Color chipInk = isStandard
+                          ? (_thresholdFollows80Percent
+                                ? scheme.onPrimaryContainer
+                                : scheme.onSurfaceVariant)
+                          : (_thresholdFollows80Percent
+                                ? LunaBackdropStyle.glassForegroundOf(context)
+                                : LunaBackdropStyle.glassForegroundOf(context)
+                                      .withAlpha(0x99));
+                      return prism.PressSurface(
+                        fill: chipFill,
+                        shape: prism.AppShape.full,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8.5,
+                          vertical: 3.5,
+                        ),
+                        onPressed: _resetThresholdTo80Percent,
+                        child: Text(
+                          '$_thresholdPercent%',
+                          style: TextStyle(
+                            color: chipInk,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+              if (!_compact(context)) const SizedBox(width: 10),
+              Flexible(
+                flex: _compact(context) ? 0 : 1,
+                child: TextField(
+                  contextMenuBuilder: buildLunaTextMenu,
+                  key: CustomizeScreen.contextThresholdFieldKey,
+                  controller: _contextThresholdController,
+                  textAlign: TextAlign.end,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: <TextInputFormatter>[
+                    FilteringTextInputFormatter.digitsOnly,
+                  ],
+                  style: TextStyle(
+                    color: LunaBackdropStyle.glassForegroundOf(context),
+                    fontSize: 14.0,
+                  ),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    contentPadding: EdgeInsets.symmetric(vertical: 4.0),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 
   String _shortProtocolName(ApiProtocol protocol) {
     switch (protocol) {
@@ -660,14 +900,14 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
               if (isModelPickerOpen) setModelPickerOpen(false);
             },
             header: LunaGlassPageHeader(
-              title: '文本模型',
+              title: widget.fromChat ? '连接聊天模型' : '文本模型',
               backButtonKey: CustomizeScreen.textBackButtonKey,
               backRimAngleRad: -0.28,
               onBack: () => Navigator.of(context).maybePop(),
               trailing: lunaSettingsSaveButton(
                 key: CustomizeScreen.saveButtonKey,
                 semanticsLabel: '保存配置',
-                onTap: () => _persistCurrentConfig(),
+                onTap: _save,
               ),
             ),
             buildChildren: (context) => [
@@ -838,206 +1078,13 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
               _buildModelCard(context, accent),
 
-              const SizedBox(height: 18.0),
-
-              // Card 3: 上下文长度 (presets 128K/256K/512K/1M/2M + custom) & 上下文阈值 (auto 80%)
-              LunaSurface(
-                borderRadius: prism.AppCorner.xl,
-                rimIntensity: 0.60,
-                frostStrength: 0.40,
-                rimAngleRad: -0.68,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        18.0,
-                        14.0,
-                        18.0,
-                        14.0,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              LunaGlyph.context(
-                                color: LunaBackdropStyle.glassForegroundOf(
-                                  context,
-                                ),
-                                size: 19.0,
-                              ),
-                              const SizedBox(width: 12.0),
-                              Text(
-                                '上下文长度',
-                                style: TextStyle(
-                                  color: LunaBackdropStyle.glassForegroundOf(
-                                    context,
-                                  ),
-                                  fontSize: 15.0,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(width: 12.0),
-                              Expanded(
-                                child: TextField(
-                                  contextMenuBuilder: buildLunaTextMenu,
-                                  key: CustomizeScreen.contextLengthFieldKey,
-                                  controller: _contextLengthController,
-                                  textAlign: TextAlign.end,
-                                  keyboardType: TextInputType.number,
-                                  inputFormatters: <TextInputFormatter>[
-                                    FilteringTextInputFormatter.digitsOnly,
-                                  ],
-                                  style: TextStyle(
-                                    color: LunaBackdropStyle.glassForegroundOf(
-                                      context,
-                                    ),
-                                    fontSize: 14.0,
-                                  ),
-                                  decoration: InputDecoration(
-                                    isDense: true,
-                                    border: InputBorder.none,
-                                    contentPadding: EdgeInsets.symmetric(
-                                      vertical: 4.0,
-                                    ),
-                                    hintText: '262144',
-                                    hintStyle: TextStyle(
-                                      color:
-                                          LunaBackdropStyle.glassForegroundOf(
-                                            context,
-                                          ).withAlpha(0xA8),
-                                      fontSize: 13.5,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 11.0),
-                          LunaSlidingLiquidSegment(
-                            labels: CustomizeScreen.contextPresets
-                                .map((e) => e.label)
-                                .toList(growable: false),
-                            selectedIndex: CustomizeScreen.contextPresets
-                                .indexWhere((e) => e.tokens == _contextLength),
-                            accent: accent,
-                            height: 34.0,
-                            fontSize: 12.2,
-                            onSelected: (int idx) => _selectContextPreset(
-                              CustomizeScreen.contextPresets[idx].tokens,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const LunaGlassCardDivider(indent: 50.0),
-
-                    // 上下文阈值 (auto-tracks 80% of 上下文长度; editable)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        18.0,
-                        13.0,
-                        18.0,
-                        13.0,
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          LunaGlyph.customize(
-                            color: LunaBackdropStyle.glassForegroundOf(context),
-                            size: 18.5,
-                          ),
-                          const SizedBox(width: 12.0),
-                          Text(
-                            '上下文阈值',
-                            style: TextStyle(
-                              color: LunaBackdropStyle.glassForegroundOf(
-                                context,
-                              ),
-                              fontSize: 15.0,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: 8.0),
-                          Builder(
-                            builder: (context) {
-                              final bool isStandard =
-                                  LunaThemeScope.surfaceStyleOf(context) ==
-                                  LunaSurfaceStyle.standard;
-                              final prism.ColorScheme scheme = prism.Theme.of(
-                                context,
-                              ).colorScheme;
-                              final Color chipFill = isStandard
-                                  ? (_thresholdFollows80Percent
-                                        ? scheme.primaryContainer
-                                        : scheme.surfaceContainerHighest)
-                                  : (_thresholdFollows80Percent
-                                        ? accent.withAlpha(0x30)
-                                        : LunaBackdropStyle.glassForegroundOf(
-                                            context,
-                                          ).withAlpha(0x14));
-                              final Color chipInk = isStandard
-                                  ? (_thresholdFollows80Percent
-                                        ? scheme.onPrimaryContainer
-                                        : scheme.onSurfaceVariant)
-                                  : (_thresholdFollows80Percent
-                                        ? LunaBackdropStyle.glassForegroundOf(
-                                            context,
-                                          )
-                                        : LunaBackdropStyle.glassForegroundOf(
-                                            context,
-                                          ).withAlpha(0x99));
-                              return prism.PressSurface(
-                                fill: chipFill,
-                                shape: prism.AppShape.full,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8.5,
-                                  vertical: 3.5,
-                                ),
-                                onPressed: _resetThresholdTo80Percent,
-                                child: Text(
-                                  '$_thresholdPercent%',
-                                  style: TextStyle(
-                                    color: chipInk,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 10.0),
-                          Expanded(
-                            child: TextField(
-                              contextMenuBuilder: buildLunaTextMenu,
-                              key: CustomizeScreen.contextThresholdFieldKey,
-                              controller: _contextThresholdController,
-                              textAlign: TextAlign.end,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: <TextInputFormatter>[
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              style: TextStyle(
-                                color: LunaBackdropStyle.glassForegroundOf(
-                                  context,
-                                ),
-                                fontSize: 14.0,
-                              ),
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                border: InputBorder.none,
-                                contentPadding: EdgeInsets.symmetric(
-                                  vertical: 4.0,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+              LunaGlassReveal(
+                child: !widget.fromChat || _advanced
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 18),
+                        child: _contextCard(context, accent),
+                      )
+                    : null,
               ),
 
               const SizedBox(height: 18.0),
@@ -1138,4 +1185,46 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       },
     );
   }
+}
+
+class _EffortPicker extends StatefulWidget {
+  const _EffortPicker({
+    required this.labels,
+    required this.selected,
+    required this.onSelect,
+  });
+  final List<String> labels;
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  @override
+  State<_EffortPicker> createState() => _EffortPickerState();
+}
+
+class _EffortPickerState extends State<_EffortPicker>
+    with TickerProviderStateMixin, ModelPickerState<_EffortPicker> {
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      const LunaGlassCardDivider(indent: 50),
+      LunaSettingsRow(
+        title: '思考强度',
+        icon: (color) => LunaGlyph.thinking(color: color),
+        trailingText: widget.labels[widget.selected],
+        chevronProgress: modelPickerMotion,
+        onTap: toggleModelPicker,
+      ),
+      LunaModelOptions(
+        expanded: isModelPickerOpen,
+        motion: modelPickerMotion,
+        models: widget.labels,
+        primaryModel: widget.labels[widget.selected],
+        accent: LunaThemeScope.of(context).accentColor,
+        onSelect: (id) {
+          setModelPickerOpen(false);
+          widget.onSelect(widget.labels.indexOf(id));
+        },
+      ),
+    ],
+  );
 }

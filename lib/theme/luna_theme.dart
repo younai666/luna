@@ -743,6 +743,7 @@ class LunaBackdropStyle extends InheritedWidget {
     super.key,
     required this.solidColor,
     this.adaptiveGlass = true,
+    this.lightWallpaper = false,
     required super.child,
   });
 
@@ -751,6 +752,16 @@ class LunaBackdropStyle extends InheritedWidget {
   /// Opted-in surfaces use adaptive foregrounds. Existing fixed-light content
   /// needs a dark glass tint when displayed over a light canvas.
   final bool adaptiveGlass;
+  final bool lightWallpaper;
+
+  static List<Shadow>? wallpaperShadowsOf(BuildContext context) {
+    final style = context
+        .dependOnInheritedWidgetOfExactType<LunaBackdropStyle>();
+    if (style == null || style.solidColor != null) return null;
+    return style.lightWallpaper
+        ? const [Shadow(color: Color(0xCCFFFFFF), blurRadius: 4)]
+        : const [Shadow(color: Color(0xCC000000), blurRadius: 4)];
+  }
 
   static Color? solidColorOf(BuildContext context) => context
       .dependOnInheritedWidgetOfExactType<LunaBackdropStyle>()
@@ -773,6 +784,7 @@ class LunaBackdropStyle extends InheritedWidget {
     }
     final color = style?.solidColor;
     if (color == null) {
+      if (style?.lightWallpaper == true) return LunaGlassTone.light;
       if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
         return Theme.of(context).brightness == Brightness.light
             ? LunaGlassTone.light
@@ -815,8 +827,14 @@ class LunaBackdropStyle extends InheritedWidget {
   }
 
   static Color pageForegroundOf(BuildContext context) {
-    final color = solidColorOf(context);
-    if (color == null) return LunaColors.primaryText;
+    final style = context
+        .dependOnInheritedWidgetOfExactType<LunaBackdropStyle>();
+    final color = style?.solidColor;
+    if (color == null) {
+      return style?.lightWallpaper == true
+          ? LunaColors.ivoryForeground
+          : LunaColors.primaryText;
+    }
     if (LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard) {
       final ColorScheme scheme = Theme.of(context).colorScheme;
       final bool lightBg = LunaColors.isLight(color);
@@ -831,6 +849,7 @@ class LunaBackdropStyle extends InheritedWidget {
   @override
   bool updateShouldNotify(LunaBackdropStyle oldWidget) =>
       solidColor != oldWidget.solidColor ||
+      lightWallpaper != oldWidget.lightWallpaper ||
       adaptiveGlass != oldWidget.adaptiveGlass;
 }
 

@@ -142,11 +142,66 @@ class _MemoryApi extends RustLibApi {
     return vault;
   }
 
+  final previews = <bool>[];
+  final imported = <String>[];
+  @override
+  Future<MemoryPreview> crateApiCharacterMemoryPreviewMemories({
+    required String cardId,
+    required String source,
+    required bool smart,
+  }) async {
+    previews.add(smart);
+    return MemoryPreview(
+      entries: [
+        for (final line in source.split('\n'))
+          PortableMemory(
+            content: line,
+            topic: '',
+            archived: false,
+            importance: 3,
+            phase: '',
+            conflict: line == '新住址' ? '旧住址' : null,
+          ),
+      ],
+      skipped: 0,
+    );
+  }
+
+  @override
+  Future<int> crateApiCharacterMemoryImportMemories({
+    required String cardId,
+    required String today,
+    required List<PortableMemory> entries,
+  }) async {
+    expect(cardId, vault.cardId);
+    imported.addAll(entries.map((e) => e.content));
+    return entries.length;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
+  test(
+    'memory jobs report the stage without logging provider content',
+    () async {
+      addTearDown(LunaDiagnostics.clear);
+      for (final (stage, cause, expected) in [
+        (LunaEvent.memoryObserveFailed, '整理模型返回的格式无效（private）', '模型响应格式无效'),
+        (LunaEvent.groupMemoryObserveFailed, '记忆模型请求失败：private', '模型请求失败'),
+        (LunaEvent.memoryReflectFailed, '本地记忆读写失败：private', '本地记忆读写失败'),
+        (LunaEvent.memoryObserveFailed, 'private', null),
+      ]) {
+        runLunaDetached(Future<void>.error(cause), stage);
+        await Future<void>.delayed(Duration.zero);
+        final entry = LunaDiagnostics.entries.value.first;
+        expect(entry.event, stage);
+        expect(entry.detail, expected);
+      }
+    },
+  );
+
   test('memory history diagnostics keep the Rust bridge error text', () {
     addTearDown(LunaDiagnostics.clear);
     const cause = 'UNIQUE constraint failed: chat_messages.message_id';
@@ -462,7 +517,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已归档'), findsOneWidget);
       expect(find.text('已淡化'), findsNothing);
-      await tester.tap(find.byTooltip('激活记忆'));
+      await tester.tap(find.byTooltip('移出归档'));
       await tester.pumpAndSettle();
       expect(find.text('活跃'), findsOneWidget);
       expect(find.text('已归档'), findsNothing);
@@ -539,6 +594,63 @@ void main() {
     },
   );
 
+  testWidgets(
+    'memory preview is local, leaves conflicts out and commits only on confirmation',
+    (tester) async {
+      final role = _role('transfer_dark', '林舟');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [],
+          recentBackground: const [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(340, 560);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: const CharacterMemoryScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(CharacterMemoryScreen.addButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导入记忆'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '爱吃糖\n新住址');
+      await tester.tap(find.text('智能整理'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.previews, isEmpty);
+      await tester.tap(find.text('预览'));
+      await tester.pumpAndSettle();
+      expect(api.previews, [false]);
+      expect(find.text('已选 1 / 2 条'), findsOneWidget);
+      expect(api.imported, isEmpty);
+      await tester.tap(find.text('爱吃糖'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '喜欢海盐糖');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认导入'));
+      await tester.pumpAndSettle();
+      expect(api.imported, ['喜欢海盐糖']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
   testWidgets('editor scrolls to save with the keyboard open', (tester) async {
     final role = _role('mem_screen_editor', '纸月');
     await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
@@ -551,6 +663,10 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(CharacterMemoryScreen.addButtonKey));
+    await tester.pumpAndSettle();
+    expect(find.text('导入记忆'), findsOneWidget);
+    expect(find.text('导出记忆'), findsOneWidget);
+    await tester.tap(find.text('新增记忆'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '喜欢无糖乌龙茶。');
     tester.view.viewInsets = const FakeViewPadding(bottom: 375);

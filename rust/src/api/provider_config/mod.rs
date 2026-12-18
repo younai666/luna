@@ -13,7 +13,7 @@ mod vault;
 // public DTOs and entry points here while the domains own the implementations.
 pub(crate) use character::{
     all_character_cards_snapshot, character_card_sections, character_reply_context, display_name_for_card,
-    strip_thinking_blocks,
+    new_card_id, strip_thinking_blocks,
 };
 pub(crate) use http::{
     apply_reqwest_auth_headers, block_on_http, elapsed_ms, external_image_http_client,

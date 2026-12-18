@@ -34,6 +34,16 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn voice_history_labels_are_removed_only_from_saved_ai_bubbles() {
+    for (sender, expected) in [("ai", "在呢"), ("user", "[语音] 在呢")] {
+        let row = json!({"id":"m","sender":sender,"text":"[语音] 在呢","voicePath":"sample.wav"});
+        let decoded = decode_payload(row.to_string()).unwrap();
+        assert_eq!(decoded.text, expected);
+        assert_eq!(decoded.voice_path.as_deref(), Some("sample.wav"));
+    }
+}
+
 fn rich_rows() -> Value {
     json!([
         {"id":"msg_1","sender":"user","text":"给你看图 😺","sentAtMs":1710253000000i64,
@@ -447,6 +457,8 @@ fn prefix_matches_restored_turns_and_scopes_quotes_to_their_chat() {
           ('a','owner',10,'{"id":"owner","sender":"user","replyTurnId":"t","replyDeferred":false}'),
           ('a','waiting',20,'{"id":"waiting","sender":"ai","replyTurnId":"t","replyDeferred":true}'),
           ('a','old',30,'{"id":"old","sender":"ai","recall":{"text":"old","atMs":8},"replyDeferred":false}'),
+          ('a','call_7',35,'{"id":"call_7","callId":"call_7","sender":"user","replyDeferred":false}'),
+          ('a','call_8',45,'{"id":"call_8","callId":"call_8","sender":"user","replyDeferred":false}'),
           ('b','private',10,'{"id":"private","sender":"user","replyDeferred":false}');
     "#).unwrap();
     let prefix = db.history_prefix("a".into(), 40).unwrap();
@@ -464,10 +476,18 @@ fn audio_attachments_and_call_lines_survive_reopening_alongside_old_text() {
     let rows = &mut source["messagesByConversation"]["chat_1"];
     rows[0]["voicePath"] = json!("luna_chat_media/chat_1/voice_msg_1.wav");
     rows[2]["callId"] = json!("call_1");
+    rows.as_array_mut().unwrap().push(json!({
+        "id":"call_photo", "sender":"user", "callId":"call_1",
+        "photos":[{"path":"/files/luna_chat_media/chat_1/view.jpg","name":"view.jpg"}]
+    }));
     files.write("chat_history.json",&source);
     drop(files.open());
     let page = files.open().page("chat_1".into(),None,40).unwrap();
     assert_eq!(page.messages[0].voice_path.as_deref(),Some("luna_chat_media/chat_1/voice_msg_1.wav"));
     assert_eq!(page.messages[2].call_id.as_deref(),Some("call_1"));
+    let photo = page.messages.last().unwrap();
+    assert_eq!(photo.call_id.as_deref(), Some("call_1"));
+    assert_eq!(photo.photos[0].name, "view.jpg");
+    assert!(photo.text.is_empty());
     assert!(page.messages[1].voice_path.is_none() && page.messages[1].call_id.is_none());
 }

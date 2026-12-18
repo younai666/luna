@@ -436,3 +436,70 @@ pub(crate) fn share(
     }
     Ok(())
 }
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PortableMemory {
+    pub content: String,
+    pub date: Option<String>,
+    #[serde(default)]
+    pub expires_on: Option<String>,
+    pub importance: u8,
+    pub archived: bool,
+    pub topic: String,
+    pub phase: String,
+    #[serde(skip)]
+    pub conflict: Option<String>,
+}
+
+pub struct MemoryPreview {
+    pub entries: Vec<PortableMemory>,
+    pub skipped: u32,
+}
+
+pub struct MemoryBatch {
+    pub id: String,
+    pub imported: i64,
+    pub count: u32,
+}
+
+pub async fn preview_memories(
+    card_id: String,
+    source: String,
+    smart: bool,
+) -> Result<MemoryPreview, String> {
+    let name = card_name(&card_id)?;
+    let notes = crate::memory::transfer::parse(&card_id, &name, &source, smart).await?;
+    storage()?
+        .preview_notes(&card_id, notes)
+        .map_err(|e| e.to_string())
+}
+
+pub fn import_memories(
+    card_id: String,
+    entries: Vec<PortableMemory>,
+    today: String,
+) -> Result<u32, String> {
+    card_name(&card_id)?;
+    storage()?
+        .import_notes(&card_id, entries, &today, now_ms())
+        .map_err(|e| e.to_string())
+}
+
+pub fn export_memories(card_id: String, plain: bool, today: String) -> Result<String, String> {
+    card_name(&card_id)?;
+    storage()?
+        .export_notes(&card_id, plain, &today)
+        .map_err(|e| e.to_string())
+}
+
+pub fn memory_batches(card_id: String) -> Result<Vec<MemoryBatch>, String> {
+    card_name(&card_id)?;
+    storage()?.batches(&card_id).map_err(|e| e.to_string())
+}
+
+pub fn undo_memory_batch(card_id: String, batch: String) -> Result<u32, String> {
+    card_name(&card_id)?;
+    storage()?
+        .undo_notes(&card_id, &batch, now_ms())
+        .map_err(|e| e.to_string())
+}

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:prism_ui/icons/icons.dart' show Glyph;
 import 'package:flutter/services.dart';
 import 'package:luna/services/luna_voice.dart';
+import 'package:luna/services/luna_photo_picker.dart';
+import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/services/voice_socket.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/luna_chat_engine.dart';
@@ -14,13 +16,6 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_page_route.dart';
-
-String callDuration(Duration elapsed) {
-  String pair(int n) => n.toString().padLeft(2, '0');
-  final time =
-      '${pair(elapsed.inMinutes % 60)}:${pair(elapsed.inSeconds % 60)}';
-  return elapsed.inHours == 0 ? time : '${pair(elapsed.inHours)}:$time';
-}
 
 /// The session lives above the navigator. Popping its page only changes presentation.
 class VoiceCallLayer extends StatefulWidget {
@@ -34,7 +29,13 @@ class VoiceCallLayer extends StatefulWidget {
       return;
     }
     layer.navigator = Navigator.of(context, rootNavigator: true);
-    final call = _Call(engine, card, layer.finish, layer.expand);
+    final call = _Call(
+      engine,
+      card,
+      layer.finish,
+      layer.expand,
+      userInitiated: true,
+    );
     layer.session = call;
     layer.expand();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -175,19 +176,26 @@ class _VoiceCallLayerState extends State<VoiceCallLayer> {
 }
 
 class _Call extends ChangeNotifier {
-  _Call(this.engine, this.card, this.onEnd, this.expand) {
+  _Call(
+    this.engine,
+    this.card,
+    this.onEnd,
+    this.expand, {
+    required this.userInitiated,
+  }) {
     LunaVoice.activeCall = call;
     subscription = LunaVoice.events.stream.listen(event);
   }
   final LunaChatEngine engine;
   final String card;
+  final bool userInitiated;
   final VoidCallback onEnd, expand;
   void warn(String message) => engine.onToast?.call(message, isError: true);
   final call = 'call_${DateTime.now().microsecondsSinceEpoch}';
   final clock = Stopwatch();
   late final StreamSubscription<MethodCall> subscription;
   late final VoiceConfig config = LunaVoice.config.value!;
-  Timer? timer, greeting;
+  Timer? timer, answerTimer;
   bool opening = false, canOverlay = false;
   bool ended = false,
       muted = false,
@@ -198,7 +206,8 @@ class _Call extends ChangeNotifier {
   int? request;
   LiveConversation? live;
   DeepSeekSpeech? speech;
-  bool overlapping = false;
+  bool overlapping = false, speaking = false, sharing = false;
+  final pendingPhotos = <String, LunaEncodedPhoto>{};
   void caption(String text) {
     if (!ended) {
       subtitle = text;
@@ -236,6 +245,7 @@ class _Call extends ChangeNotifier {
           save: (text, user) =>
               engine.appendCallLine(card, call, text, user: user),
           onFailure: fail,
+          onPhotoRejected: () => warn('实时服务未能处理这张照片'),
           onOpeningRejected: () {
             status = '请先开口';
             notifyListeners();
@@ -256,7 +266,7 @@ class _Call extends ChangeNotifier {
       notifyListeners();
       // Leave room for the caller to speak first. Restoring the page never re-arms this.
       if (revision == 0) {
-        greeting = Timer(const Duration(milliseconds: 750), () {
+        answerTimer = Timer(const Duration(milliseconds: 750), () {
           if (live case final session?) {
             session.greet();
           } else {
@@ -307,7 +317,8 @@ class _Call extends ChangeNotifier {
         if (!muted) live?.mic(e.arguments as Uint8List);
       case 'candidate':
         if (muted) return;
-        greeting?.cancel();
+        speaking = true;
+        answerTimer?.cancel();
         overlapping = request != null && !opening;
         if (!overlapping) {
           if (opening) {
@@ -321,7 +332,8 @@ class _Call extends ChangeNotifier {
         }
       case 'speech':
         if (muted) return;
-        greeting?.cancel();
+        speaking = true;
+        answerTimer?.cancel();
         interrupt();
         status = '正在听';
         subtitle = '';
@@ -329,7 +341,8 @@ class _Call extends ChangeNotifier {
       case 'brief':
       case 'utterance':
         if (muted) return;
-        greeting?.cancel();
+        speaking = false;
+        answerTimer?.cancel();
         if (opening) interrupt();
         final token = revision;
         final brief = e.method == 'brief';
@@ -375,17 +388,108 @@ class _Call extends ChangeNotifier {
             : e is String
             ? e
             : '没听清，请再说一遍';
+        if (pendingPhotos.isNotEmpty && e is! StateError) schedulePhotoAnswer();
         notifyListeners();
       }
     }
+  }
+
+  Future<void> sharePhoto(BuildContext context) async {
+    if (sharing || ended) return;
+    final box = context.findRenderObject()! as RenderBox;
+    sharing = true;
+    try {
+      final capture = await showLunaFluidContextMenu<bool>(
+        context,
+        anchor: box.localToGlobal(Offset.zero) & box.size,
+        maxWidth: 160,
+        actions: [
+          LunaFluidMenuAction(
+            value: false,
+            label: '相册',
+            icon: (color) => LunaGlyph.album(color: color, size: 20),
+          ),
+          LunaFluidMenuAction(
+            value: true,
+            label: '拍照',
+            icon: (color) => LunaGlyph.camera(color: color, size: 20),
+          ),
+        ],
+      );
+      if (capture == null || ended) return;
+      final photo = capture
+          ? await LunaPhotoPicker.capturePhoto()
+          : await LunaPhotoPicker.pickPhoto(requireGalleryPermission: true);
+      if (photo == null || ended) return;
+      final session = live;
+      final frame = await LunaPhotoPicker.encodePhotoForVision(
+        photo,
+        compactJpeg: session != null && config.provider == VoiceProvider.ali,
+      );
+      if (ended) return;
+      if (frame == null || frame.base64Data.isEmpty) throw '无法读取这张照片';
+      Future<String> save() =>
+          engine.appendCallLine(card, call, '', user: true, photo: photo);
+      if (session != null) {
+        if (config.provider == VoiceProvider.ali && muted) throw '请先打开麦克风';
+        await session.sharePhoto(frame, () async {
+          await save();
+        });
+        if (!ended && config.provider == VoiceProvider.ali) {
+          engine.onToast?.call('照片会随下一句话发送', isError: false);
+        }
+        return;
+      }
+      answerTimer?.cancel();
+      interrupt();
+      final token = revision;
+      final saved = recognition.then((_) async {
+        if (ended) return;
+        final id = await save();
+        if (ended) return;
+        pendingPhotos[id] = frame;
+        if (current(token) && !speaking) schedulePhotoAnswer();
+      });
+      recognition = saved.catchError((Object _) {
+        if (!ended) warn('通话照片未保存');
+      });
+      await recognition;
+    } catch (e) {
+      if (!ended) {
+        warn(
+          e is String
+              ? e
+              : e is StateError
+              ? '通话照片未保存'
+              : LunaPhotoPicker.errorMessage(e),
+        );
+      }
+    } finally {
+      sharing = false;
+    }
+  }
+
+  // Leave room for speech; an utterance takes over the pending photo.
+  void schedulePhotoAnswer() {
+    final token = revision;
+    answerTimer?.cancel();
+    answerTimer = Timer(const Duration(milliseconds: 500), () {
+      if (current(token)) unawaited(answer(token));
+    });
   }
 
   Future<void> answer(int token, {bool greet = false}) async {
     opening = greet;
     final id = LunaRustBridge.beginRequest();
     request = id;
+    var receivedReply = false;
     try {
-      final history = engine.callHistory(card, call);
+      final history = engine.callHistory(card, call, photos: pendingPhotos);
+      if (pendingPhotos.isNotEmpty &&
+          !history.turns.any((t) => t.images.isNotEmpty)) {
+        pendingPhotos.clear();
+        if (history.turns.isEmpty || history.turns.last.role != 'user') return;
+      }
       final phrases = voiceCallReply(
         opening: greet,
         cardId: card,
@@ -398,19 +502,23 @@ class _Call extends ChangeNotifier {
       if (config.provider == VoiceProvider.deepSeek) {
         final session = speech = DeepSeekSpeech(config, card);
         final heard = await session.play(phrases, (text) {
+          receivedReply = true;
           if (current(token)) caption(text);
         });
         if (current(token)) {
+          pendingPhotos.clear();
           await engine.appendCallLine(card, call, heard, user: false);
         }
       } else {
         await for (final phrase in phrases) {
+          receivedReply = true;
           if (!current(token)) return;
           final bytes = await config.speak(card, phrase);
           if (!current(token)) return;
           caption(phrase);
           final played = await LunaVoice.play(call, bytes);
           if (!played || !current(token)) return;
+          pendingPhotos.clear();
           await engine.appendCallLine(card, call, phrase, user: false);
         }
       }
@@ -418,7 +526,11 @@ class _Call extends ChangeNotifier {
       if (current(token)) {
         await LunaVoice.stop();
         if (current(token)) {
-          status = e is StateError
+          final withPhoto = pendingPhotos.isNotEmpty && !receivedReply;
+          pendingPhotos.clear();
+          status = withPhoto
+              ? '照片未能处理，请检查连接和模型的图片输入支持'
+              : e is StateError
               ? '通话记录未保存'
               : e is String
               ? e
@@ -445,9 +557,10 @@ class _Call extends ChangeNotifier {
     LunaVoice.activeCall = null;
     clock.stop();
     live?.close();
+    pendingPhotos.clear();
     interrupt();
     timer?.cancel();
-    greeting?.cancel();
+    answerTimer?.cancel();
     subscription.cancel();
     if (!native) unawaited(LunaVoice.command('end'));
     dispose();
@@ -456,7 +569,21 @@ class _Call extends ChangeNotifier {
   void hangup({bool native = false}) {
     if (ended) return;
     shutdown(native: native);
+    if (connected) unawaited(saveRecord());
     onEnd();
+  }
+
+  Future<void> saveRecord() async {
+    try {
+      await engine.finishCall(
+        card,
+        call,
+        clock.elapsed,
+        userInitiated: userInitiated,
+      );
+    } on StateError {
+      warn('通话记录未保存');
+    }
   }
 
   Future<void> requestOverlay() async {
@@ -478,6 +605,12 @@ class _Call extends ChangeNotifier {
           speaker = !speaker;
         } else {
           muted = !muted;
+          if (muted && speaking) {
+            speaking = false;
+            if (pendingPhotos.isNotEmpty && request == null) {
+              schedulePhotoAnswer();
+            }
+          }
           if (muted && status == '正在听') status = '';
         }
         notifyListeners();
@@ -583,6 +716,14 @@ class _Call extends ChangeNotifier {
                       muted ? LunaGlyphs.muted : LunaGlyphs.microphone,
                       muted,
                       () => toggle(false),
+                    ),
+                    Builder(
+                      builder: (ctx) => button(
+                        '分享照片',
+                        LunaGlyphs.album,
+                        false,
+                        () => sharePhoto(ctx),
+                      ),
                     ),
                     button('字幕', LunaGlyphs.captions, captions, () {
                       captions = !captions;

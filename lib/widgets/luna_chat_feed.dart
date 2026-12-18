@@ -14,7 +14,6 @@ import 'package:luna/widgets/luna_voice_widgets.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/models/luna_group_mentions.dart';
 import 'package:luna/services/luna_photo_picker.dart';
-import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
@@ -29,6 +28,7 @@ import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_photo_viewer.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
+import 'package:luna/widgets/luna_send_motion.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
@@ -81,6 +81,7 @@ class LunaChatFeed extends StatefulWidget {
     required this.conversationId,
     required this.messages,
     this.inputBarHeightListenable,
+    this.sendMotion,
     this.drawerHeightListenable,
     this.suppressNextEntranceAnimation = false,
     this.conversationEntryMessageId,
@@ -102,6 +103,7 @@ class LunaChatFeed extends StatefulWidget {
     this.localNow = DateTime.now,
   });
 
+  final LunaSendMotion? sendMotion;
   final String? conversationId;
   final List<LunaChatMessage> messages;
   final ValueListenable<double>? inputBarHeightListenable;
@@ -176,8 +178,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   Timer? _midnightTimer;
   double _feedTopPadding = 0;
   double _feedBottomPadding = 0;
-  String _checkedWallpaperPath = '';
-  bool _hasCustomChatWallpaper = false;
   int _quoteJumpGeneration = 0;
   bool _jumpingToQuote = false;
   String? _highlightedQuoteSource;
@@ -187,13 +187,12 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   late final AnimationController _switchController;
   late final CurvedAnimation _switchOpacity;
 
-  double _lastKeyboardInset = 0.0;
-  double _lastVisibleBarHeight = _defaultInputBarHeight;
   bool _pendingScrollReset = false;
   bool _pendingScrollToBottom = false;
   bool _pendingInstantKeyboardFollow = false;
   bool _followExpandingFeed = false;
   bool _isProgrammaticScroll = false;
+  int _scrollEpoch = 0;
   bool _scrollAdjustmentScheduled = false;
   bool _metricScrollScheduled = false;
   bool _catchUpUpdateScheduled = false;
@@ -212,10 +211,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     final now = widget.localNow();
     _localDay = DateUtils.dateOnly(now);
     _scheduleMidnight(now);
-    LunaRustBridge.appearanceConfig.addListener(_handleAppearanceChanged);
-    _syncWallpaperAvailability(
-      LunaRustBridge.appearanceConfig.value.chatBgImagePath,
-    );
     _switchController = AnimationController(
       vsync: this,
       value: widget.messages.isEmpty ? 1.0 : 0.0,
@@ -595,7 +590,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         return;
       }
 
-      if (_pendingInstantKeyboardFollow) {
+      if (_pendingInstantKeyboardFollow ||
+          (_pendingScrollToBottom && MediaQuery.disableAnimationsOf(context))) {
         _pendingInstantKeyboardFollow = false;
         _pendingScrollToBottom = false;
         if (maxExtent > 0.0 && (maxExtent - position.pixels) > 0.5) {
@@ -607,6 +603,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       if (_pendingScrollToBottom) {
         _pendingScrollToBottom = false;
         if (maxExtent > 0.0 && (maxExtent - position.pixels) > 0.5) {
+          final epoch = ++_scrollEpoch;
           _isProgrammaticScroll = true;
           _scrollController
               .animateTo(
@@ -615,6 +612,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
                 curve: Curves.easeOutCubic,
               )
               .whenComplete(() {
+                if (epoch != _scrollEpoch) return;
                 _isProgrammaticScroll = false;
                 if (!mounted ||
                     !_scrollController.hasClients ||
@@ -667,6 +665,8 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         _jumpingToQuote = false;
         _switchController.forward();
       }
+      _scrollEpoch++;
+      _isProgrammaticScroll = false;
       _followExpandingFeed = false;
       _pendingScrollToBottom = false;
       _pendingInstantKeyboardFollow = false;
@@ -702,34 +702,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     return false;
   }
 
-  void _handleAppearanceChanged() {
-    _syncWallpaperAvailability(
-      LunaRustBridge.appearanceConfig.value.chatBgImagePath,
-    );
-    setState(() {});
-  }
-
-  void _syncWallpaperAvailability(String path) {
-    if (_checkedWallpaperPath == path) return;
-    _checkedWallpaperPath = path;
-    if (path.isEmpty) {
-      if (_hasCustomChatWallpaper) {
-        if (mounted) {
-          setState(() => _hasCustomChatWallpaper = false);
-        } else {
-          _hasCustomChatWallpaper = false;
-        }
-      }
-      return;
-    }
-    File(path).exists().then((bool exists) {
-      if (!mounted || _checkedWallpaperPath != path) return;
-      if (_hasCustomChatWallpaper != exists) {
-        setState(() => _hasCustomChatWallpaper = exists);
-      }
-    });
-  }
-
   void _scheduleMidnight(DateTime now) {
     _midnightTimer?.cancel();
     final nextMidnight = DateTime(now.year, now.month, now.day + 1);
@@ -758,7 +730,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     WidgetsBinding.instance.removeObserver(this);
     widget.groupController?._feed = null;
     _midnightTimer?.cancel();
-    LunaRustBridge.appearanceConfig.removeListener(_handleAppearanceChanged);
     _quoteHighlightTimer?.cancel();
     _switchOpacity.dispose();
     _switchController.dispose();
@@ -867,7 +838,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         canvas: canvas,
         bottomBarHeight: geometry.barHeight,
         bottomBarMargin: geometry.barBottomSpacing,
-        hasWallpaper: _hasCustomChatWallpaper,
+        hasWallpaper: LunaBackdropStyle.hasWallpaperOf(context),
         child: child,
       ),
     );
@@ -892,7 +863,6 @@ class _LunaChatFeedState extends State<LunaChatFeed>
             final drawer = widget.drawerHeightListenable?.value ?? 0.0;
             final geometry = (
               safeTop: safe.top,
-              keyboardInset: math.max(keyboard, drawer),
               barBottomSpacing: lunaComposerBottomSpacing(
                 safe.bottom,
                 keyboard,
@@ -911,42 +881,34 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   }
 
   void _updateScrollGeometry(_ComposerGeometry geometry) {
-    final keyboardInset = geometry.keyboardInset;
-    final canFollowGeometry =
-        _canFollowNewReply &&
-        (widget.groupController == null || _unseenGroupMessages.isEmpty);
-    if (!_jumpingToQuote &&
-        canFollowGeometry &&
-        keyboardInset > _lastKeyboardInset + 1.0) {
+    final bottom =
+        geometry.barBottomSpacing + geometry.barHeight + _bottomFeedClearance;
+    // The IME and AnimatedSize are already moving. Do not start a second
+    // animation every frame or drag the reader away from an older message.
+    if (_feedBottomPadding != 0 &&
+        bottom > _feedBottomPadding + .5 &&
+        widget.messages.isNotEmpty &&
+        !_jumpingToQuote &&
+        _scrollController.hasClients &&
+        !_pendingScrollToBottom &&
+        !_isProgrammaticScroll &&
+        _unseenGroupMessages.isEmpty) {
       final position = _scrollController.position;
-      _followExpandingFeed = true;
-      if (!position.hasContentDimensions || position.extentAfter <= 120.0) {
+      if (position.hasContentDimensions &&
+          !position.isScrollingNotifier.value &&
+          position.extentAfter <= 16) {
         _pendingInstantKeyboardFollow = true;
-      } else {
-        _pendingScrollToBottom = true;
+        _followExpandingFeed = true;
+        _scheduleScrollAdjustment();
       }
-      _scheduleScrollAdjustment();
     }
-    _lastKeyboardInset = keyboardInset;
-    final visibleBarHeight = geometry.barHeight;
-    if (!_jumpingToQuote &&
-        canFollowGeometry &&
-        visibleBarHeight > _lastVisibleBarHeight + 1.0 &&
-        widget.messages.isNotEmpty) {
-      _pendingScrollToBottom = true;
-      _followExpandingFeed = true;
-      _scheduleScrollAdjustment();
-    }
-    _lastVisibleBarHeight = visibleBarHeight;
     _feedTopPadding = geometry.safeTop + _topControlsClearance;
-    _feedBottomPadding =
-        geometry.barBottomSpacing + visibleBarHeight + _bottomFeedClearance;
+    _feedBottomPadding = bottom;
   }
 }
 
 typedef _ComposerGeometry = ({
   double safeTop,
-  double keyboardInset,
   double barBottomSpacing,
   double barHeight,
 });

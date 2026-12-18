@@ -238,7 +238,7 @@ class LunaGroupChats extends ChangeNotifier {
     if (_disposed || _resetting.contains(id)) return;
     runLunaDetached(
       LunaGroupBridge.observeMemory(id, flush: flush),
-      LunaEvent.memoryFailed,
+      LunaEvent.groupMemoryObserveFailed,
     );
   }
 

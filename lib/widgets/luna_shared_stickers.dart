@@ -45,9 +45,8 @@ class LunaSharedStickers {
             child: LunaWallpaperAvailability(
               path: wallpaper,
               builder: (surfaceContext, existing) {
-                final prism.ColorScheme scheme = prism.Theme.of(
-                  surfaceContext,
-                ).colorScheme;
+                final prism.ColorScheme scheme = prism.Theme.of(surfaceContext)
+                    .colorScheme;
                 return LunaBackdropStyle(
                   solidColor: existing == null ? canvas : null,
                   child: LunaSurface(
@@ -76,7 +75,7 @@ class LunaSharedStickers {
                         LunaSettingsRow(
                           icon: (color) =>
                               LunaGlyph.album(size: 20, color: color),
-                          title: '存到表情集',
+                          title: '存到角色表情',
                           showChevron: false,
                           onTap: () =>
                               Navigator.of(popup).pop(LunaStickerLibrary.ai),

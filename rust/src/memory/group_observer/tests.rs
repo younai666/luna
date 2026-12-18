@@ -128,6 +128,7 @@ fn flush_grounds_output_and_fans_out_to_participants_without_touching_dm() {
     let result = plan.validate(r#"{
         "facts":[
           {"ref":"m1","quote":"我每周日都跑步。","text":"每周日跑步。","topic":"每周日跑步","importance":4},
+          {"ref":"m1","quote":"我每周日都跑步。","text":"每周日跑步已经中彩票。","topic":"跑步中奖","importance":4},
           {"ref":"m1","quote":"我中彩票。","text":"中了彩票。","topic":"中奖","importance":4},
           {"ref":"m4","quote":"用户已经中彩票。","text":"中了彩票。","topic":"中奖","importance":4},
           {"ref":"m5","quote":"晚安。","text":"已经入睡。","topic":"入睡","importance":4},
@@ -414,6 +415,38 @@ fn grounded_group_answers_and_directed_preferences_have_distinct_recipients() {
     let vault = store.vault("a", "林", "2026-12-08").unwrap();
     let dinner = vault.entries.iter().find(|note| note.content == "晚饭吃了面条和白菜").unwrap();
     assert_eq!(dinner.content, dinner.editable_content);
+}
+
+#[test]
+fn overnight_relation_requires_a_new_direct_reply_and_live_evidence() {
+    for withdraw in [false, true] {
+        let (_temp, store) = Fixture::new();
+        store.write_with(|tx| {
+            row(tx, 1, Some("b"), "明天跑步我来提醒。", None, false)?;
+            row(tx, 2, Some("b"), "晚饭吃面。", None, false)?;
+            tx.execute("UPDATE group_messages SET local_date='2026-12-07'", [])?;
+            tx.execute("UPDATE chat_groups SET observed_position=2", [])?;
+            row(tx, 3, Some("a"), "跑步还真没忘，谢啦。", Some("raw_1"), false)?;
+            row(tx, 4, None, "我每周日都去游泳。", None, false)
+        }).unwrap();
+        let plan = GroupPlan::load(&store, GROUP, true, AT).unwrap().unwrap();
+        assert_eq!(plan.call().unwrap().data["new_messages"][0]["reply_to"], "m1");
+        let observed = plan.validate(r#"{"relations":[
+            {"from":"p2","to":"p1","impression":"喜欢跑步","refs":["m1","m3"]},
+            {"from":"p1","to":"p2","impression":"晚饭吃面","refs":["m2","m3"]},
+            {"from":"p1","to":"p2","impression":"记得提醒跑步","refs":["m1","m3"]}
+        ]}"#).unwrap();
+        assert_eq!(observed.relations.len(), 1);
+        assert_eq!(observed.relations[0].impression, "记得提醒跑步");
+        if withdraw {
+            store.write_with(|tx| {
+                tx.execute("UPDATE group_messages SET recalled=1 WHERE position=1", [])?;
+                Ok(())
+            }).unwrap();
+        }
+        plan.commit(&store, observed, AT+100, None).unwrap();
+        assert_eq!(read::<usize>(&store, "SELECT count(*) FROM group_member_relations"), usize::from(!withdraw));
+    }
 }
 
 #[test]

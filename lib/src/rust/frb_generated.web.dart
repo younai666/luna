@@ -15,6 +15,7 @@ import 'api/group_chat.dart';
 import 'api/image_generation.dart';
 import 'api/luna_core.dart';
 import 'api/moments.dart';
+import 'api/play.dart';
 import 'api/private_chat.dart';
 import 'api/proactive.dart';
 import 'api/provider_config.dart';
@@ -427,6 +428,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<GroupSummaryDto> dco_decode_list_group_summary_dto(dynamic raw);
 
   @protected
+  List<MemoryBatch> dco_decode_list_memory_batch(dynamic raw);
+
+  @protected
   List<MemoryEntryDto> dco_decode_list_memory_entry_dto(dynamic raw);
 
   @protected
@@ -451,6 +455,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<int?> dco_decode_list_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  List<PlayHeadDto> dco_decode_list_play_head_dto(dynamic raw);
+
+  @protected
+  List<PlayLineDto> dco_decode_list_play_line_dto(dynamic raw);
+
+  @protected
+  List<PortableMemory> dco_decode_list_portable_memory(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -542,6 +555,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MemoryActivation dco_decode_memory_activation(dynamic raw);
 
   @protected
+  MemoryBatch dco_decode_memory_batch(dynamic raw);
+
+  @protected
   MemoryCheckpointDto dco_decode_memory_checkpoint_dto(dynamic raw);
 
   @protected
@@ -555,6 +571,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryMaintenanceDto dco_decode_memory_maintenance_dto(dynamic raw);
+
+  @protected
+  MemoryPreview dco_decode_memory_preview(dynamic raw);
 
   @protected
   ModelCatalogEntry dco_decode_model_catalog_entry(dynamic raw);
@@ -739,6 +758,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PersonaLibraryDto dco_decode_persona_library_dto(dynamic raw);
+
+  @protected
+  PlayDto dco_decode_play_dto(dynamic raw);
+
+  @protected
+  PlayHeadDto dco_decode_play_head_dto(dynamic raw);
+
+  @protected
+  PlayLineDto dco_decode_play_line_dto(dynamic raw);
+
+  @protected
+  PortableMemory dco_decode_portable_memory(dynamic raw);
 
   @protected
   PrivateChatBatchDto dco_decode_private_chat_batch_dto(dynamic raw);
@@ -1362,6 +1393,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<MemoryBatch> sse_decode_list_memory_batch(SseDeserializer deserializer);
+
+  @protected
   List<MemoryEntryDto> sse_decode_list_memory_entry_dto(
     SseDeserializer deserializer,
   );
@@ -1394,6 +1428,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<int?> sse_decode_list_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  List<PlayHeadDto> sse_decode_list_play_head_dto(SseDeserializer deserializer);
+
+  @protected
+  List<PlayLineDto> sse_decode_list_play_line_dto(SseDeserializer deserializer);
+
+  @protected
+  List<PortableMemory> sse_decode_list_portable_memory(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -1507,6 +1552,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MemoryActivation sse_decode_memory_activation(SseDeserializer deserializer);
 
   @protected
+  MemoryBatch sse_decode_memory_batch(SseDeserializer deserializer);
+
+  @protected
   MemoryCheckpointDto sse_decode_memory_checkpoint_dto(
     SseDeserializer deserializer,
   );
@@ -1528,6 +1576,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MemoryMaintenanceDto sse_decode_memory_maintenance_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MemoryPreview sse_decode_memory_preview(SseDeserializer deserializer);
 
   @protected
   ModelCatalogEntry sse_decode_model_catalog_entry(
@@ -1748,6 +1799,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PersonaLibraryDto sse_decode_persona_library_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  PlayDto sse_decode_play_dto(SseDeserializer deserializer);
+
+  @protected
+  PlayHeadDto sse_decode_play_head_dto(SseDeserializer deserializer);
+
+  @protected
+  PlayLineDto sse_decode_play_line_dto(SseDeserializer deserializer);
+
+  @protected
+  PortableMemory sse_decode_portable_memory(SseDeserializer deserializer);
 
   @protected
   PrivateChatBatchDto sse_decode_private_chat_batch_dto(
@@ -2562,6 +2625,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_memory_batch(
+    List<MemoryBatch> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_memory_entry_dto(
     List<MemoryEntryDto> self,
     SseSerializer serializer,
@@ -2603,6 +2672,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_opt_box_autoadd_u_32(
     List<int?> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_play_head_dto(
+    List<PlayHeadDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_play_line_dto(
+    List<PlayLineDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_portable_memory(
+    List<PortableMemory> self,
     SseSerializer serializer,
   );
 
@@ -2751,6 +2838,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_memory_batch(MemoryBatch self, SseSerializer serializer);
+
+  @protected
   void sse_encode_memory_checkpoint_dto(
     MemoryCheckpointDto self,
     SseSerializer serializer,
@@ -2779,6 +2869,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     MemoryMaintenanceDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_memory_preview(MemoryPreview self, SseSerializer serializer);
 
   @protected
   void sse_encode_model_catalog_entry(
@@ -3050,6 +3143,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_persona_library_dto(
     PersonaLibraryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_play_dto(PlayDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_play_head_dto(PlayHeadDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_play_line_dto(PlayLineDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_portable_memory(
+    PortableMemory self,
     SseSerializer serializer,
   );
 

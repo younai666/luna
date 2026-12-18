@@ -25,6 +25,7 @@ import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_top_status_pill.dart';
+import 'package:luna/widgets/luna_wallpaper_availability.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 
 const _allCustomMask =
@@ -200,6 +201,99 @@ double _contrast(Color foreground, Color background) {
 }
 
 void main() {
+  test('wallpaper contrast follows visible cover and local variation', () {
+    LunaWallpaperLight sample(
+      int Function(int x, int y) gray, {
+      double aspect = 1,
+    }) {
+      final pixels = Uint8List(48 * 48 * 4);
+      for (var i = 0; i < 48 * 48; i++) {
+        final value = gray(i % 48, i ~/ 48);
+        pixels.fillRange(i * 4, i * 4 + 3, value);
+        pixels[i * 4 + 3] = 255;
+      }
+      return LunaWallpaperLight.fromPixels(
+        pixels,
+        aspect,
+        const Size(400, 800),
+        Colors.black,
+      );
+    }
+
+    final bright = sample((x, y) => x >= 18 && x < 30 ? 255 : 0, aspect: 2);
+    expect(bright.light, isTrue);
+    expect(bright.scrim.colors.first.a, lessThan(.1));
+    final dark = sample((x, y) => 15);
+    expect(dark.light, isFalse);
+    expect(dark.scrim.colors.last.a, lessThan(.1));
+    final split = sample((x, y) => y < 16 ? 255 : 10);
+    expect(split.light, isFalse);
+    expect(split.scrim.colors.first.a, greaterThan(split.scrim.colors.last.a));
+    expect(
+      _contrast(
+        LunaColors.primaryText,
+        Color.alphaBlend(split.scrim.colors.first, Colors.white),
+      ),
+      greaterThan(4.5),
+    );
+    final busy = sample((x, y) => x.isEven ? 255 : 0);
+    expect(
+      busy.scrim.colors.first.a,
+      greaterThan(sample((x, y) => 128).scrim.colors.first.a),
+    );
+  });
+
+  testWidgets(
+    'chat wallpaper changes ink without replacing the chat or changing custom fills',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('luna_light_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/light.png');
+      await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawColor(Colors.white, BlendMode.src);
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(128, 96);
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await file.writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+        picture.dispose();
+      });
+      const key = Key('wallpaper_child');
+      Future<void> show(String path) => tester.pumpWidget(
+        MaterialApp(
+          home: LunaPageBackdrop(
+            preview: _retired.copyWith(
+              chatBgImagePath: path,
+              surfaceStyle: 'liquid_glass',
+            ),
+            isChat: true,
+            child: const SizedBox(key: key),
+          ),
+        ),
+      );
+      await show(file.path);
+      final child = tester.element(find.byKey(key));
+      await _waitForWallpapers(tester, 1);
+      expect(LunaBackdropStyle.hasWallpaperOf(child), isTrue);
+      expect(
+        LunaBackdropStyle.pageForegroundOf(child),
+        LunaColors.ivoryForeground,
+      );
+      expect(LunaBackdropStyle.glassToneOf(child), LunaGlassTone.light);
+      expect(_systemIcons(tester), Brightness.dark);
+      expect(
+        LunaThemeScope.of(child).userBubbleColor.toARGB32(),
+        _retired.userBubbleColor,
+      );
+      await show('${file.path}.missing');
+      await _waitForWallpapers(tester, 0);
+      expect(tester.element(find.byKey(key)), same(child));
+      expect(LunaBackdropStyle.hasWallpaperOf(child), isFalse);
+      expect(_systemIcons(tester), Brightness.light);
+    },
+  );
+
   testWidgets('status pill resizes while the group is still typing', (
     tester,
   ) async {

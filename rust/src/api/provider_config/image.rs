@@ -167,16 +167,14 @@ pub(super) fn fetch_image_models(
     let (status_code, latency_ms, result) =
         request_model_catalog(protocol.as_base_api_protocol(), &endpoint, &secret);
     match result {
-        Ok(models) => {
-            let primary_model = models[0].id.clone();
-            model_catalog_success(
-                status_code,
-                latency_ms,
-                models.len() as u32,
-                models,
-                primary_model,
-            )
-        }
+        // A model directory does not describe image output capabilities.
+        Ok(models) => model_catalog_success(
+            status_code,
+            latency_ms,
+            models.len() as u32,
+            models,
+            String::new(),
+        ),
         Err(message) => {
             let current = load_image_provider_config(card_id);
             FetchModelsResultDto {
@@ -251,7 +249,7 @@ pub(super) fn test_image_provider_connection(
                     let parsed = parse_models_response(protocol.as_base_api_protocol(), &json);
                     if !clean_model.is_empty() && parsed.iter().any(|m| m.id == clean_model) {
                         format!(
-                            "{} 鉴权通过，已确认生图模型 {} 可用 (HTTP {status})",
+                            "{} 已连接，目录中找到模型 {} (HTTP {status})",
                             protocol.display_name(),
                             clean_model
                         )

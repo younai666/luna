@@ -17,6 +17,7 @@ const CHAT: &str = "chat_50";
 const MAX_RECALL: usize = 5;
 const LIMIT: u32 = 200_000;
 
+mod dream;
 mod group_recall;
 
 struct Fixture(PathBuf);
@@ -3368,4 +3369,167 @@ fn old_shared_experience_survives_chatter_but_not_a_correction_or_archive() {
     assert!(!lines().contains("一起画了纸灯"));
     store.write_with(|tx| {tx.execute_batch("UPDATE memories SET topic='t48' WHERE note_id='n48'; UPDATE memories SET archived=1 WHERE note_id='n1';")?;Ok(())}).unwrap();
     assert!(!lines().contains("一起画了纸灯"));
+}
+
+#[tokio::test]
+async fn transfer_round_trip_is_scoped_reversible_and_atomic() {
+    use super::transfer::parse;
+    let f = Fixture::new();
+    let store = f.open();
+    let today = "2026-12-15";
+    let entries = parse(
+        CARD,
+        "月",
+        "# 记忆\n- 我们相识于 2020-01-01。\n1. 用户爱喝乌龙茶。\n用户爱喝乌龙茶。",
+        false,
+    )
+    .await
+    .unwrap();
+    let preview = store.preview_notes(CARD, entries.clone()).unwrap();
+    assert_eq!(preview.skipped, 1);
+    let mut invalid = entries.clone();
+    invalid[1].importance = 0;
+    assert!(store.import_notes(CARD, invalid, today, 1).is_err());
+    assert_eq!(store.count_entries(CARD).unwrap(), 0);
+    assert_eq!(
+        store.import_notes(CARD, entries.clone(), today, 2).unwrap(),
+        2
+    );
+    assert_eq!(store.import_notes(CARD, entries, today, 3).unwrap(), 0);
+    let ctx = store.context(CARD, None, 0, today, "在吗").unwrap();
+    assert!(ctx.recent_background.join("").contains("我们相识"));
+    assert!(!store
+        .context("other", None, 0, today, "在吗")
+        .unwrap()
+        .recent_background
+        .join("")
+        .contains("我们相识"));
+    let data = store.export_notes(CARD, false, today).unwrap();
+    let notes = parse(CARD, "月", &data, false).await.unwrap();
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().any(|n| n.date.is_none()));
+    let b = store.batches(CARD).unwrap().remove(0);
+    let vault = store.vault(CARD, "月", today).unwrap();
+    let tea = vault
+        .entries
+        .iter()
+        .find(|n| n.content.contains("乌龙茶"))
+        .unwrap();
+    store
+        .save_note(CARD, Some(&tea.id), "改喝白茶", 3, false, today, 4)
+        .unwrap();
+    assert_eq!(store.undo_notes("other", &b.id, 5).unwrap(), 0);
+    assert_eq!(store.undo_notes(CARD, &b.id, 6).unwrap(), 1);
+    assert_eq!(store.export_notes(CARD, true, today).unwrap(), "改喝白茶");
+    assert!(store.batches(CARD).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn transfer_accepts_lore_not_transcripts_or_directives() {
+    use super::transfer::parse;
+    for text in [
+        r#"[{"role":"user","content":"hi"}]"#,
+        r#"{"messages":[]}"#,
+        "[[STATE:hello]]",
+        "<system>hello",
+    ] {
+        assert!(parse(CARD, "月", text, false).await.is_err());
+    }
+    let notes = parse(
+        CARD,
+        "月",
+        r#"{"entries":{"0":{"key":["茶"],"content":"喜欢红茶","disable":true}}}"#,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(notes[0].archived);
+}
+
+#[tokio::test]
+async fn transfer_yields_to_later_grounded_updates() {
+    let f = Fixture::new();
+    let store = f.open();
+    let raw = r#"[{"content":"目前在东京做独立开发。","topic":"工作地点"}]"#;
+    let notes = super::transfer::parse(CARD, "月", raw, false)
+        .await
+        .unwrap();
+    store.import_notes(CARD, notes, TODAY, 1).unwrap();
+    append(
+        &store,
+        CHAT,
+        CARD,
+        exchange(1, "我搬家去大阪做独立开发了。", TODAY),
+        11_000,
+    );
+    let plan = incremental(&store, CHAT, TODAY);
+    let old = &plan.topics[0].id;
+    let replacement = json!({"kind":"fact","user":"u1.1","text":"搬到大阪做独立开发。","topic":"工作地点","new_value":"大阪","replaces":old,"importance":4});
+    batch(&store, &plan, json!([replacement]), json!([]));
+    let export = store.export_notes(CARD, true, TODAY).unwrap();
+    assert!(
+        export.contains("大阪") && !export.contains("东京"),
+        "{export}"
+    );
+}
+
+#[tokio::test]
+async fn transfer_large_batch_keeps_context_bounded() {
+    let f = Fixture::new();
+    let store = f.open();
+    let source = (0..10_000)
+        .map(|i| format!("用户喜欢看第{i}册风景画册"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let notes = super::transfer::parse(CARD, "月", &source, false)
+        .await
+        .unwrap();
+    assert_eq!(store.import_notes(CARD, notes, TODAY, 5).unwrap(), 10_000);
+    let context = store
+        .context(CARD, None, 0, TODAY, "还记得我喜欢的风景画册吗")
+        .unwrap();
+    assert!(!context.observations.is_empty());
+    assert!(context.observations.len() <= MAX_RECALL);
+    assert!(context.recent_background.is_empty());
+    let batch = &store.batches(CARD).unwrap()[0];
+    assert_eq!(store.undo_notes(CARD, &batch.id, 8).unwrap(), 10_000);
+    assert_eq!(store.count_entries(CARD).unwrap(), 0);
+}
+
+#[test]
+fn role_embellishment_is_not_evidence_about_the_user() {
+    let f = Fixture::new();
+    let store = f.open();
+    let mut messages = transcript(1, "我们在白沙湾一起捡过贝壳。", "贝壳都堆在蓝鲸号柜台后面。", TODAY);
+    messages.extend(transcript(2, "我爱看海。", "我们一起在蓝鲸号听过海浪。", TODAY));
+    messages.extend(exchange(3, "蓝鲸号的海浪很轻。", TODAY));
+    append(&store, CHAT, CARD, messages, 100_000);
+    let plan = incremental(&store, CHAT, TODAY);
+    let result = plan.input().validate(&json!({"entries":[
+        {"kind":"shared","user":"u1.1","role":"a2.1","topic":"白沙湾捡贝壳","importance":5,"phase":"bond","entities":["白沙湾","蓝鲸号"]},
+        {"kind":"fact","user":"u1.1","topic":"贝壳","text":"贝壳放在蓝鲸号柜台。","importance":4},
+        {"kind":"shared","user":"u5.1","role":"a4.1","topic":"听海浪","importance":5},
+        {"kind":"self_event","role":"a4.1","topic":"听海浪","text":"在蓝鲸号听过海浪。","importance":4}
+    ]}).to_string()).unwrap();
+    assert_eq!(result.notes.len(), 1, "{:?}", result.notes);
+    assert_eq!(result.notes[0].entities, ["白沙湾"]);
+    store.commit_observation(&plan, result, now_ms(), None).unwrap();
+    let portrait = store.portrait(CARD, TODAY, false, true).unwrap().unwrap();
+    let call = portrait.call().data.to_string();
+    assert!(call.contains("贝壳") && !call.contains("柜台"));
+    let check = |text| portrait.validate(&json!({"refs":[portrait.notes[0].id],"impression":text}).to_string());
+    assert!(check("想到白沙湾的贝壳就开心。").is_ok());
+    assert!(check("想起我们把贝壳堆在蓝鲸号的柜台。").is_err());
+    let ctx = store.context(CARD, Some(CHAT), 0, TODAY, "捡过贝壳吗").unwrap();
+    assert!(!ctx.recent_background.join("").contains("柜台"));
+    assert!(!ctx.observations.join("").contains("柜台"));
+}
+
+#[tokio::test]
+async fn mentions_are_not_relationships() {
+    let raw = "我们公司今天搬家了。\n他们两人是恋人。\n如果我们在一起就好了。\n我们不是夫妻。";
+    let notes = super::transfer::parse(CARD, "月", raw, false).await.unwrap();
+    assert!(notes.iter().all(|n| n.phase.is_empty() && n.importance == 3));
+    let shared = super::transfer::parse(CARD, "月", "我们一起看了部不太好看的电影。", false).await.unwrap();
+    assert_eq!(shared[0].phase, "bond");
 }

@@ -262,7 +262,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
       return '对方撤回了一条消息';
     }
     if (message.voicePath != null) return '[语音]';
-    if (message.callId != null) return '[语音通话]';
+    if (message.callId != null && !message.hasPhotos) return '[语音通话]';
     final cleanText = message.text.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (cleanText.isNotEmpty) return cleanText;
     if (message.hasSticker) return '[表情包]';

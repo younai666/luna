@@ -37,6 +37,12 @@ enum LunaEvent {
   storageFailed('存储', '会话存储操作失败', warning: true),
   vaultFailed('存储', '密钥库操作失败', warning: true),
   memoryFailed('记忆', '角色记忆操作失败', warning: true),
+  memoryReadFailed('记忆', '记忆读取失败', warning: true),
+  memoryWriteFailed('记忆', '记忆更新失败', warning: true),
+  memoryRecallFailed('记忆', '记忆召回失败', warning: true),
+  memoryObserveFailed('记忆', '私聊记忆提取失败', warning: true),
+  groupMemoryObserveFailed('记忆', '群聊记忆提取失败', warning: true),
+  memoryReflectFailed('记忆', '核心印象整理失败', warning: true),
   compactionFailed('对话', '上下文整理失败', warning: true),
   backgroundFailed('应用', '后台操作失败', warning: true),
   current('更新', '当前版本已是最新'),
@@ -175,6 +181,20 @@ class LunaDiagnostics {
     message.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' ').runes.take(160),
   );
 
+  // Never include model output, serde excerpts or credentials in diagnostics.
+  static String? memoryFailureReason(Object error) {
+    final cause = switch (error) {
+      String message => message,
+      AnyhowException(:final message) => message,
+      _ => '',
+    };
+    if (cause.startsWith('整理模型返回的格式无效')) return '模型响应格式无效';
+    if (cause.startsWith('记忆模型请求失败：')) return '模型请求失败';
+    if (cause.startsWith('本地记忆读写失败：')) return '本地记忆读写失败';
+    if (cause.startsWith('核心印象')) return '核心印象依据校验失败';
+    return null;
+  }
+
   static void recordMemoryHistoryFailure(Object error) {
     final cause = switch (error) {
       String message => message,
@@ -281,7 +301,16 @@ void runLunaDetached(Future<dynamic> task, LunaEvent failure) {
     task.then<void>(
       (_) {},
       onError: (Object error, StackTrace trace) {
-        LunaDiagnostics.record(failure);
+        LunaDiagnostics.record(
+          failure,
+          detail: switch (failure) {
+            LunaEvent.memoryObserveFailed ||
+            LunaEvent.groupMemoryObserveFailed ||
+            LunaEvent.memoryReflectFailed =>
+              LunaDiagnostics.memoryFailureReason(error),
+            _ => null,
+          },
+        );
       },
     ),
   );

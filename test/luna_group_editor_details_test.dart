@@ -4,10 +4,12 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show SemanticsProperties;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
-    show PlatformInt64Util;
+    show PlatformInt64, PlatformInt64Util;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luna/screens/luna_group_details_screen.dart';
+import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/screens/luna_group_editor_screen.dart';
+import 'package:luna/screens/luna_group_search_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_group_chats.dart';
@@ -71,10 +73,43 @@ GroupDetailsDto _group(
 );
 
 class _GroupApi extends RustLibApi {
+  ProactiveGroupConfigDto _config(bool enabled) => ProactiveGroupConfigDto(
+    groupId: _groupId,
+    enabled: enabled,
+    dailyTargetWaves: 1,
+    unreadBackoffLimit: 2,
+    consecutiveUnread: 0,
+    sentTodayCount: 0,
+    pausedForUnread: false,
+  );
+
+  @override
+  Future<List<ProactiveGroupConfigDto>>
+  crateApiProactiveListProactiveGroupConfigs({
+    required PlatformInt64 nowMs,
+    required int localOffsetMinutes,
+  }) async => [_config(true)];
+
+  @override
+  Future<ProactiveGroupConfigDto> crateApiProactiveSetGroupProactiveEnabled({
+    required String groupId,
+    required bool enabled,
+    required PlatformInt64 nowMs,
+    required int localOffsetMinutes,
+  }) async => _config(enabled);
+
   GroupDetailsDto current = _group([
     _member('role_1', '角色一'),
     _member('role_2', '角色二'),
   ]);
+  @override
+  Future<List<GroupMessageDto>> crateApiGroupChatSearchGroupMessagesFiltered({
+    required String groupId,
+    required String query,
+    String? senderCardId,
+    required int limit,
+  }) async => [];
+
   List<GroupMemberInput>? createdMembers;
   final removed = <String>[];
   final actions = <String>[];
@@ -236,6 +271,84 @@ void main() {
     });
   });
 
+  testWidgets('proactive summary tracks group-only, mixed and deleted groups', (
+    tester,
+  ) async {
+    final roles = LunaRustBridge.proactiveConfigs;
+    final oldRoles = roles.value;
+    final oldGroups = LunaGroupBridge.enabledProactiveGroups.value;
+    addTearDown(() {
+      roles.value = oldRoles;
+      LunaGroupBridge.enabledProactiveGroups.value = oldGroups;
+    });
+    roles.value = const [];
+    final now = DateTime.now();
+    LunaGroupBridge.enabledProactiveGroups.value = null;
+    await _open<void>(
+      tester,
+      const SettingsScreen(embeddedInTab: true),
+      (_) {},
+    );
+    expect(find.text('已开启 1 个'), findsOneWidget);
+    await LunaGroupBridge.setProactiveEnabled(_groupId, false, now);
+    await tester.pump();
+    expect(find.text('已关闭'), findsOneWidget);
+    roles.value = const [
+      LunaProactiveRoleConfig(cardId: 'role_1', enabled: true),
+    ];
+    await LunaGroupBridge.setProactiveEnabled(_groupId, true, now);
+    await tester.pump();
+    expect(find.text('已开启 2 个'), findsOneWidget);
+    final storage = Directory.systemTemp.createTempSync(
+      'luna_proactive_group_',
+    );
+    LunaChatStorage.storageDirOverride = storage.path;
+    addTearDown(() async {
+      LunaChatStorage.resetForTest();
+      await storage.delete(recursive: true);
+    });
+    await tester.runAsync(() => LunaGroupBridge.delete(_groupId));
+    await tester.pump();
+    expect(find.text('已开启 1 个'), findsOneWidget);
+  });
+
+  testWidgets('group search only shows an empty result after a query', (
+    tester,
+  ) async {
+    await _open<String>(
+      tester,
+      LunaGroupSearchScreen(details: api.current),
+      (_) {},
+    );
+    final input = find.byKey(LunaGroupSearchScreen.inputKey);
+    await tester.enterText(input, '没有的词');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('没有找到消息'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到消息'), findsOneWidget);
+    await tester.enterText(input, ' ');
+    await tester.pumpAndSettle();
+    expect(find.text('查找聊天记录'), findsOneWidget);
+  });
+
+  testWidgets('one role can add another without losing the group draft', (
+    tester,
+  ) async {
+    _enableRoles(1);
+    await _open<GroupDetailsDto>(
+      tester,
+      const LunaGroupEditorScreen.create(),
+      (_) {},
+    );
+    await tester.enterText(find.byKey(LunaGroupEditorScreen.nameKey), '喝茶');
+    expect(find.text('添加角色'), findsOneWidget);
+    _enableRoles(2);
+    await tester.pumpAndSettle();
+    expect(find.text('添加角色'), findsNothing);
+    expect(find.text('喝茶'), findsOneWidget);
+  });
+
   testWidgets(
     'group picker enforces 2 to 10 roles and uses the active accent',
     (tester) async {
@@ -310,10 +423,7 @@ void main() {
       LunaGroupDetailsScreen(details: api.current, groups: groups),
       (result) => deleted = result,
     );
-    expect(
-      _semantics(tester, LunaGroupDetailsScreen.removeKey).enabled,
-      isFalse,
-    );
+    expect(find.byKey(LunaGroupDetailsScreen.removeKey), findsNothing);
     await tester.tap(find.byKey(LunaGroupDetailsScreen.addKey));
     await tester.pumpAndSettle();
     expect(find.text('角色1'), findsNothing);
@@ -323,7 +433,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(groups.detailsFor(_groupId)!.members, hasLength(3));
     expect(find.text('角色3'), findsOneWidget);
-    expect(_semantics(tester, LunaGroupDetailsScreen.addKey).enabled, isFalse);
+    expect(find.byKey(LunaGroupDetailsScreen.addKey), findsNothing);
 
     await tester.tap(find.byKey(LunaGroupDetailsScreen.removeKey));
     await tester.pumpAndSettle();
