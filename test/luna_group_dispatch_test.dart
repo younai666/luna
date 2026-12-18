@@ -663,9 +663,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(LunaGroupMentionPicker.everyoneKey));
         await tester.pump(const Duration(milliseconds: 16));
-        final editor = tester.getRect(field);
         await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
-        final positions = <double>[];
+        final positions = <Offset>[];
         for (var frame = 0; frame < 24; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           expect(tester.takeException(), isNull);
@@ -678,15 +677,17 @@ void main() {
               LunaChatFeed.userBubbleKey(api.history(_oak)[i].messageId),
             );
             if (sent.evaluate().isNotEmpty) {
-              positions.add(tester.getTopLeft(sent).dx);
+              positions.add(tester.getBottomRight(sent));
             }
           }
         }
         expect(positions.length, greaterThan(2));
-        expect(positions.first, closeTo(editor.left, 2));
+        for (final point in positions) {
+          expect(point.dx, closeTo(positions.last.dx, .5));
+        }
         expect(
-          positions.first,
-          lessThan(positions.last - 5),
+          positions.first.dy,
+          greaterThan(positions.last.dy + 20),
           reason: 'send $i: $positions',
         );
         expect(api.history(_oak), hasLength(i + 1));

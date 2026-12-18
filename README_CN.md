@@ -1,6 +1,6 @@
 ![Luna · 安卓 AI 角色聊天，私聊与群聊](docs/images/luna.webp)
 
-[English](README.md)　/　**简体中文**　 · 　[发行说明](docs/releases/v1.0.13.md)　 · 　[数据与隐私](docs/PRIVACY.md)
+[English](README.md)　/　**简体中文**　 · 　[发行说明](docs/releases/v1.0.14.md)　 · 　[数据与隐私](docs/PRIVACY.md)
 
 # 晚安。
 
@@ -12,17 +12,17 @@ Luna 是一款开源的 Android AI 角色聊天应用。跟一个人慢慢聊，
 
 ## Luna Beta 0.2.0
 
-[**下载安卓安装包 · 大多数手机**](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk)　·　[完整更新说明](docs/releases/v1.0.13.md)
+[**下载安卓安装包 · 大多数手机**](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-arm64-v8a.apk)　·　[完整更新说明](docs/releases/v1.0.14.md)
 
 Android 7.0 及以上，选一个 APK 即可。
 
 | 安装包 | 适用设备 | 大小 |
 | :--- | :--- | ---: |
-| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk) | 主流安卓手机和平板 | 12.12 MiB |
-| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-armeabi-v7a.apk) | 较早的 32 位 ARM 设备 | 11.26 MiB |
-| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-x86_64.apk) | x86_64 安卓模拟器 | 12.39 MiB |
+| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-arm64-v8a.apk) | 主流安卓手机和平板 | 12.12 MiB |
+| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-armeabi-v7a.apk) | 较早的 32 位 ARM 设备 | 11.26 MiB |
+| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-x86_64.apk) | x86_64 安卓模拟器 | 12.39 MiB |
 
-[GitHub 发行页](https://github.com/younai666/luna/releases/tag/v1.0.13) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.13/SHA256SUMS.txt) · `1.0.13+4023`
+[GitHub 发行页](https://github.com/younai666/luna/releases/tag/v1.0.14) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.14/SHA256SUMS.txt) · `1.0.14+4024`
 
 **从公开版升级**：先到「我 → 备份与恢复 → 本地加密备份」保存一份 `.luna` 文件，再直接覆盖安装。不要卸载旧版，也不要用旧版打开升级后的数据库。Luna Preview 单独安装，数据不会自动迁移。
 

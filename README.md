@@ -1,6 +1,6 @@
 ![Luna · AI character chat for Android, in groups and one to one](docs/images/luna.webp)
 
-**English**　/　[简体中文](README_CN.md)　 · 　[下载安卓安装包](https://github.com/younai666/luna/releases/tag/v1.0.13)　 · 　[Privacy](docs/PRIVACY.md)
+**English**　/　[简体中文](README_CN.md)　 · 　[下载安卓安装包](https://github.com/younai666/luna/releases/tag/v1.0.14)　 · 　[Privacy](docs/PRIVACY.md)
 
 # Good night.
 
@@ -14,17 +14,17 @@ Luna is an open-source AI character chat app for Android. Pick up an old convers
 
 ## Luna Beta 0.2.0
 
-[**Download for most Android phones**](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk)　·　[更新说明 · Release notes in Chinese](docs/releases/v1.0.13.md)
+[**Download for most Android phones**](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-arm64-v8a.apk)　·　[更新说明 · Release notes in Chinese](docs/releases/v1.0.14.md)
 
 Android 7.0 or later. Install just one APK.
 
 | Download | Device | Size |
 | :--- | :--- | ---: |
-| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk) | Most Android phones and tablets | 12.12 MiB |
-| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-armeabi-v7a.apk) | Older 32-bit ARM devices | 11.26 MiB |
-| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-x86_64.apk) | x86_64 Android emulators | 12.39 MiB |
+| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-arm64-v8a.apk) | Most Android phones and tablets | 12.12 MiB |
+| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-armeabi-v7a.apk) | Older 32-bit ARM devices | 11.26 MiB |
+| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.14/Luna-1.0.14-x86_64.apk) | x86_64 Android emulators | 12.39 MiB |
 
-[GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.13) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.13/SHA256SUMS.txt) · `1.0.13+4023`
+[GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.14) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.14/SHA256SUMS.txt) · `1.0.14+4024`
 
 **Upgrading from a public build?** Save an encrypted `.luna` backup under Me → Backup & Restore first. Install over your existing copy. Don’t uninstall or open migrated data with an older build. Luna Preview is a separate app and won’t migrate automatically.
 

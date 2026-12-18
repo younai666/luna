@@ -16,7 +16,6 @@ import 'package:luna/widgets/luna_cute_controls.dart' show showLunaToast;
 import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_sticker_grid.dart';
-import 'package:luna/widgets/luna_send_motion.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
 enum LunaComposerDrawer {
@@ -33,7 +32,6 @@ double lunaComposerBottomSpacing(double safe, double keyboard, double panel) =>
 
 /// The keyboard and full-width drawer follow the same geometry in both chats.
 mixin LunaComposerLayout<T extends StatefulWidget> on State<T>, TickerProvider {
-  final sendMotion = LunaSendMotion();
   final FocusNode composerFocus = FocusNode();
   final ValueNotifier<double> inputBarVisibleHeight = ValueNotifier<double>(
     56.0,
@@ -303,7 +301,6 @@ class LunaComposerPanel extends StatefulWidget {
     this.onCall,
     required this.onManageStickers,
     required this.onSticker,
-    this.sendMotion,
   });
 
   static const panelKey = Key('luna_composer_panel');
@@ -315,7 +312,6 @@ class LunaComposerPanel extends StatefulWidget {
   final VoidCallback? onCall;
   final VoidCallback onManageStickers;
   final ValueChanged<StickerDto> onSticker;
-  final LunaSendMotion? sendMotion;
 
   @override
   State<LunaComposerPanel> createState() => _LunaComposerPanelState();
@@ -361,16 +357,12 @@ class _LunaComposerPanelState extends State<LunaComposerPanel>
             : ListenableBuilder(
                 key: const ValueKey('stickers'),
                 listenable: LunaStickerLibrary.user.changes,
-                builder: (_, _) => Listener(
-                  onPointerDown: (event) =>
-                      widget.sendMotion?.stickerTap = event.position,
-                  child: LunaStickerGrid(
-                    key: const PageStorageKey('luna_chat_sticker_grid'),
-                    items: LunaStickerLibrary.user.items,
-                    onAdd: widget.onManageStickers,
-                    onTap: widget.onSticker,
-                    showContextMenu: true,
-                  ),
+                builder: (_, _) => LunaStickerGrid(
+                  key: const PageStorageKey('luna_chat_sticker_grid'),
+                  items: LunaStickerLibrary.user.items,
+                  onAdd: widget.onManageStickers,
+                  onTap: widget.onSticker,
+                  showContextMenu: true,
                 ),
               ),
       ),

@@ -10,6 +10,59 @@ import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cover_file_image.dart';
 
 void main() {
+  testWidgets(
+    'a multiline send follows the shrinking composer without a second bounce',
+    (tester) async {
+      final height = ValueNotifier(130.0);
+      addTearDown(height.dispose);
+      const sent = LunaChatMessage(
+        id: 'sent',
+        text: '第一行\n第二行\n第三行\n第四行',
+        sender: LunaMessageSender.user,
+      );
+      final history = [
+        for (var i = 0; i < 24; i++)
+          LunaChatMessage(
+            id: 'm$i',
+            text: '消息$i',
+            sender: LunaMessageSender.ai,
+          ),
+      ];
+      Future<void> show(bool send) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: LunaChatFeed(
+              conversationId: 'multiline',
+              conversationEntryMessageId: send ? sent.id : null,
+              inputBarHeightListenable: height,
+              messages: [...history, if (send) sent],
+            ),
+          ),
+        ),
+      );
+      await show(false);
+      await tester.pumpAndSettle();
+      final pos = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      await show(true);
+      await tester.pump(const Duration(milliseconds: 16));
+      final bubble = find.byKey(LunaChatFeed.userBubbleKey(sent.id));
+      var highest = tester.getBottomRight(bubble).dy;
+      for (var frame = 1; frame <= 20; frame++) {
+        final t = const Cubic(.18, .96, .28, 1).transform(frame / 20);
+        height.value = 130 - 74 * t;
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(pos.pixels, lessThanOrEqualTo(pos.maxScrollExtent + 1));
+        final y = tester.getBottomRight(bubble).dy;
+        if (y < highest) highest = y;
+      }
+      await tester.pumpAndSettle();
+      expect(pos.extentAfter, closeTo(0, .5));
+      expect(tester.getBottomRight(bubble).dy, closeTo(highest, 1));
+    },
+  );
+
   testWidgets('IME, expanding editor and panel handoff follow only the tail', (
     tester,
   ) async {

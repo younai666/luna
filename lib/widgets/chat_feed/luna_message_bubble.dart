@@ -5,7 +5,6 @@ class _LunaMessageBubble extends StatefulWidget {
     required this.message,
     required this.snapshot,
     required this.animateEntrance,
-    required this.origin,
     required this.replyLead,
     required this.emojiCount,
     required this.gallery,
@@ -31,7 +30,6 @@ class _LunaMessageBubble extends StatefulWidget {
   final LunaChatMessage message;
   final List<LunaChatMessage> snapshot;
   final bool animateEntrance;
-  final Rect? origin;
   final Duration replyLead;
   final int emojiCount;
   final List<LunaGalleryPhoto> Function() gallery;
@@ -488,7 +486,6 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
       isSticker: message.hasSticker,
       isSystemEvent: message.isSystemEvent,
       animateEntrance: widget.animateEntrance,
-      origin: widget.origin,
       replyLead: widget.replyLead,
       child: child,
     );

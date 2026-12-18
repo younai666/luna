@@ -211,6 +211,16 @@ extension _LunaFeedRows on _LunaChatFeedState {
       final bool freshMessage = _freshMessageIds.remove(message.id);
       final bool freshReaction = _freshReactionIds.remove(message.id);
       final bool animate = !reduceMotion && !message.isRecalled;
+      // Stagger only the paint of a near-simultaneous reply, never delivery.
+      var replyLead = Duration.zero;
+      if (animate && freshMessage && !message.isSystemEvent) {
+        final now = WidgetsBinding.instance.currentFrameTimeStamp;
+        if (message.isUser && message.id == widget.conversationEntryMessageId) {
+          _replyAfter = now + const Duration(milliseconds: 90);
+        } else if (!message.isUser && now < _replyAfter) {
+          replyLead = _replyAfter - now;
+        }
+      }
       final bool allowsSelection =
           !message.isRecalled &&
           !message.isCallRecord &&
@@ -245,16 +255,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
                   ? message.snapshotRows(messages, meta.indexById, index)
                   : const [],
               animateEntrance: animate && freshMessage,
-              replyLead:
-                  animate &&
-                      freshMessage &&
-                      !message.isUser &&
-                      !message.isSystemEvent
-                  ? widget.sendMotion?.replyLead ?? Duration.zero
-                  : Duration.zero,
-              origin: freshMessage && message.isUser
-                  ? widget.sendMotion?.take(message.id)
-                  : null,
+              replyLead: replyLead,
               emojiCount: flags >> _FeedLayoutMeta.emojiShift,
               gallery: _gallery,
               isGroupChat: widget.groupSpeakerFor != null,
@@ -605,7 +606,6 @@ class _GroupTransitionState<T extends Object> extends State<_GroupTransition<T>>
 
 class _AnimatedMessageBubble extends StatefulWidget {
   const _AnimatedMessageBubble({
-    this.origin,
     required this.replyLead,
     required this.isUser,
     required this.isSticker,
@@ -614,7 +614,6 @@ class _AnimatedMessageBubble extends StatefulWidget {
     required this.child,
   });
 
-  final Rect? origin;
   final Duration replyLead;
   final bool isUser;
   final bool isSticker;
@@ -631,23 +630,17 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
   static const Duration _aiDuration = Duration(milliseconds: 260);
   static const SpringDescription _userLaunchSpring = SpringDescription(
     mass: 1.0,
-    stiffness: 250.0,
-    damping: 24.0,
-  );
-  static const Tolerance _userSpringTolerance = Tolerance(
-    distance: 0.003,
-    velocity: 0.01,
+    stiffness: 300,
+    damping: 28,
   );
 
   AnimationController? _controller;
   Animation<double>? _opacity;
-  Rect? _origin;
 
   @override
   void initState() {
     super.initState();
     if (!widget.animateEntrance) return;
-    _origin = widget.origin;
     final controller = widget.isUser
         ? AnimationController.unbounded(vsync: this)
         : AnimationController(
@@ -659,18 +652,15 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
     _controller = controller;
     _opacity =
         (widget.isUser
-                ? const _BubbleEntranceOpacity(0.25)
+                ? const _BubbleEntranceOpacity(0.45)
                 : const _BubbleEntranceOpacity(0.55))
             .animate(controller);
     final animation = widget.isUser
-        ? controller.animateWith(
-            SpringSimulation(
-              _userLaunchSpring,
-              0.0,
-              1.0,
-              1.4,
-              tolerance: _userSpringTolerance,
-            ),
+        ? LunaGlassMotion.settle(
+            controller,
+            1,
+            spring: _userLaunchSpring,
+            velocity: 1.4,
           )
         : controller.forward();
     animation.whenComplete(() {
@@ -703,23 +693,16 @@ class _AnimatedMessageBubbleState extends State<_AnimatedMessageBubble>
         child: widget.child,
         builder: (context, child) {
           if (widget.isUser) {
-            final double rawT = controller.value.clamp(0.0, 1.08);
-            if (_origin case final source?) {
-              return _LaunchTransform(
-                source: source,
-                progress: math.min(1, rawT),
-                child: child!,
-              );
-            }
-            // Non-composer surfaces have no source in this viewport.
-            final remaining = 1 - rawT;
-            return Transform.translate(
-              offset: Offset(10 * remaining, 24 * remaining),
-              child: Transform.scale(
-                alignment: Alignment.bottomRight,
-                scale: 1 - (widget.isSticker ? .08 : .14) * remaining,
-                child: child,
-              ),
+            // Keep the trailing edge fixed. Let the spring settle without
+            // stretching the text or tracking the editor across the screen.
+            final remaining = 1 - controller.value;
+            final scale = 1 - (widget.isSticker ? .08 : .14) * remaining;
+            final rise = widget.isSticker ? 24.0 : 52.0;
+            return Transform(
+              alignment: Alignment.bottomRight,
+              transform: Matrix4.diagonal3Values(scale, scale, 1)
+                ..setTranslationRaw(0, rise * remaining, 0),
+              child: child,
             );
           }
 
@@ -753,69 +736,4 @@ class _BubbleEntranceOpacity extends Animatable<double> {
 
   @override
   double transform(double t) => (t / rampEnd).clamp(0.0, 1.0);
-}
-
-/// The target moves as the feed scrolls and the multiline editor contracts.
-/// Resolve it at paint time; no post-frame jump or second copy of the text.
-class _LaunchTransform extends SingleChildRenderObjectWidget {
-  const _LaunchTransform({
-    required this.source,
-    required this.progress,
-    required super.child,
-  });
-  final Rect source;
-  final double progress;
-
-  @override
-  _RenderLaunch createRenderObject(BuildContext context) =>
-      _RenderLaunch(source, progress);
-
-  @override
-  void updateRenderObject(BuildContext context, _RenderLaunch renderObject) {
-    renderObject.progress = progress;
-    renderObject.markNeedsPaint();
-  }
-}
-
-class _RenderLaunch extends RenderProxyBox {
-  _RenderLaunch(this.source, this.progress);
-  final Rect source;
-  double progress;
-
-  Matrix4 get _transform {
-    final origin = globalToLocal(source.center);
-    final remaining = 1 - progress;
-    final startScale = math
-        .min(source.width / size.width, source.height / size.height)
-        .clamp(.32, .96);
-    final scale = 1 - (1 - startScale) * remaining;
-    final target = size.center(Offset.zero);
-    final left = math.min(0.0, (size.width * startScale - source.width) / 2);
-    // Lift through the feed edge before travelling across the conversation.
-    final travel = origin + Offset(left, 0) - target;
-    final lift = math.min(22.0, travel.dx.abs() * .1);
-    final delta =
-        travel * remaining +
-        target * (1 - scale) -
-        Offset(0, 4 * progress * remaining * lift);
-    return Matrix4.diagonal3Values(scale, scale, 1)
-      ..setTranslationRaw(delta.dx, delta.dy, 0);
-  }
-
-  @override
-  void paint(PaintingContext context, Offset offset) {
-    context.pushTransform(needsCompositing, offset, _transform, super.paint);
-  }
-
-  @override
-  void applyPaintTransform(RenderBox child, Matrix4 transform) =>
-      transform.multiply(_transform);
-
-  @override
-  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
-      result.addWithPaintTransform(
-        transform: _transform,
-        position: position,
-        hitTest: (result, local) => super.hitTest(result, position: local),
-      );
 }

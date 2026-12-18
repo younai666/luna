@@ -4,18 +4,15 @@ import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
-import 'package:luna/widgets/luna_send_motion.dart';
 
 void main() {
   testWidgets(
     'a fast reply shares the launch frame without delaying delivery',
     (tester) async {
-      final motion = LunaSendMotion();
       final user = _message('mine', 1000, sender: LunaMessageSender.user);
       final ai = _message('reply', 1100);
-      await _pumpFeed(tester, [], motion: motion);
-      motion.commit(user.id, const Rect.fromLTWH(120, 450, 200, 52));
-      await _pumpFeed(tester, [user, ai], motion: motion);
+      await _pumpFeed(tester, []);
+      await _pumpFeed(tester, [user, ai], entry: user.id);
       expect(_bubble(ai), findsOneWidget);
       double opacity(LunaChatMessage msg) =>
           tester.widget<FadeTransition>(_entrance(msg)).opacity.value;
@@ -363,7 +360,7 @@ void _useTallView(WidgetTester tester) {
 Future<void> _pumpFeed(
   WidgetTester tester,
   List<LunaChatMessage> messages, {
-  LunaSendMotion? motion,
+  String? entry,
   bool reduceMotion = false,
   bool group = false,
 }) => tester.pumpWidget(
@@ -375,7 +372,7 @@ Future<void> _pumpFeed(
     home: Scaffold(
       body: LunaChatFeed(
         conversationId: 'grouping',
-        sendMotion: motion,
+        conversationEntryMessageId: entry,
         messages: messages,
         groupSpeakerFor: group
             ? (message) => (name: message.senderName ?? '群友', avatarPath: '')

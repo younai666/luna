@@ -28,7 +28,6 @@ import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_photo_viewer.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
-import 'package:luna/widgets/luna_send_motion.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
@@ -72,8 +71,7 @@ class LunaGroupFeedController
 /// - Deep velvet wine-red (`#470125`) user capsules (right) and warm candlelit
 ///   charcoal (`#23262E`) Luna AI capsules (left), zero muddy shadow
 ///   halos, zero avatars, and sparse centered timestamps.
-/// - Physical spring-driven user send launch rising upward from the typing bar
-///   with organic droplet scale morph.
+/// - User bubbles rise on a spring along the right edge.
 /// - Calm, crisp WeChat-style bottom-left pop-in for Luna AI replies.
 /// - Renders existing conversations without replaying bubble entrances.
 class LunaChatFeed extends StatefulWidget {
@@ -82,7 +80,6 @@ class LunaChatFeed extends StatefulWidget {
     required this.conversationId,
     required this.messages,
     this.inputBarHeightListenable,
-    this.sendMotion,
     this.drawerHeightListenable,
     this.suppressNextEntranceAnimation = false,
     this.conversationEntryMessageId,
@@ -104,7 +101,6 @@ class LunaChatFeed extends StatefulWidget {
     this.localNow = DateTime.now,
   });
 
-  final LunaSendMotion? sendMotion;
   final String? conversationId;
   final List<LunaChatMessage> messages;
   final ValueListenable<double>? inputBarHeightListenable;
@@ -184,6 +180,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   String? _highlightedQuoteSource;
   Timer? _quoteHighlightTimer;
   final Set<String> _freshMessageIds = <String>{};
+  Duration _replyAfter = Duration.zero;
   final Set<String> _freshReactionIds = <String>{};
   late final AnimationController _switchController;
   late final CurvedAnimation _switchOpacity;
@@ -244,6 +241,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     if (messagesChanged) _feedMeta = null;
     final bool conversationChanged =
         oldWidget.conversationId != widget.conversationId;
+    if (conversationChanged) _replyAfter = Duration.zero;
     if (conversationChanged || widget.messages.isEmpty) _earlierRows = 0;
     var prepended = 0;
     // Keep the original page in the forward sliver. Older bubbles grow
@@ -606,31 +604,28 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         if (maxExtent > 0.0 && (maxExtent - position.pixels) > 0.5) {
           final epoch = ++_scrollEpoch;
           _isProgrammaticScroll = true;
-          _scrollController
-              .animateTo(
-                maxExtent,
-                duration: const Duration(milliseconds: 280),
+          final follow = _FollowTail(
+            position as ScrollPositionWithSingleContext,
+          );
+          position.beginActivity(follow);
+          follow.done.whenComplete(() {
+            if (epoch != _scrollEpoch) return;
+            _isProgrammaticScroll = false;
+            if (!mounted ||
+                !_scrollController.hasClients ||
+                !_followExpandingFeed) {
+              return;
+            }
+            final double latestMax = _scrollController.position.maxScrollExtent;
+            if (latestMax > 0.0 &&
+                (latestMax - _scrollController.offset) > 0.5) {
+              _scrollController.animateTo(
+                latestMax,
+                duration: const Duration(milliseconds: 160),
                 curve: Curves.easeOutCubic,
-              )
-              .whenComplete(() {
-                if (epoch != _scrollEpoch) return;
-                _isProgrammaticScroll = false;
-                if (!mounted ||
-                    !_scrollController.hasClients ||
-                    !_followExpandingFeed) {
-                  return;
-                }
-                final double latestMax =
-                    _scrollController.position.maxScrollExtent;
-                if (latestMax > 0.0 &&
-                    (latestMax - _scrollController.offset) > 0.5) {
-                  _scrollController.animateTo(
-                    latestMax,
-                    duration: const Duration(milliseconds: 160),
-                    curve: Curves.easeOutCubic,
-                  );
-                }
-              });
+              );
+            }
+          });
         }
       }
     });
@@ -905,6 +900,28 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     }
     _feedTopPadding = geometry.safeTop + _topControlsClearance;
     _feedBottomPadding = bottom;
+  }
+}
+
+/// The composer can shrink by several lines during a send. A fixed animateTo
+/// target would scroll past the new end and trigger a second, backward bounce.
+class _FollowTail extends DrivenScrollActivity {
+  _FollowTail(ScrollPositionWithSingleContext super.position)
+    : _start = position.pixels,
+      super(
+        from: 0,
+        to: 1,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+        vsync: position.context.vsync,
+      );
+
+  final double _start;
+
+  @override
+  bool applyMoveTo(double progress) {
+    final end = (delegate as ScrollPosition).maxScrollExtent;
+    return super.applyMoveTo(ui.lerpDouble(_start, end, progress)!);
   }
 }
 

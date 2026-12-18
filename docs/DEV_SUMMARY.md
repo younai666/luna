@@ -1,12 +1,19 @@
 # Luna developer summary
 
-## Luna Beta 0.2.0 · v1.0.13+4023 · December 15, 2026 (JST)
+## Luna Beta 0.2.0 · v1.0.14+4024 · December 15, 2026 (JST)
 
-[Public change log](releases/v1.0.13.md) · [Upgrade and build](HANDOFF.md) · [Architecture](ARCHITECTURE.md) · [Privacy](PRIVACY.md)
+[Public change log](releases/v1.0.14.md) · [Upgrade and build](HANDOFF.md) · [Architecture](ARCHITECTURE.md) · [Privacy](PRIVACY.md)
 
 This is the cumulative public Beta after `v1.0.12` (4022). The local notes below describe intermediate builds, not additional releases. The final Luna 0.2.0 name remains reserved.
 
-### What changed since the last public build
+### In-place revision (4024)
+
+- The public title stays Luna Beta 0.2.0. Update the existing release, not a second entry. Keep the old source tag `v1.0.13` at `975578c`; old clients discover `v1.0.14` and expect matching APK names. No database, provider or scheduling changes in this revision.
+- DM and group bubbles rise from below their slot with a fixed right edge, one uniform scale and a damped spring. Removed editor, photo and sticker position tracking. Only the first paint of an immediate reply is staggered; dispatch does not wait. The feed tracks the changing end of the list during composer collapse instead of overshooting by the original height delta.
+- The four-line widget fixture previously overshot the bottom by 74 logical pixels. Regression coverage checks the right edge, first send, four consecutive group sends, reduced motion, rapid replies and multiline settling. Flutter analysis clean; 73 targeted tests passed across five suites. A separate x86_64 offline preview exercised the DM interaction; it is not a public artifact.
+- All three public APKs passed certificate, ABI, package, version, compression and alignment checks. Only the compiled Flutter app and manifest differ inside each archive compared with 4023. The signed 4023 → 4024 upgrade retained the existing draft on a disposable Android 15 x86_64 emulator. Physical ARM devices were not tested.
+
+### What changed since Beta 0.1.9
 
 - **Transfer and recovery.** Memory v24 → v26 adds import lineage and retained local tables. DM storage stays at v1. Preview and review private entries separately from complete encrypted backup. Exact deduplication runs again on commit. Conflict and expiry influence selection; later editing, pinning or evidence protects an entry on undo. Smart organization is opt-in. No cross-platform transcript import.
 - **Relationships.** Current evidence can revise old impressions and place boundaries on earlier exchanges. Group impressions are directional and need interaction, not inferred reciprocity. Keep private and group scopes separate. Sleep-window consolidation reschedules eligible portrait work only; there is no second daily model run. Role plans do not establish past experience. Preserve the evidence date, speaker, corrections and the difference between a rehearsal and an event.
@@ -14,7 +21,7 @@ This is the cumulative public Beta after `v1.0.12` (4022). The local notes below
 - **Providers.** Breeze uses its own synthesis, model and voice identifiers. Keep compatible, DeepSeek and other native routes independent. Handle nested model catalogues, audio error bodies, streamed WAV lengths, typed reasoning and final transcription events. Keep model-selected segmentation and manual empty-answer retries. Context de-duplication happens after fitting and does not remove direct references.
 - **Interaction.** Track actual sends from composer to feed, including first sends. Keep a draft through first-model configuration and leave the send decision to the user. Reworked solo emoji layout, sticker context, keyboard transitions, photo zoom and dismissal, wallpaper contrast, glass positioning, group creation and search, proactive counts and Moments profile readiness. The second tab is Moments. No encounter or theatre UI ships.
 
-### Release checks
+### Original build checks (4023)
 
 - Production checkout: 19 generated bridge files matched; Rust all targets with warnings denied, 522 tests passed and 15 optional network tests ignored. Flutter analysis clean, 321 tests passed. Six isolated JVM recovery cases passed. Earlier live experiments below are **not** a new live run of these APKs.
 - Three compact APKs: verified v2 and v3 signatures, certificate, application ID, build number, native ABIs, 16 KiB alignment for 64-bit libraries and exact decompressed entry equality with each Gradle output. Sizes in bytes: arm64-v8a 12,713,051; armeabi-v7a 11,811,937; x86_64 12,987,474. Only APKs and checksum manifest are release assets.

@@ -21,7 +21,6 @@ import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
-import 'package:luna/widgets/luna_send_motion.dart';
 import 'package:luna/widgets/luna_surface.dart';
 
 export 'package:luna/models/luna_chat_models.dart' show LunaOutgoingMessage;
@@ -39,7 +38,6 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.onChanged,
     this.onSend,
     this.onSubmit,
-    this.sendMotion,
     this.onVoice,
     this.closeComposer,
     this.photos = const [],
@@ -56,7 +54,6 @@ class LiquidGlassInputBar extends StatefulWidget {
     this.inputFormatters,
   });
 
-  final LunaSendMotion? sendMotion;
   final TextEditingController? controller;
   final FocusNode? focusNode;
   final ValueChanged<String>? onChanged;
@@ -606,15 +603,11 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
       animation: _sendLaunchController,
       builder: (BuildContext context, Widget? child) {
         final double t = _sendLaunchController.value;
-        final double u = math.pow(t, 0.55).toDouble();
-        final double wave = t == 1
-            ? 0
-            : (math.sin(u * math.pi) * math.cos(u * math.pi * 0.62) * 1.45)
-                  .clamp(-0.15, 1.0);
+        final double wave = 2 * math.sin(t * math.pi) * (1 - t) * (1 - t);
         // When collapsing from multiline, avoid vertical scaleY stretch fighting
         // AnimatedSize's downward exhale; keep a gentle release lift & horizontal breath.
-        final double liftY = (_ejectWasMultiline ? -2.6 : -4.8) * wave;
-        final double sy = _ejectWasMultiline ? 1.0 : (1.0 + 0.032 * wave);
+        final double liftY = (_ejectWasMultiline ? -1.5 : -3.5) * wave;
+        final double sy = _ejectWasMultiline ? 1.0 : (1.0 + 0.02 * wave);
         final double sx = _ejectWasMultiline
             ? (1.0 + 0.012 * wave)
             : (1.0 - 0.006 * wave);
@@ -957,7 +950,6 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
               // The outer composer owns the height animation. Keep one mounted
               // editor so rapid reversals preserve focus, selection and draft.
               child: Stack(
-                key: widget.sendMotion?.editor,
                 alignment: Alignment.center,
                 children: [
                   Positioned(
@@ -1015,27 +1007,24 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
     padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
     child: Align(
       alignment: Alignment.centerLeft,
-      child: KeyedSubtree(
-        key: widget.sendMotion?.photos,
-        child: SingleChildScrollView(
-          key: LiquidGlassInputBar.photoStripKey,
-          scrollDirection: Axis.horizontal,
-          physics: const BouncingScrollPhysics(),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 10,
-            children: [
-              for (final photo in widget.photos)
-                _AttachedPhotoCard(
-                  key: ValueKey(photo.path),
-                  photo: photo,
-                  onRemove: () {
-                    HapticFeedback.selectionClick();
-                    widget.onRemovePhoto?.call(photo);
-                  },
-                ),
-            ],
-          ),
+      child: SingleChildScrollView(
+        key: LiquidGlassInputBar.photoStripKey,
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 10,
+          children: [
+            for (final photo in widget.photos)
+              _AttachedPhotoCard(
+                key: ValueKey(photo.path),
+                photo: photo,
+                onRemove: () {
+                  HapticFeedback.selectionClick();
+                  widget.onRemovePhoto?.call(photo);
+                },
+              ),
+          ],
         ),
       ),
     ),

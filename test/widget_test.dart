@@ -806,18 +806,21 @@ void main() {
       final greeting = find.text('刚下班');
       await tester.enterText(find.byType(TextField), text);
       await tester.pumpAndSettle();
-      final editor = tester.getRect(find.byType(TextField));
       final before = tester.getTopLeft(greeting);
       await tester.tap(find.byKey(LiquidGlassInputBar.sendButtonKey));
       await tester.pump();
       final sent = _findUserBubbles().last;
-      final start = tester.getTopLeft(sent);
+      final start = tester.getBottomRight(sent);
       expect(tester.getTopLeft(greeting), before);
-      await tester.pump(const Duration(milliseconds: 240));
-      expect(start.dx, closeTo(editor.left, 2));
-      expect(start.dy, inInclusiveRange(editor.top - 4, editor.bottom));
-      expect(start.dx, lessThan(tester.getTopLeft(sent).dx - 5));
-      expect(start.dy, greaterThan(tester.getTopLeft(sent).dy + 20));
+      var previous = start;
+      for (var frame = 0; frame < 15; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final point = tester.getBottomRight(sent);
+        expect(point.dx, closeTo(start.dx, .5));
+        expect(previous.dy - point.dy, inInclusiveRange(0, 10));
+        previous = point;
+      }
+      expect(start.dy - previous.dy, inInclusiveRange(30, 80));
       await _finishDemoReply(tester);
       await tester.tap(find.byKey(LunaChatScreen.backButtonKey));
       await tester.pumpAndSettle();
