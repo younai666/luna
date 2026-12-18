@@ -13,6 +13,7 @@ import 'dart:math' as math;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:luna/luna_chat_engine.dart';
 import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/src/rust/api/private_chat.dart';
@@ -46,6 +47,34 @@ Future<Map<String, double>> _measure(Future<void> Function() action) async {
 }
 
 void main() {
+  test('call context keeps a bounded tail and absolute history offset', () {
+    const size = int.fromEnvironment('LUNA_BENCH_ROWS', defaultValue: 20000);
+    final rows = List.generate(
+      size,
+      (i) => LunaChatMessage(
+        id: 'm$i',
+        sender: i.isEven ? LunaMessageSender.user : LunaMessageSender.ai,
+        text: 'line $i',
+        callId: i % 100 == 0 ? 'm$i' : null,
+        replyDeferred: i == size - 1,
+      ),
+    );
+    final timings = <int>[];
+    for (var i = 0; i < 120; i++) {
+      final clock = Stopwatch()..start();
+      final window = LunaChatEngine.callWindow(rows, 'current', prefix: 17);
+      clock.stop();
+      if (i >= 20) timings.add(clock.elapsedMicroseconds);
+      expect(window.start, 17 + size - size ~/ 100 - 1 - 48);
+      expect(window.turns, hasLength(48));
+      expect(window.turns.last.content, contains('line ${size - 2}'));
+    }
+    timings.sort();
+    print(
+      'call_window rows=$size median_us=${timings[49]} p95_us=${timings[94]}',
+    );
+  });
+
   test(
     'report synthetic large-history load and save event-loop delay',
     () async {

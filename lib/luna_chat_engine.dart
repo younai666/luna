@@ -152,6 +152,7 @@ class LunaChatEngine extends ChangeNotifier {
   Map<String, LunaChatMessage> _quoteSources = const {};
   ({
     List<LunaChatMessage> source,
+    String? activeCall,
     LunaChatMessage? recall,
     ({String messageId, String emoji})? reaction,
     List<LunaChatMessage> visible,
@@ -701,6 +702,7 @@ class LunaChatEngine extends ChangeNotifier {
     final cached = _feedProjection;
     if (cached != null &&
         identical(cached.source, messages) &&
+        cached.activeCall == LunaVoice.activeCall &&
         identical(cached.recall, recall) &&
         cached.reaction == reaction) {
       return cached.visible;
@@ -748,6 +750,7 @@ class LunaChatEngine extends ChangeNotifier {
     final result = visible ?? messages;
     _feedProjection = (
       source: messages,
+      activeCall: LunaVoice.activeCall,
       recall: recall,
       reaction: reaction,
       visible: result,
@@ -1010,18 +1013,32 @@ class LunaChatEngine extends ChangeNotifier {
   }) {
     final id = conversationForCard(card)?.id;
     // Call context needs the speakers' actual words, not the feed's call record.
-    final messages = id == null
-        ? [?_opening(card)]
-        : [
-            for (final m
-                in _messagesByConversation[id] ?? const <LunaChatMessage>[])
-              if (!m.replyDeferred && !m.isCallRecord) m,
-          ];
-    final skip = math.max(0, messages.length - 48);
-    return (
-      start: (_prefixes[id]?.count ?? 0) + skip,
-      turns: callTurns(messages.skip(skip), call, photos: photos),
+    return callWindow(
+      id == null ? [?_opening(card)] : _messagesByConversation[id] ?? const [],
+      call,
+      prefix: _prefixes[id]?.count ?? 0,
+      photos: photos,
     );
+  }
+
+  static ({List<ChatTurnInput> turns, int start}) callWindow(
+    List<LunaChatMessage> source,
+    String call, {
+    int prefix = 0,
+    Map<String, LunaEncodedPhoto> photos = const {},
+  }) {
+    // Count the absolute offset without copying the full loaded conversation.
+    final tail = <LunaChatMessage>[];
+    var start = prefix;
+    for (final message in source.reversed) {
+      if (message.replyDeferred || message.isCallRecord) continue;
+      if (tail.length < 48) {
+        tail.add(message);
+      } else {
+        start++;
+      }
+    }
+    return (start: start, turns: callTurns(tail.reversed, call, photos: photos));
   }
 
   // Channel changes are prompt metadata, never new chat or memory entries.
