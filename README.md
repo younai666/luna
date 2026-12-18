@@ -1,47 +1,59 @@
 ![Luna · AI character chat for Android, in groups and one to one](docs/images/luna.webp)
 
-**English**　/　[简体中文](README_CN.md)　 · 　[下载安卓安装包](https://github.com/younai666/luna/releases/tag/v1.0.12)　 · 　[Privacy](docs/PRIVACY.md)
+**English**　/　[简体中文](README_CN.md)　 · 　[下载安卓安装包](https://github.com/younai666/luna/releases/tag/v1.0.13)　 · 　[Privacy](docs/PRIVACY.md)
 
-# Some messages are easier to say out loud.
+# Good night.
 
-Now you can.
+Twenty-five seconds later: “One more thing.”
 
-Luna is an open-source AI character chat app for Android. Settle into a long conversation or put an early riser and a night-shift cook in the same group. Chats, memories and Moments live on your device. **Bring your own model provider** for replies. No credits are bundled.
+晚安。二十五秒后：对了。
 
-## Download Beta 0.1.9
+Luna is an open-source AI character chat app for Android. Pick up an old conversation, put three night owls in a group, or switch to a call halfway through a sentence. Chats, memories and Moments live on your device.
 
-Android 7.0 or later. Install just one APK. **Most phones take the first one.**
+**Bring your own text provider.** No credits are bundled. Voice and image generation are optional.
+
+## Luna Beta 0.2.0
+
+[**Download for most Android phones**](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk)　·　[更新说明 · Release notes in Chinese](docs/releases/v1.0.13.md)
+
+Android 7.0 or later. Install just one APK.
 
 | Download | Device | Size |
 | :--- | :--- | ---: |
-| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-arm64-v8a.apk) | Most Android phones and tablets | 12.03 MiB |
-| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-armeabi-v7a.apk) | Older 32-bit ARM devices | 11.17 MiB |
-| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-x86_64.apk) | x86_64 Android emulators | 12.29 MiB |
+| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk) | Most Android phones and tablets | 12.12 MiB |
+| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-armeabi-v7a.apk) | Older 32-bit ARM devices | 11.26 MiB |
+| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-x86_64.apk) | x86_64 Android emulators | 12.39 MiB |
 
-[GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.12) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.12/SHA256SUMS.txt) · `1.0.12+4022`
+[GitHub release](https://github.com/younai666/luna/releases/tag/v1.0.13) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.13/SHA256SUMS.txt) · `1.0.13+4023`
 
 **Upgrading from a public build?** Save an encrypted `.luna` backup under Me → Backup & Restore first. Install over your existing copy. Don’t uninstall or open migrated data with an older build. Luna Preview is a separate app and won’t migrate automatically.
 
-## Three things to try in this release
+## Skip the introductions
 
-- **Switch mid-sentence.** Hold to speak in a private chat or group. Slide left to preview or up to cancel. Your draft stays put.
-- **Call from a private chat.** Tap **+ → Voice call**. The character has context from the conversation. Speak first or give them a moment.
-- **Hang up and keep typing.** The transcript stays in the same chat. No need to recap a call you both just had.
+**Already know each other?** Bring a few memories into a private chat. Preview, edit and choose what stays. A plain preview runs locally. Smart organization asks before sending the material to your text provider.
 
-[Release notes in Chinese: voice, calls, memory and upgrading](docs/releases/v1.0.12.md)
+**“When did I say that?”** A character can show the last few messages from their side of the chat. The bubbles switch sides. The words come from the actual exchange, not an image generator.
+
+**Easier to show than tell?** Share a photo during a call with a compatible provider. Hang up and keep typing. The conversation shows one call entry, not a wall of transcripts.
 
 ## Inside Luna
+
+<p align="center">
+  <a href="docs/images/beta020/perspective.webp"><img width="31%" src="docs/images/beta020/perspective.webp" alt="Reverse perspective"></a>
+  <a href="docs/images/beta020/call.webp"><img width="31%" src="docs/images/beta020/call.webp" alt="Call with captions and photo sharing"></a>
+  <a href="docs/images/beta020/memories.webp"><img width="31%" src="docs/images/beta020/memories.webp" alt="Private memories after import"></a>
+</p>
+
+Beta 0.2.0 on Android 15. Synthetic examples and local test replies. Tap to enlarge.
+
+<details>
+<summary>Earlier screens · Chats, groups and themes in Alpha 0.1.8</summary>
 
 <p align="center">
   <a href="docs/images/alpha018/hero-1-dm-oled.webp"><img width="31%" src="docs/images/alpha018/hero-1-dm-oled.webp" alt="Dark private chat"></a>
   <a href="docs/images/alpha018/hero-2-group-ivory.webp"><img width="31%" src="docs/images/alpha018/hero-2-group-ivory.webp" alt="Light group chat"></a>
   <a href="docs/images/alpha018/hero-3-image-amber.webp"><img width="31%" src="docs/images/alpha018/hero-3-image-amber.webp" alt="Image generation in chat"></a>
 </p>
-
-Screens from Alpha 0.1.8. Select an image for a closer look.
-
-<details>
-<summary>More screens · Groups, memory, stickers and settings</summary>
 
 <p align="center">
   <a href="docs/images/alpha018/feature-group-mention.webp"><img width="31%" src="docs/images/alpha018/feature-group-mention.webp" alt="Group mentions"></a>

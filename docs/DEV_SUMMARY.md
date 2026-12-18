@@ -1,5 +1,27 @@
 # Luna developer summary
 
+## Luna Beta 0.2.0 · v1.0.13+4023 · December 15, 2026 (JST)
+
+[Public change log](releases/v1.0.13.md) · [Upgrade and build](HANDOFF.md) · [Architecture](ARCHITECTURE.md) · [Privacy](PRIVACY.md)
+
+This is the cumulative public Beta after `v1.0.12` (4022). The local notes below describe intermediate builds, not additional releases. The final Luna 0.2.0 name remains reserved.
+
+### What changed since the last public build
+
+- **Transfer and recovery.** Memory v24 → v26 adds import lineage and retained local tables. DM storage stays at v1. Preview and review private entries separately from complete encrypted backup. Exact deduplication runs again on commit. Conflict and expiry influence selection; later editing, pinning or evidence protects an entry on undo. Smart organization is opt-in. No cross-platform transcript import.
+- **Relationships.** Current evidence can revise old impressions and place boundaries on earlier exchanges. Group impressions are directional and need interaction, not inferred reciprocity. Keep private and group scopes separate. Sleep-window consolidation reschedules eligible portrait work only; there is no second daily model run. Role plans do not establish past experience. Preserve the evidence date, speaker, corrections and the difference between a rehearsal and an event.
+- **Delivery.** The same DM context follows text, clips and calls. Normalize elapsed time separately from reopening a conversation. Reconcile one call record on the caller's side, keep actual call photos, omit transcript rows from the feed. Retain transcript context for later replies. A private perspective view resolves two to four contiguous, revocable text references, including after detached delivery. No generated photo or extra screenshot request.
+- **Providers.** Breeze uses its own synthesis, model and voice identifiers. Keep compatible, DeepSeek and other native routes independent. Handle nested model catalogues, audio error bodies, streamed WAV lengths, typed reasoning and final transcription events. Keep model-selected segmentation and manual empty-answer retries. Context de-duplication happens after fitting and does not remove direct references.
+- **Interaction.** Track actual sends from composer to feed, including first sends. Keep a draft through first-model configuration and leave the send decision to the user. Reworked solo emoji layout, sticker context, keyboard transitions, photo zoom and dismissal, wallpaper contrast, glass positioning, group creation and search, proactive counts and Moments profile readiness. The second tab is Moments. No encounter or theatre UI ships.
+
+### Release checks
+
+- Production checkout: 19 generated bridge files matched; Rust all targets with warnings denied, 522 tests passed and 15 optional network tests ignored. Flutter analysis clean, 321 tests passed. Six isolated JVM recovery cases passed. Earlier live experiments below are **not** a new live run of these APKs.
+- Three compact APKs: verified v2 and v3 signatures, certificate, application ID, build number, native ABIs, 16 KiB alignment for 64-bit libraries and exact decompressed entry equality with each Gradle output. Sizes in bytes: arm64-v8a 12,713,051; armeabi-v7a 11,811,937; x86_64 12,987,474. Only APKs and checksum manifest are release assets.
+- On a disposable Android 15 x86_64 emulator, upgraded signed 4022 → signed 4023 without uninstalling. A draft, manually entered memory, existing Moments and model route survived. A UTF-8 file produced four entries; a second preview skipped all four. Pinning one before batch undo retained it and the older manual note after process restart.
+- Local HTTP fixtures: two text exchanges with a perspective view, catalogue lookup via a speech endpoint, generated WAV preview and recognition test. Denied notifications blocked calling; after enabling them, the role opened, a synthetic photo was shared, and the in-app mini window restored the call. After hangup and cold restart only one outgoing call record remained, with the photo and perspective view intact. Drag dismissal returned to chat. Crash buffer empty. Android's limited-access picker initially showed an empty grid and worked on reopening.
+- Not covered by this release pass: physical ARM devices, actual microphone quality, real-time speech vendors, endurance or overnight execution, and a complete Android backup-picker restore. Model-generated details can still be wrong. Keep the next review focused on these limits.
+
 ## Evidence and time continuity · December 15, 2026 (JST)
 
 - Short positive gaps now reach DM, group and call context without creating a new DM opening. DM continuations omit the extra outlook. Scheduled activities are labelled as references; replaced the keyword-based DM replan with the existing role state directive. Personal events can still prompt a check-in without becoming the role's activity.

@@ -1,47 +1,57 @@
 ![Luna · 安卓 AI 角色聊天，私聊与群聊](docs/images/luna.webp)
 
-[English](README.md)　/　**简体中文**　 · 　[发行说明](docs/releases/v1.0.12.md)　 · 　[数据与隐私](docs/PRIVACY.md)
+[English](README.md)　/　**简体中文**　 · 　[发行说明](docs/releases/v1.0.13.md)　 · 　[数据与隐私](docs/PRIVACY.md)
 
-# 有些话，打到一半就想打电话。
+# 晚安。
 
-现在可以了。
+二十五秒后：对了。
 
-Luna 是一款开源的 Android AI 角色聊天应用。你可以和一个角色聊很久，也可以把几个作息完全不同的人拉进同一个群。聊天记录、记忆和朋友圈保存在手机上。**聊天需要自行配置模型服务**，Luna 不附带模型额度。
+Luna 是一款开源的 Android AI 角色聊天应用。跟一个人慢慢聊，把几个夜猫子拉进同一个群，或者聊到一半，打个电话。聊天记录、记忆和朋友圈都保存在手机上。
 
-## 下载 Beta 0.1.9
+**需要自备文本模型服务**，不附带额度。语音和生图可选。
 
-Android 7.0 及以上。选一个 APK 即可，**大多数手机选第一行**。
+## Luna Beta 0.2.0
+
+[**下载安卓安装包 · 大多数手机**](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk)　·　[完整更新说明](docs/releases/v1.0.13.md)
+
+Android 7.0 及以上，选一个 APK 即可。
 
 | 安装包 | 适用设备 | 大小 |
 | :--- | :--- | ---: |
-| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-arm64-v8a.apk) | 主流安卓手机和平板 | 12.03 MiB |
-| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-armeabi-v7a.apk) | 较早的 32 位 ARM 设备 | 11.17 MiB |
-| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.12/Luna-1.0.12-x86_64.apk) | x86_64 安卓模拟器 | 12.29 MiB |
+| [arm64-v8a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-arm64-v8a.apk) | 主流安卓手机和平板 | 12.12 MiB |
+| [armeabi-v7a](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-armeabi-v7a.apk) | 较早的 32 位 ARM 设备 | 11.26 MiB |
+| [x86_64](https://github.com/younai666/luna/releases/download/v1.0.13/Luna-1.0.13-x86_64.apk) | x86_64 安卓模拟器 | 12.39 MiB |
 
-[GitHub 发行页](https://github.com/younai666/luna/releases/tag/v1.0.12) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.12/SHA256SUMS.txt) · `1.0.12+4022`
+[GitHub 发行页](https://github.com/younai666/luna/releases/tag/v1.0.13) · [SHA-256](https://github.com/younai666/luna/releases/download/v1.0.13/SHA256SUMS.txt) · `1.0.13+4023`
 
 **从公开版升级**：先到「我 → 备份与恢复 → 本地加密备份」保存一份 `.luna` 文件，再直接覆盖安装。不要卸载旧版，也不要用旧版打开升级后的数据库。Luna Preview 单独安装，数据不会自动迁移。
 
-## 这一版，试试这三件小事
+## 不用再从「你好」开始
 
-- **打字打到一半，换成语音。** 私聊、群聊都能按住说话。左滑试听，上滑取消。切回键盘，草稿还在。
-- **聊到一半，打个电话。** 在私聊点「＋ → 语音通话」。刚才聊的事不用从头再讲。你可以先开口，也可以等对方先说。
-- **挂了电话，回到文字。** 转写留在原来的私聊里。至于那句「下次一定」，得看你们到底约没约好。
+**认识很久了？** 在「记忆摘要」里带入你愿意保留的事。先预览，改一改，再决定哪些值得记住。普通预览在本机完成，智能整理需确认后才调用模型。
 
-[完整更新说明：语音、通话、长期记忆与升级](docs/releases/v1.0.12.md)
+**「我什么时候说过？」** 角色偶尔能从自己的视角翻出刚才几句对话。气泡换了边，原话没换。引用来自本机记录，不用生图。
 
-## 界面一览
+**打电话说不清？** 分享一张照片。挂断后聊天里只留一条通话记录，下一句可以继续打字。图片理解需要所选服务支持。
+
+## 在 Luna 里
+
+<p align="center">
+  <a href="docs/images/beta020/perspective.webp"><img width="31%" src="docs/images/beta020/perspective.webp" alt="角色视角"></a>
+  <a href="docs/images/beta020/call.webp"><img width="31%" src="docs/images/beta020/call.webp" alt="通话字幕与照片入口"></a>
+  <a href="docs/images/beta020/memories.webp"><img width="31%" src="docs/images/beta020/memories.webp" alt="导入后的记忆流"></a>
+</p>
+
+Beta 0.2.0 · Android 15 模拟器截图，使用虚构资料和本地模拟回复。点击可放大。
+
+<details>
+<summary>回看 Alpha 0.1.8 · 私聊、群聊与外观</summary>
 
 <p align="center">
   <a href="docs/images/alpha018/hero-1-dm-oled.webp"><img width="31%" src="docs/images/alpha018/hero-1-dm-oled.webp" alt="深色私聊"></a>
   <a href="docs/images/alpha018/hero-2-group-ivory.webp"><img width="31%" src="docs/images/alpha018/hero-2-group-ivory.webp" alt="浅色群聊"></a>
   <a href="docs/images/alpha018/hero-3-image-amber.webp"><img width="31%" src="docs/images/alpha018/hero-3-image-amber.webp" alt="聊天内生图"></a>
 </p>
-
-界面示例来自 Alpha 0.1.8。点图可查看原图。
-
-<details>
-<summary>更多截图 · 群成员、记忆、表情与设置</summary>
 
 <p align="center">
   <a href="docs/images/alpha018/feature-group-mention.webp"><img width="31%" src="docs/images/alpha018/feature-group-mention.webp" alt="群聊点名"></a>
