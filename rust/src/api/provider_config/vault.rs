@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::storage::{state_mutex, update_state, CardModels};
+use super::storage::{lock_state, lock_unpoisoned, update_state, CardModels};
 use super::EndpointValidationDto;
 
 const MAX_API_KEY_BYTES: usize = 4096;
@@ -165,8 +165,7 @@ fn set_runtime_model_keys_internal(
         .map(|(id, secret)| (id, normalize_secret(secret)))
         .filter(|(_, secret)| !secret.is_empty())
         .collect();
-    *key_pool(image).lock().unwrap_or_else(|e| e.into_inner()) =
-        RuntimeKeyPool { legacy_slot, keys };
+    *lock_unpoisoned(key_pool(image)) = RuntimeKeyPool { legacy_slot, keys };
 }
 
 pub(super) fn set_runtime_model_keys(
@@ -180,9 +179,9 @@ pub(super) fn set_runtime_model_keys(
 }
 
 pub(super) fn load_model_key_slot(card_id: String, image: bool) -> Option<String> {
-    let state = state_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let state = lock_state();
     let models = state.models_for(Some(&card_id))?;
-    let pool = key_pool(image).lock().unwrap_or_else(|e| e.into_inner());
+    let pool = lock_unpoisoned(key_pool(image));
     pool.bound_slot(models.binding(image)).map(str::to_owned)
 }
 
@@ -203,7 +202,7 @@ pub(super) fn set_model_key_binding(
     slot: Option<String>,
 ) -> Result<(), String> {
     if let Some(id) = &slot {
-        let pool = key_pool(image).lock().unwrap_or_else(|e| e.into_inner());
+        let pool = lock_unpoisoned(key_pool(image));
         if !pool.keys.contains_key(id) {
             return Err("未找到对应的密钥槽位".into());
         }
@@ -235,7 +234,7 @@ fn same_origin(left: &str, right: &str) -> bool {
 }
 
 pub(super) fn image_key_for(models: &CardModels, url: &str) -> Option<(Zeroizing<String>, bool)> {
-    let image = key_pool(true).lock().unwrap_or_else(|e| e.into_inner());
+    let image = lock_unpoisoned(key_pool(true));
     if let Some(slot) = image.bound_slot(&models.image_key_slot) {
         return image
             .keys
@@ -247,7 +246,7 @@ pub(super) fn image_key_for(models: &CardModels, url: &str) -> Option<(Zeroizing
     if !same_origin(url, &models.base_url) {
         return None;
     }
-    let text = key_pool(false).lock().unwrap_or_else(|e| e.into_inner());
+    let text = lock_unpoisoned(key_pool(false));
     text.key(&models.text_key_slot)
         .map(|key| (key.clone(), true))
 }
@@ -277,10 +276,7 @@ pub(super) fn image_probe_secret(
     endpoint: &EndpointValidationDto,
     explicit: Option<Zeroizing<String>>,
 ) -> Zeroizing<String> {
-    let state = state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    state
+    lock_state()
         .models_for(card_id)
         .map_or_else(Default::default, |models| {
             image_secret_for(models, &endpoint.normalized_base_url, explicit)
@@ -288,8 +284,10 @@ pub(super) fn image_probe_secret(
 }
 
 pub(super) fn clone_text_key(models: &CardModels) -> Zeroizing<String> {
-    let pool = key_pool(false).lock().unwrap_or_else(|e| e.into_inner());
-    pool.key(&models.text_key_slot).cloned().unwrap_or_default()
+    lock_unpoisoned(key_pool(false))
+        .key(&models.text_key_slot)
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub(super) fn text_probe_secret(

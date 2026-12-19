@@ -9,7 +9,6 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
@@ -323,7 +322,15 @@ class _PersonaScreenState extends State<PersonaScreen> {
     }
   }
 
-  Widget _buildAvatarCard(BuildContext context) {
+  Widget _card(double rimAngle, Widget child) => LunaSurface(
+  borderRadius: prism.AppCorner.xl,
+  rimIntensity: 0.60,
+  frostStrength: 0.38,
+  rimAngleRad: rimAngle,
+  child: child,
+);
+
+Widget _buildAvatarCard(BuildContext context) {
     final bool isStandard =
         LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
@@ -656,12 +663,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 1: 角色名称 / 备注名称 / 角色简介
-              LunaSurface(
-                borderRadius: prism.AppCorner.xl,
-                rimIntensity: 0.60,
-                frostStrength: 0.38,
-                rimAngleRad: -0.40,
-                child: Column(
+              _card(
+                -0.40,
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     _singleLineFieldRow(
@@ -701,12 +705,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 2: 核心人设
-              LunaSurface(
-                borderRadius: prism.AppCorner.xl,
-                rimIntensity: 0.60,
-                frostStrength: 0.38,
-                rimAngleRad: 0.64,
-                child: _multilineSection(
+              _card(
+                0.64,
+                _multilineSection(
                   context,
                   fieldKey: PersonaScreen.promptFieldKey,
                   icon: LunaGlyph.newChat(size: 18.5, color: foreground),
@@ -722,12 +723,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 3: 场景（选填 + AI 帮写场景）
-              LunaSurface(
-                borderRadius: prism.AppCorner.xl,
-                rimIntensity: 0.60,
-                frostStrength: 0.38,
-                rimAngleRad: -0.34,
-                child: _multilineSection(
+              _card(
+                -0.34,
+                _multilineSection(
                   context,
                   fieldKey: PersonaScreen.sceneFieldKey,
                   icon: LunaGlyph.scene(size: 18.5, color: foreground),
@@ -744,12 +742,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 4: 对话风格与称呼
-              LunaSurface(
-                borderRadius: prism.AppCorner.xl,
-                rimIntensity: 0.60,
-                frostStrength: 0.38,
-                rimAngleRad: -0.82,
-                child: _multilineSection(
+              _card(
+                -0.82,
+                _multilineSection(
                   context,
                   fieldKey: PersonaScreen.chatStyleFieldKey,
                   icon: LunaGlyph.sparkleStar(size: 18.5, color: foreground),
@@ -764,12 +759,9 @@ class _PersonaScreenState extends State<PersonaScreen> {
               const SizedBox(height: 16.0),
 
               // Card 5: 高级自定义指令 + 个人备注
-              LunaSurface(
-                borderRadius: prism.AppCorner.xl,
-                rimIntensity: 0.60,
-                frostStrength: 0.38,
-                rimAngleRad: 0.94,
-                child: Column(
+              _card(
+                0.94,
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
                     _multilineSection(

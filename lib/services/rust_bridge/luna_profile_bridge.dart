@@ -72,10 +72,6 @@ abstract final class _LunaProfileBridge {
     return lib.cards.isNotEmpty ? lib.cards.first : _defaultCharacterCard;
   }
 
-  /// Display name shown in the chat top Liquid Glass pill (`remarkName` when set,
-  /// otherwise the character's `name`).
-  static String get activeDisplayName => displayNameFor(null);
-
   static String displayNameFor(String? cardId) {
     final card = cardId == null ? activeCharacterCard : characterCard(cardId);
     return card?.displayName ?? 'Luna';
@@ -185,39 +181,6 @@ abstract final class _LunaProfileBridge {
         );
         return _publishFallbackPersona(nextLib);
       });
-
-  /// Creates a new character card with a unique display name and returns it.
-  static Future<CharacterCardDto> createCharacterCardEntry({
-    String? name,
-    bool setActive = false,
-  }) async {
-    final before = personaLibrary.value;
-    final beforeIds = {for (final c in before.cards) c.id};
-    final index = before.cards.length + 1;
-    final library = await saveCharacterCardEntry(
-      CharacterCardDto(
-        id: '',
-        name: (name == null || name.trim().isEmpty)
-            ? '新角色 $index'
-            : name.trim(),
-        remarkName: '',
-        description: '',
-        characterSetting: '',
-        openingStatement: '',
-        chatStyle: '',
-        advancedPrompt: '',
-        marks: '',
-        avatarPath: '',
-        isDefault: false,
-        scene: '',
-      ),
-      setActive: setActive,
-    );
-    return library.cards.firstWhere(
-      (card) => !beforeIds.contains(card.id),
-      orElse: () => library.cards.last,
-    );
-  }
 
   /// Deletes a non-default character card.
   static Future<PersonaLibraryDto> deleteCharacterCardEntry(String cardId) =>

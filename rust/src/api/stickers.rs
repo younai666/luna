@@ -45,40 +45,42 @@ pub struct StickerAddResultDto {
     pub limit_reached: bool,
 }
 
-pub fn list_stickers(scope: StickerLibraryScope) -> Result<Vec<StickerDto>, String> {
+fn read_store<T>(f: impl FnOnce(&rusqlite::Connection) -> crate::memory::DbResult<T>) -> Result<T, String> {
     Store::current()
-        .and_then(|store| store.read_with(|conn| stickers::list(conn, scope)))
+        .and_then(|store| store.read_with(f))
         .map_err(|err| err.to_string())
+}
+
+fn write_store<T>(f: impl FnOnce(&rusqlite::Transaction<'_>) -> crate::memory::DbResult<T>) -> Result<T, String> {
+    Store::current()
+        .and_then(|store| store.write_with(f))
+        .map_err(|err| err.to_string())
+}
+
+pub fn list_stickers(scope: StickerLibraryScope) -> Result<Vec<StickerDto>, String> {
+    read_store(|conn| stickers::list(conn, scope))
 }
 
 pub fn add_stickers(
     scope: StickerLibraryScope,
     stickers: Vec<StickerDto>,
 ) -> Result<StickerAddResultDto, String> {
-    Store::current()
-        .and_then(|store| store.write_with(|tx| stickers::add(tx, scope, stickers)))
-        .map_err(|err| err.to_string())
+    write_store(|tx| stickers::add(tx, scope, stickers))
 }
 
 pub fn move_stickers_to_front(sticker_ids: Vec<String>) -> Result<(), String> {
-    Store::current()
-        .and_then(|store| store.write_with(|tx| stickers::move_to_front(tx, sticker_ids)))
-        .map_err(|err| err.to_string())
+    write_store(|tx| stickers::move_to_front(tx, sticker_ids))
 }
 
 pub fn delete_stickers(
     scope: StickerLibraryScope,
     sticker_ids: Vec<String>,
 ) -> Result<Vec<StickerDto>, String> {
-    Store::current()
-        .and_then(|store| store.write_with(|tx| stickers::delete(tx, scope, sticker_ids)))
-        .map_err(|err| err.to_string())
+    write_store(|tx| stickers::delete(tx, scope, sticker_ids))
 }
 
 pub fn sticker_descriptions(sha256: Vec<String>) -> Result<Vec<Option<String>>, String> {
-    Store::current()
-        .and_then(|store| store.read_with(|conn| stickers::descriptions(conn, sha256)))
-        .map_err(|err| err.to_string())
+    read_store(|conn| stickers::descriptions(conn, sha256))
 }
 
 pub async fn schedule_ai_sticker_tagging() {
@@ -90,9 +92,5 @@ pub fn record_sticker_delivery(
     sticker_id: String,
     sent_at_ms: i64,
 ) -> Result<(), String> {
-    Store::current()
-        .and_then(|store| {
-            store.write_with(|tx| stickers::record_delivery(tx, &card_id, &sticker_id, sent_at_ms))
-        })
-        .map_err(|err| err.to_string())
+    write_store(|tx| stickers::record_delivery(tx, &card_id, &sticker_id, sent_at_ms))
 }

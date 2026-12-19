@@ -47,30 +47,34 @@ fn json_ok<T: Serialize>(value: &T) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_else(|e| json_err(&e.to_string()))
 }
 
+fn utf8<'a>(bytes: &'a [u8], err: &str) -> Result<&'a str, String> {
+    std::str::from_utf8(bytes).map_err(|_| err.to_owned())
+}
+
+fn open_headless_store(dir: &str) -> Result<Store, String> {
+    ensure_headless_storage(dir)?;
+    Store::current().map_err(|e| e.to_string())
+}
+
+fn jni_json<T: Serialize>(result: Result<T, String>) -> Vec<u8> {
+    match result {
+        Ok(value) => json_ok(&value),
+        Err(msg) => json_err(&msg),
+    }
+}
+
 pub(crate) fn jni_exec_detached_job(
     storage_dir: &[u8],
     text_vault: &[u8],
     image_vault: &[u8],
     job_id: &[u8],
 ) -> Vec<u8> {
-    let Ok(dir) = std::str::from_utf8(storage_dir) else {
-        return json_err("存储路径编码无效");
-    };
-    let Ok(id) = std::str::from_utf8(job_id) else {
-        return json_err("任务 ID 编码无效");
-    };
-    let _vault_guard = match HeadlessVaultGuard::enter(text_vault, image_vault) {
-        Ok(g) => g,
-        Err(e) => return json_err(&e),
-    };
-    let rt = match runtime() {
-        Ok(rt) => rt,
-        Err(e) => return json_err(&e),
-    };
-    match rt.block_on(execute_detached_job(dir, id)) {
-        Ok(res) => json_ok(&res),
-        Err(e) => json_err(&e),
-    }
+    jni_json((|| {
+        let dir = utf8(storage_dir, "存储路径编码无效")?;
+        let id = utf8(job_id, "任务 ID 编码无效")?;
+        let _vault_guard = HeadlessVaultGuard::enter(text_vault, image_vault)?;
+        runtime()?.block_on(execute_detached_job(dir, id))
+    })())
 }
 
 pub(crate) fn jni_exec_proactive_tick(
@@ -81,55 +85,38 @@ pub(crate) fn jni_exec_proactive_tick(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Vec<u8> {
-    let Ok(dir) = std::str::from_utf8(storage_dir) else {
-        return json_err("存储路径编码无效");
-    };
-    let Ok(cid) = std::str::from_utf8(card_id) else {
-        return json_err("角色 ID 编码无效");
-    };
-    if let Err(e) = ensure_headless_storage(dir) {
-        return json_err(&e);
-    }
-    let _vault_guard = match HeadlessVaultGuard::enter(text_vault, image_vault) {
-        Ok(g) => g,
-        Err(e) => return json_err(&e),
-    };
-    let store = match Store::current() {
-        Ok(s) => s,
-        Err(e) => return json_err(&e.to_string()),
-    };
-    let Some((card, _)) = character_reply_context(Some(cid.trim())) else {
-        return json_err("未找到对应的角色卡");
-    };
-    let rt = match runtime() {
-        Ok(rt) => rt,
-        Err(e) => return json_err(&e),
-    };
-    let outcome = rt.block_on(execute_proactive_tick(
-        &store,
-        &card,
-        now_ms,
-        local_offset_minutes,
-    ));
-    let action_str = match outcome.action {
-        ProactiveTickAction::Sent => "sent",
-        ProactiveTickAction::Skip => "skip",
-        ProactiveTickAction::Error => "error",
-    };
-    json_ok(&json!({
-        "ok": outcome.action != ProactiveTickAction::Error,
-        "action": action_str,
-        "skip_reason": outcome.skip_reason,
-        "event_id": outcome.event_id,
-        "card_id": outcome.card_id,
-        "conversation_id": outcome.conversation_id,
-        "display_name": outcome.display_name,
-        "avatar_path": outcome.avatar_path,
-        "bubbles": outcome.bubbles,
-        "delivery_timing": outcome.delivery_timing,
-        "next_wake_epoch_ms": outcome.next_wake_epoch_ms,
-        "error_message": outcome.error_message,
-    }))
+    jni_json((|| {
+        let dir = utf8(storage_dir, "存储路径编码无效")?;
+        let cid = utf8(card_id, "角色 ID 编码无效")?;
+        let store = open_headless_store(dir)?;
+        let _vault_guard = HeadlessVaultGuard::enter(text_vault, image_vault)?;
+        let (card, _) = character_reply_context(Some(cid.trim())).ok_or("未找到对应的角色卡")?;
+        let outcome = runtime()?.block_on(execute_proactive_tick(
+            &store,
+            &card,
+            now_ms,
+            local_offset_minutes,
+        ));
+        let action_str = match outcome.action {
+            ProactiveTickAction::Sent => "sent",
+            ProactiveTickAction::Skip => "skip",
+            ProactiveTickAction::Error => "error",
+        };
+        Ok(json!({
+            "ok": outcome.action != ProactiveTickAction::Error,
+            "action": action_str,
+            "skip_reason": outcome.skip_reason,
+            "event_id": outcome.event_id,
+            "card_id": outcome.card_id,
+            "conversation_id": outcome.conversation_id,
+            "display_name": outcome.display_name,
+            "avatar_path": outcome.avatar_path,
+            "bubbles": outcome.bubbles,
+            "delivery_timing": outcome.delivery_timing,
+            "next_wake_epoch_ms": outcome.next_wake_epoch_ms,
+            "error_message": outcome.error_message,
+        }))
+    })())
 }
 
 fn dream(
@@ -162,48 +149,35 @@ pub(crate) fn jni_list_proactive_schedules(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Vec<u8> {
-    let Ok(dir) = std::str::from_utf8(storage_dir) else {
-        return json_err("存储路径编码无效");
-    };
-    if let Err(e) = ensure_headless_storage(dir) {
-        return json_err(&e);
-    }
-    let store = match Store::current() {
-        Ok(s) => s,
-        Err(e) => return json_err(&e.to_string()),
-    };
-    let cards = all_character_cards_snapshot();
-    let mut schedules = Vec::with_capacity(cards.len());
-    for card in cards {
-        if let Ok(state) = load_proactive_state(&store, &card.id) {
-            schedules.push(json!({
-                "card_id": card.id,
-                "enabled": state.enabled,
-                "next_wake_epoch_ms": state.next_wake_at_ms,
-                "display_name": display_name_for_card(&card),
-                "avatar_path": card.avatar_path,
-            }));
-        }
-    }
-    let group_schedules =
-        match group_proactive::restore_schedules(&store, now_ms, local_offset_minutes) {
-            Ok(configs) => configs
+    jni_json((|| {
+        let store = open_headless_store(utf8(storage_dir, "存储路径编码无效")?)?;
+        let schedules: Vec<_> = all_character_cards_snapshot()
+            .into_iter()
+            .filter_map(|card| {
+                let state = load_proactive_state(&store, &card.id).ok()?;
+                Some(json!({
+                    "card_id": card.id,
+                    "enabled": state.enabled,
+                    "next_wake_epoch_ms": state.next_wake_at_ms,
+                    "display_name": display_name_for_card(&card),
+                    "avatar_path": card.avatar_path,
+                }))
+            })
+            .collect();
+        let group_schedules: Vec<_> =
+            group_proactive::restore_schedules(&store, now_ms, local_offset_minutes)
+                .map_err(|e| e.to_string())?
                 .into_iter()
-                .map(|config| {
+                .map(|c| {
                     json!({
-                        "group_id": config.group_id,
-                        "enabled": config.enabled,
-                        "next_wake_at_ms": config.next_step_at_ms.or(config.next_wake_at_ms),
+                        "group_id": c.group_id,
+                        "enabled": c.enabled,
+                        "next_wake_at_ms": c.next_step_at_ms.or(c.next_wake_at_ms),
                     })
                 })
-                .collect::<Vec<_>>(),
-            Err(error) => return json_err(&error.to_string()),
-        };
-    json_ok(&json!({
-        "ok": true,
-        "schedules": schedules,
-        "group_schedules": group_schedules,
-    }))
+                .collect();
+        Ok(json!({"ok": true, "schedules": schedules, "group_schedules": group_schedules}))
+    })())
 }
 
 pub(crate) fn jni_exec_group_proactive_tick(
@@ -215,38 +189,16 @@ pub(crate) fn jni_exec_group_proactive_tick(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Vec<u8> {
-    let (Ok(dir), Ok(group), Ok(wave)) = (
-        std::str::from_utf8(storage_dir),
-        std::str::from_utf8(group_id),
-        std::str::from_utf8(wave_id),
-    ) else {
-        return json_err("群聊后台参数编码无效");
-    };
-    if let Err(error) = ensure_headless_storage(dir) {
-        return json_err(&error);
-    }
-    let _vault_guard = match HeadlessVaultGuard::enter(text_vault, image_vault) {
-        Ok(guard) => guard,
-        Err(error) => return json_err(&error),
-    };
-    let store = match Store::current() {
-        Ok(store) => store,
-        Err(error) => return json_err(&error.to_string()),
-    };
-    let rt = match runtime() {
-        Ok(rt) => rt,
-        Err(error) => return json_err(&error),
-    };
-    match rt.block_on(group_proactive::tick(
-        &store,
-        group,
-        wave,
-        now_ms,
-        local_offset_minutes,
-    )) {
-        Ok(result) => json_ok(&result),
-        Err(error) => json_err(&error.to_string()),
-    }
+    jni_json((|| {
+        let dir = utf8(storage_dir, "群聊后台参数编码无效")?;
+        let group = utf8(group_id, "群聊后台参数编码无效")?;
+        let wave = utf8(wave_id, "群聊后台参数编码无效")?;
+        let store = open_headless_store(dir)?;
+        let _vault_guard = HeadlessVaultGuard::enter(text_vault, image_vault)?;
+        runtime()?
+            .block_on(group_proactive::tick(&store, group, wave, now_ms, local_offset_minutes))
+            .map_err(|e| e.to_string())
+    })())
 }
 
 pub(crate) fn jni_load_group_proactive_schedule(
@@ -255,64 +207,45 @@ pub(crate) fn jni_load_group_proactive_schedule(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Vec<u8> {
-    let (Ok(dir), Ok(group)) = (
-        std::str::from_utf8(storage_dir),
-        std::str::from_utf8(group_id),
-    ) else {
-        return json_err("群聊后台参数编码无效");
-    };
-    if let Err(error) = ensure_headless_storage(dir) {
-        return json_err(&error);
-    }
-    match Store::current()
-        .and_then(|store| group_proactive::load_config(&store, group, now_ms, local_offset_minutes))
-    {
-        Ok(config) => json_ok(&json!({
+    jni_json((|| {
+        let dir = utf8(storage_dir, "群聊后台参数编码无效")?;
+        let group = utf8(group_id, "群聊后台参数编码无效")?;
+        let store = open_headless_store(dir)?;
+        let config = group_proactive::load_config(&store, group, now_ms, local_offset_minutes)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({
             "ok": true,
             "enabled": config.enabled,
             "wave_id": config.active_wave_id,
             "typing_name": config.typing_name,
             "next_step_at_ms": config.next_step_at_ms,
             "next_wake_at_ms": config.next_wake_at_ms,
-        })),
-        Err(error) => json_err(&error.to_string()),
-    }
+        }))
+    })())
 }
 
 pub(crate) fn jni_get_detached_job_status(storage_dir: &[u8], job_id: &[u8]) -> Vec<u8> {
-    let Ok(dir) = std::str::from_utf8(storage_dir) else {
-        return json_err("存储路径编码无效");
-    };
-    let Ok(jid) = std::str::from_utf8(job_id) else {
-        return json_err("任务 ID 编码无效");
-    };
-    if let Err(e) = ensure_headless_storage(dir) {
-        return json_err(&e);
-    }
-    let store = match Store::current() {
-        Ok(s) => s,
-        Err(e) => return json_err(&e.to_string()),
-    };
-    match get_detached_job_status_internal(&store, jid.trim()) {
-        Ok(Some(status)) => json_ok(&json!({
-            "ok": true,
-            "found": true,
-            "job_id": status.job_id,
-            "kind": status.kind,
-            "card_id": status.card_id,
-            "conversation_id": status.conversation_id,
-            "reply_turn_id": status.reply_turn_id,
-            "status": status.status,
-            "error_message": status.error_message,
-            "created_at_ms": status.created_at_ms,
-            "updated_at_ms": status.updated_at_ms,
-        })),
-        Ok(None) => json_ok(&json!({
-            "ok": true,
-            "found": false,
-        })),
-        Err(e) => json_err(&e),
-    }
+    jni_json((|| {
+        let dir = utf8(storage_dir, "存储路径编码无效")?;
+        let jid = utf8(job_id, "任务 ID 编码无效")?;
+        let store = open_headless_store(dir)?;
+        Ok(match get_detached_job_status_internal(&store, jid.trim())? {
+            Some(s) => json!({
+                "ok": true,
+                "found": true,
+                "job_id": s.job_id,
+                "kind": s.kind,
+                "card_id": s.card_id,
+                "conversation_id": s.conversation_id,
+                "reply_turn_id": s.reply_turn_id,
+                "status": s.status,
+                "error_message": s.error_message,
+                "created_at_ms": s.created_at_ms,
+                "updated_at_ms": s.updated_at_ms,
+            }),
+            None => json!({"ok": true, "found": false}),
+        })
+    })())
 }
 
 pub(crate) fn jni_finalize_inbox_media(
@@ -320,26 +253,15 @@ pub(crate) fn jni_finalize_inbox_media(
     event_id: &[u8],
     final_path: &[u8],
 ) -> Vec<u8> {
-    let Ok(dir) = std::str::from_utf8(storage_dir) else {
-        return json_err("存储路径编码无效");
-    };
-    let Ok(eid) = std::str::from_utf8(event_id) else {
-        return json_err("事件 ID 编码无效");
-    };
-    let Ok(path) = std::str::from_utf8(final_path) else {
-        return json_err("媒体路径编码无效");
-    };
-    if let Err(e) = ensure_headless_storage(dir) {
-        return json_err(&e);
-    }
-    let store = match Store::current() {
-        Ok(s) => s,
-        Err(e) => return json_err(&e.to_string()),
-    };
-    match finalize_inbox_media_internal(&store, Some(Path::new(dir.trim())), eid.trim(), path) {
-        Ok(updated) => json_ok(&json!({ "ok": true, "updated": updated })),
-        Err(e) => json_err(&e),
-    }
+    jni_json((|| {
+        let dir = utf8(storage_dir, "存储路径编码无效")?;
+        let eid = utf8(event_id, "事件 ID 编码无效")?;
+        let path = utf8(final_path, "媒体路径编码无效")?;
+        let store = open_headless_store(dir)?;
+        let updated =
+            finalize_inbox_media_internal(&store, Some(Path::new(dir.trim())), eid.trim(), path)?;
+        Ok(json!({"ok": true, "updated": updated}))
+    })())
 }
 
 // ============================================================================
@@ -469,8 +391,8 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeExecuteG
     local_offset_minutes: i32,
 ) -> JbyteArray {
     let dir = read_jbyte_array(env, storage_dir);
-    let text_vault = Zeroizing::new(read_jbyte_array(env, text_vault_json));
-    let image_vault = Zeroizing::new(read_jbyte_array(env, image_vault_json));
+    let text_vault = read_jbyte_array(env, text_vault_json);
+    let image_vault = read_jbyte_array(env, image_vault_json);
     let group = read_jbyte_array(env, group_id);
     let wave = read_jbyte_array(env, wave_id);
     let result = jni_exec_group_proactive_tick(
@@ -509,13 +431,12 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeRegister
 ) -> JbyteArray {
     let dir = read_jbyte_array(env, storage_dir);
     let id = read_jbyte_array(env, job_id);
-    let res = match (std::str::from_utf8(&dir), std::str::from_utf8(&id)) {
-        (Ok(dir), Ok(id)) => match register_detached_job(dir, id) {
-            Ok(ready) => json_ok(&json!({"ok": true, "ready_to_type_ms": ready})),
-            Err(error) => json_err(&error),
-        },
-        _ => json_err("后台任务参数编码无效"),
-    };
+    let res = jni_json((|| {
+        let dir = utf8(&dir, "后台任务参数编码无效")?;
+        let id = utf8(&id, "后台任务参数编码无效")?;
+        let ready = register_detached_job(dir, id)?;
+        Ok(json!({"ok": true, "ready_to_type_ms": ready}))
+    })());
     write_jbyte_array(env, &res)
 }
 
@@ -530,17 +451,13 @@ pub unsafe extern "system" fn Java_com_luna_luna_LunaNativeBridge_nativeStopDeta
     let dir = read_jbyte_array(env, storage_dir);
     let id = read_jbyte_array(env, job_id);
     let error = read_jbyte_array(env, error);
-    let res = match (
-        std::str::from_utf8(&dir),
-        std::str::from_utf8(&id),
-        std::str::from_utf8(&error),
-    ) {
-        (Ok(dir), Ok(id), Ok(error)) => match stop_detached_job(dir, id, error) {
-            Ok(()) => json_ok(&json!({"ok": true})),
-            Err(error) => json_err(&error),
-        },
-        _ => json_err("后台任务参数编码无效"),
-    };
+    let res = jni_json((|| {
+        let dir = utf8(&dir, "后台任务参数编码无效")?;
+        let id = utf8(&id, "后台任务参数编码无效")?;
+        let error = utf8(&error, "后台任务参数编码无效")?;
+        stop_detached_job(dir, id, error)?;
+        Ok(json!({"ok": true}))
+    })());
     write_jbyte_array(env, &res)
 }
 

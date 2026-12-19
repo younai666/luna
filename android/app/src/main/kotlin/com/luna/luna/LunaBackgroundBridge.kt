@@ -230,10 +230,6 @@ internal class LunaBackgroundBridge(
                     }
                 }
 
-                "openNotificationSettings" -> {
-                    result.success(openAppNotificationSettings())
-                }
-
                 "getExactAlarmPermissionStatus" -> {
                     result.success(LunaProactiveScheduler.canScheduleExactAlarms(activity))
                 }

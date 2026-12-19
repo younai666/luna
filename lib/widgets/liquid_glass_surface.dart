@@ -255,6 +255,27 @@ class LiquidGlassFastMotion {
   static void notifyLayoutShift() {
     _layoutShift.trigger();
   }
+
+  /// Keeps a widget's fast-motion refcount balanced with its current surface
+  /// style and notifies layout-shift listeners while in `liquidGlass` mode.
+  static bool sync(
+    BuildContext? context, {
+    required bool current,
+    required bool moving,
+  }) {
+    final bool isLiquid =
+        context != null &&
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    if (isLiquid) {
+      if (moving != current) {
+        moving ? enter() : exit();
+      }
+      notifyLayoutShift();
+      return moving;
+    }
+    if (current) exit();
+    return false;
+  }
 }
 
 /// Propagates ancestor transform/scroll animations (such as route slide

@@ -124,7 +124,7 @@ internal class LunaVoiceBridge(private val owner: MainActivity, private val task
     private fun speaker(enabled: Boolean) {
         if (Build.VERSION.SDK_INT >= 31) {
             if (!enabled) manager.clearCommunicationDevice() else {
-                val device = manager.availableCommunicationDevices.first { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                val device = manager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return
                 check(manager.setCommunicationDevice(device))
             }
         } else manager.isSpeakerphoneOn = enabled

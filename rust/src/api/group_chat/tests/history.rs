@@ -32,30 +32,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
             &card,
             group,
             &rows,
-            formatter::Current {
-                speaker,
-                search_user_id: Some(&user.message_id),
-                local_offset_minutes: user.local_offset_minutes,
-                is_system_event: false,
-                quoted: None, after: &[],
-                now,
-                live: None,
-                condition: if sticker_allowed { drowsy() } else { CharacterCondition::default() },
-                sticker_allowed,
-                sticker_labels: &["惊讶".into(), "偷笑".into()],
-                sticker_requested: sticker_allowed,
-                image: Some(if sticker_allowed { formatter::ImagePermission::Requested } else { formatter::ImagePermission::Blocked }),
-                recall_allowed: false,
-                photos: vec![],
-                bubbles: 2,
-                memory,
-                recent_threads: &[],
-                addressed_card_ids: &[],
-                merged_user_message_ids: &[],
-                away_members: &[],
-                interrupted_mid_wave: false,
-                self_followup: false,
-            },
+            formatter::Current { search_user_id: Some(&user.message_id), local_offset_minutes: user.local_offset_minutes, condition: if sticker_allowed { drowsy() } else { CharacterCondition::default() }, sticker_allowed, sticker_labels: &["惊讶".into(), "偷笑".into()], sticker_requested: sticker_allowed, image: Some(if sticker_allowed { formatter::ImagePermission::Requested } else { formatter::ImagePermission::Blocked }), bubbles: 2, memory, ..base_current(speaker, now) },
         )
     };
     let first = make(&group, &speaker, user.sent_at_ms, true, Default::default());
@@ -137,30 +114,7 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
         &card,
         &group,
         &rows[..3],
-        formatter::Current {
-            speaker: &speaker,
-            search_user_id: None,
-            local_offset_minutes: user.local_offset_minutes,
-            is_system_event: false,
-            quoted: None, after: &[],
-            now: user.sent_at_ms,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed: false,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: None,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 1,
-            memory: Default::default(),
-            recent_threads: &[],
-            addressed_card_ids: &[],
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        },
+        formatter::Current { local_offset_minutes: user.local_offset_minutes, ..base_current(&speaker, user.sent_at_ms) },
     );
     assert_eq!(next_trigger.turns.last().unwrap().role, "user");
     assert_eq!(next_trigger.turns[1].role, "assistant");
@@ -198,30 +152,7 @@ fn retained_group_window_preserves_wire_prefix_and_does_not_change_pagination() 
         assert!(window.messages.len() > 48);
         let oldest = storage::page(&tx, id, Some(21), 200)?;
         assert_eq!((oldest[0].position, oldest.len()), (1, 20));
-        Ok(formatter::format(&card, &group, &window.messages, formatter::Current {
-            speaker: &speaker,
-            search_user_id: Some(latest),
-            local_offset_minutes: 540,
-            is_system_event: false,
-            quoted: None, after: &[],
-            now: 1_796_663_400_000,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed: false,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: None,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 1,
-            memory: Default::default(),
-            recent_threads: &window.recent_threads,
-            addressed_card_ids: &[],
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        }))
+        Ok(formatter::format(&card, &group, &window.messages, formatter::Current { search_user_id: Some(latest), recent_threads: &window.recent_threads, ..base_current(&speaker, 1_796_663_400_000) }))
     }).unwrap();
 
     let first = prompt("line_79");
@@ -264,30 +195,7 @@ fn oversized_group_window_uses_a_shared_human_start_and_scopes_prompt_evidence()
     }).collect();
     for card_id in ["card_0", "card_1"] {
         card.id = card_id.to_owned();
-        let prompt = formatter::format(&card, &group, &rows, formatter::Current {
-            speaker: &speaker,
-            search_user_id: Some("row_12"),
-            local_offset_minutes: 540,
-            is_system_event: false,
-            quoted: Some(&rows[5]), after: &[],
-            now: 1_796_663_400_000,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed: false,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: None,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 1,
-            memory: Default::default(),
-            recent_threads: &[],
-            addressed_card_ids: &[],
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        });
+        let prompt = formatter::format(&card, &group, &rows, formatter::Current { search_user_id: Some("row_12"), quoted: Some(&rows[5]), ..base_current(&speaker, 1_796_663_400_000) });
         assert_eq!(prompt.turns[0].role, "user");
         assert!(prompt.turns[0].content.contains("消息 9 "));
         assert!(prompt.turns.iter().all(|turn| !turn.content.contains("消息 8 ")));

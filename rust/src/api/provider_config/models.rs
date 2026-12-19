@@ -10,8 +10,8 @@ use super::http::{
     MAX_RESPONSE_BYTES,
 };
 use super::storage::{
-    default_threshold_for, state_mutex, update_state, CardModels, MAX_CONTEXT_LENGTH,
-    MIN_CONTEXT_LENGTH,
+    default_threshold_for, lock_state, lock_unpoisoned, update_state, CardModels,
+    MAX_CONTEXT_LENGTH, MIN_CONTEXT_LENGTH,
 };
 use super::vault::{
     clone_text_key, key_pool, mask_secret_preview_internal, request_secret, set_model_key_binding,
@@ -27,8 +27,7 @@ const MAX_MODEL_ID_BYTES: usize = 160;
 const MAX_MODELS_CATALOG: usize = 256;
 
 pub(crate) fn memory_context_threshold(card_id: &str) -> Result<u32, String> {
-    let state = state_mutex().lock().unwrap_or_else(|e| e.into_inner());
-    state
+    lock_state()
         .models_for(Some(card_id))
         .map(|models| models.context_threshold)
         .ok_or_else(|| "未找到对应的角色卡".into())
@@ -46,9 +45,7 @@ pub(crate) fn text_request_config(
     card_id: Option<&str>,
     explicit: Option<Zeroizing<String>>,
 ) -> Option<(TextRequestConfig, Zeroizing<String>)> {
-    let state = state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let state = lock_state();
     let models = state.models_for(card_id)?;
     let secret = request_secret(explicit, || clone_text_key(models));
     Some((
@@ -68,11 +65,11 @@ pub(super) fn default_base_url_for_protocol(protocol: ApiProtocol) -> String {
 }
 
 pub(super) fn load_provider_config(card_id: Option<String>) -> ProviderConfigDto {
-    let state = state_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let state = lock_state();
     let empty = CardModels::default();
     let models = state.models_for(card_id.as_deref());
     let selected = models.unwrap_or(&empty);
-    let pool = key_pool(false).lock().unwrap_or_else(|e| e.into_inner());
+    let pool = lock_unpoisoned(key_pool(false));
     let key = models.and_then(|models| pool.key(&models.text_key_slot));
     ProviderConfigDto {
         protocol: selected.protocol,
@@ -136,63 +133,6 @@ pub(super) fn save_provider_config(
     Ok(load_provider_config(card_id))
 }
 
-pub(super) fn add_manual_model(
-    model_id: String,
-    set_as_primary: bool,
-    card_id: Option<String>,
-) -> Result<ProviderConfigDto, String> {
-    let clean_id = sanitize_model_id(&model_id);
-    if clean_id.is_empty() {
-        return Err("模型 ID 不能为空".to_string());
-    }
-    if clean_id
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err("模型 ID 不能包含空格或控制字符".to_string());
-    }
-
-    update_state(|state| {
-        let guard = state.models_for_mut(card_id.as_deref())?;
-        if let Some(existing) = guard.models.iter_mut().find(|m| m.id == clean_id) {
-            existing.is_manual = true;
-        } else {
-            guard.models.insert(
-                0,
-                ModelCatalogEntry {
-                    id: clean_id.clone(),
-                    display_name: clean_id.clone(),
-                    owned_by: "手动添加".to_string(),
-                    is_manual: true,
-                },
-            );
-            guard.models.truncate(MAX_MODELS_CATALOG);
-        }
-        if set_as_primary || guard.primary_model.is_empty() {
-            guard.primary_model = clean_id;
-        }
-        Ok(())
-    })?;
-
-    Ok(load_provider_config(card_id))
-}
-
-pub(super) fn remove_catalog_model(
-    model_id: String,
-    card_id: Option<String>,
-) -> Result<ProviderConfigDto, String> {
-    let clean_id = sanitize_model_id(&model_id);
-    update_state(|state| {
-        let guard = state.models_for_mut(card_id.as_deref())?;
-        guard.models.retain(|m| m.id != clean_id);
-        if guard.primary_model == clean_id {
-            guard.primary_model.clear();
-        }
-        Ok(())
-    })?;
-    Ok(load_provider_config(card_id))
-}
-
 pub(super) fn fetch_remote_models(
     protocol: ApiProtocol,
     base_url: String,
@@ -201,19 +141,14 @@ pub(super) fn fetch_remote_models(
 ) -> FetchModelsResultDto {
     let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_endpoint(protocol, base_url);
-    let (secret, should_persist) = {
-        let state = state_mutex()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state
-            .models_for(card_id.as_deref())
-            .map_or_else(Default::default, |models| {
-                (
-                    text_probe_secret(models, &endpoint, explicit),
-                    models.protocol == protocol && models.base_url == endpoint.normalized_base_url,
-                )
-            })
-    };
+    let (secret, should_persist) = lock_state()
+        .models_for(card_id.as_deref())
+        .map_or_else(Default::default, |models| {
+            (
+                text_probe_secret(models, &endpoint, explicit),
+                models.protocol == protocol && models.base_url == endpoint.normalized_base_url,
+            )
+        });
     let (status_code, latency_ms, result) = request_model_catalog(protocol, &endpoint, &secret);
     let result = result.and_then(|remote_models| {
         let fetched_count = remote_models.len() as u32;
@@ -239,16 +174,104 @@ pub(super) fn fetch_remote_models(
         Ok(success) => success,
         Err(message) => {
             let current = load_provider_config(card_id);
-            FetchModelsResultDto {
-                ok: false,
+            fetch_models_err(
                 status_code,
                 latency_ms,
-                fetched_count: 0,
-                models: current.models,
-                primary_model: current.primary_model,
+                current.models,
+                current.primary_model,
                 message,
-            }
+            )
         }
+    }
+}
+
+pub(super) fn fetch_models_err(
+    status_code: u16,
+    latency_ms: u32,
+    models: Vec<ModelCatalogEntry>,
+    primary_model: String,
+    message: String,
+) -> FetchModelsResultDto {
+    FetchModelsResultDto {
+        ok: false,
+        status_code,
+        latency_ms,
+        fetched_count: 0,
+        models,
+        primary_model,
+        message,
+    }
+}
+
+pub(super) fn conn_ok(
+    status_code: u16,
+    latency_ms: u32,
+    probed_endpoint: String,
+    detail: String,
+) -> ConnectionTestResultDto {
+    ConnectionTestResultDto {
+        ok: true,
+        status_code,
+        latency_ms,
+        probed_endpoint,
+        message: format!("连接成功 · {latency_ms} ms"),
+        detail,
+    }
+}
+
+pub(super) fn conn_err(
+    status_code: u16,
+    latency_ms: u32,
+    probed_endpoint: String,
+    message: impl Into<String>,
+    detail: String,
+) -> ConnectionTestResultDto {
+    ConnectionTestResultDto {
+        ok: false,
+        status_code,
+        latency_ms,
+        probed_endpoint,
+        message: message.into(),
+        detail,
+    }
+}
+
+pub(super) fn probe_models_endpoint(
+    client: &reqwest::Client,
+    protocol: ApiProtocol,
+    endpoint: &EndpointValidationDto,
+    secret: &str,
+    on_ok_json: impl FnOnce(u16, Option<Value>) -> String,
+) -> ConnectionTestResultDto {
+    let started = Instant::now();
+    let req = apply_reqwest_auth_headers(
+        client
+            .get(&endpoint.models_endpoint)
+            .header(ACCEPT, "application/json"),
+        protocol,
+        secret,
+    );
+    let response = block_on_http(send_json_request(
+        req,
+        MAX_RESPONSE_BYTES as usize,
+        secret,
+        "响应体积超出 2 MiB 限制",
+    ));
+    let latency_ms = elapsed_ms(started);
+    match response {
+        Ok((status, json_result)) => conn_ok(
+            status,
+            latency_ms,
+            endpoint.models_endpoint.clone(),
+            on_ok_json(status, json_result.ok()),
+        ),
+        Err((status, summary, detail)) => conn_err(
+            status,
+            latency_ms,
+            endpoint.models_endpoint.clone(),
+            summary,
+            detail,
+        ),
     }
 }
 
@@ -323,46 +346,33 @@ pub(super) fn test_provider_connection(
     let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_endpoint(protocol, base_url);
     if !endpoint.is_valid {
-        return ConnectionTestResultDto {
-            ok: false,
-            status_code: 0,
-            latency_ms: 0,
-            probed_endpoint: String::new(),
-            message: "地址校验未通过".to_string(),
-            detail: endpoint.error_message,
-        };
+        return conn_err(0, 0, String::new(), "地址校验未通过", endpoint.error_message);
     }
 
-    let secret = {
-        let state = state_mutex()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state
-            .models_for(card_id.as_deref())
-            .map_or_else(Default::default, |models| {
-                text_probe_secret(models, &endpoint, explicit)
-            })
-    };
+    let secret = lock_state()
+        .models_for(card_id.as_deref())
+        .map_or_else(Default::default, |models| {
+            text_probe_secret(models, &endpoint, explicit)
+        });
 
     let clean_model = sanitize_model_id(&primary_model);
     let client = match provider_http_client() {
         Ok(client) => client,
         Err(err) => {
-            return ConnectionTestResultDto {
-                ok: false,
-                status_code: 0,
-                latency_ms: 0,
-                probed_endpoint: endpoint.models_endpoint,
-                message: "网络连接初始化失败".to_string(),
-                detail: err,
-            };
+            return conn_err(
+                0,
+                0,
+                endpoint.models_endpoint,
+                "网络连接初始化失败",
+                err,
+            );
         }
     };
-    let started = Instant::now();
 
     // If a primary model is chosen, run a tiny 1-token chat probe so URL, protocol,
     // auth key, and primary model availability are all verified together.
     if !clean_model.is_empty() {
+        let started = Instant::now();
         let (target_url, payload) = match protocol {
             ApiProtocol::OpenAiCompatible => (
                 endpoint.chat_endpoint.clone(),
@@ -403,77 +413,31 @@ pub(super) fn test_provider_connection(
         let latency_ms = elapsed_ms(started);
 
         return match response {
-            Ok(status) => ConnectionTestResultDto {
-                ok: true,
-                status_code: status,
+            Ok(status) => conn_ok(
+                status,
                 latency_ms,
-                probed_endpoint: target_url,
-                message: format!("连接成功 · {latency_ms} ms"),
-                detail: format!(
+                target_url,
+                format!(
                     "{} 鉴权与主模型 {} 响应正常 (HTTP {status})",
                     protocol.display_name(),
                     clean_model
                 ),
-            },
-            Err((status, summary, detail)) => ConnectionTestResultDto {
-                ok: false,
-                status_code: status,
-                latency_ms,
-                probed_endpoint: target_url,
-                message: summary,
-                detail,
-            },
+            ),
+            Err((status, summary, detail)) => conn_err(status, latency_ms, target_url, summary, detail),
         };
     }
 
     // No primary model selected yet: verify endpoint & auth via GET models list.
-    let req = apply_reqwest_auth_headers(
-        client
-            .get(&endpoint.models_endpoint)
-            .header(ACCEPT, "application/json"),
-        protocol,
-        &secret,
-    );
-
-    let response = block_on_http(send_json_request(
-        req,
-        MAX_RESPONSE_BYTES as usize,
-        &secret,
-        "响应体积超出 2 MiB 限制",
-    ));
-    let latency_ms = elapsed_ms(started);
-
-    match response {
-        Ok((status, json_result)) => {
-            let count_note = match json_result {
-                Ok(json) => {
-                    let parsed = parse_models_response(protocol, &json);
-                    if parsed.is_empty() {
-                        "网关连接成功".to_string()
-                    } else {
-                        format!("网关连接成功，检测到 {} 个可用模型", parsed.len())
-                    }
-                }
-                Err(_) => "网关连接成功".to_string(),
-            };
-            ConnectionTestResultDto {
-                ok: true,
-                status_code: status,
-                latency_ms,
-                probed_endpoint: endpoint.models_endpoint,
-                message: format!("连接成功 · {latency_ms} ms"),
-                detail: format!("{count_note} (HTTP {status})"),
-            }
-        }
-        Err((status, summary, detail)) => ConnectionTestResultDto {
-            ok: false,
-            status_code: status,
-            latency_ms,
-            probed_endpoint: endpoint.models_endpoint,
-            message: summary,
-            detail,
-        },
-    }
+    probe_models_endpoint(client, protocol, &endpoint, &secret, |status, json| {
+        let count_note = json
+            .map(|json| parse_models_response(protocol, &json).len())
+            .filter(|&n| n > 0)
+            .map_or_else(
+                || "网关连接成功".to_string(),
+                |n| format!("网关连接成功，检测到 {n} 个可用模型"),
+            );
+        format!("{count_note} (HTTP {status})")
+    })
 }
 
 pub(crate) fn catalog_items(protocol: ApiProtocol, root: &Value) -> Option<&Vec<Value>> {
@@ -601,14 +565,7 @@ pub(crate) fn sanitize_model_id(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.len() <= MAX_MODEL_ID_BYTES {
-        return trimmed.to_string();
-    }
-    let mut end = MAX_MODEL_ID_BYTES;
-    while end > 0 && !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    trimmed[..end].to_string()
+    trimmed[..trimmed.floor_char_boundary(MAX_MODEL_ID_BYTES.min(trimmed.len()))].to_string()
 }
 
 pub(super) fn normalize_catalog_entries(models: Vec<ModelCatalogEntry>) -> Vec<ModelCatalogEntry> {

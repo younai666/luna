@@ -61,28 +61,17 @@ class _LunaCurrentPersonaDropletBarState
       ..addListener(LiquidGlassFastMotion.notifyLayoutShift);
   }
 
-  void _enterFastMotion() {
-    if (!mounted ||
-        LunaThemeScope.surfaceStyleOf(context) !=
-            LunaSurfaceStyle.liquidGlass) {
-      return;
-    }
-    if (!_fastMotionEntered) {
-      _fastMotionEntered = true;
-      LiquidGlassFastMotion.enter();
-    }
-  }
-
-  void _exitFastMotion() {
-    if (_fastMotionEntered) {
-      _fastMotionEntered = false;
-      LiquidGlassFastMotion.exit();
-    }
+  void _setFastMotion(bool active) {
+    _fastMotionEntered = LiquidGlassFastMotion.sync(
+      mounted ? context : null,
+      current: _fastMotionEntered,
+      moving: active,
+    );
   }
 
   @override
   void dispose() {
-    _exitFastMotion();
+    if (_fastMotionEntered) LiquidGlassFastMotion.exit();
     _dropletController
       ..removeListener(LiquidGlassFastMotion.notifyLayoutShift)
       ..dispose();
@@ -94,7 +83,7 @@ class _LunaCurrentPersonaDropletBarState
     final double start = _dropletController.value.clamp(0.0, 1.06);
     final double target = open ? 1.0 : 0.0;
     final double velocity = initialVelocity ?? (open ? 2.1 : -1.35);
-    _enterFastMotion();
+    _setFastMotion(true);
     if (_isOpen != open) {
       setState(() => _isOpen = open);
     }
@@ -113,7 +102,7 @@ class _LunaCurrentPersonaDropletBarState
             if (!_dropletController.isAnimating) {
               _dropletController.value = target;
             }
-            _exitFastMotion();
+            _setFastMotion(false);
           }
         });
   }
@@ -358,122 +347,86 @@ class _LunaCurrentPersonaDropletBarState
           ),
         );
 
-        if (isStandard) {
-          final Widget headerCard = SizedBox(
-            height: _barHeight,
-            child: LunaSurface(
-              borderRadius: prism.AppCorner.xl,
-              onTap: _toggle,
-              child: KeyedSubtree(
-                key:
-                    widget.barKey ??
-                    LunaCurrentPersonaDropletBar.defaultBarKey,
-                child: barRowContent,
-              ),
-            ),
-          );
-          final Widget dropdownCard = LunaSurface(
-            borderRadius: prism.AppCorner.xl,
-            child: cachedDropletList,
-          );
-          return AnimatedBuilder(
-            animation: _dropletController,
-            child: dropdownCard,
-            builder: (BuildContext context, Widget? listCard) {
-              final double rawT = _dropletController.value;
-              final double clampedT = rawT.clamp(0.0, 1.0);
-              final double extraH =
-                  (targetH + _dropletGap) * rawT.clamp(0.0, 1.04);
-              final double contentOpacity = ((clampedT - 0.14) / 0.56).clamp(
-                0.0,
-                1.0,
-              );
-              final double contentScale = (0.94 + 0.06 * clampedT).clamp(
-                0.92,
-                1.02,
-              );
-              return SizedBox(
-                height: _barHeight + extraH,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: <Widget>[
-                    Positioned(
-                      left: 0.0,
-                      right: 0.0,
-                      top: 0.0,
-                      height: _barHeight,
-                      child: headerCard,
-                    ),
-                    if (contentOpacity > 0.01)
-                      Positioned(
-                        left: 0.0,
-                        right: 0.0,
-                        top: _barHeight + _dropletGap,
-                        height: targetH,
-                        child: IgnorePointer(
-                          ignoring: !_isOpen,
-                          child: Opacity(
-                            opacity: contentOpacity,
-                            child: Transform.scale(
-                              scale: contentScale,
-                              alignment: Alignment.topCenter,
-                              child: listCard,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          );
-        }
-
-        // Pre-build static bar & list subtrees OUTSIDE AnimatedBuilder so
-        // every frame of the 120Hz droplet spring does 0 widget rebuilds.
-        final Widget barHeader = Positioned(
+        final Key effectiveBarKey =
+            widget.barKey ?? LunaCurrentPersonaDropletBar.defaultBarKey;
+        final Widget headerLayer = Positioned(
           left: 0.0,
           right: 0.0,
           top: 0.0,
           height: _barHeight,
-          child: RepaintBoundary(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(26.0),
-              child: prism.PressSurface(
-                key:
-                    widget.barKey ??
-                    LunaCurrentPersonaDropletBar.defaultBarKey,
-                fill: const Color(0x00000000),
-                shape: const RoundedRectangleBorder(),
-                inkColor: foreground,
-                onPressed: _toggle,
-                child: barRowContent,
-              ),
-            ),
-          ),
+          child: isStandard
+              ? LunaSurface(
+                  borderRadius: prism.AppCorner.xl,
+                  onTap: _toggle,
+                  child: KeyedSubtree(
+                    key: effectiveBarKey,
+                    child: barRowContent,
+                  ),
+                )
+              : RepaintBoundary(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(26.0),
+                    child: prism.PressSurface(
+                      key: effectiveBarKey,
+                      fill: const Color(0x00000000),
+                      shape: const RoundedRectangleBorder(),
+                      inkColor: foreground,
+                      onPressed: _toggle,
+                      child: barRowContent,
+                    ),
+                  ),
+                ),
         );
+        final Widget dropdownCard = isStandard
+            ? LunaSurface(
+                borderRadius: prism.AppCorner.xl,
+                child: cachedDropletList,
+              )
+            : cachedDropletList;
 
         return AnimatedBuilder(
           animation: _dropletController,
-          child: cachedDropletList,
+          child: dropdownCard,
           builder: (BuildContext context, Widget? listChild) {
             final double rawT = _dropletController.value;
-            final double t = rawT.clamp(0.0, 1.08);
             final double clampedT = rawT.clamp(0.0, 1.0);
             final double extraH =
                 (targetH + _dropletGap) * rawT.clamp(0.0, 1.04);
-            final double totalH = _barHeight + extraH;
-            // Fade rows cleanly out early during retraction so the
-            // shrinking liquid droplet merges back pure & crisp.
-            final double contentOpacity = ((clampedT - 0.34) / 0.46).clamp(
-              0.0,
-              1.0,
+            final double contentOpacity = isStandard
+                ? ((clampedT - 0.14) / 0.56).clamp(0.0, 1.0)
+                : ((clampedT - 0.34) / 0.46).clamp(0.0, 1.0);
+            final double contentScale = isStandard
+                ? (0.94 + 0.06 * clampedT).clamp(0.92, 1.02)
+                : (0.92 + 0.08 * clampedT).clamp(0.90, 1.02);
+            final Widget stack = Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                headerLayer,
+                if (contentOpacity > 0.01)
+                  Positioned(
+                    left: 0.0,
+                    right: 0.0,
+                    top: _barHeight + _dropletGap,
+                    height: targetH,
+                    child: IgnorePointer(
+                      ignoring: !_isOpen,
+                      child: Opacity(
+                        opacity: contentOpacity,
+                        child: Transform.scale(
+                          scale: contentScale,
+                          alignment: Alignment.topCenter,
+                          child: listChild,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             );
-            final double contentScale = (0.92 + 0.08 * clampedT).clamp(
-              0.90,
-              1.02,
-            );
+            if (isStandard) {
+              return SizedBox(height: _barHeight + extraH, child: stack);
+            }
 
+            final double t = rawT.clamp(0.0, 1.08);
             LiquidGlassGeometry resolveGeometry(Size boxSize) {
               final double fullW = math.max(2.0, boxSize.width - 1.0);
               final Rect barRect = Rect.fromLTWH(
@@ -529,36 +482,13 @@ class _LunaCurrentPersonaDropletBarState
             }
 
             return SizedBox(
-              height: totalH,
+              height: _barHeight + extraH,
               child: LiquidGlassBackdrop(
                 shader: glassShader,
                 dpr: dpr,
                 geometryBuilder: resolveGeometry,
                 repaint: _dropletController,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: <Widget>[
-                    barHeader,
-                    if (contentOpacity > 0.01)
-                      Positioned(
-                        left: 0.0,
-                        right: 0.0,
-                        top: _barHeight + _dropletGap,
-                        height: targetH,
-                        child: IgnorePointer(
-                          ignoring: !_isOpen,
-                          child: Opacity(
-                            opacity: contentOpacity,
-                            child: Transform.scale(
-                              scale: contentScale,
-                              alignment: Alignment.topCenter,
-                              child: listChild,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                child: stack,
               ),
             );
           },

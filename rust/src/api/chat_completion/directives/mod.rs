@@ -76,7 +76,20 @@ impl UncleanReplyBody {
 /// Purifies persisted assistant history turns before sending them back to the LLM so
 /// previously leaked tags or fake placeholders never poison future generations.
 pub(crate) fn sanitize_assistant_history_content(raw: &str) -> String {
-    extract_silent_directives(&strip_thinking_blocks(raw)).transcript()
+    let mut current = extract_silent_directives(&strip_thinking_blocks(raw)).transcript();
+    if current == raw {
+        return current;
+    }
+    // Nested tags or truncated prefixes (e.g. `[[ST[[SILENT]]ATE:busy]]`) can
+    // emerge after one pass; iterate to a bounded fixpoint so output is idempotent.
+    for _ in 0..7 {
+        let next = extract_silent_directives(&strip_thinking_blocks(&current)).transcript();
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
 }
 
 pub(super) struct ParsedSilentDirectives {
@@ -170,11 +183,19 @@ pub(super) fn extract_silent_directives(raw: &str) -> ParsedSilentDirectives {
     } else {
         raw
     };
-    let without_background = strip_background_echoes(raw);
+    let without_background = strip_background_echoes(raw, None);
     let (without_request_context, mut markers) = strip_context(&without_background, true);
     let without_bare_memory =
         strip_bare_memory_commands(&without_request_context, &mut markers.quotes);
-    let raw = without_bare_memory.as_ref();
+    // Re-strip echoes that become line-leading after stripping a bare directive prefix.
+    let without_exposed_echoes = if matches!(without_request_context, Cow::Owned(_))
+        || matches!(without_bare_memory, Cow::Owned(_))
+    {
+        strip_background_echoes(&without_bare_memory, Some(&mut markers.quotes))
+    } else {
+        Cow::Borrowed(without_bare_memory.as_ref())
+    };
+    let raw = without_exposed_echoes.as_ref();
     let literal_spans = LazyCell::new(|| sticker::literal_spans(raw));
     let mut quotes = markers.quotes.into_iter().peekable();
     let mut visible = UncleanReplyBody::default();

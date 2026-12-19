@@ -429,28 +429,12 @@ class LunaComposerDrafts {
     await next.rename(file.path);
   }
 
-  static List<LunaMentionRange> _readMentions(Object? saved, String text) {
-    if (saved is! List) return const [];
-    final ranges = <LunaMentionRange>[];
-    var previousEnd = 0;
-    for (final value in saved) {
-      if (value
-          case {
-            'start': final int start,
-            'end': final int end,
-            'cardId': final String? id,
-          }
-          when start >= previousEnd &&
-              end > start + 2 &&
-              end <= text.length &&
-              text[start] == '@' &&
-              text[end - 1] == ' ') {
-        ranges.add((start: start, end: end, cardId: id));
-        previousEnd = end;
-      }
-    }
-    return List.unmodifiable(ranges);
-  }
+  static List<LunaMentionRange> _readMentions(Object? saved, String text) =>
+      LunaChatStorage._readGroupMentionRanges(
+        saved,
+        text,
+        requireTrailingSpace: true,
+      );
 
   Future<LunaPickedPhoto> stagePhoto(LunaPickedPhoto photo) {
     final dir = _storageDir;

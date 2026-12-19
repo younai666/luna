@@ -4,7 +4,6 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use chrono::{FixedOffset, TimeZone, Utc};
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +24,9 @@ use crate::api::reply_delivery::{
 };
 use crate::api::stickers::StickerMediaDto;
 use crate::atomic_file;
-use crate::living_timeline::{advance_live_state_0token, load_daily_plan, resolve_local_clock};
+use crate::living_timeline::{
+    advance_live_state_0token, load_daily_plan, local_datetime, resolve_local_clock,
+};
 use crate::memory::{now_ms, DbResult, Store};
 use crate::proactive_engine::{
     commit_tick, compute_next_wake_at_ms, has_due_commitment, load_proactive_state,
@@ -58,15 +59,7 @@ pub(crate) fn sanitize_path_segment(raw: &str) -> String {
 }
 
 fn rfc3339_from_ms(ms: i64, offset_minutes: i32) -> String {
-    let clamped = offset_minutes.clamp(-12 * 60, 14 * 60);
-    let offset = FixedOffset::east_opt(clamped * 60)
-        .unwrap_or_else(|| FixedOffset::east_opt(8 * 3600).unwrap());
-    let utc = Utc
-        .timestamp_millis_opt(ms)
-        .single()
-        .or_else(|| Utc.timestamp_millis_opt(now_ms()).single())
-        .unwrap_or_default();
-    utc.with_timezone(&offset).to_rfc3339()
+    local_datetime(ms, offset_minutes).to_rfc3339()
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {
@@ -154,7 +147,7 @@ pub(crate) struct GroupInbox {
     pub next_step_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct InboxPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<GroupInbox>,
@@ -682,39 +675,16 @@ pub(crate) fn insert_proactive_inbox_event(
 ) -> Result<TickCommit<(String, Vec<ReplyDeliveryTiming>)>, String> {
     let event_id = unique_id("evt_pro");
     let mut payload = InboxPayload {
-        group: None,
-        delivery_timing: Vec::new(),
-        silent_completion: false,
-        followup_delay_sec: None,
-        followup_sustain: None,
         event_id,
         kind: "proactive".to_owned(),
         card_id: state.card_id.clone(),
         conversation_id: conversation_id.to_owned(),
-        reply_turn_id: None,
-        user_message_id: None,
-        user_text: None,
-        user_sent_at_ms: None,
-        snapshot_requested: None,
-        voice_requested: None,
         ai_segments: bubbles.to_vec(),
-        post_image_segments: Vec::new(),
-        reaction_emoji: None,
-        reply_to_message_id: None,
-        segment_quotes: Vec::new(),
-        recall_directive: None,
         typing_rhythm: typing_rhythm_label(ReplyTypingRhythm::Steady).to_owned(),
-        generated_image_path: None,
-        sticker: None,
-        generated_image_mime: None,
-        generated_image_is_sprite_sheet: false,
-        image_failed: false,
-        cached_input_tokens: None,
-        total_input_tokens: None,
         created_at_ms,
         local_offset_minutes,
         ok: true,
-        error_message: String::new(),
+        ..Default::default()
     };
     payload.schedule(
         store,
@@ -735,38 +705,14 @@ pub(crate) fn write_group_inbox_event(
 ) -> DbResult<()> {
     let payload = InboxPayload {
         group: Some(delivery),
-        delivery_timing: Vec::new(),
-        silent_completion: false,
-        followup_delay_sec: None,
-        followup_sustain: None,
         event_id: event_id.to_owned(),
         kind: "group_proactive".into(),
-        card_id: String::new(),
         conversation_id: group.into(),
-        reply_turn_id: None,
-        user_message_id: None,
-        user_text: None,
-        user_sent_at_ms: None,
-        snapshot_requested: None,
-        voice_requested: None,
-        ai_segments: Vec::new(),
-        post_image_segments: Vec::new(),
-        reaction_emoji: None,
-        reply_to_message_id: None,
-        segment_quotes: Vec::new(),
-        recall_directive: None,
         typing_rhythm: "Steady".into(),
-        generated_image_path: None,
-        sticker: None,
-        generated_image_mime: None,
-        generated_image_is_sprite_sheet: false,
-        image_failed: false,
-        cached_input_tokens: None,
-        total_input_tokens: None,
         created_at_ms,
         local_offset_minutes,
         ok: true,
-        error_message: String::new(),
+        ..Default::default()
     };
     db.prepare_cached(
         "INSERT INTO background_inbox(event_id,kind,card_id,conversation_id,payload_json,created_at_ms)

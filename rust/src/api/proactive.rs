@@ -4,8 +4,8 @@ use crate::api::provider_config::all_character_cards_snapshot;
 use crate::api::reply_delivery::{ReplyAttention, ReplyDeliveryTiming};
 use crate::api::stickers::StickerMediaDto;
 use crate::background_inbox::{
-    ack_inbox_events_internal, get_detached_job_status_internal,
-    list_active_detached_jobs_internal, list_pending_inbox_events_internal,
+    ack_inbox_events_internal, list_active_detached_jobs_internal,
+    list_pending_inbox_events_internal,
 };
 use crate::living_timeline::{advance_live_state_0token, resolve_local_clock};
 use crate::memory::Store;
@@ -136,24 +136,23 @@ fn to_config_dto(state: ProactiveRoleState, local_date: &str) -> ProactiveRoleCo
     }
 }
 
-pub fn load_proactive_role_config(
-    card_id: String,
-    now_ms: i64,
-    local_offset_minutes: i32,
-) -> Result<ProactiveRoleConfigDto, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    let clock = resolve_local_clock(now_ms, local_offset_minutes);
-    let state = load_proactive_state(&store, &card_id)?;
-    Ok(to_config_dto(state, &clock.local_date))
+fn open_store() -> Result<Store, String> {
+    Store::current().map_err(|e| e.to_string())
+}
+
+fn with_store<T>(f: impl FnOnce(&Store) -> Result<T, String>) -> Result<T, String> {
+    f(&open_store()?)
+}
+
+fn with_store_db<T>(f: impl FnOnce(&Store) -> crate::memory::DbResult<T>) -> Result<T, String> {
+    f(&open_store()?).map_err(|e| e.to_string())
 }
 
 pub fn list_proactive_group_configs(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<Vec<ProactiveGroupConfigDto>, String> {
-    Store::current()
-        .and_then(|store| group_proactive::list_configs(&store, now_ms, local_offset_minutes))
-        .map_err(|e| e.to_string())
+    with_store_db(|store| group_proactive::list_configs(store, now_ms, local_offset_minutes))
 }
 
 pub fn load_proactive_group_config(
@@ -161,11 +160,7 @@ pub fn load_proactive_group_config(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<ProactiveGroupConfigDto, String> {
-    Store::current()
-        .and_then(|store| {
-            group_proactive::load_config(&store, &group_id, now_ms, local_offset_minutes)
-        })
-        .map_err(|e| e.to_string())
+    with_store_db(|store| group_proactive::load_config(store, &group_id, now_ms, local_offset_minutes))
 }
 
 pub fn set_group_proactive_enabled(
@@ -174,11 +169,9 @@ pub fn set_group_proactive_enabled(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<ProactiveGroupConfigDto, String> {
-    Store::current()
-        .and_then(|store| {
-            group_proactive::set_enabled(&store, &group_id, enabled, now_ms, local_offset_minutes)
-        })
-        .map_err(|e| e.to_string())
+    with_store_db(|store| {
+        group_proactive::set_enabled(store, &group_id, enabled, now_ms, local_offset_minutes)
+    })
 }
 
 pub fn record_group_proactive_activity(
@@ -186,26 +179,20 @@ pub fn record_group_proactive_activity(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<ProactiveGroupConfigDto, String> {
-    Store::current()
-        .and_then(|store| {
-            group_proactive::record_open(&store, &group_id, now_ms, local_offset_minutes)
-        })
-        .map_err(|e| e.to_string())
+    with_store_db(|store| group_proactive::record_open(store, &group_id, now_ms, local_offset_minutes))
 }
 
 pub fn list_proactive_role_configs(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<Vec<ProactiveRoleConfigDto>, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    let clock = resolve_local_clock(now_ms, local_offset_minutes);
-    let cards = all_character_cards_snapshot();
-    let mut out = Vec::with_capacity(cards.len());
-    for card in cards {
-        let state = load_proactive_state(&store, &card.id)?;
-        out.push(to_config_dto(state, &clock.local_date));
-    }
-    Ok(out)
+    with_store(|store| {
+        let clock = resolve_local_clock(now_ms, local_offset_minutes);
+        all_character_cards_snapshot()
+            .into_iter()
+            .map(|card| Ok(to_config_dto(load_proactive_state(store, &card.id)?, &clock.local_date)))
+            .collect()
+    })
 }
 
 pub fn set_role_quiet(
@@ -215,19 +202,10 @@ pub fn set_role_quiet(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<ProactiveRoleConfigDto, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    let state = crate::proactive_engine::set_quiet(
-        &store,
-        &card_id,
-        until_ms,
-        nights,
-        now_ms,
-        local_offset_minutes,
-    )?;
-    Ok(to_config_dto(
-        state,
-        &resolve_local_clock(now_ms, local_offset_minutes).local_date,
-    ))
+    with_store(|store| {
+        let state = crate::proactive_engine::set_quiet(store, &card_id, until_ms, nights, now_ms, local_offset_minutes)?;
+        Ok(to_config_dto(state, &resolve_local_clock(now_ms, local_offset_minutes).local_date))
+    })
 }
 
 pub fn set_role_proactive_enabled(
@@ -236,17 +214,13 @@ pub fn set_role_proactive_enabled(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<ProactiveRoleConfigDto, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    let clock = resolve_local_clock(now_ms, local_offset_minutes);
-    let state = set_role_proactive_enabled_internal(
-        &store,
-        &card_id,
-        enabled,
-        now_ms,
-        local_offset_minutes,
-        secure_random_u64(),
-    )?;
-    Ok(to_config_dto(state, &clock.local_date))
+    with_store(|store| {
+        let clock = resolve_local_clock(now_ms, local_offset_minutes);
+        let state = set_role_proactive_enabled_internal(
+            store, &card_id, enabled, now_ms, local_offset_minutes, secure_random_u64(),
+        )?;
+        Ok(to_config_dto(state, &clock.local_date))
+    })
 }
 
 pub fn record_user_message_activity(
@@ -255,25 +229,16 @@ pub fn record_user_message_activity(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<Option<i64>, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    record_user_activity_internal(
-        &store,
-        &card_id,
-        now_ms,
-        local_offset_minutes,
-        secure_random_u64(),
-    )
+    with_store(|store| {
+        record_user_activity_internal(store, &card_id, now_ms, local_offset_minutes, secure_random_u64())
+    })
 }
 
 /// Confirms the precise check-in bubble after Flutter has persisted a direct reply.
 pub fn confirm_event_checkin(card_id: String, text: String, sent_at_ms: i64) -> Result<(), String> {
-    Store::current()
-        .and_then(|s| {
-            s.write_with(|tx| {
-                Store::confirm_reserved_checkin(tx, &card_id, &text, sent_at_ms).map(|_| ())
-            })
-        })
-        .map_err(|e| e.to_string())
+    with_store_db(|s| {
+        s.write_with(|tx| Store::confirm_reserved_checkin(tx, &card_id, &text, sent_at_ms).map(|_| ()))
+    })
 }
 
 pub fn load_live_character_state(
@@ -281,9 +246,8 @@ pub fn load_live_character_state(
     now_ms: i64,
     local_offset_minutes: i32,
 ) -> Result<Option<LiveCharacterStateDto>, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    Ok(
-        advance_live_state_0token(&store, &card_id, now_ms, local_offset_minutes)?.map(
+    with_store(|store| {
+        Ok(advance_live_state_0token(store, &card_id, now_ms, local_offset_minutes)?.map(
             |(_, live)| {
                 let attention = live.attention_at(now_ms);
                 let emotion_strength = live.emotion_strength(now_ms);
@@ -299,26 +263,18 @@ pub fn load_live_character_state(
                     updated_at_ms: live.updated_at_ms,
                 }
             },
-        ),
-    )
+        ))
+    })
 }
 
 pub fn list_pending_inbox_events() -> Result<Vec<BackgroundInboxEventDto>, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    list_pending_inbox_events_internal(&store)
+    with_store(list_pending_inbox_events_internal)
 }
 
 pub fn ack_inbox_events(event_ids: Vec<String>) -> Result<(), String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    ack_inbox_events_internal(&store, &event_ids)
-}
-
-pub fn get_detached_job_status(job_id: String) -> Result<Option<DetachedJobStatusDto>, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    get_detached_job_status_internal(&store, &job_id)
+    with_store(|store| ack_inbox_events_internal(store, &event_ids))
 }
 
 pub fn list_active_detached_jobs() -> Result<Vec<DetachedJobStatusDto>, String> {
-    let store = Store::current().map_err(|e| e.to_string())?;
-    list_active_detached_jobs_internal(&store)
+    with_store(list_active_detached_jobs_internal)
 }

@@ -126,6 +126,9 @@ fn strip_bracketed_placeholders(src: &str, strip_media: bool) -> Cow<'_, str> {
             if (prev_space || out.is_empty()) && next_space {
                 after_token += 1;
             }
+            if out.ends_with('`') && src[after_token..].starts_with('`') {
+                out.push(' ');
+            }
             copied = after_token;
             cursor = after_token;
         } else {
@@ -268,24 +271,41 @@ fn runtime_json_echo(line: &str) -> bool {
     })
 }
 
-pub(super) fn strip_background_echoes(raw: &str) -> Cow<'_, str> {
+pub(super) fn strip_background_echoes<'a>(
+    raw: &'a str,
+    mut quotes: Option<&mut Vec<QuoteAnchor>>,
+) -> Cow<'a, str> {
     let mut fence = Fence::default();
     let mut copied = 0;
     let mut end = 0;
     let mut clean = String::new();
+    let mut remaining = quotes
+        .as_deref_mut()
+        .map(|q| std::mem::take(q).into_iter().peekable());
+    let mut shifted = Vec::new();
     for line in raw.split_inclusive('\n') {
         let start = end;
         end += line.len();
         let is_code = fence.consume(line);
         let trimmed = line.trim();
         if !is_code && (timeline_echo(trimmed) || runtime_json_echo(trimmed)) {
+            if let Some(rem) = remaining.as_mut() {
+                copy_quote_anchors(rem, copied..start, clean.len(), &mut shifted);
+            }
             clean.push_str(&raw[copied..start]);
             copied = end;
         }
     }
     if copied == 0 {
+        if let (Some(out), Some(rem)) = (quotes, remaining) {
+            *out = rem.collect();
+        }
         Cow::Borrowed(raw)
     } else {
+        if let (Some(out), Some(mut rem)) = (quotes, remaining) {
+            copy_quote_anchors(&mut rem, copied..raw.len() + 1, clean.len(), &mut shifted);
+            *out = shifted;
+        }
         clean.push_str(&raw[copied..]);
         Cow::Owned(clean)
     }

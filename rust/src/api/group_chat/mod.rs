@@ -219,6 +219,14 @@ fn store() -> Result<Store, String> {
     Store::current().map_err(|error| error.to_string())
 }
 
+fn call_store<T>(f: impl FnOnce(&Store) -> crate::memory::DbResult<T>) -> Result<T, String> {
+    f(&store()?).map_err(|e| e.to_string())
+}
+
+fn read_tx<T>(f: impl FnOnce(&rusqlite::Transaction<'_>) -> crate::memory::DbResult<T>) -> Result<T, String> {
+    call_store(|s| s.read_with(|db| f(&db.unchecked_transaction()?)))
+}
+
 pub fn get_user_nickname() -> String {
     super::provider_config::user_nickname()
 }
@@ -236,7 +244,7 @@ pub fn set_user_gender(gender: String) -> Result<String, String> {
 }
 
 pub fn set_group_user_nickname(group_id: String, nickname: String) -> Result<GroupDetailsDto, String> {
-    storage::set_user_nickname(&store()?, &group_id, &nickname).map_err(|e| e.to_string())
+    call_store(|s| storage::set_user_nickname(s, &group_id, &nickname))
 }
 
 pub fn create_chat_group(
@@ -244,7 +252,7 @@ pub fn create_chat_group(
     announcement: String,
     members: Vec<GroupMemberInput>,
 ) -> Result<GroupDetailsDto, String> {
-    storage::create(&store()?, name, announcement, members).map_err(|e| e.to_string())
+    call_store(|s| storage::create(s, name, announcement, members))
 }
 
 pub fn update_chat_group(
@@ -252,65 +260,55 @@ pub fn update_chat_group(
     name: String,
     announcement: String,
 ) -> Result<GroupDetailsDto, String> {
-    storage::update(&store()?, &group_id, name, announcement).map_err(|e| e.to_string())
+    call_store(|s| storage::update(s, &group_id, name, announcement))
 }
 
-pub fn add_chat_group_member(
+#[cfg(test)]
+pub(crate) fn add_chat_group_member(
     group_id: String,
     member: GroupMemberInput,
 ) -> Result<GroupDetailsDto, String> {
-    storage::add_member(&store()?, &group_id, member).map_err(|e| e.to_string())
+    call_store(|s| storage::add_member(s, &group_id, member))
 }
 
-pub fn remove_chat_group_member(
+#[cfg(test)]
+pub(crate) fn remove_chat_group_member(
     group_id: String,
     card_id: String,
 ) -> Result<GroupDetailsDto, String> {
-    storage::remove_member(&store()?, &group_id, &card_id).map_err(|e| e.to_string())
+    call_store(|s| storage::remove_member(s, &group_id, &card_id))
 }
 
 pub fn update_chat_group_with_event(
     group_id: String, name: String, announcement: String, local_offset_minutes: i32,
 ) -> Result<GroupMutationDto, String> {
-    execution::update_group(&store()?, &group_id, name, announcement, local_offset_minutes)
-        .map_err(|e| e.to_string())
+    call_store(|s| execution::update_group(s, &group_id, name, announcement, local_offset_minutes))
 }
 
 pub fn add_chat_group_members_with_event(
     group_id: String, members: Vec<GroupMemberInput>, local_offset_minutes: i32,
 ) -> Result<GroupMutationDto, String> {
-    execution::add_members(&store()?, &group_id, members, local_offset_minutes).map_err(|e| e.to_string())
-}
-
-pub fn remove_chat_group_member_with_event(
-    group_id: String, card_id: String, local_offset_minutes: i32,
-) -> Result<GroupMutationDto, String> {
-    remove_chat_group_members_with_event(group_id, vec![card_id], local_offset_minutes)
+    call_store(|s| execution::add_members(s, &group_id, members, local_offset_minutes))
 }
 
 pub fn remove_chat_group_members_with_event(
     group_id: String, card_ids: Vec<String>, local_offset_minutes: i32,
 ) -> Result<GroupMutationDto, String> {
-    execution::remove_members(&store()?, &group_id, card_ids, local_offset_minutes).map_err(|e| e.to_string())
+    call_store(|s| execution::remove_members(s, &group_id, card_ids, local_offset_minutes))
 }
 
 pub fn pat_group_member(
     group_id: String, card_id: String, local_offset_minutes: i32,
 ) -> Result<GroupMessageDto, String> {
-    execution::pat(&store()?, &group_id, &card_id, local_offset_minutes).map_err(|e| e.to_string())
+    call_store(|s| execution::pat(s, &group_id, &card_id, local_offset_minutes))
 }
 
 pub fn list_chat_groups() -> Result<Vec<GroupSummaryDto>, String> {
-    store()?.read_with(storage::list).map_err(|e| e.to_string())
+    call_store(|s| s.read_with(storage::list))
 }
 
 pub fn load_chat_group(group_id: String) -> Result<GroupDetailsDto, String> {
-    store()?
-        .read_with(|db| {
-            let tx = db.unchecked_transaction()?;
-            storage::details(&tx, &group_id)
-        })
-        .map_err(|e| e.to_string())
+    read_tx(|tx| storage::details(tx, &group_id))
 }
 
 pub fn clear_chat_group_history(group_id: String) -> Result<(), String> {
@@ -332,12 +330,7 @@ pub fn list_group_messages(
     before_position: Option<i64>,
     limit: u32,
 ) -> Result<Vec<GroupMessageDto>, String> {
-    store()?
-        .read_with(|db| {
-            let tx = db.unchecked_transaction()?;
-            storage::page(&tx, &group_id, before_position, limit)
-        })
-        .map_err(|e| e.to_string())
+    read_tx(|tx| storage::page(tx, &group_id, before_position, limit))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -350,82 +343,57 @@ pub fn load_group_unread(
     group_id: String,
     read_through_message_id: Option<String>,
 ) -> Result<GroupUnreadDto, String> {
-    store()?.read_with(|db| {
-        let tx = db.unchecked_transaction()?;
-        storage::unread(&tx, &group_id, read_through_message_id.as_deref())
-    }).map_err(|e| e.to_string())
+    read_tx(|tx| storage::unread(tx, &group_id, read_through_message_id.as_deref()))
 }
 
 pub fn load_group_messages_by_id(
     group_id: String,
     message_ids: Vec<String>,
 ) -> Result<Vec<GroupMessageDto>, String> {
-    store()?.read_with(|db| {
-        let tx = db.unchecked_transaction()?;
-        message_ids.iter().filter_map(|id| storage::message(&tx, &group_id, id).transpose())
+    read_tx(|tx| {
+        message_ids
+            .iter()
+            .filter_map(|id| storage::message(tx, &group_id, id).transpose())
             .collect()
-    }).map_err(|e| e.to_string())
-}
-
-pub fn search_group_messages(
-    group_id: String,
-    query: String,
-    limit: u32,
-) -> Result<Vec<GroupMessageDto>, String> {
-    store()?
-        .read_with(|db| {
-            let tx = db.unchecked_transaction()?;
-            storage::search(&tx, &group_id, &query, limit)
-        })
-        .map_err(|e| e.to_string())
+    })
 }
 
 pub fn search_group_messages_filtered(
     group_id: String, query: String, sender_card_id: Option<String>, limit: u32,
 ) -> Result<Vec<GroupMessageDto>, String> {
-    store()?.read_with(|db| {
-        let tx = db.unchecked_transaction()?;
-        storage::search_filtered(&tx, &group_id, &query, sender_card_id.as_deref(), limit)
-    }).map_err(|e| e.to_string())
+    read_tx(|tx| storage::search_filtered(tx, &group_id, &query, sender_card_id.as_deref(), limit))
 }
 
 /// Returns the unfinished slots of the committed plan for the latest message.
 /// If planning was interrupted before saving a plan, retry with the same
 /// user message ID and payload.
 pub fn load_active_group_plan(group_id: String) -> Result<Option<GroupTurnPlanDto>, String> {
-    store()?.read_with(|db| {
-        let tx = db.unchecked_transaction()?;
-        storage::unfinished_plan(&tx, &group_id)
-    }).map_err(|e| e.to_string())
+    read_tx(|tx| storage::unfinished_plan(tx, &group_id))
 }
 
 pub fn load_pending_group_trigger(group_id: String) -> Result<Option<GroupMessageDto>, String> {
-    store()?.read_with(|db| {
-        let tx = db.unchecked_transaction()?;
-        let Some(active) = storage::active(&tx, &group_id)? else { return Ok(None); };
-        if let Some(plan) = storage::unfinished_plan(&tx, &group_id)? {
+    read_tx(|tx| {
+        let Some(active) = storage::active(tx, &group_id)? else { return Ok(None); };
+        if let Some(plan) = storage::unfinished_plan(tx, &group_id)? {
             if plan.speakers.is_empty() && plan.reactions.is_empty() { return Ok(None); }
         }
-        storage::message(&tx, &group_id, &active.user_id)
-    }).map_err(|e| e.to_string())
+        storage::message(tx, &group_id, &active.user_id)
+    })
 }
 
 pub fn apply_group_reaction(
     group_id: String, turn_id: String, reaction: GroupReactionDto, request_id: u32,
 ) -> Result<Option<GroupMessageDto>, String> {
-    execution::apply_reaction(&store()?, &group_id, &turn_id, reaction, Some(request_id))
-        .map_err(|e| e.to_string())
+    call_store(|s| execution::apply_reaction(s, &group_id, &turn_id, reaction, Some(request_id)))
 }
 
 pub fn next_group_mention_speaker(
     group_id: String, turn_id: String, card_id: String, request_id: u32,
 ) -> Result<Option<GroupSpeakerPlanDto>, String> {
-    execution::prioritize_mention(&store()?, &group_id, &turn_id, &card_id, request_id)
-        .map_err(|e| e.to_string())
+    call_store(|s| execution::prioritize_mention(s, &group_id, &turn_id, &card_id, request_id))
 }
 
 /// Commits the user bubble locally before a caller starts scheduling replies.
-/// Calling `plan_group_turn` with the same input reuses this turn.
 pub async fn append_group_user_message(
     group_id: String,
     message: GroupUserMessageInput,
@@ -434,7 +402,8 @@ pub async fn append_group_user_message(
 }
 
 /// Appends the user message and makes this turn current before any provider call.
-pub async fn plan_group_turn(
+#[cfg(test)]
+pub(crate) async fn plan_group_turn(
     group_id: String,
     message: GroupUserMessageInput,
 ) -> Result<GroupTurnPlanDto, String> {

@@ -2,6 +2,13 @@ use super::*;
 use crate::api::group_chat::tests::{message, seed, Temp};
 use crate::living_timeline::read_live;
 
+fn seeded_store() -> (Temp, Store) {
+    let temp = Temp::new();
+    let store = Store::at(&temp.0).unwrap();
+    store.write_with(|db| seed(db)).unwrap();
+    (temp, store)
+}
+
 #[tokio::test]
 async fn a_published_mention_reply_keeps_only_this_group_active_across_midnight() {
     use crate::living_timeline::{group_wake_awake, group_wake_plan};
@@ -316,9 +323,7 @@ fn draft(messages: Vec<GroupMessageDto>) -> GroupPreparedReplyDto {
 
 #[tokio::test]
 async fn group_image_commit_requires_archive_and_records_the_picture_for_peers() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     let card = "card_0";
     for (ask, photo, saved) in [
@@ -408,9 +413,7 @@ async fn group_image_commit_requires_archive_and_records_the_picture_for_peers()
 
 #[tokio::test]
 async fn active_event_interrupts_an_old_turn_and_a_new_user_message_replaces_it() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     append(&store, group, input("ask", "在忙吗")).unwrap();
     let old = slots(&store, "ask", &["card_0"]);
@@ -738,9 +741,7 @@ fn observer_reacts_only_to_a_current_committed_cue_with_one_turn_budget() {
 
 #[tokio::test]
 async fn draft_is_unpublished_until_due_and_new_burst_discards_remaining_items() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     let card = "card_0";
     append(&store, group, input("ask", "看这个")).unwrap();
@@ -870,9 +871,7 @@ async fn draft_is_unpublished_until_due_and_new_burst_discards_remaining_items()
 
 #[tokio::test]
 async fn unavailable_member_finalizes_only_the_failed_slot() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     append(&store, group, input("ask", "还在吗")).unwrap();
     let plan = slots(&store, "ask", &["card_0", "card_1"]);
@@ -899,9 +898,7 @@ async fn unavailable_member_finalizes_only_the_failed_slot() {
 
 #[tokio::test]
 async fn merged_director_context_preserves_earlier_mentions_and_latest_row() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     let mut first = input("one", "@晚晚 你看这个");
     first.mentioned_card_ids.push("card_0".into());
@@ -970,9 +967,7 @@ async fn merged_director_context_preserves_earlier_mentions_and_latest_row() {
 
 #[tokio::test]
 async fn cancel_wakes_duplicate_prepare_without_blocking_a_second_card() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     append(&store, group, input("ask", "在吗")).unwrap();
     let plan = slots(&store, "ask", &["card_0", "card_1"]);
@@ -1046,9 +1041,7 @@ fn an_abandoned_interrupted_bubble_does_not_keep_the_group_alive() {
 
 #[tokio::test]
 async fn graceful_single_bubble_drain_commits_one_imminent_bubble_after_interjection_and_rejects_second() {
-    let temp = Temp::new();
-    let store = Store::at(&temp.0).unwrap();
-    store.write_with(|db| seed(db)).unwrap();
+    let (_temp, store) = seeded_store();
     let group = "group_test";
     let card = "card_0";
     append(&store, group, input("ask", "刚才说什么")).unwrap();

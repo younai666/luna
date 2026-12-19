@@ -37,6 +37,17 @@ use crate::proactive_engine::{
     Stage1Decision, TickCommit,
 };
 
+fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnInput {
+    ChatTurnInput {
+        role: role.into(),
+        content: content.into(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: None,
+    }
+}
+
 struct TempFixture(PathBuf);
 
 impl TempFixture {
@@ -814,30 +825,9 @@ async fn live_timeline_never_pollutes_static_system_prompt_prefix() {
     let h1 = memory_prefix_hash(
         ApiProtocol::OpenAiCompatible,
         &[
-            ChatTurnInput {
-                role: "user".into(),
-                content: "hi".into(),
-                images: vec![],
-                reply_quotes: None,
-                reply_targets: None,
-                message_times: None,
-            },
-            ChatTurnInput {
-                role: "assistant".into(),
-                content: "hello".into(),
-                images: vec![],
-                reply_quotes: None,
-                reply_targets: None,
-                message_times: None,
-            },
-            ChatTurnInput {
-                role: "user".into(),
-                content: "在干嘛".into(),
-                images: vec![],
-                reply_quotes: None,
-                reply_targets: None,
-                message_times: None,
-            },
+            plain_turn("user", "hi"),
+            plain_turn("assistant", "hello"),
+            plain_turn("user", "在干嘛"),
         ],
         r#"[[LUNA_CONTEXT:{"live_timeline":"当前时间：2026-12-05 09:00"}]]"#,
         2,
@@ -845,30 +835,9 @@ async fn live_timeline_never_pollutes_static_system_prompt_prefix() {
     let h2 = memory_prefix_hash(
         ApiProtocol::OpenAiCompatible,
         &[
-            ChatTurnInput {
-                role: "user".into(),
-                content: "hi".into(),
-                images: vec![],
-                reply_quotes: None,
-                reply_targets: None,
-                message_times: None,
-            },
-            ChatTurnInput {
-                role: "assistant".into(),
-                content: "hello".into(),
-                images: vec![],
-                reply_quotes: None,
-                reply_targets: None,
-                message_times: None,
-            },
-            ChatTurnInput {
-                role: "user".into(),
-                content: "在干嘛".into(),
-                images: vec![],
-                reply_quotes: None,
-                reply_targets: None,
-                message_times: None,
-            },
+            plain_turn("user", "hi"),
+            plain_turn("assistant", "hello"),
+            plain_turn("user", "在干嘛"),
         ],
         r#"[[LUNA_CONTEXT:{"live_timeline":"当前时间：2026-12-05 21:45｜当下状态：散步"}]]"#,
         2,

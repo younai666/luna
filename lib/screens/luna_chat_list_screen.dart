@@ -386,50 +386,73 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     await (clear ? widget.onClearGroup : widget.onDeleteGroup)?.call(id);
   }
 
+  Future<void> _openEntryContextMenu({
+    required BuildContext tileContext,
+    required Offset globalPosition,
+    required Key menuKey,
+    required bool isPinned,
+    required VoidCallback onTogglePin,
+    required String clearLabel,
+    required VoidCallback onClear,
+    String? deleteLabel,
+    VoidCallback? onDelete,
+  }) async {
+    final RenderObject? box = tileContext.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final Rect rowRect = box.localToGlobal(Offset.zero) & box.size;
+    HapticFeedback.mediumImpact();
+    prism.PopupMenuItem item(
+      String label,
+      prism.Glyph glyph,
+      VoidCallback action, {
+      bool danger = false,
+      prism.PopupMenuSection? section,
+    }) => prism.PopupMenuItem(
+      label: label,
+      glyph: glyph,
+      danger: danger,
+      section: section,
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        action();
+      },
+    );
+    await showLunaPrismContextMenu(
+      context: tileContext,
+      menuKey: menuKey,
+      globalPosition: globalPosition,
+      avoidGlobalRect: rowRect,
+      items: <prism.PopupMenuItem>[
+        item(isPinned ? '取消置顶' : '置顶聊天', LunaGlyphs.pin, onTogglePin),
+        item(
+          clearLabel,
+          LunaGlyphs.archive,
+          onClear,
+          danger: true,
+          section: const prism.PopupMenuSection(),
+        ),
+        if (deleteLabel != null && onDelete != null)
+          item(deleteLabel, LunaGlyphs.trash, onDelete, danger: true),
+      ],
+    );
+  }
+
   Future<void> _openGroupContextMenu(
     BuildContext tileContext,
     LunaGroupListEntry entry,
     Offset globalPosition,
-  ) async {
-    final box = tileContext.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return;
-    final Rect rowRect = box.localToGlobal(Offset.zero) & box.size;
+  ) {
     final String id = entry.details.group.groupId;
-    HapticFeedback.mediumImpact();
-    await showLunaPrismContextMenu(
-      context: tileContext,
-      menuKey: LunaChatListScreen.groupMenuKey,
+    return _openEntryContextMenu(
+      tileContext: tileContext,
       globalPosition: globalPosition,
-      avoidGlobalRect: rowRect,
-      items: <prism.PopupMenuItem>[
-        prism.PopupMenuItem(
-          label: entry.isPinned ? '取消置顶' : '置顶聊天',
-          glyph: LunaGlyphs.pin,
-          onPressed: () {
-            HapticFeedback.selectionClick();
-            unawaited(widget.onTogglePinGroup?.call(id));
-          },
-        ),
-        prism.PopupMenuItem(
-          label: '清空群聊记录',
-          glyph: LunaGlyphs.archive,
-          danger: true,
-          section: const prism.PopupMenuSection(),
-          onPressed: () {
-            HapticFeedback.selectionClick();
-            unawaited(_confirmManageGroup(id, clear: true));
-          },
-        ),
-        prism.PopupMenuItem(
-          label: '删除群聊',
-          glyph: LunaGlyphs.trash,
-          danger: true,
-          onPressed: () {
-            HapticFeedback.selectionClick();
-            unawaited(_confirmManageGroup(id, clear: false));
-          },
-        ),
-      ],
+      menuKey: LunaChatListScreen.groupMenuKey,
+      isPinned: entry.isPinned,
+      onTogglePin: () => unawaited(widget.onTogglePinGroup?.call(id)),
+      clearLabel: '清空群聊记录',
+      onClear: () => unawaited(_confirmManageGroup(id, clear: true)),
+      deleteLabel: '删除群聊',
+      onDelete: () => unawaited(_confirmManageGroup(id, clear: false)),
     );
   }
 
@@ -463,48 +486,19 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     BuildContext tileContext,
     LunaRoleListEntry entry,
     Offset globalPosition,
-  ) async {
-    final RenderObject? box = tileContext.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return;
-    final Rect rowRect = box.localToGlobal(Offset.zero) & box.size;
-    HapticFeedback.mediumImpact();
-    await showLunaPrismContextMenu(
-      context: tileContext,
-      menuKey: LunaChatListScreen.roleMenuKey,
-      globalPosition: globalPosition,
-      avoidGlobalRect: rowRect,
-      items: <prism.PopupMenuItem>[
-        prism.PopupMenuItem(
-          label: entry.isPinned ? '取消置顶' : '置顶聊天',
-          glyph: LunaGlyphs.pin,
-          onPressed: () {
-            HapticFeedback.selectionClick();
-            widget.onTogglePinRole(entry.card.id);
-          },
-        ),
-        prism.PopupMenuItem(
-          label: '清空聊天记录',
-          glyph: LunaGlyphs.archive,
-          danger: true,
-          section: const prism.PopupMenuSection(),
-          onPressed: () {
-            HapticFeedback.selectionClick();
-            unawaited(_confirmClearRole(entry));
-          },
-        ),
-        if (!entry.card.isDefault)
-          prism.PopupMenuItem(
-            label: '删除角色',
-            glyph: LunaGlyphs.trash,
-            danger: true,
-            onPressed: () {
-              HapticFeedback.selectionClick();
-              unawaited(_confirmDeleteRole(entry));
-            },
-          ),
-      ],
-    );
-  }
+  ) => _openEntryContextMenu(
+    tileContext: tileContext,
+    globalPosition: globalPosition,
+    menuKey: LunaChatListScreen.roleMenuKey,
+    isPinned: entry.isPinned,
+    onTogglePin: () => widget.onTogglePinRole(entry.card.id),
+    clearLabel: '清空聊天记录',
+    onClear: () => unawaited(_confirmClearRole(entry)),
+    deleteLabel: entry.card.isDefault ? null : '删除角色',
+    onDelete: entry.card.isDefault
+        ? null
+        : () => unawaited(_confirmDeleteRole(entry)),
+  );
 
   @override
   Widget build(BuildContext context) {

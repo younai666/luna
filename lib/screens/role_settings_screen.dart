@@ -332,97 +332,67 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder(
-      valueListenable: LunaRustBridge.personaLibrary,
-      builder: (context, library, _) => LunaSettingsPage.slivers(
-        screenKey: const Key('luna_role_collection'),
-        controller: _scroll,
-        adaptiveGlass: true,
-        header: LunaGlassPageHeader(
-          title: '人设集',
-          onBack: () => Navigator.maybePop(context),
-          trailing: Builder(
-            builder: (context) => LiquidGlassCircleButton(
-              key: PersonaCollectionScreen.addKey,
-              semanticsLabel: '新建角色卡',
-              onTap: _create,
-              child: LunaGlyph.plus(
-                size: 19,
-                color: LunaBackdropStyle.glassForegroundOf(context),
+  Widget build(BuildContext context) => _cardCollectionPage(
+    context,
+    screenKey: const Key('luna_role_collection'),
+    controller: _scroll,
+    title: '人设集',
+    trailing: Builder(
+      builder: (context) => LiquidGlassCircleButton(
+        key: PersonaCollectionScreen.addKey,
+        semanticsLabel: '新建角色卡',
+        onTap: _create,
+        child: LunaGlyph.plus(
+          size: 19,
+          color: LunaBackdropStyle.glassForegroundOf(context),
+        ),
+      ),
+    ),
+    itemBuilder: (context, card) {
+      final bool isStandard = LunaSurface.isStandardOf(context);
+      final Color actionInk = isStandard
+          ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+          : LunaBackdropStyle.glassForegroundOf(context).withValues(alpha: .72);
+      return LunaSettingsRow(
+        leading: LunaCharacterAvatar(
+          cardId: card.id,
+          displayName: card.displayName,
+          avatarPath: card.avatarPath,
+          size: 34,
+        ),
+        title: card.displayName,
+        trailingText: card.isDefault ? '默认' : null,
+        onTap: () => _open(context, RoleSettingsScreen(cardId: card.id)),
+        verticalPadding: 12,
+        actions: [
+          if (!card.isDefault)
+            Tooltip(
+              message: '删除角色卡',
+              child: Semantics(
+                button: true,
+                label: '删除角色卡',
+                child: prism.PressSurface(
+                  fill: const Color(0x00000000),
+                  shape: const CircleBorder(),
+                  inkColor: actionInk,
+                  inert: _busy,
+                  showsHover: !_busy,
+                  onPressed: _busy
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          _delete(context, card);
+                        },
+                  child: Center(
+                    child: LunaGlyph.trash(size: 17, color: actionInk),
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
-        slivers: [
-          SliverList.separated(
-            itemCount: library.cards.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final card = library.cards[index];
-              final bool isStandard =
-                  LunaThemeScope.surfaceStyleOf(context) ==
-                  LunaSurfaceStyle.standard;
-              final prism.ColorScheme scheme = prism.Theme.of(
-                context,
-              ).colorScheme;
-              final ink = LunaBackdropStyle.glassForegroundOf(context);
-              final Color actionInk = isStandard
-                  ? scheme.onSurfaceVariant
-                  : ink.withValues(alpha: .72);
-              final String displayName = card.displayName;
-              return LunaSurface(
-                key: ValueKey(card.id),
-                borderRadius: prism.AppCorner.xl,
-                child: LunaSettingsRow(
-                  leading: LunaCharacterAvatar(
-                    cardId: card.id,
-                    displayName: displayName,
-                    avatarPath: card.avatarPath,
-                    size: 34,
-                  ),
-                  title: displayName,
-                  trailingText: card.isDefault ? '默认' : null,
-                  onTap: () =>
-                      _open(context, RoleSettingsScreen(cardId: card.id)),
-                  verticalPadding: 12,
-                  actions: [
-                    if (!card.isDefault)
-                      Tooltip(
-                        message: '删除角色卡',
-                        child: Semantics(
-                          button: true,
-                          label: '删除角色卡',
-                          child: prism.PressSurface(
-                            fill: const Color(0x00000000),
-                            shape: const CircleBorder(),
-                            inkColor: actionInk,
-                            inert: _busy,
-                            showsHover: !_busy,
-                            onPressed: _busy
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    _delete(context, card);
-                                  },
-                            child: Center(
-                              child: LunaGlyph.trash(
-                                size: 17,
-                                color: actionInk,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
         ],
-      ),
-    );
-  }
+      );
+    },
+  );
 }
 
 class MemoryCollectionScreen extends StatefulWidget {
@@ -452,52 +422,65 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder(
-      valueListenable: LunaRustBridge.personaLibrary,
-      builder: (context, library, _) => LunaSettingsPage.slivers(
-        screenKey: const Key('luna_memory_collection'),
-        controller: _scroll,
-        adaptiveGlass: true,
-        header: LunaGlassPageHeader(
-          title: '记忆集',
-          onBack: () => Navigator.maybePop(context),
-        ),
-        slivers: [
-          SliverList.separated(
-            itemCount: library.cards.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final card = library.cards[index];
-              final String displayName = card.displayName;
-              return LunaSurface(
-                key: ValueKey(card.id),
-                borderRadius: prism.AppCorner.xl,
-                child: FutureBuilder(
-                  future: _counts.putIfAbsent(
-                    card.id,
-                    () => LunaRustBridge.countMemoryEntries(card.id),
-                  ),
-                  builder: (context, snapshot) => LunaSettingsRow(
-                    leading: LunaCharacterAvatar(
-                      cardId: card.id,
-                      displayName: displayName,
-                      avatarPath: card.avatarPath,
-                      size: 34,
-                    ),
-                    title: displayName,
-                    trailingText: snapshot.hasError
-                        ? '读取失败'
-                        : (snapshot.hasData ? '${snapshot.data} 条' : '读取中…'),
-                    verticalPadding: 12,
-                    onTap: () => _openMemory(card.id),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
+  Widget build(BuildContext context) => _cardCollectionPage(
+    context,
+    screenKey: const Key('luna_memory_collection'),
+    controller: _scroll,
+    title: '记忆集',
+    itemBuilder: (context, card) => FutureBuilder(
+      future: _counts.putIfAbsent(
+        card.id,
+        () => LunaRustBridge.countMemoryEntries(card.id),
       ),
-    );
-  }
+      builder: (context, snapshot) => LunaSettingsRow(
+        leading: LunaCharacterAvatar(
+          cardId: card.id,
+          displayName: card.displayName,
+          avatarPath: card.avatarPath,
+          size: 34,
+        ),
+        title: card.displayName,
+        trailingText: snapshot.hasError
+            ? '读取失败'
+            : (snapshot.hasData ? '${snapshot.data} 条' : '读取中…'),
+        verticalPadding: 12,
+        onTap: () => _openMemory(card.id),
+      ),
+    ),
+  );
 }
+
+Widget _cardCollectionPage(
+  BuildContext context, {
+  required Key screenKey,
+  required ScrollController controller,
+  required String title,
+  Widget? trailing,
+  required Widget Function(BuildContext, CharacterCardDto) itemBuilder,
+}) => ValueListenableBuilder(
+  valueListenable: LunaRustBridge.personaLibrary,
+  builder: (context, library, _) => LunaSettingsPage.slivers(
+    screenKey: screenKey,
+    controller: controller,
+    adaptiveGlass: true,
+    header: LunaGlassPageHeader(
+      title: title,
+      onBack: () => Navigator.maybePop(context),
+      trailing: trailing,
+    ),
+    slivers: [
+      SliverList.separated(
+        itemCount: library.cards.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final card = library.cards[index];
+          return LunaSurface(
+            key: ValueKey(card.id),
+            borderRadius: prism.AppCorner.xl,
+            child: itemBuilder(context, card),
+          );
+        },
+      ),
+    ],
+  ),
+);

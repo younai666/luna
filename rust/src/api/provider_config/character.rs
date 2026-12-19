@@ -1,7 +1,10 @@
 use zeroize::Zeroizing;
 
 use super::http::truncate_chars;
-use super::storage::{commit_state, state_mutex, update_state, CardModels, PersistedState, STATE_WRITES};
+use super::storage::{
+    commit_state, lock_state, lock_unpoisoned, update_state, CardModels, PersistedState,
+    STATE_WRITES,
+};
 use super::vault::key_pool;
 use super::{
     default_character_card_id, default_persona_name, CharacterCardDto, PersonaConfigDto,
@@ -9,11 +12,16 @@ use super::{
     SceneDraftResultDto, DEFAULT_IMMERSIVE_PROMPT,
 };
 
+fn library_dto(state: &PersistedState) -> PersonaLibraryDto {
+    PersonaLibraryDto {
+        active_card_id: state.active_character_id.clone(),
+        cards: state.character_cards.clone(),
+    }
+}
+
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn all_character_cards_snapshot() -> Vec<CharacterCardDto> {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = lock_state();
     ensure_character_cards_locked(&mut guard);
     guard.character_cards.clone()
 }
@@ -30,17 +38,14 @@ pub(crate) fn display_name_for_card(card: &CharacterCardDto) -> String {
 
 #[cfg(test)]
 pub(super) fn active_character_card_snapshot() -> CharacterCardDto {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = lock_state();
     ensure_character_cards_locked(&mut guard);
     active_card_ref(&guard).clone()
 }
 
+#[cfg(test)]
 pub(super) fn load_persona_config() -> PersonaConfigDto {
-    let guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = lock_state();
     let active = active_card_ref(&guard);
     PersonaConfigDto {
         name: active.name.clone(),
@@ -49,14 +54,9 @@ pub(super) fn load_persona_config() -> PersonaConfigDto {
 }
 
 pub(super) fn load_persona_library() -> PersonaLibraryDto {
-    let mut guard = state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = lock_state();
     ensure_character_cards_locked(&mut guard);
-    PersonaLibraryDto {
-        active_card_id: guard.active_character_id.clone(),
-        cards: guard.character_cards.clone(),
-    }
+    library_dto(&guard)
 }
 
 pub(super) fn save_character_card(
@@ -92,10 +92,7 @@ pub(super) fn save_character_card(
         }
         sync_legacy_persona_locked(guard);
 
-        Ok((PersonaLibraryDto {
-            active_card_id: guard.active_character_id.clone(),
-            cards: guard.character_cards.clone(),
-        }, previous))
+        Ok((library_dto(guard), previous))
     })?;
     crate::api::group_chat::refresh_character_persona(&clean.id, previous.as_deref())?;
     Ok(library)
@@ -112,11 +109,11 @@ pub(super) fn new_card_models(state: &PersistedState) -> CardModels {
     let mut template = state.models_for(None).unwrap_or(&state.default_models).clone();
     // Freeze the legacy vault selection as part of the new card's template.
     if template.text_key_slot.is_none() {
-        let pool = key_pool(false).lock().unwrap_or_else(|e| e.into_inner());
+        let pool = lock_unpoisoned(key_pool(false));
         template.text_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
     }
     if template.image_key_slot.is_none() {
-        let pool = key_pool(true).lock().unwrap_or_else(|e| e.into_inner());
+        let pool = lock_unpoisoned(key_pool(true));
         template.image_key_slot = Some(pool.legacy_slot.clone().unwrap_or_default());
     }
     template
@@ -131,10 +128,7 @@ pub(super) fn select_active_character_card(card_id: String) -> Result<PersonaLib
         }
         guard.active_character_id = trimmed.to_string();
         sync_legacy_persona_locked(guard);
-        Ok(PersonaLibraryDto {
-            active_card_id: guard.active_character_id.clone(),
-            cards: guard.character_cards.clone(),
-        })
+        Ok(library_dto(guard))
     })
 }
 
@@ -165,21 +159,14 @@ pub(super) fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto
                 .unwrap_or_else(default_character_card_id);
         }
         sync_legacy_persona_locked(guard);
-        Ok(PersonaLibraryDto {
-            active_card_id: guard.active_character_id.clone(),
-            cards: guard.character_cards.clone(),
-        })
+        Ok(library_dto(guard))
     })?;
     finish_memory_deletion(trimmed)?;
     Ok(library)
 }
 
 pub(super) fn finish_pending_character_deletions() -> Result<(), String> {
-    let pending = state_mutex()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .pending_memory_deletions
-        .clone();
+    let pending = lock_state().pending_memory_deletions.clone();
     for card_id in pending {
         finish_memory_deletion(&card_id)?;
     }
@@ -187,11 +174,8 @@ pub(super) fn finish_pending_character_deletions() -> Result<(), String> {
 }
 
 fn finish_memory_deletion(card_id: &str) -> Result<(), String> {
-    let _writer = STATE_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut draft = state_mutex()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let _writer = lock_unpoisoned(&STATE_WRITES);
+    let mut draft = lock_state().clone();
     if !draft
         .pending_memory_deletions
         .iter()
@@ -207,9 +191,7 @@ fn finish_memory_deletion(card_id: &str) -> Result<(), String> {
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn character_reply_context(card_id: Option<&str>) -> Option<(CharacterCardDto, String)> {
     let card = {
-        let mut state = state_mutex()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut state = lock_state();
         ensure_character_cards_locked(&mut state);
         match card_id {
             Some(id) => state.character_cards.iter().find(|card| card.id == id)?,
@@ -278,18 +260,26 @@ pub(super) const SCENE_WRITER_SYSTEM_PROMPT: &str = "顺着角色卡里的身份
 把这些写进连贯的叙述里，给不同日子的变化留出余地；不要列作息表，也不要写成凝固在此时此刻的单一瞬间。\
 仅输出可保存的场景正文，建议 120～360 字，省略标题、说明和 Markdown 标记。";
 
-pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String {
-    let mut sections = Vec::new();
-    for (label, value) in [
-        ("角色名称", &request.name),
-        ("角色简介", &request.description),
-        ("核心人设", &request.character_setting),
-        ("对话风格", &request.chat_style),
-    ] {
-        if !value.trim().is_empty() {
-            sections.push(format!("{label}：{}", value.trim()));
+fn push_labeled_fields(sections: &mut Vec<String>, fields: &[(&str, &str)]) {
+    for &(label, value) in fields {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            sections.push(format!("{label}：{trimmed}"));
         }
     }
+}
+
+pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String {
+    let mut sections = Vec::new();
+    push_labeled_fields(
+        &mut sections,
+        &[
+            ("角色名称", &request.name),
+            ("角色简介", &request.description),
+            ("核心人设", &request.character_setting),
+            ("对话风格", &request.chat_style),
+        ],
+    );
     let draft = request.current_scene.trim();
     if !draft.is_empty() {
         sections.push(format!(
@@ -340,16 +330,15 @@ pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> St
         }
     };
     let mut sections = vec![task];
-    for (label, value) in [
-        ("角色名称", &request.name),
-        ("角色简介", &request.description),
-        ("对话风格", &request.chat_style),
-        ("用户补充要求", &request.user_hint),
-    ] {
-        if !value.trim().is_empty() {
-            sections.push(format!("{label}：{}", value.trim()));
-        }
-    }
+    push_labeled_fields(
+        &mut sections,
+        &[
+            ("角色名称", &request.name),
+            ("角色简介", &request.description),
+            ("对话风格", &request.chat_style),
+            ("用户补充要求", &request.user_hint),
+        ],
+    );
     let scene = request.scene.trim();
     if !scene.is_empty() {
         sections.push(format!("角色卡场景（仅供核对设定，避免冲突）\n{scene}"));
@@ -447,10 +436,10 @@ async fn write_character_draft(
     };
     crate::request_tasks::run(request_id, async move {
         // If creating a new unsaved card, fall back to active/default card's model config.
-        let effective_card = card_id.as_deref().map(str::trim).filter(|id| {
-            let state = state_mutex().lock().unwrap_or_else(|e| e.into_inner());
-            state.models_for(Some(id)).is_some()
-        });
+        let effective_card = card_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| lock_state().models_for(Some(id)).is_some());
         match crate::api::chat_completion::complete_plain_prompt(
             effective_card,
             api_key_override.map(Zeroizing::new),

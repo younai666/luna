@@ -31,7 +31,6 @@ class LunaColors {
 
   /// Signature Sakura Pink for the independent send button, cursor, and handle.
   static const Color sakuraPink = Color(0xFFF973A8);
-  static const Color sakuraSelection = Color(0x45F973A8);
 
   static const int defaultUserBubbleArgb = 0xFF57388B;
   static const int defaultAiBubbleArgb = 0xFF2C2C30;

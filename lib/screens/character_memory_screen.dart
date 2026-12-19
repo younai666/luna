@@ -10,7 +10,6 @@ import 'package:luna/screens/chat_source.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -902,38 +901,13 @@ class _MemoryEditorState extends State<_MemoryEditor> {
 
   @override
   Widget build(BuildContext context) {
-    final bool isStandard =
-        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final bool isStandard = LunaSurface.isStandardOf(context);
     final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
-    final Color accent = isStandard
-        ? scheme.primary
-        : Theme.of(context).colorScheme.primary;
-    final Color onAccent = isStandard
-        ? scheme.onPrimary
-        : LunaColors.onFill(accent);
-    final Color fieldFill = isStandard
-        ? (scheme.brightness == Brightness.dark
-              ? scheme.surfaceContainerHighest
-              : scheme.surfaceContainerHigh)
-        : foreground.withAlpha(0x14);
-    final OutlineInputBorder idleBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-      borderSide: isStandard
-          ? BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.45),
-              width: 0.8,
-            )
-          : BorderSide.none,
-    );
-    final OutlineInputBorder focusedBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-      borderSide: BorderSide(color: accent, width: 1.4),
-    );
+    final Color accent = LunaSurface.accentOf(context);
+    final Color onAccent = LunaSurface.onAccentOf(context);
     final Color cancelFill = isStandard
-        ? (scheme.brightness == Brightness.dark
-              ? scheme.surfaceContainerHighest
-              : scheme.surfaceContainerHigh)
+        ? LunaSurface.fieldFillOf(context)
         : const Color(0x00000000);
     final Color dangerFill = isStandard
         ? scheme.errorContainer
@@ -957,14 +931,9 @@ class _MemoryEditorState extends State<_MemoryEditor> {
             minLines: 2,
             maxLines: 5,
             style: _memoryStyle(context),
-            decoration: InputDecoration(
-              isDense: true,
-              filled: true,
-              fillColor: fieldFill,
+            decoration: LunaSurface.inputDecoration(
+              context,
               contentPadding: const EdgeInsets.all(12),
-              border: idleBorder,
-              enabledBorder: idleBorder,
-              focusedBorder: focusedBorder,
             ),
           ),
           if (widget.impressionLimit case final limit?)
@@ -1203,30 +1172,13 @@ class _MemoryEditorState extends State<_MemoryEditor> {
   }
 }
 
-Widget _memoryDialog(BuildContext context, Widget content) {
-  final isStandard =
-      LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
-  final scheme = prism.Theme.of(context).colorScheme;
-  return Dialog(
-    backgroundColor: Colors.transparent,
-    insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-    constraints: const BoxConstraints(maxWidth: 460),
-    child: isStandard
-        ? LunaSurface(
-            level: prism.SurfaceLevel.floatingOf(scheme),
-            borderRadius: prism.AppCorner.xxl,
-            borderSide: LunaSurface.floatingBorderSideOf(
-              context,
-              alwaysOnPureBlack: true,
-            ),
-            shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
-            child: content,
-          )
-        : LiquidGlassCard(
-            overlayStyle: LiquidGlassOverlayStyle.frosted,
-            frostStrength: 0.44,
-            rimIntensity: 0.62,
-            child: content,
-          ),
-  );
-}
+Widget _memoryDialog(BuildContext context, Widget content) => Dialog(
+  backgroundColor: Colors.transparent,
+  insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+  constraints: const BoxConstraints(maxWidth: 460),
+  child: LunaSurface.floatingPanel(
+    context,
+    glassRadius: 24,
+    child: content,
+  ),
+);

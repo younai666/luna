@@ -30,11 +30,7 @@ pub(crate) use storage::{backup_state, ensure_headless_storage, storage_dir_clon
 pub(crate) use vault::reset_foreground_keys_flag_for_test;
 
 pub(crate) fn user_nickname() -> String {
-    storage::state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .user_nickname
-        .clone()
+    storage::lock_state().user_nickname.clone()
 }
 
 pub(crate) fn clean_nickname(nickname: &str) -> String {
@@ -50,11 +46,7 @@ pub(crate) fn save_user_nickname(nickname: String) -> Result<String, String> {
 }
 
 pub(crate) fn user_gender() -> String {
-    storage::state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .user_gender
-        .clone()
+    storage::lock_state().user_gender.clone()
 }
 
 fn valid_user_gender(gender: &str) -> bool {
@@ -72,9 +64,7 @@ pub(crate) fn save_user_gender(gender: String) -> Result<String, String> {
 }
 
 pub(crate) fn append_user_identity(system: &mut String) {
-    let state = storage::state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let state = storage::lock_state();
     append_user_identity_fields(system, &state.user_nickname, &state.user_gender);
 }
 
@@ -731,37 +721,21 @@ pub fn save_provider_config(
     )
 }
 
-/// Adds or updates a manual model ID inside the persisted model catalog.
-pub fn add_manual_model(
-    model_id: String,
-    set_as_primary: bool,
-    card_id: Option<String>,
-) -> Result<ProviderConfigDto, String> {
-    models::add_manual_model(model_id, set_as_primary, card_id)
-}
-
-/// Removes a model from the persisted catalog (clears primary model if it matched).
-pub fn remove_catalog_model(
-    model_id: String,
-    card_id: Option<String>,
-) -> Result<ProviderConfigDto, String> {
-    models::remove_catalog_model(model_id, card_id)
-}
-
 /// Loads persisted non-sensitive settings for the Settings screen.
-#[flutter_rust_bridge::frb(sync)]
-pub fn load_app_settings() -> AppSettingsDto {
+#[cfg(test)]
+pub(super) fn load_app_settings() -> AppSettingsDto {
     appearance::load_app_settings()
 }
 
 /// Saves non-sensitive settings atomically to local storage.
-pub fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsDto, String> {
+#[cfg(test)]
+pub(super) fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsDto, String> {
     appearance::save_app_settings(settings)
 }
 
 /// Loads persisted AI persona summary (synchronized with the active character card).
-#[flutter_rust_bridge::frb(sync)]
-pub fn load_persona_config() -> PersonaConfigDto {
+#[cfg(test)]
+pub(super) fn load_persona_config() -> PersonaConfigDto {
     character::load_persona_config()
 }
 

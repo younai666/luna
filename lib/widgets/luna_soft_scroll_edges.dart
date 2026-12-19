@@ -262,35 +262,35 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     bottomColors.add(canvas);
     bottomColors.add(canvas);
 
-    Widget scrim(
-      double top,
-      double span,
-      List<Color> colors,
-      List<double> stops,
-    ) => Positioned(
-      top: top,
-      left: 0,
-      right: 0,
-      height: span,
-      child: IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: colors,
-              stops: stops,
-            ),
+    return [
+      _gradientScrim(0, fade.topFull, topColors, topStops),
+      _gradientScrim(fade.bottomFull, bottomHeight, bottomColors, bottomStops),
+    ];
+  }
+
+  Widget _gradientScrim(
+    double top,
+    double span,
+    List<Color> colors,
+    List<double> stops,
+  ) => Positioned(
+    top: top,
+    left: 0,
+    right: 0,
+    height: span,
+    child: IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: colors,
+            stops: stops,
           ),
         ),
       ),
-    );
-
-    return [
-      scrim(0, fade.topFull, topColors, topStops),
-      scrim(fade.bottomFull, bottomHeight, bottomColors, bottomStops),
-    ];
-  }
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -350,29 +350,17 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
             fit: StackFit.expand,
             children: <Widget>[
               blurred,
-              Positioned(
-                top: 0.0,
-                left: 0.0,
-                right: 0.0,
-                height: headerFadeHeight,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: <Color>[
-                          canvas.withValues(alpha: 0.94),
-                          canvas.withValues(alpha: 0.82),
-                          canvas.withValues(alpha: 0.56),
-                          canvas.withValues(alpha: 0.22),
-                          canvas.withValues(alpha: 0.0),
-                        ],
-                        stops: const <double>[0.0, 0.36, 0.62, 0.84, 1.0],
-                      ),
-                    ),
-                  ),
-                ),
+              _gradientScrim(
+                0.0,
+                headerFadeHeight,
+                <Color>[
+                  canvas.withValues(alpha: 0.94),
+                  canvas.withValues(alpha: 0.82),
+                  canvas.withValues(alpha: 0.56),
+                  canvas.withValues(alpha: 0.22),
+                  canvas.withValues(alpha: 0.0),
+                ],
+                const <double>[0.0, 0.36, 0.62, 0.84, 1.0],
               ),
             ],
           );

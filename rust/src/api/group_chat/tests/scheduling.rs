@@ -118,14 +118,7 @@ async fn director_angles_keep_distinct_intents_and_ground_after_in_recent_contex
     assert!(plan.speakers.iter().any(|slot| slot.card_id == "card_2" || slot.card_id == "card_3"));
     assert!(plan.speakers.iter().all(|slot| !slot.intent.contains("十二个字")));
     let after = [message("landed", Some("card_1"), "群友1", "路牌下面还有半张地图，背面有一串坐标")];
-    let format = |after| formatter::format(&card, &group, &history, formatter::Current {
-        speaker, after, quoted: None, search_user_id: Some("now"), local_offset_minutes: 540,
-        is_system_event: false, now: user.sent_at_ms, live: None, condition: CharacterCondition::default(),
-        sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: None,
-        recall_allowed: false, photos: vec![], bubbles: 1, memory: Default::default(),
-        recent_threads: &[], addressed_card_ids: &[], merged_user_message_ids: &[], away_members: &[],
-        interrupted_mid_wave: false, self_followup: false,
-    });
+    let format = |after| formatter::format(&card, &group, &history, formatter::Current { after, search_user_id: Some("now"), ..base_current(speaker, user.sent_at_ms) });
     let plain = format(&[]);
     let prompt = format(&after);
     assert_eq!(prompt.system, plain.system);

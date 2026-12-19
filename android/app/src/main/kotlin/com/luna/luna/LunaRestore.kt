@@ -40,7 +40,8 @@ internal object LunaRestore {
             check(installing.delete())
         }
         for (name in names) move(File(old, name), File(files, name))
+        val failed = File(pending.parentFile, "luna-restore-failed")
+        check(failed.createNewFile() || failed.isFile)
         move(pending, finished)
-        check(File(pending.parentFile, "luna-restore-failed").createNewFile() || File(pending.parentFile, "luna-restore-failed").isFile)
     }
 }

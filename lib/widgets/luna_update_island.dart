@@ -58,12 +58,9 @@ Future<void> checkAndShowLunaUpdate(
     await prism.showFloatingDialog<void>(
       context: navContext,
       dismissible: false,
-      child: LunaThemeScope(
-        resolved: resolved,
-        child: prism.Theme(
-          data: resolved.prismTheme,
-          child: _UpdateIsland(info: info, release: release),
-        ),
+      child: LunaSurface.wrapTheme(
+        resolved,
+        _UpdateIsland(info: info, release: release),
       ),
     );
   } finally {

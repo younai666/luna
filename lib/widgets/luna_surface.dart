@@ -112,6 +112,134 @@ class LunaSurface extends StatelessWidget {
     );
   }
 
+  static Widget wrapTheme(
+    LunaResolvedTheme resolved,
+    Widget child, {
+    Color? backdrop,
+    bool? adaptiveGlass,
+  }) => LunaThemeScope(
+    resolved: resolved,
+    child: prism.Theme(
+      data: resolved.prismTheme,
+      child: adaptiveGlass == null
+          ? child
+          : LunaBackdropStyle(
+              solidColor: backdrop,
+              adaptiveGlass: adaptiveGlass,
+              child: child,
+            ),
+    ),
+  );
+
+  static bool isStandardOf(BuildContext context) =>
+      LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+
+  static Color accentOf(BuildContext context) => isStandardOf(context)
+      ? prism.Theme.of(context).colorScheme.primary
+      : Theme.of(context).colorScheme.primary;
+
+  static Color onAccentOf(BuildContext context) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    return isStandardOf(context)
+        ? scheme.onPrimary
+        : LunaColors.onFill(Theme.of(context).colorScheme.primary);
+  }
+
+  static Color fieldFillOf(
+    BuildContext context, {
+    double glassAlpha = 0.08,
+  }) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    if (!isStandardOf(context)) {
+      return LunaBackdropStyle.glassForegroundOf(
+        context,
+      ).withValues(alpha: glassAlpha);
+    }
+    return scheme.brightness == Brightness.dark
+        ? scheme.surfaceContainerHighest
+        : scheme.surfaceContainerHigh;
+  }
+
+  /// Shared dual-material rounded input decoration (zero-shader in `standard`).
+  static InputDecoration inputDecoration(
+    BuildContext context, {
+    EdgeInsetsGeometry contentPadding = const EdgeInsets.symmetric(
+      horizontal: 13,
+      vertical: 12,
+    ),
+    String? hintText,
+    TextStyle? hintStyle,
+    double glassAlpha = 0.08,
+  }) {
+    final bool isStandard = isStandardOf(context);
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final OutlineInputBorder idleBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+      borderSide: isStandard
+          ? BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+              width: 0.8,
+            )
+          : BorderSide.none,
+    );
+    final OutlineInputBorder focusedBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
+      borderSide: BorderSide(color: accentOf(context), width: 1.4),
+    );
+    return InputDecoration(
+      isDense: true,
+      filled: true,
+      fillColor: fieldFillOf(context, glassAlpha: glassAlpha),
+      contentPadding: contentPadding,
+      hintText: hintText,
+      hintStyle: hintStyle,
+      border: idleBorder,
+      enabledBorder: idleBorder,
+      focusedBorder: focusedBorder,
+    );
+  }
+
+  /// Shared floating dialog/menu card shell (zero-shader tonal [LunaSurface] in
+  /// `standard` mode, frosted [LiquidGlassCard] in `liquid_glass` mode).
+  static Widget floatingPanel(
+    BuildContext context, {
+    Key? key,
+    required Widget child,
+    EdgeInsetsGeometry padding = EdgeInsets.zero,
+    double standardRadius = prism.AppCorner.xxl,
+    double glassRadius = 26,
+    double frostStrength = 0.44,
+    double rimIntensity = 0.62,
+    double rimAngleRad = 0.0,
+    double? accentTint,
+    LiquidGlassOverlayStyle overlayStyle = LiquidGlassOverlayStyle.frosted,
+  }) {
+    if (isStandardOf(context)) {
+      return LunaSurface(
+        key: key,
+        level: prism.SurfaceLevel.floatingOf(
+          prism.Theme.of(context).colorScheme,
+        ),
+        borderRadius: standardRadius,
+        borderSide: floatingBorderSideOf(context, alwaysOnPureBlack: true),
+        shadows: floatingShadowsOf(context, prominent: true),
+        padding: padding,
+        child: child,
+      );
+    }
+    return LiquidGlassCard(
+      key: key,
+      overlayStyle: overlayStyle,
+      borderRadius: glassRadius,
+      frostStrength: frostStrength,
+      rimIntensity: rimIntensity,
+      rimAngleRad: rimAngleRad,
+      accentTint: accentTint ?? 0.08,
+      padding: padding,
+      child: child,
+    );
+  }
+
   /// Subtle hairline border applied on floating surfaces when over wallpapers,
   /// emphasized, or requested on pure-black OLED surfaces for clean separation.
   static BorderSide floatingBorderSideOf(
@@ -636,6 +764,68 @@ class LunaPrismSheetContent extends StatelessWidget {
   }
 }
 
+/// Shared pill-shaped dialog action button backed by [prism.PressSurface].
+class LunaDialogPillButton extends StatelessWidget {
+  const LunaDialogPillButton({
+    super.key,
+    required this.label,
+    required this.fill,
+    required this.foreground,
+    required this.onPressed,
+    this.minWidth = 68,
+    this.minHeight = 42,
+    this.fontWeight = FontWeight.w600,
+    this.padding = const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+  });
+
+  final String label;
+  final Color fill;
+  final Color foreground;
+  final VoidCallback? onPressed;
+  final double minWidth;
+  final double minHeight;
+  final FontWeight fontWeight;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onPressed != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      child: prism.PressSurface(
+        fill: fill,
+        shape: prism.AppShape.full,
+        inert: !enabled,
+        showsHover: enabled,
+        onPressed: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onPressed!();
+              }
+            : null,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: minWidth, minHeight: minHeight),
+          child: Padding(
+            padding: padding,
+            child: Center(
+              widthFactor: 1,
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 14,
+                  fontWeight: fontWeight,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Opens a `prism_ui` spring-animated contextual [prism.PopupMenu] anchored to
 /// a global touch point or bounding rect while keeping [avoidRect] clear.
 Future<void> showLunaPrismContextMenu({
@@ -666,12 +856,9 @@ Future<void> showLunaPrismContextMenu({
       elevated: prism.ElevatedSurfaceTheme.isIn(context),
       anchorOf: () => point & Size.zero,
       avoid: avoid,
-      builder: (_) => LunaThemeScope(
-        resolved: resolved,
-        child: prism.Theme(
-          data: resolved.prismTheme,
-          child: prism.PopupMenu(key: menuKey, items: items),
-        ),
+      builder: (_) => LunaSurface.wrapTheme(
+        resolved,
+        prism.PopupMenu(key: menuKey, items: items),
       ),
     ),
   );

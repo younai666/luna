@@ -309,30 +309,28 @@ async fn call_openai_images(
     };
 
     let mut gateway_retry_used = false;
+    let build_payload = |prompt: &str, qual: Option<&str>, want_b64: bool, gif: bool| {
+        let mut payload = json!({"model": model, "prompt": prompt, "n": 1});
+        if gif {
+            payload["output_format"] = json!("gif");
+        }
+        if let Some(q) = qual {
+            payload["quality"] = json!(q);
+        }
+        if want_b64 {
+            payload["response_format"] = json!("b64_json");
+        }
+        payload
+    };
 
     // For GIF requests: try native `output_format: "gif"` first (supported natively
     // by gpt-image-2.6-* returning real animated GIF89a!). If the model rejects
     // `output_format: "gif"` with HTTP 400, silently fall back to 2x2 sprite sheet.
     if is_gif {
         let gif_prompt = format!("{clean_prompt}, smooth looping animated gif");
-        let native_attempts: Vec<(Option<&str>, bool)> = vec![
-            (Some(quality_wire), true),
-            (None, true),
-            (None, false),
-        ];
-        for (idx, (qual_opt, want_b64)) in native_attempts.iter().enumerate() {
-            let mut payload = json!({
-                "model": model,
-                "prompt": gif_prompt,
-                "n": 1,
-                "output_format": "gif"
-            });
-            if let Some(q) = qual_opt {
-                payload["quality"] = json!(q);
-            }
-            if *want_b64 {
-                payload["response_format"] = json!("b64_json");
-            }
+        let native_attempts = [(Some(quality_wire), true), (None, true), (None, false)];
+        for (idx, &(qual_opt, want_b64)) in native_attempts.iter().enumerate() {
+            let payload = build_payload(&gif_prompt, qual_opt, want_b64, true);
             match post_image_json_request(
                 client,
                 &gen_url,
@@ -373,7 +371,7 @@ async fn call_openai_images(
     };
 
     // Try preferred quality + b64_json first; gracefully degrade on HTTP 400 proxies.
-    let attempts: Vec<(Option<&str>, bool)> = vec![
+    let attempts = [
         (Some(quality_wire), true),
         (Some(quality_wire), false),
         (Some(legacy_quality), true),
@@ -382,19 +380,8 @@ async fn call_openai_images(
     ];
 
     let mut last_err: (u16, String) = (0, "生图请求失败".to_string());
-    for (idx, (qual_opt, want_b64)) in attempts.iter().enumerate() {
-        let mut payload = json!({
-            "model": model,
-            "prompt": prompt,
-            "n": 1
-        });
-        if let Some(q) = qual_opt {
-            payload["quality"] = json!(q);
-        }
-        if *want_b64 {
-            payload["response_format"] = json!("b64_json");
-        }
-
+    for (idx, &(qual_opt, want_b64)) in attempts.iter().enumerate() {
+        let payload = build_payload(&prompt, qual_opt, want_b64, false);
         match post_image_json_request(
             client,
             &gen_url,

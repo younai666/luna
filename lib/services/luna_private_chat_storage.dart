@@ -387,20 +387,9 @@ abstract final class LunaPrivateChatStorage {
           for (final photo in message.photos)
             PrivateChatPhotoDto(path: photo.path, name: photo.name),
         ],
-        sticker: switch (message.sticker) {
-          final sticker? => PrivateChatStickerDto(
-            filePath: sticker.filePath,
-            thumbPath: sticker.thumbPath,
-            isAnimated: sticker.isAnimated,
-            width: sticker.width,
-            height: sticker.height,
-            stickerId: sticker.stickerId,
-            sha256: sticker.sha256,
-            mimeType: sticker.mimeType,
-            description: sticker.description,
-          ),
-          _ => null,
-        },
+        sticker: message.sticker == null
+            ? null
+            : _encodeSticker(message.sticker!),
         senderCardId: message.senderCardId,
         senderName: message.senderName,
         mentionedCardIds: message.mentionedCardIds,
@@ -459,20 +448,7 @@ abstract final class LunaPrivateChatStorage {
         for (final photo in row.photos)
           LunaPickedPhoto(path: photo.path, name: photo.name),
       ],
-      sticker: switch (row.sticker) {
-        final sticker? => LunaStickerAttachment(
-          filePath: sticker.filePath,
-          thumbPath: sticker.thumbPath,
-          isAnimated: sticker.isAnimated,
-          width: sticker.width,
-          height: sticker.height,
-          stickerId: sticker.stickerId,
-          sha256: sticker.sha256,
-          mimeType: sticker.mimeType,
-          description: sticker.description,
-        ),
-        _ => null,
-      },
+      sticker: row.sticker == null ? null : _decodeSticker(row.sticker!),
       isSystemEvent: row.isSystemEvent ?? false,
       senderCardId: row.senderCardId,
       senderName: row.senderName,
@@ -509,3 +485,29 @@ abstract final class LunaPrivateChatStorage {
     );
   }
 }
+
+PrivateChatStickerDto _encodeSticker(LunaStickerAttachment s) =>
+    PrivateChatStickerDto(
+      filePath: s.filePath,
+      thumbPath: s.thumbPath,
+      isAnimated: s.isAnimated,
+      width: s.width,
+      height: s.height,
+      stickerId: s.stickerId,
+      sha256: s.sha256,
+      mimeType: s.mimeType,
+      description: s.description,
+    );
+
+LunaStickerAttachment _decodeSticker(PrivateChatStickerDto s) =>
+    LunaStickerAttachment(
+      filePath: s.filePath,
+      thumbPath: s.thumbPath,
+      isAnimated: s.isAnimated,
+      width: s.width,
+      height: s.height,
+      stickerId: s.stickerId,
+      sha256: s.sha256,
+      mimeType: s.mimeType,
+      description: s.description,
+    );

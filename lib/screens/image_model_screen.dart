@@ -8,7 +8,6 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
-import 'package:luna/widgets/liquid_glass_surface.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
@@ -231,159 +230,85 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     final added = await showLunaGlassPopup<String>(
       anchor,
       builder: (context) {
-        final bool isStandard =
-            LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+        final bool isStandard = LunaSurface.isStandardOf(context);
         final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
         final Color ink = LunaBackdropStyle.glassForegroundOf(context);
-        final Color accent = isStandard
-            ? scheme.primary
-            : Theme.of(context).colorScheme.primary;
-        final Color fieldFill = isStandard
-            ? (scheme.brightness == Brightness.dark
-                  ? scheme.surfaceContainerHighest
-                  : scheme.surfaceContainerHigh)
-            : ink.withAlpha(0x14);
-        final OutlineInputBorder idleBorder = OutlineInputBorder(
-          borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-          borderSide: isStandard
-              ? BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.45),
-                  width: 0.8,
-                )
-              : BorderSide.none,
-        );
-        final OutlineInputBorder focusedBorder = OutlineInputBorder(
-          borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-          borderSide: BorderSide(color: accent, width: 1.4),
-        );
-        final Widget content = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              '手动添加生图模型',
-              style: TextStyle(
-                color: ink,
-                fontSize: 17.0,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 12.0),
-            TextField(
-              contextMenuBuilder: buildLunaTextMenu,
-              controller: ctrl,
-              autofocus: true,
-              cursorColor: accent,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (String v) => Navigator.of(context).pop(v.trim()),
-              style: TextStyle(color: ink, fontSize: 14.5),
-              decoration: InputDecoration(
-                isDense: true,
-                filled: true,
-                fillColor: fieldFill,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14.0,
-                  vertical: 12.0,
-                ),
-                border: idleBorder,
-                enabledBorder: idleBorder,
-                focusedBorder: focusedBorder,
-                hintText: '模型 ID',
-                hintStyle: TextStyle(
-                  color: isStandard
-                      ? scheme.onSurfaceVariant
-                      : ink.withAlpha(0xA8),
-                  fontSize: 13.5,
-                ),
-              ),
-            ),
-            const SizedBox(height: 16.0),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: prism.PressSurface(
-                    fill: isStandard
-                        ? (scheme.brightness == Brightness.dark
-                              ? scheme.surfaceContainerHighest
-                              : scheme.surfaceContainerHigh)
-                        : ink.withAlpha(0x14),
-                    shape: prism.AppShape.full,
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      Navigator.of(context).pop();
-                    },
-                    child: SizedBox(
-                      height: 42.0,
-                      child: Center(
-                        child: Text(
-                          '取消',
-                          style: TextStyle(
-                            color: isStandard
-                                ? scheme.onSurface
-                                : ink.withAlpha(0xAA),
-                            fontSize: 14.0,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10.0),
-                Expanded(
-                  child: prism.PressSurface(
-                    fill: isStandard ? accent : ink.withAlpha(0x28),
-                    shape: prism.AppShape.full,
-                    onPressed: () {
-                      HapticFeedback.selectionClick();
-                      Navigator.of(context).pop(ctrl.text.trim());
-                    },
-                    child: SizedBox(
-                      height: 42.0,
-                      child: Center(
-                        child: Text(
-                          '添加',
-                          style: TextStyle(
-                            color: isStandard ? scheme.onPrimary : ink,
-                            fontSize: 14.0,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        );
+        final Color accent = LunaSurface.accentOf(context);
+        final Color cancelFill = LunaSurface.fieldFillOf(context);
         return Center(
           child: Dialog(
             backgroundColor: Colors.transparent,
             insetPadding: const EdgeInsets.symmetric(horizontal: 26.0),
-            child: isStandard
-                ? LunaSurface(
-                    level: prism.SurfaceLevel.floatingOf(scheme),
-                    borderRadius: prism.AppCorner.xxl,
-                    borderSide: LunaSurface.floatingBorderSideOf(
-                      context,
-                      alwaysOnPureBlack: true,
+            child: LunaSurface.floatingPanel(
+              context,
+              frostStrength: 0.42,
+              padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '手动添加生图模型',
+                    style: TextStyle(
+                      color: ink,
+                      fontSize: 17.0,
+                      fontWeight: FontWeight.w700,
                     ),
-                    shadows: LunaSurface.floatingShadowsOf(
-                      context,
-                      prominent: true,
-                    ),
-                    padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
-                    child: content,
-                  )
-                : LiquidGlassCard(
-                    overlayStyle: LiquidGlassOverlayStyle.frosted,
-                    borderRadius: 26.0,
-                    rimIntensity: 0.62,
-                    frostStrength: 0.42,
-                    padding: const EdgeInsets.fromLTRB(20.0, 20.0, 20.0, 16.0),
-                    child: content,
                   ),
+                  const SizedBox(height: 12.0),
+                  TextField(
+                    contextMenuBuilder: buildLunaTextMenu,
+                    controller: ctrl,
+                    autofocus: true,
+                    cursorColor: accent,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (String v) =>
+                        Navigator.of(context).pop(v.trim()),
+                    style: TextStyle(color: ink, fontSize: 14.5),
+                    decoration: LunaSurface.inputDecoration(
+                      context,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14.0,
+                        vertical: 12.0,
+                      ),
+                      hintText: '模型 ID',
+                      hintStyle: TextStyle(
+                        color: isStandard
+                            ? scheme.onSurfaceVariant
+                            : ink.withAlpha(0xA8),
+                        fontSize: 13.5,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16.0),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: LunaDialogPillButton(
+                          label: '取消',
+                          fill: cancelFill,
+                          foreground: isStandard
+                              ? scheme.onSurface
+                              : ink.withAlpha(0xAA),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ),
+                      const SizedBox(width: 10.0),
+                      Expanded(
+                        child: LunaDialogPillButton(
+                          label: '添加',
+                          fill: isStandard ? accent : ink.withAlpha(0x28),
+                          foreground: isStandard ? scheme.onPrimary : ink,
+                          fontWeight: FontWeight.w700,
+                          onPressed: () =>
+                              Navigator.of(context).pop(ctrl.text.trim()),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
         );
       },

@@ -1,16 +1,11 @@
-use reqwest::header::ACCEPT;
-use std::time::Instant;
 use zeroize::Zeroizing;
 
-use super::http::{
-    apply_reqwest_auth_headers, block_on_http, elapsed_ms, provider_http_client, send_json_request,
-    validate_base_url, MAX_RESPONSE_BYTES,
-};
+use super::http::{provider_http_client, validate_base_url};
 use super::models::{
-    model_catalog_success, normalize_catalog_entries, parse_models_response, request_model_catalog,
-    sanitize_model_id,
+    conn_err, fetch_models_err, model_catalog_success, normalize_catalog_entries,
+    parse_models_response, probe_models_endpoint, request_model_catalog, sanitize_model_id,
 };
-use super::storage::{state_mutex, update_state, CardModels, PersistedImageProvider};
+use super::storage::{lock_state, update_state, CardModels, PersistedImageProvider};
 use super::vault::{
     image_key_for, image_probe_secret, image_secret_for, mask_secret_preview_internal,
     set_model_key_binding,
@@ -31,9 +26,7 @@ pub(crate) fn image_request_config(
     card_id: Option<&str>,
     explicit: Option<Zeroizing<String>>,
 ) -> Option<(ImageRequestConfig, Zeroizing<String>)> {
-    let state = state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let state = lock_state();
     let models = state.models_for(card_id)?;
     let image = &models.image_provider;
     let secret = image_secret_for(models, &image.base_url, explicit);
@@ -51,9 +44,7 @@ pub(crate) fn image_request_config(
 /// Reports whether autonomous image generation is configured.
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn is_image_provider_ready_internal(card_id: &str) -> bool {
-    let state = state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let state = lock_state();
     let Some(models) = state.models_for(Some(card_id)) else {
         return false;
     };
@@ -66,9 +57,7 @@ pub(crate) fn is_image_provider_ready_internal(card_id: &str) -> bool {
 }
 
 pub(super) fn load_image_provider_config(card_id: Option<String>) -> ImageProviderConfigDto {
-    let state = state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let state = lock_state();
     let empty = CardModels::default();
     let models = state.models_for(card_id.as_deref());
     let image = &models.unwrap_or(&empty).image_provider;
@@ -177,15 +166,13 @@ pub(super) fn fetch_image_models(
         ),
         Err(message) => {
             let current = load_image_provider_config(card_id);
-            FetchModelsResultDto {
-                ok: false,
+            fetch_models_err(
                 status_code,
                 latency_ms,
-                fetched_count: 0,
-                models: current.models,
-                primary_model: current.primary_model,
+                current.models,
+                current.primary_model,
                 message,
-            }
+            )
         }
     }
 }
@@ -200,14 +187,7 @@ pub(super) fn test_image_provider_connection(
     let explicit = api_key_override.map(Zeroizing::new);
     let endpoint = normalize_and_validate_image_endpoint(protocol, raw_base_url);
     if !endpoint.is_valid {
-        return ConnectionTestResultDto {
-            ok: false,
-            status_code: 0,
-            latency_ms: 0,
-            probed_endpoint: endpoint.normalized_base_url,
-            message: "API 地址无效".to_string(),
-            detail: endpoint.error_message,
-        };
+        return conn_err(0, 0, endpoint.normalized_base_url, "API 地址无效", endpoint.error_message);
     }
 
     let secret = image_probe_secret(card_id.as_deref(), &endpoint, explicit);
@@ -216,71 +196,26 @@ pub(super) fn test_image_provider_connection(
     let client = match provider_http_client() {
         Ok(client) => client,
         Err(err) => {
-            return ConnectionTestResultDto {
-                ok: false,
-                status_code: 0,
-                latency_ms: 0,
-                probed_endpoint: endpoint.models_endpoint,
-                message: "网络连接初始化失败".to_string(),
-                detail: err,
-            };
+            return conn_err(0, 0, endpoint.models_endpoint, "网络连接初始化失败", err);
         }
     };
-    let started = Instant::now();
-    let req = apply_reqwest_auth_headers(
-        client
-            .get(&endpoint.models_endpoint)
-            .header(ACCEPT, "application/json"),
+    let name = protocol.display_name();
+    probe_models_endpoint(
+        client,
         protocol.as_base_api_protocol(),
+        &endpoint,
         &secret,
-    );
-
-    let outcome = block_on_http(send_json_request(
-        req,
-        MAX_RESPONSE_BYTES as usize,
-        &secret,
-        "响应体积超出 2 MiB 限制",
-    ));
-    let latency_ms = elapsed_ms(started);
-    match outcome {
-        Ok((status, json_result)) => {
-            let detail = match json_result {
-                Ok(json) => {
-                    let parsed = parse_models_response(protocol.as_base_api_protocol(), &json);
-                    if !clean_model.is_empty() && parsed.iter().any(|m| m.id == clean_model) {
-                        format!(
-                            "{} 已连接，目录中找到模型 {} (HTTP {status})",
-                            protocol.display_name(),
-                            clean_model
-                        )
-                    } else if !parsed.is_empty() {
-                        format!(
-                            "{} 网关连接成功，检测到 {} 个模型 (HTTP {status})",
-                            protocol.display_name(),
-                            parsed.len()
-                        )
-                    } else {
-                        format!("{} 网关连接成功 (HTTP {status})", protocol.display_name())
-                    }
-                }
-                Err(_) => format!("{} 网关连接成功 (HTTP {status})", protocol.display_name()),
-            };
-            ConnectionTestResultDto {
-                ok: true,
-                status_code: status,
-                latency_ms,
-                probed_endpoint: endpoint.models_endpoint,
-                message: format!("连接成功 · {latency_ms} ms"),
-                detail,
+        |status, json| {
+            let parsed = json
+                .map(|json| parse_models_response(protocol.as_base_api_protocol(), &json))
+                .unwrap_or_default();
+            if !clean_model.is_empty() && parsed.iter().any(|m| m.id == clean_model) {
+                format!("{name} 已连接，目录中找到模型 {clean_model} (HTTP {status})")
+            } else if !parsed.is_empty() {
+                format!("{name} 网关连接成功，检测到 {} 个模型 (HTTP {status})", parsed.len())
+            } else {
+                format!("{name} 网关连接成功 (HTTP {status})")
             }
-        }
-        Err((status, summary, detail)) => ConnectionTestResultDto {
-            ok: false,
-            status_code: status,
-            latency_ms,
-            probed_endpoint: endpoint.models_endpoint,
-            message: summary,
-            detail,
         },
-    }
+    )
 }

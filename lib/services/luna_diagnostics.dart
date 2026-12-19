@@ -44,7 +44,6 @@ enum LunaEvent {
   memoryObserveFailed('记忆', '私聊记忆提取失败', warning: true),
   groupMemoryObserveFailed('记忆', '群聊记忆提取失败', warning: true),
   memoryReflectFailed('记忆', '核心印象整理失败', warning: true),
-  compactionFailed('对话', '上下文整理失败', warning: true),
   backgroundFailed('应用', '后台操作失败', warning: true),
   current('更新', '当前版本已是最新'),
   updateFound('更新', '发现新版本'),

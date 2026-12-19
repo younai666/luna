@@ -1,9 +1,11 @@
 use super::http::truncate_chars;
-use super::storage::{state_mutex, update_state};
+use super::storage::{lock_state, update_state};
 use super::{
     default_color_style, default_preset_id, default_surface_style, default_theme_mode,
-    AppSettingsDto, AppearanceConfigDto, APPEARANCE_COLOR_CONFIG_ID,
+    AppearanceConfigDto, APPEARANCE_COLOR_CONFIG_ID,
 };
+#[cfg(test)]
+use super::AppSettingsDto;
 
 const VALID_CUSTOM_COLOR_MASK: u32 = 0x1F;
 
@@ -39,14 +41,12 @@ fn normalize_seed(seed: u32) -> u32 {
     }
 }
 
+#[cfg(test)]
 pub(super) fn load_app_settings() -> AppSettingsDto {
-    state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .settings
-        .clone()
+    lock_state().settings.clone()
 }
 
+#[cfg(test)]
 pub(super) fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsDto, String> {
     update_state(|guard| {
         guard.settings = settings.clone();
@@ -55,11 +55,7 @@ pub(super) fn save_app_settings(settings: AppSettingsDto) -> Result<AppSettingsD
 }
 
 pub(super) fn load_appearance_config() -> AppearanceConfigDto {
-    state_mutex()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .appearance
-        .clone()
+    lock_state().appearance.clone()
 }
 
 pub(super) fn save_appearance_config(

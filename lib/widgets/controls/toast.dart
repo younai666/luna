@@ -123,9 +123,12 @@ class _LunaHeaderToastRegistry {
     return null;
   }
 
-  static void dismissAll() {
+  static void dismissAll({bool preserveActive = false}) {
+    final _LunaGlassPageHeaderState? active = preserveActive
+        ? findActiveTarget()
+        : null;
     for (final _LunaGlassPageHeaderState state in List.of(_stack)) {
-      if (state.mounted) {
+      if (state.mounted && !identical(state, active)) {
         state.dismissToast();
       }
     }
@@ -190,27 +193,22 @@ class _LunaToastManager {
     _ownerRoute = route;
     late final OverlayEntry entry;
     entry = OverlayEntry(
-      builder: (BuildContext ctx) => LunaThemeScope(
-        resolved: resolved,
-        child: prism.Theme(
-          data: resolved.prismTheme,
-          child: LunaBackdropStyle(
-            solidColor: backdrop,
-            adaptiveGlass: adaptive,
-            child: _LunaLiquidToastBanner(
-              key: key,
-              initialMessage: message,
-              initialIsError: isError,
-              initialIsDestructive: isDestructive,
-              anchor: anchor,
-              onDismissed: () {
-                if (_entry == entry) {
-                  _disposeEntry();
-                }
-              },
-            ),
-          ),
+      builder: (BuildContext ctx) => LunaSurface.wrapTheme(
+        resolved,
+        _LunaLiquidToastBanner(
+          key: key,
+          initialMessage: message,
+          initialIsError: isError,
+          initialIsDestructive: isDestructive,
+          anchor: anchor,
+          onDismissed: () {
+            if (_entry == entry) {
+              _disposeEntry();
+            }
+          },
         ),
+        backdrop: backdrop,
+        adaptiveGlass: adaptive,
       ),
     );
     _entry = entry;
@@ -228,7 +226,7 @@ class _LunaToastManager {
       final OverlayEntry? staleEntry =
           (_ownerRoute != null && _ownerRoute!.isCurrent) ? null : _entry;
       SchedulerBinding.instance.addPostFrameCallback((_) {
-        _LunaHeaderToastRegistry.dismissAll();
+        _LunaHeaderToastRegistry.dismissAll(preserveActive: true);
         if (staleEntry != null && identical(_entry, staleEntry)) {
           final _LunaLiquidToastBannerState? active = _bannerKey?.currentState;
           if (active != null && active.mounted) {

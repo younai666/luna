@@ -196,38 +196,33 @@ fn select_release(
     }
 }
 
-fn github_client() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .user_agent("Luna-Android-Updater")
-        .redirect(reqwest::redirect::Policy::none())
+fn github_client(
+    slot: &'static OnceLock<Result<reqwest::Client, reqwest::Error>>,
+    connect: u64,
+    read: u64,
+    timeout: u64,
+) -> Result<&'static reqwest::Client, &'static str> {
+    slot.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent("Luna-Android-Updater")
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(connect))
+            .read_timeout(Duration::from_secs(read))
+            .timeout(Duration::from_secs(timeout))
+            .build()
+    })
+    .as_ref()
+    .map_err(|_| "network")
 }
 
 fn update_check_client() -> Result<&'static reqwest::Client, &'static str> {
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            github_client()
-                .connect_timeout(Duration::from_secs(8))
-                .read_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(15))
-                .build()
-        })
-        .as_ref()
-        .map_err(|_| "network")
+    github_client(&CLIENT, 8, 10, 15)
 }
 
 fn client() -> Result<&'static reqwest::Client, &'static str> {
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            github_client()
-                .connect_timeout(Duration::from_secs(6))
-                .read_timeout(Duration::from_secs(7))
-                .timeout(Duration::from_secs(180))
-                .build()
-        })
-        .as_ref()
-        .map_err(|_| "network")
+    github_client(&CLIENT, 6, 7, 180)
 }
 
 #[derive(Deserialize, Serialize)]

@@ -284,16 +284,37 @@ abstract final class _LunaModelBridge {
     }
   }
 
-  static String protocolLabel(ApiProtocol protocol) {
-    switch (protocol) {
-      case ApiProtocol.openAiCompatible:
-        return 'OpenAI 兼容';
-      case ApiProtocol.anthropic:
-        return 'Anthropic';
-      case ApiProtocol.gemini:
-        return 'Gemini';
-    }
+  static String? _trimOrNull(String? value) {
+    final trimmed = value?.trim() ?? '';
+    return trimmed.isEmpty ? null : trimmed;
   }
+
+  static FetchModelsResultDto _unavailableFetch(
+    List<ModelCatalogEntry> models,
+    String primaryModel,
+    String message,
+  ) => FetchModelsResultDto(
+    ok: false,
+    statusCode: 0,
+    latencyMs: 0,
+    fetchedCount: 0,
+    models: models,
+    primaryModel: primaryModel,
+    message: message,
+  );
+
+  static ConnectionTestResultDto _unavailableTest(
+    String endpoint,
+    String message,
+    String detail,
+  ) => ConnectionTestResultDto(
+    ok: false,
+    statusCode: 0,
+    latencyMs: 0,
+    probedEndpoint: endpoint,
+    message: message,
+    detail: detail,
+  );
 
   static String reasoningEffortLabel(ReasoningEffort effort) {
     switch (effort) {
@@ -408,89 +429,6 @@ abstract final class _LunaModelBridge {
     return provider.value;
   });
 
-  /// Adds a manual model entry into the persisted catalog.
-  static Future<ProviderConfigDto> addManualCatalogModel({
-    required String cardId,
-    required String modelId,
-    bool setAsPrimary = false,
-  }) async {
-    await LunaRustBridge.ensureInitialized();
-    final provider = textModelFor(cardId);
-    final String clean = modelId.trim();
-    if (clean.isEmpty) {
-      throw Exception('模型 ID 不能为空');
-    }
-    if (LunaRustBridge._initialized) {
-      final ProviderConfigDto next = await addManualModel(
-        cardId: cardId,
-        modelId: clean,
-        setAsPrimary: setAsPrimary,
-      );
-      provider.value = next;
-      return next;
-    }
-    final ProviderConfigDto prev = provider.value;
-    final List<ModelCatalogEntry> updated = <ModelCatalogEntry>[
-      if (!prev.models.any((ModelCatalogEntry m) => m.id == clean))
-        ModelCatalogEntry(
-          id: clean,
-          displayName: clean,
-          ownedBy: '手动添加',
-          isManual: true,
-        ),
-      ...prev.models,
-    ];
-    final ProviderConfigDto next = ProviderConfigDto(
-      protocol: prev.protocol,
-      baseUrl: prev.baseUrl,
-      primaryModel: (setAsPrimary || prev.primaryModel.isEmpty)
-          ? clean
-          : prev.primaryModel,
-      models: List<ModelCatalogEntry>.unmodifiable(updated),
-      hasApiKey: prev.hasApiKey,
-      apiKeyPreview: prev.apiKeyPreview,
-      contextLength: prev.contextLength,
-      contextThreshold: prev.contextThreshold,
-      reasoningEffort: prev.reasoningEffort,
-    );
-    provider.value = next;
-    return next;
-  }
-
-  /// Removes a model entry from the catalog.
-  static Future<ProviderConfigDto> deleteCatalogModel(
-    String cardId,
-    String modelId,
-  ) async {
-    await LunaRustBridge.ensureInitialized();
-    final provider = textModelFor(cardId);
-    if (LunaRustBridge._initialized) {
-      final ProviderConfigDto next = await removeCatalogModel(
-        cardId: cardId,
-        modelId: modelId,
-      );
-      provider.value = next;
-      return next;
-    }
-    final ProviderConfigDto prev = provider.value;
-    final List<ModelCatalogEntry> remaining = prev.models
-        .where((ModelCatalogEntry m) => m.id != modelId)
-        .toList(growable: false);
-    final ProviderConfigDto next = ProviderConfigDto(
-      protocol: prev.protocol,
-      baseUrl: prev.baseUrl,
-      primaryModel: prev.primaryModel == modelId ? '' : prev.primaryModel,
-      models: remaining,
-      hasApiKey: prev.hasApiKey,
-      apiKeyPreview: prev.apiKeyPreview,
-      contextLength: prev.contextLength,
-      contextThreshold: prev.contextThreshold,
-      reasoningEffort: prev.reasoningEffort,
-    );
-    provider.value = next;
-    return next;
-  }
-
   /// Fetches live models through Rust's TLS-hardened HTTP engine.
   static Future<FetchModelsResultDto> fetchModels({
     required String cardId,
@@ -501,24 +439,17 @@ abstract final class _LunaModelBridge {
     await LunaRustBridge.ensureInitialized();
     final provider = textModelFor(cardId);
     if (!LunaRustBridge._initialized) {
-      return FetchModelsResultDto(
-        ok: false,
-        statusCode: 0,
-        latencyMs: 0,
-        fetchedCount: 0,
-        models: provider.value.models,
-        primaryModel: provider.value.primaryModel,
-        message: 'Rust 核心尚未就绪，请在 Android 设备上运行以拉取实时模型列表',
+      return _unavailableFetch(
+        provider.value.models,
+        provider.value.primaryModel,
+        'Rust 核心尚未就绪，请在 Android 设备上运行以拉取实时模型列表',
       );
     }
     final FetchModelsResultDto result = await fetchRemoteModels(
       cardId: cardId,
       protocol: protocol,
       baseUrl: baseUrl,
-      apiKeyOverride:
-          (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
-          ? apiKeyOverride.trim()
-          : null,
+      apiKeyOverride: _trimOrNull(apiKeyOverride),
     );
     if (result.ok) {
       _refreshModels(cardId);
@@ -536,13 +467,10 @@ abstract final class _LunaModelBridge {
   }) async {
     await LunaRustBridge.ensureInitialized();
     if (!LunaRustBridge._initialized) {
-      final ConnectionTestResultDto unavailable = ConnectionTestResultDto(
-        ok: false,
-        statusCode: 0,
-        latencyMs: 0,
-        probedEndpoint: baseUrl,
-        message: 'Rust 网络引擎未加载',
-        detail: '当前环境未挂载原生动态库，请在 Android 模拟器或真机中测试连接',
+      final unavailable = _unavailableTest(
+        baseUrl,
+        'Rust 网络引擎未加载',
+        '当前环境未挂载原生动态库，请在 Android 模拟器或真机中测试连接',
       );
       connectionTestFor(cardId).value = unavailable;
       return unavailable;
@@ -552,10 +480,7 @@ abstract final class _LunaModelBridge {
       protocol: protocol,
       baseUrl: baseUrl,
       primaryModel: primaryModel,
-      apiKeyOverride:
-          (apiKeyOverride != null && apiKeyOverride.trim().isNotEmpty)
-          ? apiKeyOverride.trim()
-          : null,
+      apiKeyOverride: _trimOrNull(apiKeyOverride),
     );
     connectionTestFor(cardId).value = result;
     return result;
@@ -691,23 +616,17 @@ abstract final class _LunaModelBridge {
     await LunaRustBridge.ensureInitialized();
     final image = imageModelFor(cardId);
     if (!LunaRustBridge._initialized) {
-      return FetchModelsResultDto(
-        ok: false,
-        statusCode: 0,
-        latencyMs: 0,
-        fetchedCount: 0,
-        models: image.value.models,
-        primaryModel: image.value.primaryModel,
-        message: 'Rust 核心尚未在当前环境加载',
+      return _unavailableFetch(
+        image.value.models,
+        image.value.primaryModel,
+        'Rust 核心尚未在当前环境加载',
       );
     }
-    return await fetchImageModels(
+    return fetchImageModels(
       cardId: cardId,
       protocol: protocol,
       rawBaseUrl: baseUrl,
-      apiKeyOverride: (apiKeyOverride ?? '').trim().isEmpty
-          ? null
-          : apiKeyOverride!.trim(),
+      apiKeyOverride: _trimOrNull(apiKeyOverride),
     );
   }
 
@@ -720,26 +639,15 @@ abstract final class _LunaModelBridge {
   }) async {
     await LunaRustBridge.ensureInitialized();
     if (!LunaRustBridge._initialized) {
-      const ConnectionTestResultDto unavailable = ConnectionTestResultDto(
-        ok: false,
-        statusCode: 0,
-        latencyMs: 0,
-        probedEndpoint: '',
-        message: 'Rust 核心未就绪',
-        detail: '当前环境未加载本地 Rust 动态库',
-      );
-      return unavailable;
+      return _unavailableTest('', 'Rust 核心未就绪', '当前环境未加载本地 Rust 动态库');
     }
-    final ConnectionTestResultDto res = await testImageProviderConnection(
+    return testImageProviderConnection(
       cardId: cardId,
       protocol: protocol,
       rawBaseUrl: baseUrl,
       modelId: modelId,
-      apiKeyOverride: (apiKeyOverride ?? '').trim().isEmpty
-          ? null
-          : apiKeyOverride!.trim(),
+      apiKeyOverride: _trimOrNull(apiKeyOverride),
     );
-    return res;
   }
 
   static EndpointValidationDto _fallbackValidateEndpoint(

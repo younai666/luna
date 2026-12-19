@@ -140,40 +140,6 @@ Future<ProviderConfigDto> saveProviderConfig({
   keySlot: keySlot,
 );
 
-/// Adds or updates a manual model ID inside the persisted model catalog.
-Future<ProviderConfigDto> addManualModel({
-  required String modelId,
-  required bool setAsPrimary,
-  String? cardId,
-}) => RustLib.instance.api.crateApiProviderConfigAddManualModel(
-  modelId: modelId,
-  setAsPrimary: setAsPrimary,
-  cardId: cardId,
-);
-
-/// Removes a model from the persisted catalog (clears primary model if it matched).
-Future<ProviderConfigDto> removeCatalogModel({
-  required String modelId,
-  String? cardId,
-}) => RustLib.instance.api.crateApiProviderConfigRemoveCatalogModel(
-  modelId: modelId,
-  cardId: cardId,
-);
-
-/// Loads persisted non-sensitive settings for the Settings screen.
-AppSettingsDto loadAppSettings() =>
-    RustLib.instance.api.crateApiProviderConfigLoadAppSettings();
-
-/// Saves non-sensitive settings atomically to local storage.
-Future<AppSettingsDto> saveAppSettings({required AppSettingsDto settings}) =>
-    RustLib.instance.api.crateApiProviderConfigSaveAppSettings(
-      settings: settings,
-    );
-
-/// Loads persisted AI persona summary (synchronized with the active character card).
-PersonaConfigDto loadPersonaConfig() =>
-    RustLib.instance.api.crateApiProviderConfigLoadPersonaConfig();
-
 /// Loads all roleplay character cards and the active card ID.
 PersonaLibraryDto loadPersonaLibrary() =>
     RustLib.instance.api.crateApiProviderConfigLoadPersonaLibrary();

@@ -36,7 +36,7 @@ class _MomentsState extends State<MomentsScreen> {
   bool _editing = false;
   bool _refreshPending = false;
   bool _visibilityChanged = false;
-  bool _more = false, _busy = false, _failed = false;
+  bool _more = false, _busy = false, _failed = false, _loaded = false;
 
   @override
   void initState() {
@@ -110,7 +110,10 @@ class _MomentsState extends State<MomentsScreen> {
       if (_posts.isNotEmpty) showLunaToast(context, '动态加载失败', isError: true);
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          if (!_refreshPending) _loaded = true;
+        });
         if (_refreshPending) _refresh();
       }
     }
@@ -576,7 +579,9 @@ class _MomentsState extends State<MomentsScreen> {
                   ),
                 ),
                 Expanded(
-                  child: _posts.isEmpty && (_busy || _pending.containsKey(null))
+                  child:
+                      _posts.isEmpty &&
+                          (!_loaded || _busy || _pending.containsKey(null))
                       ? const SizedBox.shrink()
                       : _posts.isEmpty
                       ? Center(

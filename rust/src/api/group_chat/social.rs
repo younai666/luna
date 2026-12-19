@@ -127,14 +127,7 @@ fn ascii_identifier(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'
 }
 
-fn matching_mention_close(open: char) -> Option<char> {
-    match open {
-        '[' => Some(']'),
-        '【' => Some('】'),
-        '［' => Some('］'),
-        _ => None,
-    }
-}
+use super::formatter::matching_close as matching_mention_close;
 
 fn is_mention_trailing_punct(ch: char) -> bool {
     ch.is_ascii_punctuation()

@@ -158,7 +158,9 @@ internal class LunaCallWindow(private val owner: Activity, private val name: Str
                         val metrics = owner.resources.displayMetrics
                         params.x = (x + dx).roundToInt().coerceIn(0, (metrics.widthPixels - size).coerceAtLeast(0))
                         params.y = (y + dy).roundToInt().coerceIn(0, (metrics.heightPixels - size).coerceAtLeast(0))
-                        wm.updateViewLayout(v, params)
+                        if (tile === v) {
+                            try { wm.updateViewLayout(v, params) } catch (_: IllegalArgumentException) {}
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP -> if (!moving) v.performClick()

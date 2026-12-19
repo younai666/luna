@@ -85,23 +85,11 @@ class _LunaGlassRevealState extends State<LunaGlassReveal>
 
   void _onMotion() {
     final moving = _motion.isAnimating;
-    final bool isLiquid =
-        mounted &&
-        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
-    if (isLiquid) {
-      if (moving != _fast) {
-        _fast = moving;
-        if (moving) {
-          LiquidGlassFastMotion.enter();
-        } else {
-          LiquidGlassFastMotion.exit();
-        }
-      }
-      LiquidGlassFastMotion.notifyLayoutShift();
-    } else if (_fast) {
-      _fast = false;
-      LiquidGlassFastMotion.exit();
-    }
+    _fast = LiquidGlassFastMotion.sync(
+      mounted ? context : null,
+      current: _fast,
+      moving: moving,
+    );
     if (!moving && widget.child == null && _content != null) {
       setState(() => _content = null);
     }
@@ -203,46 +191,30 @@ Future<T?> showLunaGlassPopup<T>(
   return result;
 }
 
-class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
-  _LunaGlassPopupRoute({
-    required this.builder,
-    required this.alignment,
-    required this.label,
+abstract class _LunaSpringPopupRoute<T> extends PopupRoute<T> {
+  _LunaSpringPopupRoute({
     required this.resolved,
     required this.backdrop,
     required this.adaptive,
     required this.reduceMotion,
-    required this.anchorAbove,
-    required this.alignAnchorRight,
     super.requestFocus,
   });
 
-  final WidgetBuilder builder;
-  final Alignment alignment;
-  final String label;
   final LunaResolvedTheme resolved;
   final Color? backdrop;
   final bool adaptive;
   final bool reduceMotion;
-  final Rect? anchorAbove;
-  final bool alignAnchorRight;
 
-  @override
-  Color? get barrierColor => anchorAbove == null
-      ? (resolved.surfaceStyle == LunaSurfaceStyle.standard
-            ? resolved.prismTheme.colorScheme.modalScrim
-            : const Color(0x90000000))
-      : null;
+  int get _durationMs;
+  SpringDescription get _openSpring => LunaGlassMotion.panel;
+  SpringDescription get _closeSpring => LunaGlassMotion.panel;
 
   @override
   bool get barrierDismissible => true;
 
   @override
-  String get barrierLabel => label;
-
-  @override
   Duration get transitionDuration =>
-      reduceMotion ? Duration.zero : const Duration(milliseconds: 320);
+      reduceMotion ? Duration.zero : Duration(milliseconds: _durationMs);
 
   @override
   TickerFuture didPush() {
@@ -250,6 +222,7 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     return LunaGlassMotion.settle(
       controller!,
       1,
+      spring: _openSpring,
       disableAnimations: reduceMotion,
     );
   }
@@ -262,6 +235,7 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
       LunaGlassMotion.settle(
         controller!,
         0,
+        spring: _closeSpring,
         velocity: velocity,
         reverse: true,
         disableAnimations: reduceMotion,
@@ -270,23 +244,54 @@ class _LunaGlassPopupRoute<T> extends PopupRoute<T> {
     return popped;
   }
 
+  Widget _themed(Widget child) => LunaSurface.wrapTheme(
+    resolved,
+    child,
+    backdrop: backdrop,
+    adaptiveGlass: adaptive,
+  );
+}
+
+class _LunaGlassPopupRoute<T> extends _LunaSpringPopupRoute<T> {
+  _LunaGlassPopupRoute({
+    required this.builder,
+    required this.alignment,
+    required this.label,
+    required super.resolved,
+    required super.backdrop,
+    required super.adaptive,
+    required super.reduceMotion,
+    required this.anchorAbove,
+    required this.alignAnchorRight,
+    super.requestFocus,
+  });
+
+  final WidgetBuilder builder;
+  final Alignment alignment;
+  final String label;
+  final Rect? anchorAbove;
+  final bool alignAnchorRight;
+
+  @override
+  int get _durationMs => 320;
+
+  @override
+  Color? get barrierColor => anchorAbove == null
+      ? (resolved.surfaceStyle == LunaSurfaceStyle.standard
+            ? resolved.prismTheme.colorScheme.modalScrim
+            : const Color(0x90000000))
+      : null;
+
+  @override
+  String get barrierLabel => label;
+
   @override
   Widget buildPage(
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    final child = LunaThemeScope(
-      resolved: resolved,
-      child: prism.Theme(
-        data: resolved.prismTheme,
-        child: LunaBackdropStyle(
-          solidColor: backdrop,
-          adaptiveGlass: adaptive,
-          child: Builder(builder: builder),
-        ),
-      ),
-    );
+    final child = _themed(Builder(builder: builder));
     final anchor = anchorAbove;
     return Material(
       type: MaterialType.transparency,
@@ -601,7 +606,7 @@ Future<T?> showLunaFluidContextMenu<T>(
   return result;
 }
 
-class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
+class _LunaFluidMenuRoute<T> extends _LunaSpringPopupRoute<T> {
   _LunaFluidMenuRoute({
     required this.anchor,
     required this.actions,
@@ -609,10 +614,10 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
     required this.maxWidth,
     required this.alignRight,
     required this.dimBackground,
-    required this.resolved,
-    required this.backdrop,
-    required this.adaptive,
-    required this.reduceMotion,
+    required super.resolved,
+    required super.backdrop,
+    required super.adaptive,
+    required super.reduceMotion,
   });
 
   static const SpringDescription _fluidMenuSpring = SpringDescription(
@@ -632,51 +637,21 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
   final double maxWidth;
   final bool alignRight;
   final bool dimBackground;
-  final LunaResolvedTheme resolved;
-  final Color? backdrop;
-  final bool adaptive;
-  final bool reduceMotion;
+
+  @override
+  int get _durationMs => 420;
+
+  @override
+  SpringDescription get _openSpring => _fluidMenuSpring;
+
+  @override
+  SpringDescription get _closeSpring => _fluidCloseSpring;
 
   @override
   Color? get barrierColor => null;
 
   @override
-  bool get barrierDismissible => true;
-
-  @override
   String get barrierLabel => '关闭菜单';
-
-  @override
-  Duration get transitionDuration =>
-      reduceMotion ? Duration.zero : const Duration(milliseconds: 420);
-
-  @override
-  TickerFuture didPush() {
-    super.didPush();
-    return LunaGlassMotion.settle(
-      controller!,
-      1,
-      spring: _fluidMenuSpring,
-      disableAnimations: reduceMotion,
-    );
-  }
-
-  @override
-  bool didPop(T? result) {
-    final velocity = controller?.velocity;
-    final popped = super.didPop(result);
-    if (popped && controller != null) {
-      LunaGlassMotion.settle(
-        controller!,
-        0,
-        spring: _fluidCloseSpring,
-        velocity: velocity,
-        reverse: true,
-        disableAnimations: reduceMotion,
-      );
-    }
-    return popped;
-  }
 
   @override
   Widget buildPage(
@@ -707,14 +682,8 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
 
     return Material(
       type: MaterialType.transparency,
-      child: LunaThemeScope(
-        resolved: resolved,
-        child: prism.Theme(
-          data: resolved.prismTheme,
-          child: LunaBackdropStyle(
-            solidColor: backdrop,
-            adaptiveGlass: adaptive,
-            child: Builder(
+      child: _themed(
+        Builder(
           builder: (context) {
             final bool isStandard =
                 LunaThemeScope.surfaceStyleOf(context) ==
@@ -763,30 +732,20 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
             final Color neutralCrystalVeil = light
                 ? Colors.white.withValues(alpha: 0.24)
                 : Colors.black.withValues(alpha: 0.34);
-            final Widget card = isStandard
-                ? LunaSurface(
-                    key: menuKey,
-                    level: prism.SurfaceLevel.floatingOf(scheme),
-                    borderRadius: prism.AppCorner.xl,
-                    borderSide: LunaSurface.floatingBorderSideOf(
-                      context,
-                      alwaysOnPureBlack: true,
-                    ),
-                    shadows: LunaSurface.floatingShadowsOf(
-                      context,
-                      prominent: true,
-                    ),
-                    child: menuRows,
-                  )
-                : LiquidGlassCard(
-                    key: menuKey,
-                    borderRadius: 24,
-                    frostStrength: .54,
-                    rimIntensity: .82,
-                    rimAngleRad: -0.32,
-                    accentTint: 0.0,
-                    child: ColoredBox(color: neutralCrystalVeil, child: menuRows),
-                  );
+            final Widget card = LunaSurface.floatingPanel(
+              context,
+              key: menuKey,
+              standardRadius: prism.AppCorner.xl,
+              glassRadius: 24,
+              frostStrength: .54,
+              rimIntensity: .82,
+              rimAngleRad: -0.32,
+              accentTint: 0.0,
+              overlayStyle: LiquidGlassOverlayStyle.none,
+              child: isStandard
+                  ? menuRows
+                  : ColoredBox(color: neutralCrystalVeil, child: menuRows),
+            );
 
             return Stack(
               fit: StackFit.expand,
@@ -837,8 +796,6 @@ class _LunaFluidMenuRoute<T> extends PopupRoute<T> {
           },
         ),
       ),
-    ),
-  ),
     );
   }
 }

@@ -12,18 +12,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'reply_delivery.dart';
 import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `to_config_dto`
+// These functions are ignored because they are not marked as `pub`: `open_store`, `to_config_dto`, `with_store_db`, `with_store`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
-
-Future<ProactiveRoleConfigDto> loadProactiveRoleConfig({
-  required String cardId,
-  required PlatformInt64 nowMs,
-  required int localOffsetMinutes,
-}) => RustLib.instance.api.crateApiProactiveLoadProactiveRoleConfig(
-  cardId: cardId,
-  nowMs: nowMs,
-  localOffsetMinutes: localOffsetMinutes,
-);
 
 Future<List<ProactiveGroupConfigDto>> listProactiveGroupConfigs({
   required PlatformInt64 nowMs,
@@ -137,9 +127,6 @@ Future<List<BackgroundInboxEventDto>> listPendingInboxEvents() =>
 
 Future<void> ackInboxEvents({required List<String> eventIds}) =>
     RustLib.instance.api.crateApiProactiveAckInboxEvents(eventIds: eventIds);
-
-Future<DetachedJobStatusDto?> getDetachedJobStatus({required String jobId}) =>
-    RustLib.instance.api.crateApiProactiveGetDetachedJobStatus(jobId: jobId);
 
 Future<List<DetachedJobStatusDto>> listActiveDetachedJobs() =>
     RustLib.instance.api.crateApiProactiveListActiveDetachedJobs();

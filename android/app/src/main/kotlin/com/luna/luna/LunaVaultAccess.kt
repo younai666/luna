@@ -209,29 +209,35 @@ internal object LunaVaultAccess {
     }
 
     private fun buildVaultJsonBytes(version: Int, plainUtf8: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(plainUtf8.size + 40)
-        out.write("{\"version\":".toByteArray(StandardCharsets.US_ASCII))
-        out.write(version.toString().toByteArray(StandardCharsets.US_ASCII))
-        out.write(",\"value\":\"".toByteArray(StandardCharsets.US_ASCII))
-        for (b in plainUtf8) {
-            val code = b.toInt() and 0xFF
-            when (code) {
-                0x22 -> out.write("\\\"".toByteArray(StandardCharsets.US_ASCII))
-                0x5C -> out.write("\\\\".toByteArray(StandardCharsets.US_ASCII))
-                0x08 -> out.write("\\b".toByteArray(StandardCharsets.US_ASCII))
-                0x0C -> out.write("\\f".toByteArray(StandardCharsets.US_ASCII))
-                0x0A -> out.write("\\n".toByteArray(StandardCharsets.US_ASCII))
-                0x0D -> out.write("\\r".toByteArray(StandardCharsets.US_ASCII))
-                0x09 -> out.write("\\t".toByteArray(StandardCharsets.US_ASCII))
-                in 0x00..0x1F -> {
-                    val hex = String.format("\\u%04x", code)
-                    out.write(hex.toByteArray(StandardCharsets.US_ASCII))
-                }
-                else -> out.write(code)
-            }
+        val out = object : ByteArrayOutputStream(plainUtf8.size + 40) {
+            fun zeroize() = buf.fill(0)
         }
-        out.write("\"}".toByteArray(StandardCharsets.US_ASCII))
-        return out.toByteArray()
+        try {
+            out.write("{\"version\":".toByteArray(StandardCharsets.US_ASCII))
+            out.write(version.toString().toByteArray(StandardCharsets.US_ASCII))
+            out.write(",\"value\":\"".toByteArray(StandardCharsets.US_ASCII))
+            for (b in plainUtf8) {
+                val code = b.toInt() and 0xFF
+                when (code) {
+                    0x22 -> out.write("\\\"".toByteArray(StandardCharsets.US_ASCII))
+                    0x5C -> out.write("\\\\".toByteArray(StandardCharsets.US_ASCII))
+                    0x08 -> out.write("\\b".toByteArray(StandardCharsets.US_ASCII))
+                    0x0C -> out.write("\\f".toByteArray(StandardCharsets.US_ASCII))
+                    0x0A -> out.write("\\n".toByteArray(StandardCharsets.US_ASCII))
+                    0x0D -> out.write("\\r".toByteArray(StandardCharsets.US_ASCII))
+                    0x09 -> out.write("\\t".toByteArray(StandardCharsets.US_ASCII))
+                    in 0x00..0x1F -> {
+                        val hex = String.format("\\u%04x", code)
+                        out.write(hex.toByteArray(StandardCharsets.US_ASCII))
+                    }
+                    else -> out.write(code)
+                }
+            }
+            out.write("\"}".toByteArray(StandardCharsets.US_ASCII))
+            return out.toByteArray()
+        } finally {
+            out.zeroize()
+        }
     }
 
     private fun vaultFile(context: Context, slot: String): File = File(

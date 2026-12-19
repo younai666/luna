@@ -667,7 +667,7 @@ pub(super) fn format_with_proactive(
     }
 }
 
-fn matching_close(open: char) -> Option<char> {
+pub(super) fn matching_close(open: char) -> Option<char> {
     match open {
         '[' => Some(']'),
         '【' => Some('】'),

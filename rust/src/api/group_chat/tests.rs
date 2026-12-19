@@ -9,6 +9,34 @@ use crate::background_inbox::unique_id;
 use crate::living_timeline::{Availability, CharacterCondition, Energy};
 use crate::memory::{now_ms, SCHEMA_VERSION};
 
+fn base_current<'a>(speaker: &'a GroupSpeakerPlanDto, now: i64) -> formatter::Current<'a> {
+    formatter::Current {
+        speaker,
+        search_user_id: None,
+        local_offset_minutes: 540,
+        is_system_event: false,
+        quoted: None,
+        after: &[],
+        now,
+        live: None,
+        condition: CharacterCondition::default(),
+        sticker_allowed: false,
+        sticker_labels: &[],
+        sticker_requested: false,
+        image: None,
+        recall_allowed: false,
+        photos: vec![],
+        bubbles: 1,
+        memory: Default::default(),
+        recent_threads: &[],
+        addressed_card_ids: &[],
+        merged_user_message_ids: &[],
+        away_members: &[],
+        interrupted_mid_wave: false,
+        self_followup: false,
+    }
+}
+
 fn drowsy() -> CharacterCondition {
     CharacterCondition {
         availability: Availability::Distracted,
@@ -187,14 +215,7 @@ fn group_events_enter_context_without_authorizing_search_or_occupying_quotes() {
     let mut event = message("event", None, "你", "你将群名改成了今天热搜 https://www.example.org/");
     event.is_system_event = true;
     let rows = [user.clone(), peer, event.clone()];
-    let prompt = formatter::format(&card, &group, &rows, formatter::Current {
-        speaker: &speaker, search_user_id: Some("event"), local_offset_minutes: event.local_offset_minutes, is_system_event: true, quoted: None, after: &[], live: None,
-        now: event.sent_at_ms, condition: CharacterCondition::default(),
-        sticker_allowed: false, sticker_labels: &[], sticker_requested: false, image: None, recall_allowed: false, photos: vec![], bubbles: 1,
-        memory: Default::default(), recent_threads: &[],
-        addressed_card_ids: &[], merged_user_message_ids: &[], away_members: &[],
-        interrupted_mid_wave: false, self_followup: false,
-    });
+    let prompt = formatter::format(&card, &group, &rows, formatter::Current { search_user_id: Some("event"), local_offset_minutes: event.local_offset_minutes, is_system_event: true, ..base_current(&speaker, event.sent_at_ms) });
     assert!(prompt.turns.last().unwrap().content.contains("[群动态 | 2026-12-08 "));
     assert_eq!(prompt.quote_ids, ["peer", "user"]);
     let pieces = group_directive_draft("[[QREF:1]]\n@群友1 多谢提醒")
@@ -898,30 +919,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
         &card,
         &group,
         &[user.clone()],
-        formatter::Current {
-            speaker: &bystander_slot,
-            search_user_id: Some("user_q"),
-            local_offset_minutes: 540,
-            is_system_event: false,
-            quoted: None, after: &[],
-            now,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed: false,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: None,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 1,
-            memory: Default::default(),
-            recent_threads: &[],
-            addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]),
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        },
+        formatter::Current { search_user_id: Some("user_q"), addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]), ..base_current(&bystander_slot, now) },
     );
     assert!(bystander_prompt.tail.contains(r#""user_talking_to":["群友9"]"#));
     assert!(bystander_prompt.tail.contains("bystander_hint"));
@@ -932,30 +930,7 @@ async fn last_ai_speaker_protection_and_addressed_to_bypass_cooldown_and_feed_by
         &addressee_card,
         &group,
         &[user.clone()],
-        formatter::Current {
-            speaker: addressee_slot,
-            search_user_id: Some("user_q"),
-            local_offset_minutes: 540,
-            is_system_event: false,
-            quoted: None, after: &[],
-            now,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed: false,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: None,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 1,
-            memory: Default::default(),
-            recent_threads: &[],
-            addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]),
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        },
+        formatter::Current { search_user_id: Some("user_q"), addressed_card_ids: plan.addressed_card_ids.as_deref().unwrap_or(&[]), ..base_current(addressee_slot, now) },
     );
     assert!(!addressee_prompt.tail.contains("user_talking_to"));
     assert!(!addressee_prompt.tail.contains("bystander_hint"));

@@ -1,6 +1,16 @@
 use super::article::add_article_excerpt;
 use super::*;
 
+fn hit(title: &str, snippet: &str, url: &str, pub_date: Option<&str>, source: &'static str) -> WebSearchHit {
+    WebSearchHit {
+        title: title.to_string(),
+        snippet: snippet.to_string(),
+        url: url.to_string(),
+        pub_date: pub_date.map(str::to_string),
+        source,
+    }
+}
+
 #[test]
 fn fixed_html_windows_respect_utf8_boundaries() {
     let prefix = "<a href='https://example.org/article' class='result-link'>中文搜索</a> <td class='result-snippet'>结果</td>";
@@ -64,20 +74,8 @@ fn parses_rss_bing_html_and_so360_html_cleanly() {
 #[test]
 fn coherence_guard_rejects_off_topic_dictionary_hijacks() {
     let mixed = vec![
-        WebSearchHit {
-            title: "英語「latest」の意味・読み方".to_string(),
-            snippet: "latest 最新の意味".to_string(),
-            url: "https://ejje.weblio.jp/content/latest".to_string(),
-            pub_date: None,
-            source: "bing_cn_rss",
-        },
-        WebSearchHit {
-            title: "Flutter 3.47 Decouples UI".to_string(),
-            snippet: "Flutter 3.47 stable release announcement.".to_string(),
-            url: "https://news.google.com/1".to_string(),
-            pub_date: Some("2026-11-26".to_string()),
-            source: "google_news",
-        },
+        hit("英語「latest」の意味・読み方", "latest 最新の意味", "https://ejje.weblio.jp/content/latest", None, "bing_cn_rss"),
+        hit("Flutter 3.47 Decouples UI", "Flutter 3.47 stable release announcement.", "https://news.google.com/1", Some("2026-11-26"), "google_news"),
     ];
     let kept = filter_coherent_hits("latest stable Flutter version", mixed);
     assert_eq!(kept.len(), 1);
@@ -157,27 +155,9 @@ fn exponential_circuit_breaker_handles_hard_walls_soft_errors_and_recovery() {
 
 #[test]
 fn rrf_fusion_ranks_consensus_and_direct_claimants_while_deduping_and_absorbing_snippets() {
-    let direct = WebSearchHit {
-        title: "东京实时天气".to_string(),
-        snippet: "13.0℃ 晴朗".to_string(),
-        url: "https://open-meteo.com".to_string(),
-        pub_date: Some("2026-11-28".to_string()),
-        source: "open_meteo",
-    };
-    let b1 = WebSearchHit {
-        title: "Rust 2026 Release Notes".to_string(),
-        snippet: "Short".to_string(),
-        url: "https://www.rust-lang.org/blog/2026/".to_string(),
-        pub_date: None,
-        source: "bing_cn_rss",
-    };
-    let g1 = WebSearchHit {
-        title: "Rust 2026 Release Notes".to_string(),
-        snippet: "Detailed release notes with major performance gains.".to_string(),
-        url: "https://rust-lang.org/blog/2026".to_string(),
-        pub_date: Some("2026-11-27".to_string()),
-        source: "google_news",
-    };
+    let direct = hit("东京实时天气", "13.0℃ 晴朗", "https://open-meteo.com", Some("2026-11-28"), "open_meteo");
+    let b1 = hit("Rust 2026 Release Notes", "Short", "https://www.rust-lang.org/blog/2026/", None, "bing_cn_rss");
+    let g1 = hit("Rust 2026 Release Notes", "Detailed release notes with major performance gains.", "https://rust-lang.org/blog/2026", Some("2026-11-27"), "google_news");
     let fused = fuse_and_dedup_rrf(
         vec![
             (WEIGHT_DIRECT_CLAIMANT, vec![direct]),
@@ -336,13 +316,7 @@ fn current_date_ymd_produces_valid_iso_date() {
 }
 
 fn sample_hit(title: &str, url: &str) -> WebSearchHit {
-    WebSearchHit {
-        title: title.into(),
-        snippet: String::new(),
-        url: url.into(),
-        pub_date: None,
-        source: "fixture",
-    }
+    hit(title, "", url, None, "fixture")
 }
 
 #[test]

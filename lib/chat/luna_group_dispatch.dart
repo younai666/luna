@@ -483,15 +483,7 @@ class _LunaGroupDispatch {
           requestId: request,
         ),
       );
-      if (!current(turn) || prepared.status == GroupReplyStatus.superseded) {
-        return;
-      }
-      if (prepared.status == GroupReplyStatus.failed ||
-          prepared.status == GroupReplyStatus.waiting) {
-        LunaDiagnostics.record(LunaEvent.chatFailed);
-        return;
-      }
-      if (prepared.completed) return;
+      if (!_isPreparedDeliverable(turn, prepared)) return;
 
       final messages = prepared.messages;
       final startIndex = prepared.nextMessageIndex;
@@ -570,15 +562,7 @@ class _LunaGroupDispatch {
           requestId: request,
         ),
       );
-      if (!current(turn) || prepared.status == GroupReplyStatus.superseded) {
-        return;
-      }
-      if (prepared.status == GroupReplyStatus.failed ||
-          prepared.status == GroupReplyStatus.waiting) {
-        LunaDiagnostics.record(LunaEvent.chatFailed);
-        return;
-      }
-      if (prepared.completed) return;
+      if (!_isPreparedDeliverable(turn, prepared)) return;
 
       final followupTurnId = '${plan.turnId}:followup';
       if (prepared.messages.isEmpty) {
@@ -604,6 +588,18 @@ class _LunaGroupDispatch {
         _chats._emit();
       }
     }
+  }
+
+  bool _isPreparedDeliverable(_GroupTurn turn, GroupPreparedReplyDto prepared) {
+    if (!current(turn) || prepared.status == GroupReplyStatus.superseded) {
+      return false;
+    }
+    if (prepared.status == GroupReplyStatus.failed ||
+        prepared.status == GroupReplyStatus.waiting) {
+      LunaDiagnostics.record(LunaEvent.chatFailed);
+      return false;
+    }
+    return !prepared.completed;
   }
 
   Future<void> _deliverPrepared(

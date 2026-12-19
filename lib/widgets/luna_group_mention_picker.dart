@@ -76,24 +76,11 @@ class _LunaGroupMentionPickerState extends State<LunaGroupMentionPicker>
   double get _layoutHeight => _height.value.clamp(0, widget.maxHeight);
 
   void _motionChanged() {
-    final moving = _height.isAnimating;
-    final bool isLiquid =
-        mounted &&
-        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
-    if (isLiquid) {
-      if (moving != _fast) {
-        _fast = moving;
-        if (moving) {
-          LiquidGlassFastMotion.enter();
-        } else {
-          LiquidGlassFastMotion.exit();
-        }
-      }
-      LiquidGlassFastMotion.notifyLayoutShift();
-    } else if (_fast) {
-      _fast = false;
-      LiquidGlassFastMotion.exit();
-    }
+    _fast = LiquidGlassFastMotion.sync(
+      mounted ? context : null,
+      current: _fast,
+      moving: _height.isAnimating,
+    );
     _reportHeight();
   }
 

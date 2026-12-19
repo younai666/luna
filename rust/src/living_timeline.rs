@@ -269,7 +269,7 @@ impl LocalClock {
     }
 }
 
-pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalClock {
+pub(crate) fn local_datetime(now_ms: i64, offset_minutes: i32) -> chrono::DateTime<FixedOffset> {
     let clamped_offset = offset_minutes.clamp(-12 * 60, 14 * 60);
     let offset = FixedOffset::east_opt(clamped_offset * 60)
         .unwrap_or_else(|| FixedOffset::east_opt(8 * 3600).unwrap());
@@ -278,7 +278,11 @@ pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalCloc
         .single()
         .or_else(|| Utc.timestamp_millis_opt(crate::memory::now_ms()).single())
         .unwrap_or_default();
-    let local = utc.with_timezone(&offset);
+    utc.with_timezone(&offset)
+}
+
+pub(crate) fn resolve_local_clock(now_ms: i64, offset_minutes: i32) -> LocalClock {
+    let local = local_datetime(now_ms, offset_minutes);
     let weekday = local.weekday();
     let is_weekend = matches!(weekday, Weekday::Sat | Weekday::Sun);
     let weekday_label = match weekday {
@@ -1146,14 +1150,13 @@ pub(crate) fn normalize_slots(slots: &mut Vec<TimelineSlot>) {
     let mut cursor = 0u16;
     let mut cleaned = Vec::with_capacity(slots.len());
     for mut s in slots.drain(..) {
-        if s.end_minute <= cursor {
+        let end = s.end_minute.min(1440);
+        if cursor >= 1440 || end <= cursor {
             continue;
         }
         s.start_minute = cursor;
-        if s.end_minute <= s.start_minute {
-            s.end_minute = (s.start_minute + 60).min(1440);
-        }
-        cursor = s.end_minute.min(1440);
+        s.end_minute = end;
+        cursor = end;
         cleaned.push(s);
     }
     if cleaned.is_empty() {

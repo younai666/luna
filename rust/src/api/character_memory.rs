@@ -118,6 +118,17 @@ pub fn count_character_memory_entries(card_id: String) -> Result<u32, String> {
         .map_err(|error| error.to_string())
 }
 
+fn mutate_vault(
+    card_id: &str,
+    today: &str,
+    edit: impl FnOnce(&Store) -> crate::memory::DbResult<()>,
+) -> Result<CharacterMemoryVaultDto, String> {
+    card_name(card_id)?;
+    let store = storage()?;
+    edit(&store).map_err(|error| error.to_string())?;
+    vault(&store, card_id, today)
+}
+
 pub fn add_or_update_memory_entry(
     card_id: String,
     entry_id: Option<String>,
@@ -126,20 +137,9 @@ pub fn add_or_update_memory_entry(
     pinned: bool,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .save_note(
-            &card_id,
-            entry_id.as_deref(),
-            &content,
-            importance,
-            pinned,
-            &today,
-            now_ms(),
-        )
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| {
+        store.save_note(&card_id, entry_id.as_deref(), &content, importance, pinned, &today, now_ms())
+    })
 }
 
 pub fn toggle_memory_entry_pin(
@@ -147,12 +147,7 @@ pub fn toggle_memory_entry_pin(
     entry_id: String,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .pin(&card_id, &entry_id, &today, now_ms())
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| store.pin(&card_id, &entry_id, &today, now_ms()))
 }
 
 pub fn delete_memory_entry(
@@ -160,12 +155,7 @@ pub fn delete_memory_entry(
     entry_id: String,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .remove_note(&card_id, &entry_id, now_ms())
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| store.remove_note(&card_id, &entry_id, now_ms()))
 }
 
 pub fn set_memory_entry_archived(
@@ -174,12 +164,9 @@ pub fn set_memory_entry_archived(
     archived: bool,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .set_note_archived(&card_id, &entry_id, archived, &today, now_ms())
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| {
+        store.set_note_archived(&card_id, &entry_id, archived, &today, now_ms())
+    })
 }
 
 pub fn delete_recent_memory_background(
@@ -188,12 +175,9 @@ pub fn delete_recent_memory_background(
     background_id: String,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .remove_background(&card_id, &conversation_id, &background_id, now_ms())
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| {
+        store.remove_background(&card_id, &conversation_id, &background_id, now_ms())
+    })
 }
 
 pub fn update_character_memory_summary(
@@ -201,24 +185,14 @@ pub fn update_character_memory_summary(
     summary: String,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .set_impression(&card_id, &summary, now_ms())
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| store.set_impression(&card_id, &summary, now_ms()))
 }
 
 pub fn clear_character_memory(
     card_id: String,
     today: String,
 ) -> Result<CharacterMemoryVaultDto, String> {
-    card_name(&card_id)?;
-    let store = storage()?;
-    store
-        .clear_role(&card_id, now_ms())
-        .map_err(|error| error.to_string())?;
-    vault(&store, &card_id, &today)
+    mutate_vault(&card_id, &today, |store| store.clear_role(&card_id, now_ms()))
 }
 
 pub fn read_memory_checkpoint(

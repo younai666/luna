@@ -1021,16 +1021,6 @@ class LunaChatEngine extends ChangeNotifier {
     );
   }
 
-  static final _callVisibleCountCache = Expando<
-    ({
-      int length,
-      LunaChatMessage first,
-      LunaChatMessage mid,
-      LunaChatMessage last,
-      int count,
-    })
-  >('luna_call_visible_count');
-
   static int _utf8ByteLength(String text) {
     var bytes = 0;
     for (var i = 0; i < text.length; i++) {
@@ -1060,47 +1050,9 @@ class LunaChatEngine extends ChangeNotifier {
     int prefix = 0,
     Map<String, LunaEncodedPhoto> photos = const {},
   }) {
-    // Count the absolute offset without copying the full loaded conversation.
+    // Count the absolute offset in one reverse pass without copying or caching
+    // mutable external lists (avoids stale counts after interior edits).
     final tail = <LunaChatMessage>[];
-    if (source.length > 96) {
-      final first = source.first;
-      final mid = source[source.length >> 1];
-      final last = source.last;
-      final cached = _callVisibleCountCache[source];
-      if (cached != null &&
-          cached.length == source.length &&
-          identical(cached.first, first) &&
-          identical(cached.mid, mid) &&
-          identical(cached.last, last)) {
-        for (var i = source.length - 1; i >= 0 && tail.length < 48; i--) {
-          final message = source[i];
-          if (message.replyDeferred || message.isCallRecord) continue;
-          tail.add(message);
-        }
-        return (
-          start: prefix + cached.count - tail.length,
-          turns: callTurns(tail.reversed, call, photos: photos),
-        );
-      }
-      var visible = 0;
-      for (var i = source.length - 1; i >= 0; i--) {
-        final message = source[i];
-        if (message.replyDeferred || message.isCallRecord) continue;
-        visible++;
-        if (tail.length < 48) tail.add(message);
-      }
-      _callVisibleCountCache[source] = (
-        length: source.length,
-        first: first,
-        mid: mid,
-        last: last,
-        count: visible,
-      );
-      return (
-        start: prefix + visible - tail.length,
-        turns: callTurns(tail.reversed, call, photos: photos),
-      );
-    }
     var start = prefix;
     for (var i = source.length - 1; i >= 0; i--) {
       final message = source[i];

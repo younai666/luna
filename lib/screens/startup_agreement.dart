@@ -343,24 +343,18 @@ class _LunaStartupAgreementState extends State<LunaStartupAgreement>
       elevation: 0,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       constraints: const BoxConstraints(maxWidth: 384),
-      child: isStandard
-          ? LunaSurface(
-              level: prism.SurfaceLevel.floatingOf(scheme),
-              borderRadius: prism.AppCorner.xxl,
-              borderSide: LunaSurface.floatingBorderSideOf(
-                context,
-                alwaysOnPureBlack: true,
-              ),
-              shadows: LunaSurface.floatingShadowsOf(context, prominent: true),
-              padding: const EdgeInsets.fromLTRB(22, 22, 22, 14),
-              child: content,
-            )
-          : LiquidGlassCard(
-              borderRadius: 29,
-              rimAngleRad: 0.32,
-              padding: const EdgeInsets.fromLTRB(20, 19, 20, 8),
-              child: content,
-            ),
+      child: LunaSurface.floatingPanel(
+        context,
+        glassRadius: 29,
+        frostStrength: 0.40,
+        rimIntensity: 0.64,
+        rimAngleRad: 0.32,
+        overlayStyle: LiquidGlassOverlayStyle.none,
+        padding: isStandard
+            ? const EdgeInsets.fromLTRB(22, 22, 22, 14)
+            : const EdgeInsets.fromLTRB(20, 19, 20, 8),
+        child: content,
+      ),
     );
   }
 }

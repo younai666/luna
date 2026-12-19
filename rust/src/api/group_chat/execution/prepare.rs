@@ -96,18 +96,11 @@ pub(super) async fn prepare_current(
             }
         }
     };
+    let fail = || finish_empty(store, group, turn, card, activity, request, GroupReplyStatus::Failed);
     // A process restart can lose a draft after its first bubble is delivered.
     // Finish that slot without asking the model to repeat the published part.
     if !delivered.is_empty() {
-        return finish_empty(
-            store,
-            group,
-            turn,
-            card,
-            activity,
-            request,
-            GroupReplyStatus::Sent,
-        );
+        return finish_empty(store, group, turn, card, activity, request, GroupReplyStatus::Sent);
     }
     if request.is_none() {
         // Legacy G2 callers still rely on Rust honoring plan timing.
@@ -201,27 +194,11 @@ pub(super) async fn prepare_current(
         .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })??
     })
     else {
-        return finish_empty(
-            store,
-            group,
-            turn,
-            card,
-            activity,
-            request,
-            GroupReplyStatus::Failed,
-        );
+        return fail();
     };
     slot.plan = updated_plan;
     let Some(provider) = GroupProvider::configured(card) else {
-        return finish_empty(
-            store,
-            group,
-            turn,
-            card,
-            activity,
-            request,
-            GroupReplyStatus::Failed,
-        );
+        return fail();
     };
     let mut bytes = 0usize;
     let recent_window_photos: u32 = context
@@ -346,15 +323,7 @@ pub(super) async fn prepare_current(
         .reply(group, card, &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
         .await
     else {
-        return finish_empty(
-            store,
-            group,
-            turn,
-            card,
-            activity,
-            request,
-            GroupReplyStatus::Failed,
-        );
+        return fail();
     };
     let (voice, raw) = crate::api::voice::choice(&raw, voice_enabled);
     let persona_reply = formatter::clean_reply(&raw, &persona, &context.details);

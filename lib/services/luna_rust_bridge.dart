@@ -67,24 +67,18 @@ class LunaRustBridge {
   listActiveDetachedJobsOverrideForTest;
 
   @visibleForTesting
-  static Future<rust_proactive.DetachedJobStatusDto?> Function(String jobId)?
-  getDetachedJobStatusOverrideForTest;
-
-  @visibleForTesting
   static void resetProactiveTestOverrides() {
     sceneWriterOverrideForTest = null;
     personaWriterOverrideForTest = null;
     listInboxEventsOverrideForTest = null;
     ackInboxEventsOverrideForTest = null;
     listActiveDetachedJobsOverrideForTest = null;
-    getDetachedJobStatusOverrideForTest = null;
     _LunaChatBridge._fallbackProactive.clear();
     _LunaChatBridge.proactiveConfigs.value = const <LunaProactiveRoleConfig>[];
   }
 
   static Future<void> Function(String cardId)? syncHistoryBeforeMemoryRefresh;
 
-  static bool get isInitialized => _initialized;
   static String get status => _status;
 
   @visibleForTesting
@@ -199,12 +193,9 @@ class LunaRustBridge {
   static const isImageProviderReadyFor =
       _LunaModelBridge.isImageProviderReadyFor;
   static const protocolDefaultBaseUrl = _LunaModelBridge.protocolDefaultBaseUrl;
-  static const protocolLabel = _LunaModelBridge.protocolLabel;
   static const reasoningEffortLabel = _LunaModelBridge.reasoningEffortLabel;
   static const validateEndpoint = _LunaModelBridge.validateEndpoint;
   static const saveCustomizeConfig = _LunaModelBridge.saveCustomizeConfig;
-  static const addManualCatalogModel = _LunaModelBridge.addManualCatalogModel;
-  static const deleteCatalogModel = _LunaModelBridge.deleteCatalogModel;
   static const fetchModels = _LunaModelBridge.fetchModels;
   static const testConnection = _LunaModelBridge.testConnection;
   static const imageProtocolDefaultBaseUrl =
@@ -223,7 +214,6 @@ class LunaRustBridge {
   static final appearanceConfig = _LunaProfileBridge.appearanceConfig;
   static CharacterCardDto get activeCharacterCard =>
       _LunaProfileBridge.activeCharacterCard;
-  static String get activeDisplayName => _LunaProfileBridge.activeDisplayName;
   static const displayNameFor = _LunaProfileBridge.displayNameFor;
   static const characterCard = _LunaProfileBridge.characterCard;
   static const saveCharacterCardEntry =
@@ -231,8 +221,6 @@ class LunaRustBridge {
   static const importCharacterCardEntries =
       _LunaProfileBridge.importCharacterCardEntries;
   static const selectCharacterCard = _LunaProfileBridge.selectCharacterCard;
-  static const createCharacterCardEntry =
-      _LunaProfileBridge.createCharacterCardEntry;
   static const deleteCharacterCardEntry =
       _LunaProfileBridge.deleteCharacterCardEntry;
   static const sceneForCard = _LunaProfileBridge.sceneForCard;
@@ -254,8 +242,6 @@ class LunaRustBridge {
       _LunaChatBridge.ackBackgroundInboxEvents;
   static const listRustActiveDetachedJobs =
       _LunaChatBridge.listRustActiveDetachedJobs;
-  static const getRustDetachedJobStatus =
-      _LunaChatBridge.getRustDetachedJobStatus;
   static const generateImage = _LunaChatBridge.generateImage;
   static const sendLiveChatMessage = _LunaChatBridge.sendLiveChatMessage;
   static const formatDeviceLocalTime = _LunaChatBridge.formatDeviceLocalTime;

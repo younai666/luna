@@ -346,34 +346,35 @@ impl Store {
                  ORDER BY importance DESC,updated_at_ms DESC LIMIT ?4"
             )
         });
+        let append_unseen = |sql: &str,
+                             max_add: usize,
+                             group_names: &mut HashMap<String, String>,
+                             observations: &mut Vec<String>,
+                             seen: &mut BTreeSet<String>|
+         -> DbResult<()> {
+            let mut stmt = tx.prepare_cached(sql)?;
+            let start_len = observations.len();
+            for row in stmt.query_map(
+                params![card, today, query.before_ms, max_add + represented.len()],
+                Memory::read,
+            )? {
+                if observations.len() - start_len >= max_add {
+                    break;
+                }
+                let note = row?;
+                if !represented.contains(&note.id) {
+                    add_dm_memory(tx, group_names, observations, seen, &note, &activity, today)?;
+                }
+            }
+            Ok(())
+        };
         if !query.explicit {
-            let mut pins = tx.prepare_cached(&PINS_SQL)?;
             let pin_count = if expression.is_empty() {
                 slots
             } else {
                 slots.saturating_sub(2)
             };
-            for row in pins.query_map(
-                params![card, today, query.before_ms, pin_count + represented.len()],
-                Memory::read,
-            )? {
-                if output.observations.len() >= pin_count {
-                    break;
-                }
-                let note = row?;
-                if represented.contains(&note.id) {
-                    continue;
-                }
-                add_dm_memory(
-                    tx,
-                    &mut group_names,
-                    &mut output.observations,
-                    &mut seen,
-                    &note,
-                    &activity,
-                    today,
-                )?;
-            }
+            append_unseen(&PINS_SQL, pin_count, &mut group_names, &mut output.observations, &mut seen)?;
         }
         if query.explicit && !expression.is_empty() && output.dialogue_quotes.is_none() {
             if let Some(old) = current {
@@ -447,29 +448,13 @@ impl Store {
                      ORDER BY updated_at_ms DESC LIMIT ?4"
                 )
             });
-            let mut recent = tx.prepare_cached(&RECENT_SQL)?;
-            let remaining = limit.saturating_sub(prior).min(2);
-            for row in recent.query_map(
-                params![card, today, query.before_ms, remaining + represented.len()],
-                Memory::read,
-            )? {
-                if output.observations.len() - prior >= remaining {
-                    break;
-                }
-                let note = row?;
-                if represented.contains(&note.id) {
-                    continue;
-                }
-                add_dm_memory(
-                    tx,
-                    &mut group_names,
-                    &mut output.observations,
-                    &mut seen,
-                    &note,
-                    &activity,
-                    today,
-                )?;
-            }
+            append_unseen(
+                &RECENT_SQL,
+                limit.saturating_sub(prior).min(2),
+                &mut group_names,
+                &mut output.observations,
+                &mut seen,
+            )?;
         }
         if !query.explicit && prior == output.observations.len() && !expression.is_empty() {
             search_history(

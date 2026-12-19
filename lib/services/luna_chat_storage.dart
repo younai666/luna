@@ -416,11 +416,27 @@ class LunaChatStorage {
         remap[message.interjectedDuringReplyId] ??
         message.interjectedDuringReplyId;
     final turn = remap[message.replyTurnId] ?? message.replyTurnId;
+    final oldSnapshots = message.snapshotIds;
+    List<String>? snapshotIds;
+    var snapshotsUnchanged = true;
+    if (oldSnapshots != null) {
+      snapshotIds = <String>[
+        for (final sid in oldSnapshots) remap[sid] ?? sid,
+      ];
+      for (var i = 0; i < oldSnapshots.length; i++) {
+        if (oldSnapshots[i] != snapshotIds[i]) {
+          snapshotsUnchanged = false;
+          break;
+        }
+      }
+      snapshotIds = List<String>.unmodifiable(snapshotIds);
+    }
     if (id == message.id &&
         replyTo == message.replyToMessageId &&
         group == message.replyGroupId &&
         interjection == message.interjectedDuringReplyId &&
-        turn == message.replyTurnId) {
+        turn == message.replyTurnId &&
+        snapshotsUnchanged) {
       return message;
     }
     return LunaChatMessage(
@@ -453,6 +469,7 @@ class LunaChatStorage {
       replyState: message.replyState,
       replyDeferred: message.replyDeferred,
       deliveryTiming: message.deliveryTiming,
+      snapshotIds: snapshotIds,
     );
   }
 
@@ -1103,8 +1120,9 @@ class LunaChatStorage {
 
   static List<LunaMentionRange> _readGroupMentionRanges(
     Object? saved,
-    String text,
-  ) {
+    String text, {
+    bool requireTrailingSpace = false,
+  }) {
     if (saved is! List) return const [];
     final ranges = <LunaMentionRange>[];
     var previousEnd = 0;
@@ -1116,9 +1134,11 @@ class LunaChatStorage {
             'cardId': final String? id,
           }
           when start >= previousEnd &&
-              end > start + 1 &&
+              end > start + (requireTrailingSpace ? 2 : 1) &&
               end <= text.length &&
-              (text[start] == '@' || text[start] == '＠')) {
+              (requireTrailingSpace
+                  ? text[start] == '@' && text[end - 1] == ' '
+                  : text[start] == '@' || text[start] == '＠')) {
         ranges.add((start: start, end: end, cardId: id));
         previousEnd = end;
       }

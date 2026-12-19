@@ -11,6 +11,7 @@ export 'package:prism_ui/context_menu.dart';
 export 'package:prism_ui/dialog.dart';
 export 'package:prism_ui/fade_box.dart';
 export 'package:prism_ui/fade_through.dart';
+export 'package:prism_ui/icons/icons.dart' show Glyph;
 export 'package:prism_ui/l10n.dart';
 export 'package:prism_ui/liquid_glass.dart';
 export 'package:prism_ui/list_row.dart';

@@ -45,8 +45,16 @@ pub(super) static STORAGE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 static PERSISTED_STATE: OnceLock<Mutex<PersistedState>> = OnceLock::new();
 
+pub(super) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(super) fn state_mutex() -> &'static Mutex<PersistedState> {
     PERSISTED_STATE.get_or_init(|| Mutex::new(PersistedState::default()))
+}
+
+pub(super) fn lock_state<'a>() -> std::sync::MutexGuard<'a, PersistedState> {
+    lock_unpoisoned(state_mutex())
 }
 
 #[flutter_rust_bridge::frb(ignore)]
@@ -230,10 +238,7 @@ impl Default for PersistedState {
 
 pub(crate) fn backup_state(raw: Option<&[u8]>) -> Result<(Vec<u8>, usize), String> {
     let mut state = match raw {
-        None => state_mutex()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
+        None => lock_state().clone(),
         Some(bytes) => {
             serde_json::from_slice::<PersistedState>(bytes).map_err(|_| "备份配置无效")?
         }
@@ -269,9 +274,7 @@ fn initialize_storage<T>(data_dir: &str, on_ready: impl FnOnce() -> T) -> Result
         return Err("Storage directory path cannot be empty.".to_string());
     }
     let config_dir = PathBuf::from(trimmed).join(CONFIG_SUBDIR);
-    let _writer = STATE_WRITES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let _writer = lock_unpoisoned(&STATE_WRITES);
     fs::create_dir_all(&config_dir)
         .map_err(|e| format!("Failed to prepare config directory: {e}"))?;
     let state_path = config_dir.join(STATE_FILE_NAME);
@@ -282,21 +285,14 @@ fn initialize_storage<T>(data_dir: &str, on_ready: impl FnOnce() -> T) -> Result
         Err(error) => return Err(format!("无法读取配置：{error}")),
     };
     sanitize_persisted_state(&mut state);
-    *STORAGE_DIR
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(config_dir);
-    *state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = state;
+    *lock_unpoisoned(&STORAGE_DIR) = Some(config_dir);
+    *lock_state() = state;
     Ok(on_ready())
 }
 
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn storage_dir_clone() -> Option<PathBuf> {
-    STORAGE_DIR
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    lock_unpoisoned(&STORAGE_DIR).clone()
 }
 
 pub(super) fn sanitize_persisted_state(state: &mut PersistedState) {
@@ -348,13 +344,8 @@ fn sanitize_card_models(state: &mut CardModels) {
 pub(super) fn update_state<T>(
     edit: impl FnOnce(&mut PersistedState) -> Result<T, String>,
 ) -> Result<T, String> {
-    let _writer = STATE_WRITES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let mut draft = state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone();
+    let _writer = lock_unpoisoned(&STATE_WRITES);
+    let mut draft = lock_state().clone();
     let result = edit(&mut draft)?;
     commit_state(draft)?;
     Ok(result)
@@ -367,9 +358,7 @@ pub(super) fn commit_state(draft: PersistedState) -> Result<(), String> {
         atomic_file::replace(&dir.join(STATE_FILE_NAME), &bytes)
             .map_err(|error| format!("无法保存配置：{error}"))?;
     }
-    *state_mutex()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = draft;
+    *lock_state() = draft;
     Ok(())
 }
 

@@ -3,6 +3,17 @@ use super::routing::*;
 use super::*;
 use crate::api::provider_config::ApiProtocol;
 
+fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnInput {
+    ChatTurnInput {
+        role: role.into(),
+        content: content.into(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: None,
+    }
+}
+
 #[test]
 fn missing_message_timestamp_uses_the_same_clock_as_recall_and_presence() {
     let at = parse_message_time(Some("2026-11-16T19:00:00+08:00")).unwrap();
@@ -75,14 +86,7 @@ fn group_activity_in_private_recall_changes_only_the_request_tail() {
         ("assistant", "要不要出去走走？"),
         ("user", "好啊。"),
     ]
-    .map(|(role, content)| ChatTurnInput {
-        role: role.into(),
-        content: content.into(),
-        images: Vec::new(),
-        reply_quotes: None,
-        reply_targets: None,
-        message_times: None,
-    });
+    .map(|(role, content)| plain_turn(role, content));
     for protocol in [
         ApiProtocol::OpenAiCompatible,
         ApiProtocol::Anthropic,
@@ -312,14 +316,7 @@ fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
             "{protocol:?}"
         );
     }
-    let turn = |role: &str, content: &str| ChatTurnInput {
-        role: role.into(),
-        content: content.into(),
-        images: Vec::new(),
-        message_times: None,
-        reply_quotes: None,
-        reply_targets: None,
-    };
+    let turn = |role: &str, content: &str| plain_turn(role, content);
     let turns = [
         turn("user", "冷崩冷崩一冷崩\n[表情包: 偷笑的小猫]"),
         turn("assistant", "你说的是哪一句？"),
@@ -784,14 +781,7 @@ fn active_reply_only_accepts_one_valid_header_per_segment_and_cleans_echoes() {
 fn assistant_quote_history_is_stable_and_redacts_hidden_sources_in_all_protocols() {
     let system = stable_chat_system("stable", false);
     assert!(system.contains(reply_quote::GUIDANCE));
-    let text_turn = |role: &str, text: &str| ChatTurnInput {
-        role: role.into(),
-        content: text.into(),
-        images: vec![],
-        message_times: None,
-        reply_quotes: None,
-        reply_targets: None,
-    };
+    let text_turn = |role: &str, text: &str| plain_turn(role, text);
     let mut assistant = text_turn("assistant", "第一句\n第二句\n第三句");
     assistant.reply_quotes = Some(vec![
         ReplyQuoteInput {
@@ -1145,24 +1135,10 @@ fn voice_history_labels_are_not_delivery_instructions_or_spoken_text() {
 
 #[test]
 fn sanitize_chat_turn_purifies_assistant_history_without_touching_user_text() {
-    let dirty_assistant = sanitize_chat_turn(ChatTurnInput {
-            message_times: None,
-            reply_quotes: None,
-            reply_targets: None,
-            role: "assistant".to_string(),
-            content: "那我再发一次\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"catgirl\"\"img2img\": false}]\n[用户发送了一张图片]".to_string(),
-            images: Vec::new(),
-        });
+    let dirty_assistant = sanitize_chat_turn(plain_turn("assistant", "那我再发一次\n[STATUS: 正在对镜拍一张]\n[GEN_IMAGE: {\"prompt\":\"catgirl\"\"img2img\": false}]\n[用户发送了一张图片]"));
     assert_eq!(dirty_assistant.content, "那我再发一次");
 
-    let user_turn = sanitize_chat_turn(ChatTurnInput {
-        message_times: None,
-        reply_quotes: None,
-        reply_targets: None,
-        role: "user".to_string(),
-        content: "[语音] 你怎么发了个[用户发送了一张图片]".to_string(),
-        images: Vec::new(),
-    });
+    let user_turn = sanitize_chat_turn(plain_turn("user", "[语音] 你怎么发了个[用户发送了一张图片]"));
     assert_eq!(user_turn.content, "[语音] 你怎么发了个[用户发送了一张图片]");
 }
 

@@ -99,30 +99,7 @@ async fn director_driven_image_intent_handles_multiple_speakers_unconfigured_fil
         assert_eq!(perm, Some(formatter::ImagePermission::Requested));
         let mut sp = speaker_template.clone();
         sp.card_id = id.clone();
-        let prompt = formatter::format(&card, &group, &[], formatter::Current {
-            speaker: &sp,
-            search_user_id: None,
-            local_offset_minutes: 540,
-            is_system_event: false,
-            quoted: None, after: &[],
-            now: user.sent_at_ms,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed: false,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: perm,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 2,
-            memory: Default::default(),
-            recent_threads: &[],
-            addressed_card_ids: &[],
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        });
+        let prompt = formatter::format(&card, &group, &[], formatter::Current { image: perm, bubbles: 2, ..base_current(&sp, user.sent_at_ms) });
         assert!(prompt.tail.contains("\"image_requested\":true"));
         if let Some(prev) = &sys_bytes {
             assert_eq!(prompt.system.as_bytes(), *prev);
@@ -206,30 +183,7 @@ fn brief_speaker_intent_tracks_sticker_allowance_in_the_request_tail() {
     speaker.brief = true;
     speaker.intent = director::BRIEF_SPEAKER_INTENT.into();
     let prompt = |sticker_allowed| {
-        formatter::format(&card, &group, &[], formatter::Current {
-            speaker: &speaker,
-            search_user_id: None,
-            local_offset_minutes: 540,
-            is_system_event: false,
-            quoted: None, after: &[],
-            now: 1_796_663_400_000,
-            live: None,
-            condition: CharacterCondition::default(),
-            sticker_allowed,
-            sticker_labels: &[],
-            sticker_requested: false,
-            image: None,
-            recall_allowed: false,
-            photos: vec![],
-            bubbles: 1,
-            memory: Default::default(),
-            recent_threads: &[],
-            addressed_card_ids: &[],
-            merged_user_message_ids: &[],
-            away_members: &[],
-            interrupted_mid_wave: false,
-            self_followup: false,
-        })
+        formatter::format(&card, &group, &[], formatter::Current { sticker_allowed, ..base_current(&speaker, 1_796_663_400_000) })
     };
     let allowed = prompt(true);
     let exhausted = prompt(false);

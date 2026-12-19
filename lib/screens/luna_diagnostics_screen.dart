@@ -155,25 +155,11 @@ class _LunaDiagnosticsScreenState extends State<LunaDiagnosticsScreen> {
         return Dialog(
           backgroundColor: Colors.transparent,
           elevation: 0,
-          child: isStandard
-              ? LunaSurface(
-                  level: prism.SurfaceLevel.floatingOf(scheme),
-                  borderRadius: prism.AppCorner.xxl,
-                  borderSide: LunaSurface.floatingBorderSideOf(
-                    context,
-                    alwaysOnPureBlack: true,
-                  ),
-                  shadows: LunaSurface.floatingShadowsOf(
-                    context,
-                    prominent: true,
-                  ),
-                  child: list,
-                )
-              : LiquidGlassCard(
-                  borderRadius: 24,
-                  overlayStyle: LiquidGlassOverlayStyle.frosted,
-                  child: list,
-                ),
+          child: LunaSurface.floatingPanel(
+            context,
+            glassRadius: 24,
+            child: list,
+          ),
         );
       },
     );

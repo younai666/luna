@@ -86,9 +86,10 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
   static const double _bleed = 22.0;
 
   final GlobalKey _anchorKey = GlobalKey();
-  late final AnimationController _progress =
-      AnimationController.unbounded(vsync: this, value: 0.0)
-        ..addListener(_onProgressTick);
+  late final AnimationController _progress = AnimationController.unbounded(
+    vsync: this,
+    value: 0.0,
+  );
   late final Animation<double> _contentOpacity = _progress.drive(
     const Animatable<double>.fromCallback(_dropletContentOpacity),
   );
@@ -122,11 +123,6 @@ class _LunaLiquidDropletButtonState<T> extends State<LunaLiquidDropletButton<T>>
     _progress.dispose();
     _ripple.dispose();
     super.dispose();
-  }
-
-  void _onProgressTick() {
-    // Only mark overlay dirty when needed; LiquidGlassBackdrop listens directly
-    // to `_glassRepaint` for 120fps shader updates without rebuilding widgets.
   }
 
   void _removeOverlay() {

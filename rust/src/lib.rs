@@ -9,6 +9,8 @@ mod memory;
 mod proactive_engine;
 #[cfg(test)]
 mod proactive_tests;
+#[cfg(test)]
+mod property_tests;
 mod provider_endpoint;
 mod request_tasks;
 mod stickers;

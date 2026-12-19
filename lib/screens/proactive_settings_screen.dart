@@ -326,18 +326,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
             : glassInk.withAlpha(0x9E);
 
         return <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12.0, 0.0, 12.0, 8.0),
-            child: Text(
-              '角色开关',
-              style: TextStyle(
-                color: sectionHeaderColor,
-                fontSize: 13.0,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ),
+          _sectionHeader('角色开关', sectionHeaderColor),
           ValueListenableBuilder<PersonaLibraryDto>(
             valueListenable: LunaRustBridge.personaLibrary,
             builder: (BuildContext context, PersonaLibraryDto library, _) {
@@ -487,18 +476,7 @@ class _ProactiveSettingsScreenState extends State<ProactiveSettingsScreen>
                   ),
           ),
           const SizedBox(height: 18.0),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12.0, 0.0, 12.0, 8.0),
-            child: Text(
-              '通知与后台',
-              style: TextStyle(
-                color: sectionHeaderColor,
-                fontSize: 13.0,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ),
+          _sectionHeader('通知与后台', sectionHeaderColor),
           LunaSurface(
             borderRadius: prism.AppCorner.xl,
             rimIntensity: 0.58,
@@ -694,3 +672,16 @@ class _RoleProactiveRow extends StatelessWidget {
     );
   }
 }
+
+Widget _sectionHeader(String title, Color color) => Padding(
+  padding: const EdgeInsets.fromLTRB(12.0, 0.0, 12.0, 8.0),
+  child: Text(
+    title,
+    style: TextStyle(
+      color: color,
+      fontSize: 13.0,
+      fontWeight: FontWeight.w600,
+      letterSpacing: 0.4,
+    ),
+  ),
+);

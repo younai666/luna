@@ -187,6 +187,7 @@ pub(super) fn update_with_event(
     })
 }
 
+#[cfg(test)]
 pub(super) fn add_member(
     store: &Store,
     id: &str,
@@ -224,6 +225,7 @@ pub(super) fn add_members(
     })
 }
 
+#[cfg(test)]
 pub(super) fn remove_member(store: &Store, id: &str, card: &str) -> DbResult<GroupDetailsDto> {
     Ok(remove_members(store, id, &[card.to_owned()], None)?.details)
 }
@@ -623,6 +625,7 @@ pub(super) fn advance_history_cut(db: &Connection, group: &str) -> DbResult<()> 
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn search(
     db: &Connection,
     group: &str,

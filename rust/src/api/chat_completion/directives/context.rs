@@ -489,8 +489,8 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
         let inside = fence.inside();
         let delimiter = fence.consume(line);
         let Some(marker) = bare_kind(line).filter(|marker| {
-            !matches!(marker, BareMarker::State)
-                || !(inside || delimiter || line.trim_start().starts_with('`'))
+            !(inside || delimiter)
+                && (!matches!(marker, BareMarker::State) || !line.trim_start().starts_with('`'))
         }) else {
             continue;
         };

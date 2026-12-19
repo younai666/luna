@@ -174,42 +174,18 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final bool isStandard =
-        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final bool isStandard = LunaSurface.isStandardOf(context);
     final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color foreground = LunaBackdropStyle.glassForegroundOf(context);
     final Color mutedInk = isStandard
         ? scheme.onSurfaceVariant
         : foreground.withValues(alpha: 0.68);
-    final Color accent = isStandard
-        ? scheme.primary
-        : Theme.of(context).colorScheme.primary;
-    final Color onAccent = isStandard
-        ? scheme.onPrimary
-        : LunaColors.onFill(accent);
-    final Color fieldFill = isStandard
-        ? (scheme.brightness == Brightness.dark
-              ? scheme.surfaceContainerHighest
-              : scheme.surfaceContainerHigh)
-        : foreground.withValues(alpha: 0.09);
-    final OutlineInputBorder idleBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-      borderSide: isStandard
-          ? BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.45),
-              width: 0.8,
-            )
-          : BorderSide.none,
+    final Color accent = LunaSurface.accentOf(context);
+    final Color onAccent = LunaSurface.onAccentOf(context);
+    final Color secondaryBtnFill = LunaSurface.fieldFillOf(
+      context,
+      glassAlpha: 0.12,
     );
-    final OutlineInputBorder focusedBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(prism.AppCorner.lg),
-      borderSide: BorderSide(color: accent, width: 1.4),
-    );
-    final Color secondaryBtnFill = isStandard
-        ? (scheme.brightness == Brightness.dark
-              ? scheme.surfaceContainerHighest
-              : scheme.surfaceContainerHigh)
-        : foreground.withValues(alpha: 0.12);
     final target = widget.target;
     final hasExisting = _initialDraft.isNotEmpty;
 
@@ -256,19 +232,15 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
             minLines: 1,
             maxLines: 3,
             style: TextStyle(color: foreground, fontSize: 14.0),
-            decoration: InputDecoration(
-              isDense: true,
-              filled: true,
-              fillColor: fieldFill,
+            decoration: LunaSurface.inputDecoration(
+              context,
+              glassAlpha: 0.09,
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 13.0,
                 vertical: 11.0,
               ),
               hintText: '补充偏好或要求（可选）',
               hintStyle: TextStyle(color: mutedInk, fontSize: 13.2),
-              border: idleBorder,
-              enabledBorder: idleBorder,
-              focusedBorder: focusedBorder,
             ),
           ),
           LunaGlassReveal(
@@ -340,14 +312,10 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
                               fontSize: 13.8,
                               height: 1.5,
                             ),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              filled: true,
-                              fillColor: fieldFill,
+                            decoration: LunaSurface.inputDecoration(
+                              context,
+                              glassAlpha: 0.09,
                               contentPadding: const EdgeInsets.all(12.0),
-                              border: idleBorder,
-                              enabledBorder: idleBorder,
-                              focusedBorder: focusedBorder,
                             ),
                           ),
                         ],
@@ -462,27 +430,13 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
           vertical: 16.0,
         ),
         constraints: const BoxConstraints(maxWidth: 460.0),
-        child: isStandard
-            ? LunaSurface(
-                level: prism.SurfaceLevel.floatingOf(scheme),
-                borderRadius: prism.AppCorner.xxl,
-                borderSide: LunaSurface.floatingBorderSideOf(
-                  context,
-                  alwaysOnPureBlack: true,
-                ),
-                shadows: LunaSurface.floatingShadowsOf(
-                  context,
-                  prominent: true,
-                ),
-                child: body,
-              )
-            : LiquidGlassCard(
-                borderRadius: 28.0,
-                frostStrength: 0.36,
-                rimIntensity: 0.72,
-                overlayStyle: LiquidGlassOverlayStyle.frosted,
-                child: body,
-              ),
+        child: LunaSurface.floatingPanel(
+          context,
+          glassRadius: 28.0,
+          frostStrength: 0.36,
+          rimIntensity: 0.72,
+          child: body,
+        ),
       ),
     );
   }

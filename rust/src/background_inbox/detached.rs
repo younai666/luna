@@ -26,30 +26,32 @@ fn register_job(
         .map_err(|e| e.to_string())
 }
 
+fn read_detached_job(r: &rusqlite::Row<'_>) -> rusqlite::Result<DetachedJobStatusDto> {
+    Ok(DetachedJobStatusDto {
+        job_id: r.get(0)?,
+        kind: r.get(1)?,
+        card_id: r.get(2)?,
+        conversation_id: r.get(3)?,
+        reply_turn_id: r.get(4)?,
+        status: r.get(5)?,
+        error_message: r.get(6)?,
+        created_at_ms: r.get(7)?,
+        updated_at_ms: r.get(8)?,
+    })
+}
+
+const DETACHED_JOB_COLS: &str = "job_id, kind, card_id, conversation_id, reply_turn_id, status, error_message, created_at_ms, updated_at_ms";
+
 pub(crate) fn get_detached_job_status_internal(
     store: &Store,
     job_id: &str,
 ) -> Result<Option<DetachedJobStatusDto>, String> {
     store
         .read_with(|conn| {
-            conn.prepare_cached(
-                "SELECT job_id, kind, card_id, conversation_id, reply_turn_id,
-                        status, error_message, created_at_ms, updated_at_ms
-                 FROM detached_jobs WHERE job_id=?1",
-            )?
-            .query_row([job_id], |r| {
-                Ok(DetachedJobStatusDto {
-                    job_id: r.get(0)?,
-                    kind: r.get(1)?,
-                    card_id: r.get(2)?,
-                    conversation_id: r.get(3)?,
-                    reply_turn_id: r.get(4)?,
-                    status: r.get(5)?,
-                    error_message: r.get(6)?,
-                    created_at_ms: r.get(7)?,
-                    updated_at_ms: r.get(8)?,
-                })
-            })
+            conn.prepare_cached(&format!(
+                "SELECT {DETACHED_JOB_COLS} FROM detached_jobs WHERE job_id=?1"
+            ))?
+            .query_row([job_id], read_detached_job)
             .optional()
             .map_err(Into::into)
         })
@@ -61,24 +63,10 @@ pub(crate) fn list_active_detached_jobs_internal(
 ) -> Result<Vec<DetachedJobStatusDto>, String> {
     store
         .read_with(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT job_id, kind, card_id, conversation_id, reply_turn_id,
-                        status, error_message, created_at_ms, updated_at_ms
-                 FROM detached_jobs WHERE status='running' ORDER BY created_at_ms ASC",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok(DetachedJobStatusDto {
-                    job_id: r.get(0)?,
-                    kind: r.get(1)?,
-                    card_id: r.get(2)?,
-                    conversation_id: r.get(3)?,
-                    reply_turn_id: r.get(4)?,
-                    status: r.get(5)?,
-                    error_message: r.get(6)?,
-                    created_at_ms: r.get(7)?,
-                    updated_at_ms: r.get(8)?,
-                })
-            })?;
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT {DETACHED_JOB_COLS} FROM detached_jobs WHERE status='running' ORDER BY created_at_ms ASC"
+            ))?;
+            let rows = stmt.query_map([], read_detached_job)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
         })
         .map_err(|e| e.to_string())
@@ -490,39 +478,23 @@ async fn execute_registered_job(
             ("evt_img_err", None, None, img_res.error_message)
         };
         let mut payload = InboxPayload {
-            group: None,
-            delivery_timing: Vec::new(),
-            silent_completion: false,
-            followup_delay_sec: None,
-            followup_sustain: None,
             event_id: unique_id(event_prefix),
             kind: "detached_image".into(),
             card_id,
             conversation_id,
             reply_turn_id: input.meta.reply_turn_id,
             user_message_id: input.user_message_id,
-            user_text: None,
             user_sent_at_ms: input.user_sent_at_ms,
-            snapshot_requested: None,
-            voice_requested: None,
-            ai_segments: Vec::new(),
-            post_image_segments: Vec::new(),
-            reaction_emoji: None,
-            reply_to_message_id: None,
-            segment_quotes: Vec::new(),
-            recall_directive: None,
             typing_rhythm: "Steady".into(),
             generated_image_path: path,
-            sticker: None,
             generated_image_mime: mime,
             generated_image_is_sprite_sheet: img_res.ok && img_res.is_sprite_sheet_for_gif,
             image_failed: !img_res.ok,
-            cached_input_tokens: None,
-            total_input_tokens: None,
             created_at_ms: done_ms,
             local_offset_minutes: input.local_offset_minutes,
             ok: img_res.ok,
             error_message: error,
+            ..Default::default()
         };
         payload.schedule(store, input.attention, created_ms)?;
         return finish_detached_job(store, job_id, display_name, card.avatar_path, payload, request);
@@ -571,34 +543,64 @@ async fn execute_registered_job(
     };
 
     let done_ms = now_ms();
-    let event_id = unique_id("evt_rep");
-    let rhythm_str = typing_rhythm_label(reply.typing_rhythm).to_owned();
-    let quotes = reply.segment_quotes.unwrap_or_default();
-    let recall = reply.recall_directive;
+    let mut payload = reply_inbox_payload(
+        unique_id("evt_rep"),
+        "detached_reply",
+        card_id,
+        conversation_id,
+        input.meta.reply_turn_id,
+        input.user_message_id,
+        None,
+        input.user_sent_at_ms,
+        reply,
+        outcome,
+        done_ms,
+        input.local_offset_minutes,
+    );
+    payload.schedule(
+        store,
+        input.attention,
+        input.meta.ready_to_type_ms.unwrap_or(created_ms),
+    )?;
+    finish_detached_job(store, job_id, display_name, card.avatar_path, payload, request)
+}
 
-    let mut payload = InboxPayload {
-        group: None,
-        delivery_timing: Vec::new(),
+#[allow(clippy::too_many_arguments)]
+fn reply_inbox_payload(
+    event_id: String,
+    kind: &str,
+    card_id: String,
+    conversation_id: String,
+    reply_turn_id: Option<String>,
+    user_message_id: Option<String>,
+    user_text: Option<String>,
+    user_sent_at_ms: Option<i64>,
+    reply: crate::api::chat_completion::ChatReplyResultDto,
+    outcome: DetachedImageOutcome,
+    created_at_ms: i64,
+    local_offset_minutes: i32,
+) -> InboxPayload {
+    InboxPayload {
         silent_completion: reply.silent_completion,
         followup_delay_sec: reply.followup_delay_sec,
         followup_sustain: reply.followup_sustain,
         event_id,
-        kind: "detached_reply".to_owned(),
+        kind: kind.to_owned(),
         card_id,
         conversation_id,
-        reply_turn_id: input.meta.reply_turn_id,
-        user_message_id: input.user_message_id,
-        user_text: None,
-        user_sent_at_ms: input.user_sent_at_ms,
+        reply_turn_id,
+        user_message_id,
+        user_text,
+        user_sent_at_ms,
         snapshot_requested: reply.snapshot_requested,
         voice_requested: reply.voice_requested,
         ai_segments: reply.segments,
         post_image_segments: reply.post_image_segments,
         reaction_emoji: reply.reaction_emoji,
         reply_to_message_id: reply.reply_to_message_id,
-        segment_quotes: quotes,
-        recall_directive: recall,
-        typing_rhythm: rhythm_str,
+        segment_quotes: reply.segment_quotes.unwrap_or_default(),
+        recall_directive: reply.recall_directive,
+        typing_rhythm: typing_rhythm_label(reply.typing_rhythm).to_owned(),
         generated_image_path: outcome.path,
         sticker: reply.sticker,
         generated_image_mime: outcome.mime,
@@ -606,17 +608,29 @@ async fn execute_registered_job(
         image_failed: outcome.failed,
         cached_input_tokens: reply.cached_input_tokens,
         total_input_tokens: reply.total_input_tokens,
-        created_at_ms: done_ms,
-        local_offset_minutes: input.local_offset_minutes,
+        created_at_ms,
+        local_offset_minutes,
         ok: reply.ok,
         error_message: reply.error_message,
-    };
-    payload.schedule(
-        store,
-        input.attention,
-        input.meta.ready_to_type_ms.unwrap_or(created_ms),
-    )?;
-    finish_detached_job(store, job_id, display_name, card.avatar_path, payload, request)
+        ..Default::default()
+    }
+}
+
+fn timed_turn(
+    is_user: bool,
+    content: String,
+    sent_at: Option<String>,
+    reply_targets: Option<Vec<ReplyTargetInput>>,
+) -> ChatTurnInput {
+    let after_bytes = content.len() as u32;
+    ChatTurnInput {
+        role: if is_user { "user" } else { "assistant" }.to_owned(),
+        content,
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets,
+        message_times: Some(vec![ChatMessageTimeInput { after_bytes, sent_at }]),
+    }
 }
 
 fn finish_detached_job(
@@ -720,58 +734,31 @@ async fn execute_quick_reply(
     let mut previous_msg_at: Option<i64> = None;
 
     for t in &role_ctx.recent_turns {
-        let role = if t.is_user { "user" } else { "assistant" };
         let sent_rfc =
             (t.sent_at_ms > 0).then(|| rfc3339_from_ms(t.sent_at_ms, local_offset_minutes));
         if t.sent_at_ms > 0 {
             previous_msg_at = Some(t.sent_at_ms);
         }
-        turns.push(ChatTurnInput {
-            role: role.to_owned(),
-            content: t.content.clone(),
-            images: Vec::new(),
-            reply_quotes: None,
-            reply_targets: None,
-            message_times: Some(vec![ChatMessageTimeInput {
-                after_bytes: t.content.len() as u32,
-                sent_at: sent_rfc,
-            }]),
-        });
+        turns.push(timed_turn(t.is_user, t.content.clone(), sent_rfc, None));
     }
     for (is_user, text, ts) in pending_turns_for_card(store, &card.id)? {
-        let role = if is_user { "user" } else { "assistant" };
         previous_msg_at = Some(ts);
-        turns.push(ChatTurnInput {
-            role: role.to_owned(),
-            content: text.clone(),
-            images: Vec::new(),
-            reply_quotes: None,
-            reply_targets: None,
-            message_times: Some(vec![ChatMessageTimeInput {
-                after_bytes: text.len() as u32,
-                sent_at: Some(rfc3339_from_ms(ts, local_offset_minutes)),
-            }]),
-        });
+        turns.push(timed_turn(is_user, text, Some(rfc3339_from_ms(ts, local_offset_minutes)), None));
     }
 
     let current_rfc = rfc3339_from_ms(user_sent_at_ms, local_offset_minutes);
     let prev_rfc = previous_msg_at.map(|ts| rfc3339_from_ms(ts, local_offset_minutes));
     let is_first = turns.is_empty();
-    turns.push(ChatTurnInput {
-        role: "user".to_owned(),
-        content: trimmed_text.to_owned(),
-        images: Vec::new(),
-        reply_quotes: None,
-        reply_targets: Some(vec![ReplyTargetInput {
+    turns.push(timed_turn(
+        true,
+        trimmed_text.to_owned(),
+        Some(current_rfc.clone()),
+        Some(vec![ReplyTargetInput {
             message_id: user_message_id.clone(),
             after_bytes: trimmed_text.len() as u32,
             photo_index: None,
         }]),
-        message_times: Some(vec![ChatMessageTimeInput {
-            after_bytes: trimmed_text.len() as u32,
-            sent_at: Some(current_rfc.clone()),
-        }]),
-    });
+    ));
 
     let attention = advance_live_state_0token(store, &card.id, user_sent_at_ms, local_offset_minutes)?
         .map_or(ReplyAttention::Regular, |(_, live)| live.attention_at(user_sent_at_ms))
@@ -820,41 +807,20 @@ async fn execute_quick_reply(
     };
 
     let done_ms = now_ms();
-    let mut payload = InboxPayload {
-        group: None,
-        delivery_timing: Vec::new(),
-        silent_completion: reply.silent_completion,
-        followup_delay_sec: reply.followup_delay_sec,
-        followup_sustain: reply.followup_sustain,
-        event_id: unique_id("evt_qr"),
-        kind: "quick_reply".to_owned(),
-        card_id: card.id.clone(),
+    let mut payload = reply_inbox_payload(
+        unique_id("evt_qr"),
+        "quick_reply",
+        card.id.clone(),
         conversation_id,
-        reply_turn_id: Some(job_id.to_owned()),
-        user_message_id: Some(user_message_id),
-        user_text: Some(trimmed_text.to_owned()),
-        user_sent_at_ms: Some(user_sent_at_ms),
-        snapshot_requested: reply.snapshot_requested,
-        voice_requested: reply.voice_requested,
-        ai_segments: reply.segments,
-        post_image_segments: reply.post_image_segments,
-        reaction_emoji: reply.reaction_emoji,
-        reply_to_message_id: reply.reply_to_message_id,
-        segment_quotes: reply.segment_quotes.unwrap_or_default(),
-        recall_directive: reply.recall_directive,
-        typing_rhythm: typing_rhythm_label(reply.typing_rhythm).to_owned(),
-        generated_image_path: outcome.path,
-        sticker: reply.sticker,
-        generated_image_mime: outcome.mime,
-        generated_image_is_sprite_sheet: outcome.is_sprite_sheet,
-        image_failed: outcome.failed,
-        cached_input_tokens: reply.cached_input_tokens,
-        total_input_tokens: reply.total_input_tokens,
-        created_at_ms: done_ms,
+        Some(job_id.to_owned()),
+        Some(user_message_id),
+        Some(trimmed_text.to_owned()),
+        Some(user_sent_at_ms),
+        reply,
+        outcome,
+        done_ms,
         local_offset_minutes,
-        ok: reply.ok,
-        error_message: reply.error_message,
-    };
+    );
     payload.schedule(
         store,
         attention,

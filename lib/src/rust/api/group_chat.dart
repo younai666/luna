@@ -11,7 +11,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'reply_delivery.dart';
 import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `character_persona_hash`, `refresh_character_persona`, `remove_card_memberships`, `store`
+// These functions are ignored because they are not marked as `pub`: `call_store`, `character_persona_hash`, `read_tx`, `refresh_character_persona`, `remove_card_memberships`, `store`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<String> getUserNickname() =>
@@ -54,22 +54,6 @@ Future<GroupDetailsDto> updateChatGroup({
   announcement: announcement,
 );
 
-Future<GroupDetailsDto> addChatGroupMember({
-  required String groupId,
-  required GroupMemberInput member,
-}) => RustLib.instance.api.crateApiGroupChatAddChatGroupMember(
-  groupId: groupId,
-  member: member,
-);
-
-Future<GroupDetailsDto> removeChatGroupMember({
-  required String groupId,
-  required String cardId,
-}) => RustLib.instance.api.crateApiGroupChatRemoveChatGroupMember(
-  groupId: groupId,
-  cardId: cardId,
-);
-
 Future<GroupMutationDto> updateChatGroupWithEvent({
   required String groupId,
   required String name,
@@ -89,16 +73,6 @@ Future<GroupMutationDto> addChatGroupMembersWithEvent({
 }) => RustLib.instance.api.crateApiGroupChatAddChatGroupMembersWithEvent(
   groupId: groupId,
   members: members,
-  localOffsetMinutes: localOffsetMinutes,
-);
-
-Future<GroupMutationDto> removeChatGroupMemberWithEvent({
-  required String groupId,
-  required String cardId,
-  required int localOffsetMinutes,
-}) => RustLib.instance.api.crateApiGroupChatRemoveChatGroupMemberWithEvent(
-  groupId: groupId,
-  cardId: cardId,
   localOffsetMinutes: localOffsetMinutes,
 );
 
@@ -172,16 +146,6 @@ Future<List<GroupMessageDto>> loadGroupMessagesById({
   messageIds: messageIds,
 );
 
-Future<List<GroupMessageDto>> searchGroupMessages({
-  required String groupId,
-  required String query,
-  required int limit,
-}) => RustLib.instance.api.crateApiGroupChatSearchGroupMessages(
-  groupId: groupId,
-  query: query,
-  limit: limit,
-);
-
 Future<List<GroupMessageDto>> searchGroupMessagesFiltered({
   required String groupId,
   required String query,
@@ -230,20 +194,10 @@ Future<GroupSpeakerPlanDto?> nextGroupMentionSpeaker({
 );
 
 /// Commits the user bubble locally before a caller starts scheduling replies.
-/// Calling `plan_group_turn` with the same input reuses this turn.
 Future<GroupMessageDto> appendGroupUserMessage({
   required String groupId,
   required GroupUserMessageInput message,
 }) => RustLib.instance.api.crateApiGroupChatAppendGroupUserMessage(
-  groupId: groupId,
-  message: message,
-);
-
-/// Appends the user message and makes this turn current before any provider call.
-Future<GroupTurnPlanDto> planGroupTurn({
-  required String groupId,
-  required GroupUserMessageInput message,
-}) => RustLib.instance.api.crateApiGroupChatPlanGroupTurn(
   groupId: groupId,
   message: message,
 );

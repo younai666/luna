@@ -225,23 +225,6 @@ abstract final class _LunaChatBridge {
     }
   }
 
-  static Future<rust_proactive.DetachedJobStatusDto?> getRustDetachedJobStatus(
-    String jobId,
-  ) async {
-    if (LunaRustBridge.getDetachedJobStatusOverrideForTest
-        case final override?) {
-      return override(jobId);
-    }
-    if (!LunaRustBridge.hasMemoryStorage) return null;
-    try {
-      return await rust_proactive.getDetachedJobStatus(jobId: jobId);
-    } on NoSuchMethodError {
-      return null;
-    } on UnimplementedError {
-      return null;
-    }
-  }
-
   static Future<GeneratedImageResultDto?> generateImage({
     required String cardId,
     required String prompt,

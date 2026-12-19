@@ -340,6 +340,7 @@ pub(super) async fn append_and_observe(
     Ok(row)
 }
 
+#[cfg(test)]
 pub(super) async fn plan(
     store: Store,
     group: String,

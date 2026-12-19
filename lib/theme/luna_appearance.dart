@@ -70,7 +70,7 @@ extension LunaAppearanceConfigExt on AppearanceConfigDto {
     int? chatWallpaperSeed,
     int? customColorMask,
   }) => AppearanceConfigDto(
-    presetId: presetId ?? lunaDefaultAppearance.presetId,
+    presetId: presetId ?? this.presetId,
     accentColor: accentColor ?? this.accentColor,
     chatBgColor: chatBgColor ?? this.chatBgColor,
     chatBgImagePath: chatBgImagePath ?? this.chatBgImagePath,

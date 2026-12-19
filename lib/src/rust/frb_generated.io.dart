@@ -82,9 +82,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
-  AppSettingsDto dco_decode_box_autoadd_app_settings_dto(dynamic raw);
-
-  @protected
   AppearanceConfigDto dco_decode_box_autoadd_appearance_config_dto(dynamic raw);
 
   @protected
@@ -105,17 +102,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChatTimeContextDto dco_decode_box_autoadd_chat_time_context_dto(dynamic raw);
 
   @protected
-  DetachedJobStatusDto dco_decode_box_autoadd_detached_job_status_dto(
-    dynamic raw,
-  );
-
-  @protected
   GeneratedImageResultDto dco_decode_box_autoadd_generated_image_result_dto(
     dynamic raw,
   );
-
-  @protected
-  GroupMemberInput dco_decode_box_autoadd_group_member_input(dynamic raw);
 
   @protected
   GroupMessageDto dco_decode_box_autoadd_group_message_dto(dynamic raw);
@@ -599,11 +588,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  DetachedJobStatusDto? dco_decode_opt_box_autoadd_detached_job_status_dto(
-    dynamic raw,
-  );
-
-  @protected
   GeneratedImageResultDto?
   dco_decode_opt_box_autoadd_generated_image_result_dto(dynamic raw);
 
@@ -940,11 +924,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
-  AppSettingsDto sse_decode_box_autoadd_app_settings_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   AppearanceConfigDto sse_decode_box_autoadd_appearance_config_dto(
     SseDeserializer deserializer,
   );
@@ -973,17 +952,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  DetachedJobStatusDto sse_decode_box_autoadd_detached_job_status_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   GeneratedImageResultDto sse_decode_box_autoadd_generated_image_result_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  GroupMemberInput sse_decode_box_autoadd_group_member_input(
     SseDeserializer deserializer,
   );
 
@@ -1593,11 +1562,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  DetachedJobStatusDto? sse_decode_opt_box_autoadd_detached_job_status_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   GeneratedImageResultDto?
   sse_decode_opt_box_autoadd_generated_image_result_dto(
     SseDeserializer deserializer,
@@ -2034,12 +1998,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
-  void sse_encode_box_autoadd_app_settings_dto(
-    AppSettingsDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_appearance_config_dto(
     AppearanceConfigDto self,
     SseSerializer serializer,
@@ -2073,20 +2031,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_detached_job_status_dto(
-    DetachedJobStatusDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_generated_image_result_dto(
     GeneratedImageResultDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_group_member_input(
-    GroupMemberInput self,
     SseSerializer serializer,
   );
 
@@ -2873,12 +2819,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_chat_time_context_dto(
     ChatTimeContextDto? self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_opt_box_autoadd_detached_job_status_dto(
-    DetachedJobStatusDto? self,
     SseSerializer serializer,
   );
 

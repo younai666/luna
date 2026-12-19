@@ -64,20 +64,6 @@ abstract final class LunaGroupBridge {
     ),
   );
 
-  static Future<rust.GroupDetailsDto> addMember(
-    String groupId,
-    rust.GroupMemberInput member,
-  ) => _withRust(
-    () => rust.addChatGroupMember(groupId: groupId, member: member),
-  );
-
-  static Future<rust.GroupDetailsDto> removeMember(
-    String groupId,
-    String cardId,
-  ) => _withRust(
-    () => rust.removeChatGroupMember(groupId: groupId, cardId: cardId),
-  );
-
   static Future<rust.GroupDetailsDto> setUserNickname(
     String groupId,
     String nickname,
@@ -265,11 +251,6 @@ abstract final class LunaGroupBridge {
       limit: limit,
     ),
   );
-
-  static Future<rust.GroupTurnPlanDto> planTurn(
-    String groupId,
-    rust.GroupUserMessageInput message,
-  ) => _withRust(() => rust.planGroupTurn(groupId: groupId, message: message));
 
   /// Commits the user's bubble without waiting for the director. Photo files
   /// are already recoverable by message ID when SQLite accepts the message.

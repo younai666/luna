@@ -712,30 +712,11 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                   ),
                   const SizedBox(width: 12.0),
                   Expanded(
-                    child: TextField(
-                      contextMenuBuilder: buildLunaTextMenu,
+                    child: _numberField(
+                      context,
                       key: CustomizeScreen.contextLengthFieldKey,
                       controller: _contextLengthController,
-                      textAlign: TextAlign.end,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: <TextInputFormatter>[
-                        FilteringTextInputFormatter.digitsOnly,
-                      ],
-                      style: TextStyle(
-                        color: LunaBackdropStyle.glassForegroundOf(context),
-                        fontSize: 14.0,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(vertical: 4.0),
-                        hintText: '262144',
-                        hintStyle: TextStyle(
-                          color: LunaBackdropStyle.glassForegroundOf(context)
-                              .withAlpha(0xA8),
-                          fontSize: 13.5,
-                        ),
-                      ),
+                      hintText: '262144',
                     ),
                   ),
                 ],
@@ -835,30 +816,48 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
               if (!_compact(context)) const SizedBox(width: 10),
               Flexible(
                 flex: _compact(context) ? 0 : 1,
-                child: TextField(
-                  contextMenuBuilder: buildLunaTextMenu,
+                child: _numberField(
+                  context,
                   key: CustomizeScreen.contextThresholdFieldKey,
                   controller: _contextThresholdController,
-                  textAlign: TextAlign.end,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: <TextInputFormatter>[
-                    FilteringTextInputFormatter.digitsOnly,
-                  ],
-                  style: TextStyle(
-                    color: LunaBackdropStyle.glassForegroundOf(context),
-                    fontSize: 14.0,
-                  ),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    border: InputBorder.none,
-                    contentPadding: EdgeInsets.symmetric(vertical: 4.0),
-                  ),
                 ),
               ),
             ],
           ),
         ),
       ],
+    ),
+  );
+
+  Widget _numberField(
+    BuildContext context, {
+    required Key key,
+    required TextEditingController controller,
+    String? hintText,
+  }) => TextField(
+    contextMenuBuilder: buildLunaTextMenu,
+    key: key,
+    controller: controller,
+    textAlign: TextAlign.end,
+    keyboardType: TextInputType.number,
+    inputFormatters: <TextInputFormatter>[
+      FilteringTextInputFormatter.digitsOnly,
+    ],
+    style: TextStyle(
+      color: LunaBackdropStyle.glassForegroundOf(context),
+      fontSize: 14.0,
+    ),
+    decoration: InputDecoration(
+      isDense: true,
+      border: InputBorder.none,
+      contentPadding: const EdgeInsets.symmetric(vertical: 4.0),
+      hintText: hintText,
+      hintStyle: hintText == null
+          ? null
+          : TextStyle(
+              color: LunaBackdropStyle.glassForegroundOf(context).withAlpha(0xA8),
+              fontSize: 13.5,
+            ),
     ),
   );
 
