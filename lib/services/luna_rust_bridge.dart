@@ -142,7 +142,6 @@ class LunaRustBridge {
         unawaited(_LunaChatBridge.loadProactiveConfigs());
         unawaited(LunaBackgroundBridge.syncAllProactiveSchedules());
       }
-      unawaited(_refreshActiveMemory());
       LunaDiagnostics.record(LunaEvent.engineReady);
     } catch (_) {
       _modelApiReady = false;

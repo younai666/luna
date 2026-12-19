@@ -25,13 +25,19 @@ zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate
 [build-dependencies]
 emojis = "0.9.1"
 
-# Keep Luna's own debug symbols, not full symbols for all third-party crates.
+# Keep Luna's own file:line symbols (smaller PDBs / faster linking) and optimize
+# third-party crates (SQLite, serde, ring, png, zip) so dev/test/bench runs stay fast.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 debug = false
+opt-level = 2
 
-# Test binaries otherwise retain a second large incremental compilation cache.
+# Enable incremental test builds so editing one module avoids recompiling
+# generated FRB bindings and all unrelated test modules.
 [profile.test]
-incremental = false
+incremental = true
 
 [profile.release]
 # Size-optimized release binary; keep default panic="unwind" so

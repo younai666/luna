@@ -33,9 +33,9 @@ mod search_grounding;
 pub(crate) mod segmentation;
 mod window;
 mod turn_context;
-use turn_context::{add_reactions, encode_context, repeated_habit, runtime_context, short_followup_tail};
+use turn_context::{add_reactions, encode_context, repeated_habit, runtime_context, short_followup_tail_fields};
 #[cfg(test)]
-use turn_context::runtime_context_note;
+use turn_context::{runtime_context_note, short_followup_tail};
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod typo;
 mod group;
@@ -81,7 +81,7 @@ use ai_reply_quote::ReplyTargets;
 use directives::extract_silent_directives;
 mod routing;
 pub(crate) use routing::WEB_SEARCH_GUIDANCE;
-use routing::{complete_routed, LOCAL_COMPLETION_DEADLINE};
+use routing::{complete_routed, complete_routed_fields, LOCAL_COMPLETION_DEADLINE};
 use protocol::ChatModel;
 use search_grounding::{Lookup, SearchTarget};
 
@@ -386,13 +386,13 @@ fn turn_times(source: Option<MessageTime>, device: Option<MessageTime>) -> (i64,
 // Only the normal DM scheduler may use a cold snapshot to enqueue a plan.
 // Calls read the same slot through living_timeline::call_timeline_note.
 fn private_timeline(
+    store: Store,
     card: &str,
     now: i64,
     offset: i32,
     include_outlook: bool,
 ) -> Result<PrivateTimeline, String> {
     use crate::living_timeline::{advance_live_state_0token, format_live_timeline_tail, resolve_local_clock};
-    let store = Store::current().map_err(|e| e.to_string())?;
     let state = advance_live_state_0token(&store, card, now, offset)?;
     Ok(match state {
         Some((plan, live)) => PrivateTimeline {
@@ -539,7 +539,24 @@ pub(crate) async fn complete_chat_internal(
         has_images,
         sticker_roll,
     );
-    // Both reads are independent and share the same wall-clock budget.
+    let lookup = (followup.is_none() && !memory_command)
+        .then(|| search_grounding::plan(&clean_turns, query))
+        .flatten();
+    let time_gap = time_context.and_then(directives::current_message_gap);
+    let opening = time_context.map_or_else(
+        || clean_turns.iter().all(|turn| turn.role == "user"),
+        |ctx| ctx.is_first_turn || time_gap.as_ref().is_some_and(|gap| gap.is_break(CHAT_SEPARATOR_GAP)),
+    );
+    let closing = followup.is_none() && !memory_command && !history_recall && lookup.is_none()
+        && current_stickers.is_empty() && turn_context::is_closing(&clean_turns);
+    let need_checkin = opening && !closing && followup.is_none() && !memory_command && !history_recall && lookup.is_none();
+    let need_timeline = !memory_command;
+    let source_time = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()));
+    let (source_at, timeline_now_ms) = turn_times(source_time, device_time.map(|(_, time)| time));
+    let card_id = active_card.id.clone();
+    let timeline_card = active_card;
+    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
+    // Independent reads (stickers, memory recall, timeline/check-in) share one wall-clock budget.
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
     let sticker_input = need_labels.then(|| {
         // A caption may guide a visual reply, but it isn't the user's utterance for memory.
@@ -547,7 +564,7 @@ pub(crate) async fn complete_chat_internal(
             .filter(|turn| turn.role == "user" && !current_stickers.is_empty())
             .map_or(query, |turn| turn.content.as_str());
         (
-            active_card.clone(),
+            timeline_card.clone(),
             cue.chars().take(240).collect::<String>(),
             interaction_context.excluded_sticker_ids.clone().unwrap_or_default(),
         )
@@ -564,11 +581,46 @@ pub(crate) async fn complete_chat_internal(
             Ok((ready, menu))
         })
     });
-    let source_time = parse_message_time(time_context.and_then(|context| context.current_message_at.as_deref()));
-    let (source_at, timeline_now_ms) = turn_times(source_time, device_time.map(|(_, time)| time));
-    let card_id = active_card.id.clone();
-    let timeline_card = active_card;
-    let timeline_offset_minutes = local_offset.map_or(8 * 60, |o| o.local_minus_utc() / 60);
+    let timeline_task = (need_checkin || need_timeline).then(|| {
+        let card = card_id.clone();
+        let day = today.clone();
+        tokio::task::spawn_blocking(move || {
+            let store = match Store::current() {
+                Ok(store) => store,
+                Err(_) => return (None, None, true),
+            };
+            let mut failed = false;
+            let checkin = if need_checkin {
+                match store.reserve_event_checkin(&card, &day, timeline_now_ms) {
+                    Ok(event) => event,
+                    Err(_) => {
+                        failed = true;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let timeline = if need_timeline {
+                match private_timeline(
+                    store,
+                    &card,
+                    timeline_now_ms,
+                    timeline_offset_minutes,
+                    opening,
+                ) {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(_) => {
+                        failed = true;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            (checkin, timeline, failed)
+        })
+    });
     let (mut memory, mut memory_unavailable) = if forget_request.is_some() {
         (DialogueContext::default(), false)
     } else {
@@ -598,9 +650,24 @@ pub(crate) async fn complete_chat_internal(
             }
         }
     };
-    let (sticker_ready, sticker_menu) = match tokio::time::timeout_at(deadline.into(),sticker_task).await {
+    let (sticker_ready, sticker_menu) = match tokio::time::timeout_at(deadline.into(), sticker_task).await {
         Ok(Ok(Ok(data))) => data,
         _ => { memory_unavailable = true; (false, StickerMenu::default()) }
+    };
+    let (mut checkin, timeline_snapshot) = if let Some(mut task) = timeline_task {
+        match tokio::time::timeout_at(deadline.into(), &mut task).await {
+            Ok(Ok((checkin, timeline, failed))) => {
+                memory_unavailable |= failed;
+                (checkin, timeline)
+            }
+            _ => {
+                task.abort();
+                memory_unavailable = true;
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
     };
     let mut full_system = chat_system_with_stickers(
         &system_persona,
@@ -624,44 +691,15 @@ pub(crate) async fn complete_chat_internal(
         full_system.push_str("\n刚才的对话本身值得回看时，可在文字开头加 [[SNAP]] 附上你这边最近几句的聊天截图。由客户端取原文，不编写截图内容。");
     }
     let voice_enabled = social && super::voice::guide(&mut full_system);
-    let lookup = (followup.is_none() && !memory_command)
-        .then(|| search_grounding::plan(&clean_turns, query))
-        .flatten();
-    let time_gap = time_context.and_then(directives::current_message_gap);
-    let opening = time_context.map_or_else(
-        || clean_turns.iter().all(|turn| turn.role == "user"),
-        |ctx| ctx.is_first_turn || time_gap.as_ref().is_some_and(|gap| gap.is_break(CHAT_SEPARATOR_GAP)),
-    );
-    let closing = followup.is_none() && !memory_command && !history_recall && lookup.is_none()
-        && current_stickers.is_empty() && turn_context::is_closing(&clean_turns);
-    let mut checkin = if opening && !closing && followup.is_none() && !memory_command && !history_recall && lookup.is_none() {
-        match Store::current().and_then(|s| s.reserve_event_checkin(&card_id, &today, timeline_now_ms)) {
-            Ok(event) => event,
-            Err(_) => { memory_unavailable = true; None }
-        }
-    } else { None };
     let mut state_attention: Option<ReplyAttention> = None;
     let mut deferred_plan = None;
-    let live_timeline_note = if memory_command {
-        None
-    } else {
-        match private_timeline(
-            &timeline_card.id, timeline_now_ms, timeline_offset_minutes,
-            opening,
-        ) {
-            Ok(snapshot) => {
-                state_attention = snapshot.attention;
-                if followup.is_none() {
-                    deferred_plan = snapshot.cold.map(|store| (store, timeline_card.clone()));
-                }
-                Some(snapshot.note)
-            }
-            Err(_) => {
-                memory_unavailable = true;
-                None
-            }
+    let live_timeline_note = timeline_snapshot.map(|snapshot| {
+        state_attention = snapshot.attention;
+        if followup.is_none() {
+            deferred_plan = snapshot.cold.map(|store| (store, timeline_card.clone()));
         }
-    };
+        snapshot.note
+    });
     memory.compact();
     let mut fields = runtime_context(&memory, &quote_catalog, allow_recall, None, time_gap.as_ref());
     if let Some(live) = live_timeline_note {
@@ -714,19 +752,21 @@ pub(crate) async fn complete_chat_internal(
     let search_day = &today;
     let unavailable = &mut memory_unavailable;
     let (result, searched) = if let Some(state) = followup {
-        let mut tail = Some(short_followup_tail(state, fields));
-        let result = match window::prepare(turns, retained_start, context_length, system, &mut tail) {
+        let mut tail = Some(short_followup_tail_fields(state, fields));
+        let result = match window::prepare_fields(turns, retained_start, context_length, system, &mut tail) {
             Ok(window) => {
-                chat.complete_followup_with_usage(system, window, tail.as_deref().expect("short_followup is required"))
+                let encoded = tail.and_then(encode_context);
+                chat.complete_followup_with_usage(system, window, encoded.as_deref().expect("short_followup is required"))
                     .await
             }
             Err(error) => Err(error),
         };
         (result, false)
     } else {
-        complete_routed(
+        let initial_fields = (!fields.is_empty()).then_some(fields);
+        complete_routed_fields(
             lookup,
-            encode_context(fields),
+            initial_fields,
             prefers_english,
             (!history_recall && !memory_command).then_some(|raw: &str| {
                 search_grounding::from_directive(raw, query, &clean_turns, &memory)
@@ -741,9 +781,10 @@ pub(crate) async fn complete_chat_internal(
                     }
                 }
             }),
-            move |mut note: Option<String>| async move {
-                let window = window::prepare(turns, retained_start, context_length, system, &mut note)?;
-                chat.complete_with_usage(system, window, note.as_deref())
+            move |mut note: Option<turn_context::ContextFields>| async move {
+                let window = window::prepare_fields(turns, retained_start, context_length, system, &mut note)?;
+                let encoded = note.and_then(encode_context);
+                chat.complete_with_usage(system, window, encoded.as_deref())
                     .await
             },
             SearchTarget::run,
@@ -942,14 +983,16 @@ pub(crate) async fn complete_chat_internal(
                 if cue.is_some() || (!memory_command && crate::living_timeline::is_late_night(
                     crate::living_timeline::resolve_local_clock(ended_at, timeline_offset_minutes).minute_of_day,
                 )) {
-                    let saved = tokio::task::spawn_blocking(move || {
-                        let store = Store::current().map_err(|e| e.to_string())?;
-                        crate::living_timeline::apply_reactive_replan(
-                            &store, &timeline_card, ended_at, timeline_offset_minutes, cue.as_ref(),
-                            crate::living_timeline::PlanSource::ChatMutation, request_id,
-                        )
-                    }).await;
-                    memory_unavailable |= !matches!(saved, Ok(Ok(_)));
+                    // Commit reactive timeline updates off the reply critical path;
+                    // Store::write still honors request cancellation.
+                    tokio::task::spawn_blocking(move || {
+                        if let Ok(store) = Store::current() {
+                            let _ = crate::living_timeline::apply_reactive_replan(
+                                &store, &timeline_card, ended_at, timeline_offset_minutes, cue.as_ref(),
+                                crate::living_timeline::PlanSource::ChatMutation, request_id,
+                            );
+                        }
+                    });
                 }
             }
             if let Some((store, card)) =
@@ -1166,6 +1209,7 @@ fn decode_context(note: &str) -> Option<serde_json::Map<String, serde_json::Valu
     serde_json::from_str(body).ok()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn update_runtime_context(
     note: Option<&str>,
     update: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),

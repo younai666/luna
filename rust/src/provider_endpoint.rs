@@ -339,21 +339,78 @@ pub(crate) fn resolve_provider_socket(netloc: &str) -> io::Result<Vec<SocketAddr
 /// split-horizon LAN and VPN answers. Keep backup resolution for public names.
 pub(crate) struct ConfiguredEndpointDns;
 
+#[derive(Default)]
+#[flutter_rust_bridge::frb(ignore)]
+struct DnsCache(std::collections::HashMap<(String, bool), (std::time::Instant, Vec<SocketAddr>)>);
+
+const DNS_CACHE_TTL: Duration = Duration::from_secs(45);
+const DNS_CACHE_MAX_ENTRIES: usize = 32;
+
+fn dns_cache_get(host: &str, vpn_active: bool) -> Option<Vec<SocketAddr>> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<DnsCache>> =
+        std::sync::LazyLock::new(Default::default);
+    let now = std::time::Instant::now();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (host.to_owned(), vpn_active);
+    if let Some((expires_at, addrs)) = cache.0.get(&key) {
+        if *expires_at > now {
+            return Some(addrs.clone());
+        }
+        cache.0.remove(&key);
+    }
+    None
+}
+
+fn dns_cache_put(host: String, vpn_active: bool, addrs: &[SocketAddr]) {
+    if addrs.is_empty() || (!vpn_active && addrs.iter().all(|addr| is_proxy_fake_ip(addr.ip()))) {
+        return;
+    }
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<DnsCache>> =
+        std::sync::LazyLock::new(Default::default);
+    let now = std::time::Instant::now();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
+        cache.0.retain(|_, (expires_at, _)| *expires_at > now);
+        if cache.0.len() >= DNS_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = cache
+                .0
+                .iter()
+                .min_by_key(|(_, (expires_at, _))| *expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                cache.0.remove(&oldest);
+            }
+        }
+    }
+    cache.0.insert((host, vpn_active), (now + DNS_CACHE_TTL, addrs.to_vec()));
+}
+
 impl reqwest::dns::Resolve for ConfiguredEndpointDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
             let host = name.as_str().to_owned();
+            let vpn_active = vpn_handles_fake_ip();
+            if let Some(cached) = dns_cache_get(&host, vpn_active) {
+                return Ok(Box::new(cached.into_iter()) as reqwest::dns::Addrs);
+            }
             let addrs = tokio::task::spawn_blocking(move || {
                 let system: Vec<_> = (host.as_str(), 0).to_socket_addrs()
                     .map(|addrs| addrs.collect()).unwrap_or_default();
-                if loopback_or_public(Host::Domain(&host)) == Some(false)
-                    && (system.is_empty() || (!vpn_handles_fake_ip()
+                let resolved = if loopback_or_public(Host::Domain(&host)) == Some(false)
+                    && (system.is_empty() || (!vpn_active
                         && system.iter().all(|addr| is_proxy_fake_ip(addr.ip()))))
                 {
                     let backup = https_dns_lookup(&host, 0);
-                    if !backup.is_empty() { return Ok(backup); }
+                    if !backup.is_empty() { backup } else { system }
+                } else {
+                    system
+                };
+                if resolved.is_empty() {
+                    Err(ProviderDnsError::Unresolved)
+                } else {
+                    dns_cache_put(host, vpn_active, &resolved);
+                    Ok(resolved)
                 }
-                if system.is_empty() { Err(ProviderDnsError::Unresolved) } else { Ok(system) }
             }).await??;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })

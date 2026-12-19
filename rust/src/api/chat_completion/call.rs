@@ -72,22 +72,28 @@ async fn context(
     let day = time.date_naive().to_string();
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
     let task = tokio::task::spawn_blocking(move || {
-        let mut memory = dialogue_context(
-            &card,
-            conversation_id.as_deref(),
-            retained_start,
-            &day,
-            query,
-            request_id,
-            deadline,
-        ).map_err(|_| "无法读取通话记忆")?;
-        memory.compact();
-        let timeline = Store::read_current_with_deadline(deadline, |conn| {
-            let tx = conn.unchecked_transaction()?;
-            crate::living_timeline::call_timeline_note(
-                &tx, &card, time.timestamp_millis(), time.offset().local_minus_utc() / 60, opening,
+        let (mut memory, timeline) = Store::current_with_deadline(Some(deadline))
+            .map_err(|_| "无法读取通话记忆")?
+            .recall_with_snapshot(
+                &card,
+                conversation_id.as_deref(),
+                retained_start,
+                &day,
+                &query,
+                request_id,
+                Some(deadline),
+                |tx| {
+                    crate::living_timeline::call_timeline_note(
+                        tx,
+                        &card,
+                        time.timestamp_millis(),
+                        time.offset().local_minus_utc() / 60,
+                        opening,
+                    )
+                },
             )
-        }).map_err(|_| "无法读取通话作息")?;
+            .map_err(|_| "无法读取通话记忆或作息")?;
+        memory.compact();
         let mut fields = runtime_context(&memory, &[], false, None, gap.as_ref());
         fields.insert("live_timeline".into(), timeline.into());
         Ok::<_, &str>(encode_context(fields))

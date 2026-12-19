@@ -16,38 +16,123 @@ pub(super) fn prepare<'a>(
     system: &str,
     note: &mut Option<String>,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
-    let window = select(turns, retained_start, capacity, system, note)?;
-    // Deduplicate only after selection. A word outside the actual provider
-    // window, an explicit quote, or another speaker is not equivalent evidence.
-    compact_observations(window, note);
+    let mut parsed = note.as_deref().and_then(super::decode_context);
+    let mut changed = false;
+    let window = prepare_fields_tracked(turns, retained_start, capacity, system, &mut parsed, &mut changed)?;
+    if changed {
+        *note = parsed.and_then(super::encode_context);
+    }
     Ok(window)
 }
 
-fn compact_observations(window: &[ChatTurnInput], note: &mut Option<String>) {
-    let Some(raw) = note.as_deref().filter(|n| n.contains("\"observations\"")) else { return };
-    let Some(mut fields) = super::decode_context(raw) else { return };
-    let Some(background) = fields.get_mut("background").and_then(|v| v.as_object_mut()) else { return };
-    let Some(items) = background.get_mut("observations").and_then(|v| v.as_array_mut()) else { return };
+pub(super) fn prepare_fields<'a>(
+    turns: &'a [ChatTurnInput],
+    retained_start: u32,
+    capacity: usize,
+    system: &str,
+    fields: &mut Option<super::turn_context::ContextFields>,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let mut changed = false;
+    prepare_fields_tracked(turns, retained_start, capacity, system, fields, &mut changed)
+}
+
+fn prepare_fields_tracked<'a>(
+    turns: &'a [ChatTurnInput],
+    retained_start: u32,
+    capacity: usize,
+    system: &str,
+    fields: &mut Option<super::turn_context::ContextFields>,
+    changed: &mut bool,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
+    let reserve = (capacity / 8).clamp(512, 8192);
+    let base_left = capacity.saturating_sub(reserve + units(system) + 64);
+    let window = select_fields(turns, retained_start, base_left, fields, changed)?;
+    // Deduplicate only after selection. A word outside the actual provider
+    // window, an explicit quote, or another speaker is not equivalent evidence.
+    if compact_observations_fields(window, fields) {
+        *changed = true;
+    }
+    Ok(window)
+}
+
+fn compact_observations_fields(
+    window: &[ChatTurnInput],
+    note: &mut Option<super::turn_context::ContextFields>,
+) -> bool {
+    let Some(fields) = note.as_mut() else { return false };
+    let Some(background) = fields.get_mut("background").and_then(|v| v.as_object_mut()) else {
+        return false;
+    };
+    let Some(items) = background.get_mut("observations").and_then(|v| v.as_array_mut()) else {
+        return false;
+    };
     let count = items.len();
     items.retain(|item| {
         let Some(words) = item.as_str().and_then(|s| s.strip_prefix("用户说「"))
             .and_then(|s| s.strip_suffix('」')) else { return true };
         !window.iter().any(|t| t.role == "user" && t.content.trim() == words)
     });
-    if count == items.len() { return; }
+    if count == items.len() { return false; }
     if items.is_empty() { background.remove("observations"); }
     if background.is_empty() { fields.remove("background"); }
-    *note = super::encode_context(fields);
+    if fields.is_empty() { *note = None; }
+    true
 }
 
-fn select<'a>(
+fn tail_units(fields: Option<&super::turn_context::ContextFields>) -> usize {
+    let Some(map) = fields.filter(|m| !m.is_empty()) else { return 0 };
+    // Avoid allocating a String just to estimate token units.
+    struct UnitCounter {
+        bytes: usize,
+        chars: usize,
+    }
+    impl std::io::Write for UnitCounter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes += buf.len();
+            if let Ok(s) = std::str::from_utf8(buf) {
+                self.chars += s.chars().count();
+            } else {
+                // Count UTF-8 leading bytes (not continuation bytes 0b10xx_xxxx).
+                self.chars += buf.iter().filter(|&&b| (b & 0xC0) != 0x80).count();
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    // Include wrapper overhead `[[LUNA_CONTEXT:` + `]]`.
+    let wrapper = super::directives::RUNTIME_CONTEXT_TAG.len() + 5;
+    let mut counter = UnitCounter { bytes: wrapper, chars: wrapper };
+    let _ = serde_json::to_writer(&mut counter, map);
+    (counter.bytes + counter.chars).div_ceil(4)
+}
+
+fn turn_cost(turn: &ChatTurnInput) -> usize {
+    let quotes: usize = turn
+        .reply_quotes
+        .iter()
+        .flatten()
+        .map(|q| units(&q.text) + 32)
+        .sum();
+    units(&turn.content)
+        + quotes
+        + turn.images.len() * 768
+        + 12
+        + turn
+            .message_times
+            .as_ref()
+            .map_or(0, |times| times.len() * 12)
+}
+
+fn select_fields<'a>(
     turns: &'a [ChatTurnInput],
     retained_start: u32,
-    capacity: usize,
-    system: &str,
-    note: &mut Option<String>,
+    base_left: usize,
+    note: &mut Option<super::turn_context::ContextFields>,
+    changed: &mut bool,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
-    let original = fit(turns, retained_start, capacity, system, note.as_deref());
+    let costs: Vec<usize> = turns.iter().map(turn_cost).collect();
+    let original_tail = tail_units(note.as_ref());
+    let original = fit_with_costs(turns, &costs, retained_start, base_left.saturating_sub(original_tail));
     let kept = original.as_ref().map_or(0, |window| window.len());
     if kept == turns.len()
         || note.is_none()
@@ -59,7 +144,7 @@ fn select<'a>(
     {
         return original;
     }
-    let Some(mut fields) = note.as_deref().and_then(super::decode_context) else {
+    let Some(mut fields) = note.clone() else {
         return original;
     };
     let before = fields.len();
@@ -79,10 +164,11 @@ fn select<'a>(
         }
     }
     if trimmed {
-        let lean = super::encode_context(fields);
-        if let Ok(window) = fit(turns, retained_start, capacity, system, lean.as_deref()) {
+        let lean_tail = tail_units(Some(&fields));
+        if let Ok(window) = fit_with_costs(turns, &costs, retained_start, base_left.saturating_sub(lean_tail)) {
             if window.len() > kept {
-                *note = lean;
+                *note = (!fields.is_empty()).then_some(fields);
+                *changed = true;
                 return Ok(window);
             }
         }
@@ -90,6 +176,7 @@ fn select<'a>(
     original
 }
 
+#[cfg(test)]
 fn fit<'a>(
     turns: &'a [ChatTurnInput],
     retained_start: u32,
@@ -98,8 +185,18 @@ fn fit<'a>(
     tail: Option<&str>,
 ) -> Result<&'a [ChatTurnInput], (u16, String)> {
     let reserve = (capacity / 8).clamp(512, 8192);
-    let mut left =
+    let left =
         capacity.saturating_sub(reserve + units(system) + units(tail.unwrap_or_default()) + 64);
+    let costs: Vec<usize> = turns.iter().map(turn_cost).collect();
+    fit_with_costs(turns, &costs, retained_start, left)
+}
+
+fn fit_with_costs<'a>(
+    turns: &'a [ChatTurnInput],
+    costs: &[usize],
+    retained_start: u32,
+    mut left: usize,
+) -> Result<&'a [ChatTurnInput], (u16, String)> {
     // Flutter may page out the oldest rows before this pass. Anchor to the
     // absolute bubble position, not the index in the current slice. Allow
     // either speaker to open each block; only start on a user boundary.
@@ -110,20 +207,7 @@ fn fit<'a>(
     let mut anchor = None;
     let mut first = None;
     for (i, turn) in turns.iter().enumerate().rev() {
-        let quotes: usize = turn
-            .reply_quotes
-            .iter()
-            .flatten()
-            .map(|q| units(&q.text) + 32)
-            .sum();
-        let cost = units(&turn.content)
-            + quotes
-            + turn.images.len() * 768
-            + 12
-            + turn
-                .message_times
-                .as_ref()
-                .map_or(0, |times| times.len() * 12);
+        let cost = costs[i];
         let Some(rest) = left.checked_sub(cost) else {
             break;
         };

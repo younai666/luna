@@ -13,6 +13,150 @@ extension _LunaFeedRows on _LunaChatFeedState {
       return cached;
     }
     final int count = messages.length;
+    final int cachedCount = cached?.messages.length ?? 0;
+
+    // Fast path for tail append / in-place replacement: compare pointer
+    // identity to find the exact unchanged prefix in microseconds, then reuse
+    // prefix index, flags, and separator labels (zero regex / DateTime / Map
+    // rebuild on unchanged history).
+    if (cached != null && cachedCount > 0 && count >= cachedCount) {
+      final prev = cached.messages;
+      int prefixLen = 0;
+      while (prefixLen < cachedCount &&
+          identical(prev[prefixLen], messages[prefixLen])) {
+        prefixLen++;
+      }
+      if (prefixLen > 0) {
+        if (prefixLen == count && count == cachedCount) {
+          final _FeedLayoutMeta built = _FeedLayoutMeta(
+            messages: messages,
+            indexById: cached.indexById,
+            lastFailedByGroup: cached.lastFailedByGroup,
+            groupFlags: cached.groupFlags,
+            separatorLabels: cached.separatorLabels,
+            firstDatedIndex: cached.firstDatedIndex,
+          );
+          _feedMeta = built;
+          return built;
+        }
+        final Map<String, int> indexById = cached.indexById;
+        final Map<String, String> lastFailedByGroup =
+            cached.lastFailedByGroup;
+        final Uint8List groupFlags;
+        final List<String?> separatorLabels;
+        if (count == cachedCount) {
+          groupFlags = cached.groupFlags;
+          separatorLabels = cached.separatorLabels;
+        } else {
+          groupFlags = Uint8List(count);
+          groupFlags.setRange(0, prefixLen, cached.groupFlags);
+          separatorLabels = List<String?>.filled(count, null);
+          separatorLabels.setRange(0, prefixLen, cached.separatorLabels);
+        }
+
+        // Fall back to full scan only if a failed-reply group ID disappears
+        // or changes on a replaced tail item (keeps lastFailedByGroup exact).
+        bool failedGroupChanged = false;
+        for (int i = prefixLen; i < cachedCount; i++) {
+          final String? oldFailed = prev[i].failedReplyGroupId;
+          if (oldFailed != null &&
+              (i >= count || messages[i].failedReplyGroupId != oldFailed)) {
+            failedGroupChanged = true;
+            break;
+          }
+        }
+        if (!failedGroupChanged) {
+          // Remove stale index entries for replaced tail slots.
+          for (int i = prefixLen; i < cachedCount; i++) {
+            final LunaChatMessage oldMsg = prev[i];
+            if (i >= count || oldMsg.id != messages[i].id) {
+              indexById.remove(oldMsg.id);
+            }
+          }
+
+          int? firstDatedIndex = cached.firstDatedIndex;
+          if (firstDatedIndex != null && firstDatedIndex >= prefixLen) {
+            firstDatedIndex = null;
+          }
+          if (firstDatedIndex == null) {
+            for (int i = 0; i < prefixLen; i++) {
+              if (messages[i].sentAtMs != null) {
+                firstDatedIndex = i;
+                break;
+              }
+            }
+          }
+
+          // Clear joinsNextBit on the boundary item before recomputing tail.
+          if (prefixLen > 0) {
+            groupFlags[prefixLen - 1] &= ~_FeedLayoutMeta.joinsNextBit;
+          }
+
+          int? lastDatedIdx;
+          DateTime? lastDatedTime;
+          if (prefixLen > 0) {
+            final int? prevMs = messages[prefixLen - 1].sentAtMs;
+            if (prevMs != null) {
+              lastDatedIdx = prefixLen - 1;
+              lastDatedTime = DateTime.fromMillisecondsSinceEpoch(prevMs);
+            }
+          }
+
+          for (int i = prefixLen; i < count; i++) {
+            final LunaChatMessage msg = messages[i];
+            indexById[msg.id] = i;
+            separatorLabels[i] = null;
+            final String? failedGroup = msg.failedReplyGroupId;
+            if (failedGroup != null) {
+              lastFailedByGroup[failedGroup] = msg.id;
+            }
+            final int emojiBits =
+                _standaloneEmojiCount(msg) << _FeedLayoutMeta.emojiShift;
+            groupFlags[i] = emojiBits;
+            if (i > 0 &&
+                emojiBits == 0 &&
+                (groupFlags[i - 1] >> _FeedLayoutMeta.emojiShift) == 0 &&
+                _canGroup(messages[i - 1], msg)) {
+              groupFlags[i] |= _FeedLayoutMeta.joinsPrevBit;
+              groupFlags[i - 1] |= _FeedLayoutMeta.joinsNextBit;
+            }
+            final int? sentAtMs = msg.sentAtMs;
+            if (sentAtMs != null) {
+              firstDatedIndex ??= i;
+              final DateTime time = DateTime.fromMillisecondsSinceEpoch(sentAtMs);
+              final int? previousMs = i > 0 ? messages[i - 1].sentAtMs : null;
+              if (previousMs == null) {
+                if (i == firstDatedIndex) {
+                  separatorLabels[i] = _formatSeparator(time);
+                }
+              } else {
+                final DateTime previousTime = lastDatedIdx == i - 1
+                    ? lastDatedTime!
+                    : DateTime.fromMillisecondsSinceEpoch(previousMs);
+                if (sentAtMs - previousMs >= _timeSeparatorGapMs ||
+                    !DateUtils.isSameDay(time, previousTime)) {
+                  separatorLabels[i] = _formatSeparator(time);
+                }
+              }
+              lastDatedIdx = i;
+              lastDatedTime = time;
+            }
+          }
+
+          final _FeedLayoutMeta built = _FeedLayoutMeta(
+            messages: messages,
+            indexById: indexById,
+            lastFailedByGroup: lastFailedByGroup,
+            groupFlags: groupFlags,
+            separatorLabels: separatorLabels,
+            firstDatedIndex: firstDatedIndex,
+          );
+          _feedMeta = built;
+          return built;
+        }
+      }
+    }
+
     final Map<String, int> indexById = <String, int>{};
     final Map<String, String> lastFailedByGroup = <String, String>{};
     final Uint8List groupFlags = Uint8List(count);
@@ -28,10 +172,12 @@ extension _LunaFeedRows on _LunaChatFeedState {
       if (failedGroup != null) {
         lastFailedByGroup[failedGroup] = msg.id;
       }
-      groupFlags[i] = _standaloneEmojiCount(msg) << _FeedLayoutMeta.emojiShift;
+      final int emojiBits =
+          _standaloneEmojiCount(msg) << _FeedLayoutMeta.emojiShift;
+      groupFlags[i] = emojiBits;
       if (i > 0 &&
-          groupFlags[i] == 0 &&
-          groupFlags[i - 1] >> _FeedLayoutMeta.emojiShift == 0 &&
+          emojiBits == 0 &&
+          (groupFlags[i - 1] >> _FeedLayoutMeta.emojiShift) == 0 &&
           _canGroup(messages[i - 1], msg)) {
         groupFlags[i] |= _FeedLayoutMeta.joinsPrevBit;
         groupFlags[i - 1] |= _FeedLayoutMeta.joinsNextBit;
@@ -65,6 +211,7 @@ extension _LunaFeedRows on _LunaChatFeedState {
       lastFailedByGroup: lastFailedByGroup,
       groupFlags: groupFlags,
       separatorLabels: separatorLabels,
+      firstDatedIndex: firstDatedIndex,
     );
     _feedMeta = built;
     return built;
@@ -457,14 +604,21 @@ extension _LunaFeedRows on _LunaChatFeedState {
 
   String _formatSeparator(DateTime time) {
     final today = _localDay;
-    final yesterday = DateTime(today.year, today.month, today.day - 1);
     final minutes = time.minute.toString().padLeft(2, '0');
-    if (DateUtils.isSameDay(time, today) ||
-        DateUtils.isSameDay(time, yesterday)) {
-      final date = DateUtils.isSameDay(time, today) ? '今天' : '昨天';
+    final int dayKey = time.year * 10000 + time.month * 100 + time.day;
+    final int todayKey = today.year * 10000 + today.month * 100 + today.day;
+    if (dayKey == todayKey) {
       final hour = (time.hour + 11) % 12 + 1;
       final period = time.hour < 12 ? '上午' : '下午';
-      return '$date $hour:$minutes $period';
+      return '今天 $hour:$minutes $period';
+    }
+    final yesterday = DateTime(today.year, today.month, today.day - 1);
+    final int yesterdayKey =
+        yesterday.year * 10000 + yesterday.month * 100 + yesterday.day;
+    if (dayKey == yesterdayKey) {
+      final hour = (time.hour + 11) % 12 + 1;
+      final period = time.hour < 12 ? '上午' : '下午';
+      return '昨天 $hour:$minutes $period';
     }
     final year = time.year == today.year ? '' : '${time.year}年';
     final hour = time.hour.toString().padLeft(2, '0');
@@ -492,7 +646,9 @@ int _standaloneEmojiCount(LunaChatMessage message) {
     return 0;
   }
   final text = message.text.trim();
-  if (text.isEmpty || !_emoji.hasMatch(text)) return 0;
+  // Even 3 ZWJ emoji sequences fit well within 64 UTF-16 code units; skip
+  // Unicode property regex work on longer prose.
+  if (text.isEmpty || text.length > 64 || !_emoji.hasMatch(text)) return 0;
   var count = 0;
   for (final cluster in text.characters) {
     if (++count > 3 ||
@@ -511,6 +667,7 @@ class _FeedLayoutMeta {
     required this.lastFailedByGroup,
     required this.groupFlags,
     required this.separatorLabels,
+    required this.firstDatedIndex,
   });
 
   static const int emojiShift = 2;
@@ -522,6 +679,7 @@ class _FeedLayoutMeta {
   final Map<String, String> lastFailedByGroup;
   final Uint8List groupFlags;
   final List<String?> separatorLabels;
+  final int? firstDatedIndex;
 }
 
 class _GroupTransition<T extends Object> extends StatefulWidget {

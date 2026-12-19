@@ -2,7 +2,7 @@
 use super::{
     ai_reply_quote, directives, ChatInteractionContextDto, ChatTurnInput, DialogueContext,
 };
-type Fields = serde_json::Map<String, serde_json::Value>;
+pub(super) type ContextFields = serde_json::Map<String, serde_json::Value>;
 
 pub(super) fn runtime_context(
     memory: &DialogueContext,
@@ -10,7 +10,7 @@ pub(super) fn runtime_context(
     recall: bool,
     search: Option<&str>,
     time_gap: Option<&crate::chat_time::MessageGap>,
-) -> Fields {
+) -> ContextFields {
     let mut context = serde_json::Map::new();
     if let Some(dialogue_quotes) = &memory.dialogue_quotes {
         context.insert("dialogue_quotes".into(), serde_json::json!(dialogue_quotes));
@@ -42,7 +42,7 @@ pub(super) fn runtime_context(
     context
 }
 
-pub(super) fn encode_context(context: Fields) -> Option<String> {
+pub(super) fn encode_context(context: ContextFields) -> Option<String> {
     (!context.is_empty()).then(|| {
         format!(
             "[[{}:{}]]",
@@ -52,7 +52,10 @@ pub(super) fn encode_context(context: Fields) -> Option<String> {
     })
 }
 
-pub(super) fn short_followup_tail(state: super::ShortFollowupDto, mut context: Fields) -> String {
+pub(super) fn short_followup_tail_fields(
+    state: super::ShortFollowupDto,
+    mut context: ContextFields,
+) -> ContextFields {
     let mut status = serde_json::json!(state);
     status["direction"] = if state.wrap_up {
         "这是最后一条。只把刚才没说完的话说完，以正文收尾，不另起话题。"
@@ -63,7 +66,13 @@ pub(super) fn short_followup_tail(state: super::ShortFollowupDto, mut context: F
     }
     .into();
     context.insert("short_followup".into(), status);
-    encode_context(context).expect("short_followup is always present")
+    context
+}
+
+#[cfg(test)]
+pub(super) fn short_followup_tail(state: super::ShortFollowupDto, context: ContextFields) -> String {
+    encode_context(short_followup_tail_fields(state, context))
+        .expect("short_followup is always present")
 }
 
 pub(super) fn is_closing(turns: &[ChatTurnInput]) -> bool {
@@ -88,7 +97,7 @@ pub(super) fn runtime_context_note(
     encode_context(runtime_context(memory, quotes, recall, search, time_gap))
 }
 
-pub(super) fn add_reactions(context: &mut Fields, interaction_context: &ChatInteractionContextDto) {
+pub(super) fn add_reactions(context: &mut ContextFields, interaction_context: &ChatInteractionContextDto) {
     if interaction_context.consecutive_reactions > 0 {
         context.insert("last_reply_reacted".into(), true.into());
     }

@@ -110,7 +110,7 @@ impl Store {
         Self::current_with_deadline(None)
     }
 
-    pub(super) fn current_with_deadline(deadline: Option<Instant>) -> DbResult<Self> {
+    pub(crate) fn current_with_deadline(deadline: Option<Instant>) -> DbResult<Self> {
         static CURRENT: Mutex<Option<Store>> = Mutex::new(None);
         let root = storage_dir_clone().ok_or("记忆存储尚未初始化")?;
         let path = root.join("memory.sqlite3");
@@ -137,6 +137,7 @@ impl Store {
         configure(&connection, deadline)?;
         migration::upgrade(&mut connection)?;
         connection.progress_handler(0, None::<fn() -> bool>);
+        ensure_optional_indexes(&connection)?;
         Ok(Self {
             path: Arc::new(path),
             idle: Arc::new(Mutex::new(vec![connection])),
@@ -236,11 +237,26 @@ fn limit(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
     Ok(())
 }
 
+fn ensure_optional_indexes(conn: &Connection) -> DbResult<()> {
+    // Optional read-acceleration indexes only: memory schema user_version stays v26.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS chat_messages_recalled
+            ON chat_messages(conversation_id) WHERE recalled=1;
+         CREATE INDEX IF NOT EXISTS memories_topic_current
+            ON memories(card_id,topic,subject,source_at_ms DESC,row_id DESC,kind,note_id)
+            WHERE retired=0 AND archived=0 AND source_scope='dm';
+         CREATE INDEX IF NOT EXISTS moment_comments_author_post
+            ON moment_comments(post,author,created_ms);",
+    )?;
+    Ok(())
+}
+
 fn configure(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
     limit(conn, deadline)?;
     conn.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
-                        PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;",
+         PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;
+         PRAGMA mmap_size=67108864;",
     )?;
     Ok(())
 }

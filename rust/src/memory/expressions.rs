@@ -50,6 +50,7 @@ pub(crate) struct ExpressionHabit {
 struct ScopeCooldown {
     turn: u64,
     cooled_until: HashMap<String, u64>,
+    term_cache: HashMap<String, (i64, BTreeSet<String>)>,
 }
 
 #[derive(Default, Debug)]
@@ -67,13 +68,6 @@ impl ExpressionCooldowns {
         let current = entry.turn;
         entry.cooled_until.retain(|_, until| *until > current);
         current
-    }
-
-    fn is_cooled(&self, scope: ExpressionScope, scope_id: &str, normalized: &str, turn: u64) -> bool {
-        self.scopes
-            .get(&(scope, scope_id.to_owned()))
-            .and_then(|entry| entry.cooled_until.get(normalized))
-            .is_some_and(|until| turn < *until)
     }
 
     fn mark_used(&mut self, scope: ExpressionScope, scope_id: &str, keys: &[String], turn: u64) {
@@ -207,16 +201,36 @@ pub(in crate::memory) fn select(
         return Ok(Vec::new());
     }
     let query_terms = terms(query_text);
-    let mut candidates = rows
-        .into_iter()
-        .filter(|(key, _, _, _, _)| !guard.is_cooled(scope, scope_id, key, turn))
-        .map(|(key, situation, style, seen_count, updated_at_ms)| {
-            let mut expr_terms = terms(&situation);
-            expr_terms.extend(terms(&style));
-            let overlap = expr_terms.intersection(&query_terms).count();
-            (overlap, seen_count, updated_at_ms, key, situation, style)
-        })
-        .collect::<Vec<_>>();
+    let scope_entry = guard.scopes.entry((scope, scope_id.to_owned())).or_default();
+    let active_keys: BTreeSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    scope_entry
+        .term_cache
+        .retain(|key, _| active_keys.contains(key.as_str()));
+    let mut candidates = Vec::with_capacity(rows.len());
+    for (key, situation, style, seen_count, updated_at_ms) in rows {
+        if scope_entry
+            .cooled_until
+            .get(&key)
+            .is_some_and(|until| turn < *until)
+        {
+            continue;
+        }
+        let expr_terms = match scope_entry.term_cache.get(&key) {
+            Some((cached_at, cached)) if *cached_at == updated_at_ms => cached,
+            _ => {
+                let mut built = terms(&situation);
+                built.extend(terms(&style));
+                &scope_entry
+                    .term_cache
+                    .entry(key.clone())
+                    .insert_entry((updated_at_ms, built))
+                    .into_mut()
+                    .1
+            }
+        };
+        let overlap = expr_terms.intersection(&query_terms).count();
+        candidates.push((overlap, seen_count, updated_at_ms, key, situation, style));
+    }
     if candidates.is_empty() {
         return Ok(Vec::new());
     }

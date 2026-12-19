@@ -1401,8 +1401,11 @@ typedef _GlyphMaskKey = (int, int, int);
 /// Bounded LRU cache of `2×` pre-filtered (from `4×`) monochrome alpha masks.
 /// Two cascaded `2×` bilinear downsamples yield exact 16× SSAA on every GPU.
 class _LunaSupersampledMaskCache {
-  static const int _maxEntries = 160;
-  static final LinkedHashMap<_GlyphMaskKey, ui.Image> _glyphs =
+  static const int _maxStaticEntries = 160;
+  static const int _maxAnimatedEntries = 48;
+  static final LinkedHashMap<_GlyphMaskKey, ui.Image> _staticGlyphs =
+      LinkedHashMap<_GlyphMaskKey, ui.Image>();
+  static final LinkedHashMap<_GlyphMaskKey, ui.Image> _animatedGlyphs =
       LinkedHashMap<_GlyphMaskKey, ui.Image>();
   static final LinkedHashMap<(int, int), ui.Image> _wordmarks =
       LinkedHashMap<(int, int), ui.Image>();
@@ -1414,10 +1417,15 @@ class _LunaSupersampledMaskCache {
   ) {
     if (targetPx <= 0) return null;
     final int fillBucket = (fill.clamp(0.0, 1.0) * 16).round();
+    final bool isStatic = fillBucket == 0 || fillBucket == 16;
+    final LinkedHashMap<_GlyphMaskKey, ui.Image> cache = isStatic
+        ? _staticGlyphs
+        : _animatedGlyphs;
+    final int maxEntries = isStatic ? _maxStaticEntries : _maxAnimatedEntries;
     final _GlyphMaskKey key = (identityHashCode(glyph), fillBucket, targetPx);
-    final ui.Image? hit = _glyphs.remove(key);
+    final ui.Image? hit = cache.remove(key);
     if (hit != null) {
-      _glyphs[key] = hit;
+      cache[key] = hit;
       return hit;
     }
     final double quantizedFill = fillBucket / 16.0;
@@ -1432,9 +1440,9 @@ class _LunaSupersampledMaskCache {
         ).paint(canvas, logicalSize);
       },
     );
-    _glyphs[key] = mask;
-    if (_glyphs.length > _maxEntries) {
-      final ui.Image evicted = _glyphs.remove(_glyphs.keys.first)!;
+    cache[key] = mask;
+    if (cache.length > maxEntries) {
+      final ui.Image evicted = cache.remove(cache.keys.first)!;
       _deferDispose(evicted);
     }
     return mask;
@@ -1517,7 +1525,8 @@ class _SmoothGlyphPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final double side = size.shortestSide;
     if (side <= 0) return;
-    final int targetPx = (side * dpr).ceil().clamp(16, 256);
+    // Quantize to 4 px buckets so 20/20.5/21/22/22.5/23dp icons share masks.
+    final int targetPx = (((side * dpr).ceil() + 3) & ~3).clamp(16, 256);
     final ui.Image? mask = _LunaSupersampledMaskCache.glyphMask(
       glyph,
       fill,

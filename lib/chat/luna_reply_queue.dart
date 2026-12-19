@@ -140,6 +140,8 @@ extension _LunaReplyQueue on LunaChatEngine {
     }
   }
 
+  static final RegExp _whitespace = RegExp(r'\s+');
+
   ChatInteractionContextDto _replyInteractionContext(
     List<LunaChatMessage> history,
     _LunaReplyTurn turn, {
@@ -213,7 +215,7 @@ extension _LunaReplyQueue on LunaChatEngine {
       final excerptSource = rawText.isNotEmpty
           ? rawText
           : (message.hasSticker ? '[表情包]' : (message.hasPhotos ? '[图片]' : ''));
-      final normalized = excerptSource.replaceAll(RegExp(r'\s+'), ' ');
+      final normalized = excerptSource.replaceAll(_whitespace, ' ');
       final runes = normalized.runes;
       final excerpt = runes.length > 28
           ? '${String.fromCharCodes(runes.take(28))}…'

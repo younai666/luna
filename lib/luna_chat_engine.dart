@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert' show utf8;
 import 'dart:io' show File, FileSystemException, Platform;
 import 'dart:math' as math;
 
@@ -1022,6 +1021,39 @@ class LunaChatEngine extends ChangeNotifier {
     );
   }
 
+  static final _callVisibleCountCache = Expando<
+    ({
+      int length,
+      LunaChatMessage first,
+      LunaChatMessage mid,
+      LunaChatMessage last,
+      int count,
+    })
+  >('luna_call_visible_count');
+
+  static int _utf8ByteLength(String text) {
+    var bytes = 0;
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit < 0x80) {
+        bytes += 1;
+      } else if (unit < 0x800) {
+        bytes += 2;
+      } else if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < text.length) {
+        final next = text.codeUnitAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
   static ({List<ChatTurnInput> turns, int start}) callWindow(
     List<LunaChatMessage> source,
     String call, {
@@ -1030,8 +1062,48 @@ class LunaChatEngine extends ChangeNotifier {
   }) {
     // Count the absolute offset without copying the full loaded conversation.
     final tail = <LunaChatMessage>[];
+    if (source.length > 96) {
+      final first = source.first;
+      final mid = source[source.length >> 1];
+      final last = source.last;
+      final cached = _callVisibleCountCache[source];
+      if (cached != null &&
+          cached.length == source.length &&
+          identical(cached.first, first) &&
+          identical(cached.mid, mid) &&
+          identical(cached.last, last)) {
+        for (var i = source.length - 1; i >= 0 && tail.length < 48; i--) {
+          final message = source[i];
+          if (message.replyDeferred || message.isCallRecord) continue;
+          tail.add(message);
+        }
+        return (
+          start: prefix + cached.count - tail.length,
+          turns: callTurns(tail.reversed, call, photos: photos),
+        );
+      }
+      var visible = 0;
+      for (var i = source.length - 1; i >= 0; i--) {
+        final message = source[i];
+        if (message.replyDeferred || message.isCallRecord) continue;
+        visible++;
+        if (tail.length < 48) tail.add(message);
+      }
+      _callVisibleCountCache[source] = (
+        length: source.length,
+        first: first,
+        mid: mid,
+        last: last,
+        count: visible,
+      );
+      return (
+        start: prefix + visible - tail.length,
+        turns: callTurns(tail.reversed, call, photos: photos),
+      );
+    }
     var start = prefix;
-    for (final message in source.reversed) {
+    for (var i = source.length - 1; i >= 0; i--) {
+      final message = source[i];
       if (message.replyDeferred || message.isCallRecord) continue;
       if (tail.length < 48) {
         tail.add(message);
@@ -1086,7 +1158,7 @@ class LunaChatEngine extends ChangeNotifier {
               ? null
               : [
                   ChatMessageTimeInput(
-                    afterBytes: utf8.encode(content).length,
+                    afterBytes: _utf8ByteLength(content),
                     sentAt: sentAt,
                   ),
                 ],

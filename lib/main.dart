@@ -25,7 +25,6 @@ Timer? _pendingUpdateCheck;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   configureLunaSystemUi();
-  await LunaMonetService.refreshSystemAccent();
   runApp(
     const LunaApp(
       onEnter: _scheduleLunaUpdateCheck,
@@ -39,6 +38,10 @@ Future<void> main() async {
         '${ui.ImageFilter.isShaderFilterSupported}',
       );
     }
+    runLunaDetached(
+      LunaMonetService.refreshSystemAccent(),
+      LunaEvent.engineFailed,
+    );
     runLunaDetached(_initEngineAndTheme(), LunaEvent.engineFailed);
     Timer(const Duration(seconds: 1), () {
       LunaDiagnostics.record(LunaEvent.launch);

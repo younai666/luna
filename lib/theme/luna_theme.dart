@@ -50,26 +50,45 @@ class LunaColors {
     return accentOnFill(accent, surface);
   }
 
+  static const int _accentOnFillCacheLimit = 64;
+  static final LinkedHashMap<(int, int), Color> _accentOnFillCache =
+      LinkedHashMap<(int, int), Color>();
+
   static Color accentOnFill(Color accent, Color surface) {
+    final key = (accent.toARGB32(), surface.toARGB32());
+    final Color? cached = _accentOnFillCache.remove(key);
+    if (cached != null) {
+      _accentOnFillCache[key] = cached;
+      return cached;
+    }
     final luminance = surface.computeLuminance() + .05;
     bool readable(Color color) {
       final ink = color.computeLuminance() + .05;
       return (ink > luminance ? ink / luminance : luminance / ink) >= 4.5;
     }
 
-    if (readable(accent)) return accent;
-    final ink = onFill(surface);
-    var low = 0.0;
-    var high = 1.0;
-    for (var i = 0; i < 8; i++) {
-      final blend = (low + high) / 2;
-      if (readable(Color.lerp(accent, ink, blend)!)) {
-        high = blend;
-      } else {
-        low = blend;
+    final Color result;
+    if (readable(accent)) {
+      result = accent;
+    } else {
+      final ink = onFill(surface);
+      var low = 0.0;
+      var high = 1.0;
+      for (var i = 0; i < 8; i++) {
+        final blend = (low + high) / 2;
+        if (readable(Color.lerp(accent, ink, blend)!)) {
+          high = blend;
+        } else {
+          low = blend;
+        }
       }
+      result = Color.lerp(accent, ink, high)!;
     }
-    return Color.lerp(accent, ink, high)!;
+    if (_accentOnFillCache.length >= _accentOnFillCacheLimit) {
+      _accentOnFillCache.remove(_accentOnFillCache.keys.first);
+    }
+    _accentOnFillCache[key] = result;
+    return result;
   }
 
   static Color warningOnGlass(BuildContext context) =>
@@ -204,6 +223,24 @@ typedef _CachedSchemeBundle = ({
   prism.ThemeData prismTheme,
 });
 
+typedef _ResolvedCacheKey = (
+  Brightness,
+  LunaSurfaceStyle,
+  ThemeMode,
+  bool,
+  prism.ColorStyle,
+  bool,
+  LunaMonetSource,
+  int,
+  int,
+  int,
+  int,
+  int,
+  int,
+  bool,
+  bool,
+);
+
 /// Lightweight LRU-cached theme resolver bridging `prism_ui` and Material 3.
 class LunaThemeResolver {
   const LunaThemeResolver._();
@@ -211,6 +248,8 @@ class LunaThemeResolver {
   static const int _cacheLimit = 32;
   static final LinkedHashMap<_SchemeCacheKey, _CachedSchemeBundle> _cache =
       LinkedHashMap<_SchemeCacheKey, _CachedSchemeBundle>();
+  static final LinkedHashMap<_ResolvedCacheKey, LunaResolvedTheme>
+  _resolvedCache = LinkedHashMap<_ResolvedCacheKey, LunaResolvedTheme>();
 
   static Brightness resolveBrightness(
     ThemeMode mode,
@@ -361,6 +400,31 @@ class LunaThemeResolver {
               ? scheme.surfaceContainerLowest
               : prism.SurfaceLevel.card.colorOf(scheme));
 
+    final _ResolvedCacheKey resolvedKey = (
+      brightness,
+      surfaceStyle,
+      mode,
+      pureBlack,
+      colorStyle,
+      config.monetEnabled,
+      seedInfo.source,
+      seedInfo.seed.toARGB32(),
+      accent.toARGB32(),
+      homeBg.toARGB32(),
+      chatBg.toARGB32(),
+      userBubble.toARGB32(),
+      aiBubble.toARGB32(),
+      isCustomUserBubble,
+      isCustomAiBubble,
+    );
+    final LunaResolvedTheme? cachedResolved = _resolvedCache.remove(
+      resolvedKey,
+    );
+    if (cachedResolved != null) {
+      _resolvedCache[resolvedKey] = cachedResolved;
+      return cachedResolved;
+    }
+
     final ColorScheme materialScheme = _toMaterialColorScheme(
       scheme,
       accentOverride: accent,
@@ -371,7 +435,7 @@ class LunaThemeResolver {
       scaffoldBackgroundColor: homeBg,
     );
 
-    return LunaResolvedTheme(
+    final LunaResolvedTheme resolved = LunaResolvedTheme(
       brightness: brightness,
       surfaceStyle: surfaceStyle,
       themeMode: mode,
@@ -391,6 +455,11 @@ class LunaThemeResolver {
       isCustomUserBubble: isCustomUserBubble,
       isCustomAiBubble: isCustomAiBubble,
     );
+    if (_resolvedCache.length >= _cacheLimit) {
+      _resolvedCache.remove(_resolvedCache.keys.first);
+    }
+    _resolvedCache[resolvedKey] = resolved;
+    return resolved;
   }
 
   static ColorScheme _toMaterialColorScheme(

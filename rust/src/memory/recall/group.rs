@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use rusqlite::{named_params, params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -64,16 +65,39 @@ pub(crate) fn group_dialogue_context(
     };
     let group_scope = format!("group:{group_id}");
     let before = query.before_ms;
-    let current = super::current_state(":before");
-    let active = format!(
-        "m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
-         AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
-         AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {current})"
-    );
-    let group_fact = format!(
-        "m.source_scope<>'dm' AND (m.source_scope=:group_scope OR (m.kind=0 AND m.emotion<4))
-         AND {UNWITHDRAWN_GROUP_NOTE}"
-    );
+    static PINS_SQL: LazyLock<String> = LazyLock::new(|| {
+        let cur = super::current_state(":before");
+        format!(
+            "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+             AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
+             AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {cur}) AND m.pinned=1
+             AND ((m.source_scope<>'dm' AND (m.source_scope=:group_scope OR (m.kind=0 AND m.emotion<4))
+             AND {UNWITHDRAWN_GROUP_NOTE}) OR ({PUBLIC_DM_FACT}))
+             ORDER BY m.importance DESC,m.updated_at_ms DESC LIMIT :limit"
+        )
+    });
+    static FTS_SQL: LazyLock<String> = LazyLock::new(|| {
+        let cur = super::current_state(":before");
+        format!(
+            "SELECT {ROW_FIELDS} FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
+             WHERE memory_fts MATCH :expression AND m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+             AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
+             AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {cur})
+             AND m.source_scope<>'dm' AND (m.source_scope=:group_scope OR (m.kind=0 AND m.emotion<4))
+             AND {UNWITHDRAWN_GROUP_NOTE}
+             ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
+        )
+    });
+    static SUMMARY_SQL: LazyLock<String> = LazyLock::new(|| {
+        let cur = super::current_state(":before");
+        format!(
+            "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+             AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
+             AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {cur}) AND {PUBLIC_DM_FACT}
+             AND EXISTS(SELECT 1 FROM json_each(:words) WHERE instr(lower(m.group_summary),value)>0)
+             ORDER BY m.source_at_ms DESC LIMIT 36"
+        )
+    });
     let activity = Activity::read(db, card, today)?;
     let mut output = GroupDialogueContext::default();
     let mut seen = BTreeSet::new();
@@ -84,11 +108,7 @@ pub(crate) fn group_dialogue_context(
         } else {
             MAX_RECALL - 2
         };
-        let mut statement = db.prepare_cached(&format!(
-            "SELECT {ROW_FIELDS} FROM memories m WHERE {active} AND m.pinned=1
-             AND (({group_fact}) OR ({PUBLIC_DM_FACT}))
-             ORDER BY m.importance DESC,m.updated_at_ms DESC LIMIT :limit"
-        ))?;
+        let mut statement = db.prepare_cached(&PINS_SQL)?;
         let rows = statement.query_map(
             named_params! {
                 ":card": card, ":group_scope": group_scope, ":today": today,
@@ -109,11 +129,7 @@ pub(crate) fn group_dialogue_context(
 
     let prior = output.observations.len();
     if !expression.is_empty() {
-        let mut statement = db.prepare_cached(&format!(
-            "SELECT {ROW_FIELDS} FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
-             WHERE memory_fts MATCH :expression AND {active} AND {group_fact}
-             ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
-        ))?;
+        let mut statement = db.prepare_cached(&FTS_SQL)?;
         let mut hits = Vec::new();
         for note in statement.query_map(
             named_params! {
@@ -133,21 +149,20 @@ pub(crate) fn group_dialogue_context(
 
         // Match the projection itself. The raw DM text and its tags must not
         // act as a keyword side channel into the group.
-        let words = serde_json::to_string(&query.keywords.query_terms())?;
-        let mut statement = db.prepare_cached(&format!(
-            "SELECT {ROW_FIELDS} FROM memories m WHERE {active} AND {PUBLIC_DM_FACT}
-             AND EXISTS(SELECT 1 FROM json_each(:words) WHERE instr(lower(m.group_summary),value)>0)
-             ORDER BY m.source_at_ms DESC LIMIT 36"
-        ))?;
-        for note in statement.query_map(
-            named_params! {
-                ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":words": words, ":group_scope": group_scope,
-            },
-            Memory::read,
-        )? {
-            let note = note?;
-            let matched = query.keywords.grade(note.group_summary.as_deref().unwrap_or_default(), query.explicit);
-            hits.extend(rank_hit(note, matched, &activity, query));
+        let query_words = query.keywords.query_terms();
+        if !query_words.is_empty() {
+            let words = serde_json::to_string(&query_words)?;
+            let mut statement = db.prepare_cached(&SUMMARY_SQL)?;
+            for note in statement.query_map(
+                named_params! {
+                    ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":words": words, ":group_scope": group_scope,
+                },
+                Memory::read,
+            )? {
+                let note = note?;
+                let matched = query.keywords.grade(note.group_summary.as_deref().unwrap_or_default(), query.explicit);
+                hits.extend(rank_hit(note, matched, &activity, query));
+            }
         }
         sort_hits(&mut hits);
         if let Some(best) = hits.first() {
@@ -165,13 +180,21 @@ pub(crate) fn group_dialogue_context(
             }
 
             if output.observations.len() < MAX_RECALL && best.note.source_scope != "dm" {
-                let mut related = db.prepare_cached(&format!(
-                    "SELECT {ROW_FIELDS} FROM memories m WHERE {active} AND {group_fact}
-                     AND m.note_id<>:seed AND (m.topic=:topic OR m.note_id IN (
-                         SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
-                         WHERE a.card_id=:card AND a.note_id=:seed))
-                     ORDER BY m.importance+m.emotion DESC,m.updated_at_ms DESC LIMIT 8"
-                ))?;
+                static RELATED_SQL: LazyLock<String> = LazyLock::new(|| {
+                    let cur = super::current_state(":before");
+                    format!(
+                        "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+                         AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
+                         AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {cur})
+                         AND m.source_scope<>'dm' AND (m.source_scope=:group_scope OR (m.kind=0 AND m.emotion<4))
+                         AND {UNWITHDRAWN_GROUP_NOTE}
+                         AND m.note_id<>:seed AND (m.topic=:topic OR m.note_id IN (
+                             SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
+                             WHERE a.card_id=:card AND a.note_id=:seed))
+                         ORDER BY m.importance+m.emotion DESC,m.updated_at_ms DESC LIMIT 8"
+                    )
+                });
+                let mut related = db.prepare_cached(&RELATED_SQL)?;
                 for note in related.query_map(
                     named_params! {
                         ":card": card, ":group_scope": group_scope, ":today": today,
@@ -191,11 +214,19 @@ pub(crate) fn group_dialogue_context(
     }
 
     if query.recent && prior == output.observations.len() && prior < MAX_RECALL {
+        static RECENT_SQL: LazyLock<String> = LazyLock::new(|| {
+            let cur = super::current_state(":before");
+            format!(
+                "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+                 AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
+                 AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {cur})
+                 AND m.source_scope<>'dm' AND (m.source_scope=:group_scope OR (m.kind=0 AND m.emotion<4))
+                 AND {UNWITHDRAWN_GROUP_NOTE}
+                 ORDER BY m.source_at_ms DESC LIMIT :limit"
+            )
+        });
         let limit = (MAX_RECALL - prior).min(2);
-        let mut statement = db.prepare_cached(&format!(
-            "SELECT {ROW_FIELDS} FROM memories m WHERE {active} AND {group_fact}
-             ORDER BY m.source_at_ms DESC LIMIT :limit"
-        ))?;
+        let mut statement = db.prepare_cached(&RECENT_SQL)?;
         for note in statement.query_map(
             named_params! {
                 ":card": card, ":group_scope": group_scope, ":today": today,
@@ -213,11 +244,17 @@ pub(crate) fn group_dialogue_context(
         }
     }
 
+    static DAILY_SQL: LazyLock<String> = LazyLock::new(|| {
+        let cur = super::current_state(":before");
+        format!(
+            "SELECT m.group_summary FROM memories m WHERE m.card_id=:card AND m.retired=0 AND m.archived=0 AND m.is_private=0
+             AND (m.expires_on IS NULL OR m.expires_on>=:today) AND m.source_at_ms>:cutoff
+             AND m.source_at_ms<:before AND (m.source_scope<>'dm' OR {cur}) AND {PUBLIC_DM_FACT} AND m.source_at_ms>:after
+             ORDER BY m.source_at_ms DESC LIMIT 18"
+        )
+    });
     let after = cutoff.max(before - GAP.num_milliseconds());
-    let mut daily = db.prepare_cached(&format!(
-        "SELECT m.group_summary FROM memories m WHERE {active} AND {PUBLIC_DM_FACT} AND m.source_at_ms>:after
-         ORDER BY m.source_at_ms DESC LIMIT 18"
-    ))?;
+    let mut daily = db.prepare_cached(&DAILY_SQL)?;
     for summary in daily.query_map(
         named_params! {
             ":card": card, ":today": today, ":cutoff": cutoff, ":before": before, ":after": after, ":group_scope": group_scope,

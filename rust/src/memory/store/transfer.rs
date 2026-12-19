@@ -11,19 +11,21 @@ use crate::memory::{
 };
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 fn unique(db: &Connection, card: &str, notes: Vec<Note>) -> DbResult<MemoryPreview> {
     // Punctuation can be meaningful (e.g. 1.5 vs 15). Only skip exact matches.
-    let mut seen = HashSet::new();
-    let mut topics = HashMap::new();
+    let mut seen: HashSet<Rc<str>> = HashSet::new();
+    let mut topics: HashMap<String, Rc<str>> = HashMap::new();
     let mut query = db.prepare_cached(
         "SELECT content,topic FROM memories WHERE card_id=?1 AND source_scope='dm'
          AND retired=0 ORDER BY source_at_ms,row_id",
     )?;
     let mut rows = query.query([card])?;
     while let Some(row) = rows.next()? {
-        let content: String = row.get(0)?;
-        seen.insert(content.trim().to_owned());
+        let raw = row.get_ref(0)?.as_str()?;
+        let content: Rc<str> = Rc::from(raw.trim());
+        seen.insert(Rc::clone(&content));
         topics.insert(row.get::<_, String>(1)?, content);
     }
     let mut preview = MemoryPreview {
@@ -31,14 +33,20 @@ fn unique(db: &Connection, card: &str, notes: Vec<Note>) -> DbResult<MemoryPrevi
         skipped: 0,
     };
     for mut note in notes {
-        note.content = note.content.trim().into();
+        let trimmed = note.content.trim();
+        if trimmed.len() != note.content.len() {
+            note.content = trimmed.to_owned();
+        }
         validate(&note)?;
-        if !seen.insert(note.content.clone()) {
+        let content: Rc<str> = Rc::from(note.content.as_str());
+        if !seen.insert(Rc::clone(&content)) {
             preview.skipped += 1;
             continue;
         }
         if !note.topic.is_empty() && !note.archived {
-            note.conflict = topics.insert(topic_key(&note.topic), note.content.clone());
+            note.conflict = topics
+                .insert(topic_key(&note.topic), content)
+                .map(|old| old.to_string());
         }
         preview.entries.push(note);
     }

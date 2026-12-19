@@ -9,9 +9,12 @@ class _LunaGroupDispatch {
   static const _editExtensionMs = 1500;
   static const _mergeLimitMs = 6500;
   static const _imageBudget = 16 * 1024 * 1024;
+  static const _encodedPhotoCacheBudget = 8 * 1024 * 1024;
 
   final LunaGroupChats _chats;
   final _sessions = <String, _GroupSession>{};
+  final _encodedPhotoCache = <String, LunaEncodedPhoto>{};
+  int _encodedPhotoCacheBytes = 0;
   final _random = Random();
   bool _foreground = true;
 
@@ -336,35 +339,45 @@ class _LunaGroupDispatch {
     await Future.wait(running.values);
   }
 
-  Future<List<ChatImageInput>> _encodePhotos(_GroupTurn turn) async {
-    final photos = <ChatImageInput>[];
-    var remaining = _imageBudget;
-    final batchIds = {for (final message in turn.batch) message.id};
-    Future<void> addPhoto(LunaPickedPhoto photo, bool isSticker) async {
-      if (photos.length >= 6 || remaining <= 0) return;
-      final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
-      if (!current(turn)) return;
-      if (encoded == null || encoded.encodedLength > remaining) return;
-      remaining -= encoded.encodedLength;
-      photos.add(
-        ChatImageInput(
-          mimeType: encoded.mimeType,
-          base64Data: encoded.base64Data,
-          isSticker: isSticker,
-        ),
-      );
+  Future<LunaEncodedPhoto?> _encodePhotoCached(LunaPickedPhoto photo) async {
+    final key = photo.path;
+    final cached = _encodedPhotoCache.remove(key);
+    if (cached != null) {
+      _encodedPhotoCache[key] = cached;
+      return cached;
     }
+    final encoded = await LunaPhotoPicker.encodePhotoForVision(photo);
+    if (encoded == null || _chats._disposed) return encoded;
+    final size = encoded.encodedLength;
+    if (size <= _encodedPhotoCacheBudget) {
+      final existing = _encodedPhotoCache.remove(key);
+      if (existing != null) _encodedPhotoCacheBytes -= existing.encodedLength;
+      while (_encodedPhotoCacheBytes + size > _encodedPhotoCacheBudget &&
+          _encodedPhotoCache.isNotEmpty) {
+        final oldestKey = _encodedPhotoCache.keys.first;
+        _encodedPhotoCacheBytes -=
+            _encodedPhotoCache.remove(oldestKey)!.encodedLength;
+      }
+      _encodedPhotoCache[key] = encoded;
+      _encodedPhotoCacheBytes += size;
+    }
+    return encoded;
+  }
 
+  Future<List<ChatImageInput>> _encodePhotos(_GroupTurn turn) async {
+    final candidates = <(LunaPickedPhoto, bool)>[];
+    final batchIds = {for (final message in turn.batch) message.id};
     for (final message in turn.batch) {
+      if (candidates.length >= 6) break;
       final sticker = message.sticker;
-      final media = [
-        for (final photo in message.photos) (photo, false),
-        if (sticker != null && (sticker.description?.trim().isEmpty ?? true))
-          (sticker.firstFrame, true),
-      ];
-      for (final (photo, isSticker) in media) {
-        await addPhoto(photo, isSticker);
-        if (!current(turn)) return const [];
+      for (final photo in message.photos) {
+        if (candidates.length >= 6) break;
+        candidates.add((photo, false));
+      }
+      if (candidates.length < 6 &&
+          sticker != null &&
+          (sticker.description?.trim().isEmpty ?? true)) {
+        candidates.add((sticker.firstFrame, true));
       }
     }
 
@@ -376,6 +389,7 @@ class _LunaGroupDispatch {
     };
     final addedMessageIds = <String>{};
     for (final id in quoteIds) {
+      if (candidates.length >= 6) break;
       final quoted = history
           .where((m) => m.id == id && !m.isRecalled && m.hasPhotos)
           .firstOrNull;
@@ -383,15 +397,15 @@ class _LunaGroupDispatch {
           !batchIds.contains(quoted.id) &&
           addedMessageIds.add(quoted.id)) {
         for (final photo in quoted.photos) {
-          await addPhoto(photo, false);
-          if (!current(turn)) return const [];
+          if (candidates.length >= 6) break;
+          candidates.add((photo, false));
         }
       }
     }
     var priorUserTurns = 0;
     var inUserSpan = false;
     for (final message in history.reversed) {
-      if (photos.length >= 6 || remaining <= 0) break;
+      if (candidates.length >= 6) break;
       if (batchIds.contains(message.id) || message.isRecalled) continue;
       if (message.isUser) {
         if (!inUserSpan) {
@@ -404,9 +418,31 @@ class _LunaGroupDispatch {
       }
       if (!message.hasPhotos || !addedMessageIds.add(message.id)) continue;
       for (final photo in message.photos) {
-        await addPhoto(photo, false);
-        if (!current(turn)) return const [];
+        if (candidates.length >= 6) break;
+        candidates.add((photo, false));
       }
+    }
+    if (candidates.isEmpty) return const [];
+
+    // Encode cache misses concurrently while preserving exact candidate order.
+    final encodedList = await Future.wait([
+      for (final (photo, _) in candidates) _encodePhotoCached(photo),
+    ]);
+    if (!current(turn)) return const [];
+
+    final photos = <ChatImageInput>[];
+    var remaining = _imageBudget;
+    for (var i = 0; i < candidates.length; i++) {
+      final encoded = encodedList[i];
+      if (encoded == null || encoded.encodedLength > remaining) continue;
+      remaining -= encoded.encodedLength;
+      photos.add(
+        ChatImageInput(
+          mimeType: encoded.mimeType,
+          base64Data: encoded.base64Data,
+          isSticker: candidates[i].$2,
+        ),
+      );
     }
     return photos;
   }
@@ -1110,6 +1146,8 @@ class _LunaGroupDispatch {
       session.turn?.cancel();
     }
     _sessions.clear();
+    _encodedPhotoCache.clear();
+    _encodedPhotoCacheBytes = 0;
   }
 }
 

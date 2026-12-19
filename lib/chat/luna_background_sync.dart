@@ -2,6 +2,17 @@ part of '../luna_chat_engine.dart';
 
 extension _LunaBackgroundSync on LunaChatEngine {
   static const int _maxMergedEventCache = 256;
+  static final RegExp _pathSep = RegExp(r'[/\\]');
+  static final Expando<Set<String>> _mergedInboxSets = Expando<Set<String>>();
+
+  Set<String> get _mergedInboxSet {
+    var set = _mergedInboxSets[this];
+    if (set == null) {
+      set = <String>{..._mergedInboxEventIds};
+      _mergedInboxSets[this] = set;
+    }
+    return set;
+  }
 
   Future<void> _recordUserActivityAndSyncSchedule(
     String cardId,
@@ -265,7 +276,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           runningTurnIds.contains(event.replyTurnId)) {
         continue;
       }
-      if (!missingOwner && !_mergedInboxEventIds.contains(event.eventId)) {
+      if (!missingOwner && !_mergedInboxSet.contains(event.eventId)) {
         String? voice;
         if (event.ok &&
             event.voiceRequested == true &&
@@ -275,7 +286,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
           bool current() =>
               !_disposed &&
               !_missingDetachedOwner(event) &&
-              !_mergedInboxEventIds.contains(event.eventId);
+              !_mergedInboxSet.contains(event.eventId);
           voice = await LunaVoice.render(
             event.conversationId,
             event.eventId,
@@ -309,7 +320,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
     }
     for (final MapEntry(key: groupId, value: events) in groupEvents.entries) {
       final pending = events.values
-          .where((event) => !_mergedInboxEventIds.contains(event.eventId))
+          .where((event) => !_mergedInboxSet.contains(event.eventId))
           .toList();
       if (pending.isEmpty) continue;
       try {
@@ -346,8 +357,10 @@ extension _LunaBackgroundSync on LunaChatEngine {
   }
 
   Future<List<LunaNativeDetachedJob>> _fetchActiveDetachedJobs() async {
-    final bridgeJobs = await LunaBackgroundBridge.listActiveDetachedJobs();
-    final rustJobs = await LunaRustBridge.listRustActiveDetachedJobs();
+    final (bridgeJobs, rustJobs) = await (
+      LunaBackgroundBridge.listActiveDetachedJobs(),
+      LunaRustBridge.listRustActiveDetachedJobs(),
+    ).wait;
     return {
       for (final r in rustJobs)
         r.jobId: LunaNativeDetachedJob(
@@ -485,8 +498,14 @@ extension _LunaBackgroundSync on LunaChatEngine {
   }
 
   void _rememberMergedEventId(String eventId) {
+    final set = _mergedInboxSet;
+    if (set.contains(eventId)) return;
+    set.add(eventId);
     _mergedInboxEventIds.add(eventId);
-    if (_mergedInboxEventIds.length > _maxMergedEventCache) {
+    while (set.length > _maxMergedEventCache) {
+      set.remove(set.first);
+    }
+    while (_mergedInboxEventIds.length > _maxMergedEventCache) {
       _mergedInboxEventIds.removeAt(0);
     }
   }
@@ -632,7 +651,7 @@ extension _LunaBackgroundSync on LunaChatEngine {
     final LunaPickedPhoto? photo = switch (event.generatedImagePath) {
       final path? when path.isNotEmpty => LunaPickedPhoto(
         path: path,
-        name: path.split(RegExp(r'[/\\]')).last,
+        name: path.split(_pathSep).last,
       ),
       _ => null,
     };

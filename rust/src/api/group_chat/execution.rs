@@ -410,7 +410,7 @@ pub(super) async fn schedule(
 async fn prepare_plan(
     store: &Store,
     group: &str,
-    activity: &Activity,
+    activity: &Arc<Activity>,
     turn_id: &str,
     earlier: Vec<String>,
     interrupted_mid_wave: bool,
@@ -420,35 +420,44 @@ async fn prepare_plan(
     // request for that user message uses the first caller's persisted result.
     let _slot = activity.planning.lock().await;
     let at = now_ms();
-    let result = store
-        .read_with(|db| {
-            let tx = db.unchecked_transaction()?;
-            let active = storage::active(&tx, group)?
-                .filter(|state| state.id == turn_id)
-                .ok_or(SUPERSEDED)?;
-            if let Some(plan) = active.plan {
-                let user_message =
-                    storage::message(&tx, group, &active.user_id)?.ok_or(SUPERSEDED)?;
-                return Ok(Err(GroupScheduledTurnDto { plan, user_message }));
-            }
-            let context = context(&tx, group, &active, at, &earlier)?;
-            let history = storage::page(&tx, group, None, 12)?;
-            let relations = storage::director_relations(&tx, group)?;
-            let weights = social::activity_weights(&tx, group, at)?;
-            let cards = all_character_cards_snapshot();
-            let mut eligible = Vec::with_capacity(context.details.members.len());
-            for (index, member) in context.details.members.iter().enumerate() {
-                let Some(card) = cards.iter().find(|card| card.id == member.card_id) else { continue; };
-                let Some(provider) = GroupProvider::configured(&member.card_id) else { continue; };
-                let (live, awake) = member_presence(&tx, member, card, at, context.user.local_offset_minutes)?;
-                let weight = weights.get(&member.card_id).copied().unwrap_or_default();
-                eligible.push((index, provider, live.condition_at(at), awake, weight));
-            }
-            let density = storage::recent_count(&tx, group, at - director::DENSITY_WINDOW_MS)?
-                .saturating_sub(1);
-            Ok(Ok((context, history, relations, eligible, density)))
+    let result = {
+        let store = store.clone();
+        let group = group.to_owned();
+        let turn_id = turn_id.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            store
+                .read_with(|db| {
+                    let tx = db.unchecked_transaction()?;
+                    let active = storage::active(&tx, &group)?
+                        .filter(|state| state.id == turn_id)
+                        .ok_or(SUPERSEDED)?;
+                    if let Some(plan) = active.plan {
+                        let user_message =
+                            storage::message(&tx, &group, &active.user_id)?.ok_or(SUPERSEDED)?;
+                        return Ok(Err(GroupScheduledTurnDto { plan, user_message }));
+                    }
+                    let context = context(&tx, &group, &active, at, &earlier)?;
+                    let history = storage::page(&tx, &group, None, 12)?;
+                    let relations = storage::director_relations(&tx, &group)?;
+                    let weights = social::activity_weights(&tx, &group, at)?;
+                    let cards = all_character_cards_snapshot();
+                    let mut eligible = Vec::with_capacity(context.details.members.len());
+                    for (index, member) in context.details.members.iter().enumerate() {
+                        let Some(card) = cards.iter().find(|card| card.id == member.card_id) else { continue; };
+                        let Some(provider) = GroupProvider::configured(&member.card_id) else { continue; };
+                        let (live, awake) = member_presence(&tx, member, card, at, context.user.local_offset_minutes)?;
+                        let weight = weights.get(&member.card_id).copied().unwrap_or_default();
+                        eligible.push((index, provider, live.condition_at(at), awake, weight));
+                    }
+                    let density = storage::recent_count(&tx, &group, at - director::DENSITY_WINDOW_MS)?
+                        .saturating_sub(1);
+                    Ok(Ok((context, history, relations, eligible, density)))
+                })
+                .map_err(|e| e.to_string())
         })
-        .map_err(|e| e.to_string())?;
+        .await
+        .map_err(|e| e.to_string())??
+    };
     let (context, history, relations, eligible, density) = match result {
         Ok(data) => data,
         Err(saved) => return Ok(saved),
@@ -483,15 +492,22 @@ async fn prepare_plan(
         .await;
     plan.merged_user_message_ids = (!context.merged_ids.is_empty()).then_some(context.merged_ids);
     plan.interrupted_mid_wave = interrupted_mid_wave;
-    let _writer = activity.writer.lock().expect("group writer");
-    store
-        .write(request, |tx| {
-            let plan = storage::set_plan(tx, group, plan)?;
-            let user_message =
-                storage::message(tx, group, &plan.user_message_id)?.ok_or(SUPERSEDED)?;
-            Ok(GroupScheduledTurnDto { plan, user_message })
-        })
-        .map_err(|e| e.to_string())
+    let store = store.clone();
+    let group = group.to_owned();
+    let activity = activity.clone();
+    tokio::task::spawn_blocking(move || {
+        let _writer = activity.writer.lock().expect("group writer");
+        store
+            .write(request, |tx| {
+                let plan = storage::set_plan(tx, &group, plan)?;
+                let user_message =
+                    storage::message(tx, &group, &plan.user_message_id)?.ok_or(SUPERSEDED)?;
+                Ok(GroupScheduledTurnDto { plan, user_message })
+            })
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 struct Slot {

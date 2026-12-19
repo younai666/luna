@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -59,6 +60,24 @@ class LunaSurface extends StatelessWidget {
   final double frostStrength;
   final LiquidGlassOverlayStyle overlayStyle;
   final String? semanticsLabel;
+
+  static const int _shapeCacheLimit = 32;
+  static final LinkedHashMap<double, RoundedSuperellipseBorder> _shapeCache =
+      LinkedHashMap<double, RoundedSuperellipseBorder>();
+
+  static RoundedSuperellipseBorder _cachedShape(double radius) {
+    final hit = _shapeCache.remove(radius);
+    if (hit != null) {
+      _shapeCache[radius] = hit;
+      return hit;
+    }
+    final shape = prism.AppShape.all(radius);
+    _shapeCache[radius] = shape;
+    if (_shapeCache.length > _shapeCacheLimit) {
+      _shapeCache.remove(_shapeCache.keys.first);
+    }
+    return shape;
+  }
 
   static Color tonalFillOf(
     BuildContext context, {
@@ -191,7 +210,7 @@ class LunaSurface extends StatelessWidget {
                 width: 0.65,
               )
             : BorderSide.none);
-    final RoundedSuperellipseBorder shape = prism.AppShape.all(borderRadius);
+    final RoundedSuperellipseBorder shape = _cachedShape(borderRadius);
     final EdgeInsets resolvedPadding = padding.resolve(
       Directionality.of(context),
     );

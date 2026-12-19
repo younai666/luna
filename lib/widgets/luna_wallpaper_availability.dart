@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -36,13 +37,63 @@ class LunaWallpaperAvailability extends StatefulWidget {
 class _LunaWallpaperAvailabilityState extends State<LunaWallpaperAvailability> {
   String? _existingPath;
   _Sample? _sample;
-  // Persisted backgrounds get unique file names. Retain just one thumbnail.
-  static ({String path, _Sample sample})? _last;
+  // Retain a small LRU of sampled wallpapers (home, chat, preview, etc.) so
+  // switching between screens does not re-decode RGBA pixels every visit.
+  static const int _maxSampleCache = 4;
+  static final LinkedHashMap<String, _Sample> _sampleCache =
+      LinkedHashMap<String, _Sample>();
+  // Bounded existence cache eliminates repeated async stat calls and monogram
+  // flicker for avatars/wallpapers across scrolling lists.
+  static const int _maxExistsCache = 64;
+  static final LinkedHashMap<String, bool> _existsCache =
+      LinkedHashMap<String, bool>();
   int _generation = 0;
+
+  static bool? _cachedExists(String path) {
+    final hit = _existsCache.remove(path);
+    if (hit != null) _existsCache[path] = hit;
+    return hit;
+  }
+
+  static void _recordExists(String path, bool exists) {
+    _existsCache.remove(path);
+    _existsCache[path] = exists;
+    if (_existsCache.length > _maxExistsCache) {
+      _existsCache.remove(_existsCache.keys.first);
+    }
+  }
+
+  static _Sample? _cachedSample(String path) {
+    final hit = _sampleCache.remove(path);
+    if (hit != null) _sampleCache[path] = hit;
+    return hit;
+  }
+
+  static void _recordSample(String path, _Sample sample) {
+    _sampleCache.remove(path);
+    _sampleCache[path] = sample;
+    if (_sampleCache.length > _maxSampleCache) {
+      _sampleCache.remove(_sampleCache.keys.first);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    final path = widget.path;
+    if (path.isNotEmpty) {
+      final knownExists = _cachedExists(path);
+      if (knownExists == true) {
+        _existingPath = path;
+        if (widget.sampleOver != null) {
+          _sample = _cachedSample(path);
+        } else {
+          // Avatar/image path already verified in this session; Image.file's
+          // errorBuilder handles unexpected removal without redundant stats.
+          return;
+        }
+      }
+    }
     _checkPath();
   }
 
@@ -59,21 +110,24 @@ class _LunaWallpaperAvailabilityState extends State<LunaWallpaperAvailability> {
     final generation = ++_generation;
     final path = widget.path;
     if (path.isEmpty) {
-      _existingPath = null;
-      _sample = null;
+      if (_existingPath != null || _sample != null) {
+        setState(() {
+          _existingPath = null;
+          _sample = null;
+        });
+      }
       return;
     }
     String? existingPath;
     _Sample? sample;
     try {
-      if (await File(path).exists() && mounted && generation == _generation) {
+      final exists = await File(path).exists();
+      _recordExists(path, exists);
+      if (exists && mounted && generation == _generation) {
         if (widget.sampleOver != null) {
-          final last = _last;
-          sample = last?.path == path
-              ? last!.sample
-              : await _Sample.decode(path);
+          sample = _cachedSample(path) ?? await _Sample.decode(path);
           if (mounted && generation == _generation) {
-            _last = (path: path, sample: sample);
+            _recordSample(path, sample);
           }
         }
         existingPath = path;

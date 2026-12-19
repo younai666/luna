@@ -75,16 +75,51 @@ extension _LunaChatDispatch on LunaChatEngine {
           contentHash,
     }.toList(growable: false);
     final semantic = <String, String>{};
-    if (hashes.isNotEmpty && LunaRustBridge.hasMemoryStorage) {
-      try {
-        final descriptions = await stickerDescriptions(sha256: hashes);
-        for (final (index, value) in descriptions.indexed) {
-          if (value != null) semantic[hashes[index]] = value;
-        }
-      } catch (_) {
-        LunaDiagnostics.record(LunaEvent.storageFailed);
+    final Future<List<String?>?>? descFuture =
+        hashes.isNotEmpty && LunaRustBridge.hasMemoryStorage
+        ? stickerDescriptions(sha256: hashes).then<List<String?>?>(
+            (value) => value,
+            onError: (_) {
+              LunaDiagnostics.record(LunaEvent.storageFailed);
+              return null;
+            },
+          )
+        : null;
+    final photoEntries = [
+      for (final message in window.reversed)
+        if (message.isUser && !message.isRecalled)
+          for (final photo in message.photos) MapEntry(message.id, photo),
+    ];
+    final loadPhoto = jobId == null
+        ? _loadEncodedPhoto
+        : (LunaPickedPhoto photo) => LunaPhotoPicker.encodePhotoForVision(
+            photo,
+            detachedJobId: jobId,
+          );
+    final loadSlices = jobId == null
+        ? _loadPhotoEncoding
+        : (LunaPickedPhoto photo, int count) =>
+              LunaPhotoPicker.encodePhotoSlicesForVision(
+                photo,
+                count,
+                detachedJobId: jobId,
+              );
+    // Overlap sticker description SQLite lookup with independent photo encoding.
+    final photoFuture = photoEntries.isEmpty
+        ? Future.value(<String, List<LunaEncodedPhoto>>{})
+        : encodeVisionWindow(
+            photoEntries,
+            loadPhoto: loadPhoto,
+            loadSlices: loadSlices,
+            isCurrent: () => _isCurrentReply(turn),
+          );
+    final descriptions = descFuture == null ? null : await descFuture;
+    if (descriptions != null) {
+      for (final (index, value) in descriptions.indexed) {
+        if (value != null) semantic[hashes[index]] = value;
       }
     }
+    final encodedPhotos = await photoFuture;
     if (!_isCurrentReply(turn)) return;
 
     String? description(LunaStickerAttachment sticker) =>
@@ -104,32 +139,25 @@ extension _LunaChatDispatch on LunaChatEngine {
         stickerInputs.add(media);
       }
     }
-    final encodedByMessageId = await encodeVisionWindow(
-      [
-        for (final message in window.reversed)
-          if (message.isUser && !message.isRecalled) ...[
-            for (final photo in message.photos) MapEntry(message.id, photo),
-            if (message.sticker case final sticker?
-                when message.replyTurnId == turn.id &&
-                    description(sticker) == null)
-              MapEntry(stickerKey(message), sticker.firstFrame),
-          ],
-      ],
-      loadPhoto: jobId == null
-          ? _loadEncodedPhoto
-          : (photo) => LunaPhotoPicker.encodePhotoForVision(
-              photo,
-              detachedJobId: jobId,
-            ),
-      loadSlices: jobId == null
-          ? _loadPhotoEncoding
-          : (photo, count) => LunaPhotoPicker.encodePhotoSlicesForVision(
-              photo,
-              count,
-              detachedJobId: jobId,
-            ),
-      isCurrent: () => _isCurrentReply(turn),
-    );
+    final stickerEntries = [
+      for (final message in window.reversed)
+        if (message.isUser && !message.isRecalled)
+          if (message.sticker case final sticker?
+              when message.replyTurnId == turn.id &&
+                  description(sticker) == null)
+            MapEntry(stickerKey(message), sticker.firstFrame),
+    ];
+    final encodedStickers = stickerEntries.isEmpty
+        ? const <String, List<LunaEncodedPhoto>>{}
+        : await encodeVisionWindow(
+            stickerEntries,
+            loadPhoto: loadPhoto,
+            loadSlices: loadSlices,
+            isCurrent: () => _isCurrentReply(turn),
+          );
+    final encodedByMessageId = encodedStickers.isEmpty
+        ? encodedPhotos
+        : {...encodedPhotos, ...encodedStickers};
 
     if (!_isCurrentReply(turn)) return;
 
@@ -166,7 +194,7 @@ extension _LunaChatDispatch on LunaChatEngine {
         LunaChatMessage(isUser: true) => '',
         LunaChatMessage(recall: final recalled?)
             when LunaRustBridge.hasNativeEngine =>
-          assistantRecallHistoryText(raw: recalled.text),
+          _memoizedRecallHistoryText(recalled.text),
         LunaChatMessage(isRecalled: true) => '',
         LunaChatMessage(:final text) when text.isNotEmpty => text,
         LunaChatMessage(hasPhotos: true) when !previousTurnIsSameRole =>
@@ -196,7 +224,7 @@ extension _LunaChatDispatch on LunaChatEngine {
       final int mergedTextBytes =
           (previous == null ? 0 : previousTextBytes) +
           (previousText.isNotEmpty && body.isNotEmpty ? 1 : 0) +
-          utf8.encode(body).length;
+          LunaChatEngine._utf8ByteLength(body);
       previousTextBytes = mergedTextBytes;
       final List<ChatImageInput> mergedImages = previous == null
           ? images
@@ -447,23 +475,39 @@ extension _LunaChatDispatch on LunaChatEngine {
     }
 
     LunaPickedPhoto? photo;
-    if (hasImageTask) {
+    final quoteIdsToResolve = _prefixes.containsKey(conversationId)
+        ? <String>{
+            for (final segment in segments) ?segment.quoteId,
+            ?imageQuoteId,
+            for (final segment in postImageSegments) ?segment.quoteId,
+          }
+        : const <String>{};
+    if (hasImageTask && quoteIdsToResolve.isNotEmpty) {
+      final quoteFuture = _resolveReplyQuotes(conversationId, quoteIdsToResolve);
       photo = await _prepareReplyImage(
         turn: turn,
         directive: imageDirective,
         cardId: card.id,
         history: allMessages,
       );
+      await quoteFuture;
       if (!_isCurrentReply(turn)) return;
       LunaDiagnostics.record(LunaEvent.imageReady);
-    }
-    if (_prefixes.containsKey(conversationId)) {
-      await _resolveReplyQuotes(conversationId, {
-        for (final segment in segments) ?segment.quoteId,
-        ?imageQuoteId,
-        for (final segment in postImageSegments) ?segment.quoteId,
-      });
-      if (!_isCurrentReply(turn)) return;
+    } else {
+      if (hasImageTask) {
+        photo = await _prepareReplyImage(
+          turn: turn,
+          directive: imageDirective,
+          cardId: card.id,
+          history: allMessages,
+        );
+        if (!_isCurrentReply(turn)) return;
+        LunaDiagnostics.record(LunaEvent.imageReady);
+      }
+      if (quoteIdsToResolve.isNotEmpty) {
+        await _resolveReplyQuotes(conversationId, quoteIdsToResolve);
+        if (!_isCurrentReply(turn)) return;
+      }
     }
     String? voice;
     if (live.voiceRequested == true && segments.isNotEmpty) {
@@ -496,6 +540,20 @@ extension _LunaChatDispatch on LunaChatEngine {
 }
 
 typedef _ReplyBubble = ({String text, String? quoteId});
+
+const int _maxRecallTextCache = 256;
+final _recallTextCache = <String, String>{};
+
+String _memoizedRecallHistoryText(String raw) {
+  final cached = _recallTextCache[raw];
+  if (cached != null) return cached;
+  final formatted = assistantRecallHistoryText(raw: raw);
+  if (_recallTextCache.length >= _maxRecallTextCache) {
+    _recallTextCache.remove(_recallTextCache.keys.first);
+  }
+  _recallTextCache[raw] = formatted;
+  return formatted;
+}
 
 ({
   List<_ReplyBubble> segments,

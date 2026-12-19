@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:luna/models/luna_chat_models.dart';
 import 'package:luna/screens/luna_group_details_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
@@ -12,6 +13,7 @@ import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
+import 'package:luna/src/rust/api/provider_config.dart' show PersonaLibraryDto;
 import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
@@ -393,6 +395,47 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
         : matches;
   }
 
+  List<GroupMemberDto>? _cachedMembersList;
+  Map<String, GroupMemberDto> _membersById = const {};
+  PersonaLibraryDto? _cachedLibrary;
+  Map<String, String> _avatarsByCardId = const {};
+  List<LunaChatMessage>? _cachedMessages;
+  Map<String, LunaChatMessage> _messagesById = const {};
+  Map<String, String> _lastSpeakerNames = const {};
+
+  Map<String, GroupMemberDto> _membersMapFor(List<GroupMemberDto> members) {
+    if (identical(_cachedMembersList, members)) return _membersById;
+    _cachedMembersList = members;
+    return _membersById = {
+      for (final member in members) member.cardId: member,
+    };
+  }
+
+  Map<String, String> _avatarsMapFor(PersonaLibraryDto library) {
+    if (identical(_cachedLibrary, library)) return _avatarsByCardId;
+    _cachedLibrary = library;
+    return _avatarsByCardId = {
+      for (final card in library.cards) card.id: card.avatarPath,
+    };
+  }
+
+  void _ensureMessageIndexes(List<LunaChatMessage> messages) {
+    if (identical(_cachedMessages, messages)) return;
+    _cachedMessages = messages;
+    final byId = <String, LunaChatMessage>{};
+    final names = <String, String>{};
+    for (final item in messages) {
+      byId[item.id] = item;
+      final cardId = item.senderCardId;
+      final name = item.senderName;
+      if (cardId != null && name != null) {
+        names[cardId] = name;
+      }
+    }
+    _messagesById = byId;
+    _lastSpeakerNames = names;
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope<Object?>(
@@ -405,31 +448,11 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
         body: LunaPageBackdrop(
           isChat: true,
           adaptiveGlass: true,
-          child: ListenableBuilder(
-            listenable: _groups,
-            builder: (context, _) {
-              final details = _groups.detailsFor(_id) ?? widget.details;
+          child: Builder(
+            builder: (context) {
               final safe = MediaQuery.viewPaddingOf(context);
-              final ime = MediaQuery.viewInsetsOf(context).bottom;
               final ink = LunaBackdropStyle.glassForegroundOf(context);
               final accent = LunaThemeScope.of(context).accentColor;
-              final messages = _groups.messagesFor(_id);
-              final members = {
-                for (final member in details.members) member.cardId: member,
-              };
-              final typingText = _groups.typingTextFor(_id);
-              final quoteId = _draft?.quoteId;
-              final source = messages
-                  .where(
-                    (item) =>
-                        item.id == quoteId &&
-                        !item.isRecalled &&
-                        !item.isSystemEvent,
-                  )
-                  .firstOrNull;
-              final quote = source?.isUser == true
-                  ? source!.copyWith(senderName: details.effectiveUserName)
-                  : source;
               return LayoutBuilder(
                 builder: (context, bounds) => Stack(
                   children: [
@@ -438,13 +461,28 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           onTap: _closeComposer,
-                          child: ValueListenableBuilder(
-                            valueListenable: LunaRustBridge.personaLibrary,
-                            builder: (_, library, _) {
-                              final avatars = {
-                                for (final card in library.cards)
-                                  card.id: card.avatarPath,
-                              };
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge([
+                              _groups,
+                              LunaRustBridge.personaLibrary,
+                            ]),
+                            builder: (context, _) {
+                              final details =
+                                  _groups.detailsFor(_id) ?? widget.details;
+                              final messages = _groups.messagesFor(_id);
+                              final members = _membersMapFor(details.members);
+                              _ensureMessageIndexes(messages);
+                              final avatars = _avatarsMapFor(
+                                LunaRustBridge.personaLibrary.value,
+                              );
+                              final quoteId = _draft?.quoteId;
+                              final rawQuote = quoteId == null
+                                  ? null
+                                  : _messagesById[quoteId];
+                              final quoteVisible =
+                                  rawQuote != null &&
+                                  !rawQuote.isRecalled &&
+                                  !rawQuote.isSystemEvent;
                               return LunaChatFeed(
                                 conversationId: _ready ? _id : null,
                                 conversationEntryMessageId: _groups
@@ -480,16 +518,13 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                 },
                                 groupReactionNameFor: (id) =>
                                     members[id]?.nickname ??
-                                    messages.reversed
-                                        .where((row) => row.senderCardId == id)
-                                        .firstOrNull
-                                        ?.senderName ??
+                                    _lastSpeakerNames[id] ??
                                     LunaRustBridge.characterCard(id)
                                         ?.displayName ??
                                     '群友',
                                 inputBarHeightListenable: _totalComposerHeight,
                                 drawerHeightListenable: drawerHeight,
-                                replyPreviewVisible: quote != null,
+                                replyPreviewVisible: quoteVisible,
                                 onReply: _setQuote,
                               );
                             },
@@ -541,11 +576,16 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                           children: [
                             ListenableBuilder(
                               listenable: Listenable.merge([
+                                _groups,
                                 _query,
                                 inputBarVisibleHeight,
                                 drawerHeight,
                               ]),
                               builder: (context, _) {
+                                final details =
+                                    _groups.detailsFor(_id) ?? widget.details;
+                                final ime = MediaQuery.viewInsetsOf(context)
+                                    .bottom;
                                 final query = _query.value;
                                 final remaining =
                                     bounds.maxHeight -
@@ -584,55 +624,80 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                                 );
                               },
                             ),
-                            LiquidGlassInputBar(
-                              key: ValueKey(_id),
-                              controller: _composer,
-                              focusNode: composerFocus,
-                              inputFormatters: [_composer.backspaceFormatter],
-                              onChanged: (_) {
-                                _saveDraft(_draft?.quoteId, _photos);
-                                _groups.noteComposerEdit(_id);
+                            ListenableBuilder(
+                              listenable: _groups,
+                              builder: (context, _) {
+                                final details =
+                                    _groups.detailsFor(_id) ?? widget.details;
+                                final messages = _groups.messagesFor(_id);
+                                _ensureMessageIndexes(messages);
+                                final quoteId = _draft?.quoteId;
+                                final rawQuote = quoteId == null
+                                    ? null
+                                    : _messagesById[quoteId];
+                                final source =
+                                    rawQuote != null &&
+                                        !rawQuote.isRecalled &&
+                                        !rawQuote.isSystemEvent
+                                    ? rawQuote
+                                    : null;
+                                final quote = source?.isUser == true
+                                    ? source!.copyWith(
+                                        senderName: details.effectiveUserName,
+                                      )
+                                    : source;
+                                return LiquidGlassInputBar(
+                                  key: ValueKey(_id),
+                                  controller: _composer,
+                                  focusNode: composerFocus,
+                                  inputFormatters: [_composer.backspaceFormatter],
+                                  onChanged: (_) {
+                                    _saveDraft(_draft?.quoteId, _photos);
+                                    _groups.noteComposerEdit(_id);
+                                  },
+                                  onSubmit: _ready ? _send : null,
+                                  closeComposer: _closeComposer,
+                                  onVoice: !_ready
+                                      ? null
+                                      : (text, bytes) async {
+                                          final quote = _draft?.quoteId;
+                                          final sent = await _groups.send(
+                                            _id,
+                                            LunaOutgoingMessage(
+                                              text: text,
+                                              replyToMessageId: quote,
+                                            ),
+                                            voice: bytes,
+                                          );
+                                          if (mounted &&
+                                              sent &&
+                                              quote != null &&
+                                              _draft?.quoteId == quote) {
+                                            setState(
+                                              () => _saveDraft(null, _photos),
+                                            );
+                                          }
+                                          return sent;
+                                        },
+                                  onMore: toggleMore,
+                                  onStickers: toggleStickers,
+                                  onComposerTap: _focusComposer,
+                                  moreOpen:
+                                      composerDrawer == LunaComposerDrawer.more,
+                                  stickersOpen:
+                                      composerDrawer ==
+                                      LunaComposerDrawer.stickers,
+                                  photos: _photos,
+                                  onRemovePhoto: _removePhoto,
+                                  onClearDraft: () {
+                                    _composer.clear();
+                                    setState(() => _saveDraft(null, const []));
+                                  },
+                                  replySource: quote,
+                                  onCancelReply: () => _setQuote(null),
+                                  onVisibleHeightChanged: updateInputBarHeight,
+                                );
                               },
-                              onSubmit: _ready ? _send : null,
-                              closeComposer: _closeComposer,
-                              onVoice: !_ready
-                                  ? null
-                                  : (text, bytes) async {
-                                      final quote = _draft?.quoteId;
-                                      final sent = await _groups.send(
-                                        _id,
-                                        LunaOutgoingMessage(
-                                          text: text,
-                                          replyToMessageId: quote,
-                                        ),
-                                        voice: bytes,
-                                      );
-                                      if (mounted &&
-                                          sent &&
-                                          quote != null &&
-                                          _draft?.quoteId == quote) {
-                                        setState(
-                                          () => _saveDraft(null, _photos),
-                                        );
-                                      }
-                                      return sent;
-                                    },
-                              onMore: toggleMore,
-                              onStickers: toggleStickers,
-                              onComposerTap: _focusComposer,
-                              moreOpen:
-                                  composerDrawer == LunaComposerDrawer.more,
-                              stickersOpen:
-                                  composerDrawer == LunaComposerDrawer.stickers,
-                              photos: _photos,
-                              onRemovePhoto: _removePhoto,
-                              onClearDraft: () {
-                                _composer.clear();
-                                setState(() => _saveDraft(null, const []));
-                              },
-                              replySource: quote,
-                              onCancelReply: () => _setQuote(null),
-                              onVisibleHeightChanged: updateInputBarHeight,
                             ),
                           ],
                         ),
@@ -646,6 +711,7 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                         drawerHeight,
                       ]),
                       builder: (context, _) {
+                        final ime = MediaQuery.viewInsetsOf(context).bottom;
                         final unread = _feed.value;
                         final bool isStandard =
                             LunaThemeScope.surfaceStyleOf(context) ==
@@ -771,18 +837,26 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                       right: 72 + safe.right,
                       top: safe.top + 10,
                       child: Center(
-                        child: LayoutBuilder(
-                          builder: (_, pill) {
-                            final maxWidth = math.min(236.0, pill.maxWidth);
-                            return LunaTopStatusLiquidPill(
-                              key: LunaGroupChatScreen.titleKey,
-                              displayName: details.group.name,
-                              isTyping: typingText != null,
-                              typingText: typingText,
-                              accentColor: accent,
-                              height: 46.0,
-                              minWidth: math.min(96.0, maxWidth),
-                              maxWidth: maxWidth,
+                        child: ListenableBuilder(
+                          listenable: _groups,
+                          builder: (context, _) {
+                            final details =
+                                _groups.detailsFor(_id) ?? widget.details;
+                            final typingText = _groups.typingTextFor(_id);
+                            return LayoutBuilder(
+                              builder: (_, pill) {
+                                final maxWidth = math.min(236.0, pill.maxWidth);
+                                return LunaTopStatusLiquidPill(
+                                  key: LunaGroupChatScreen.titleKey,
+                                  displayName: details.group.name,
+                                  isTyping: typingText != null,
+                                  typingText: typingText,
+                                  accentColor: accent,
+                                  height: 46.0,
+                                  minWidth: math.min(96.0, maxWidth),
+                                  maxWidth: maxWidth,
+                                );
+                              },
                             );
                           },
                         ),
@@ -798,7 +872,9 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                         bodyAlpha: .36,
                         motion: LiquidButtonMotion.composeJelly,
                         semanticsLabel: '群详情',
-                        onTap: () => _details(details),
+                        onTap: () => _details(
+                          _groups.detailsFor(_id) ?? widget.details,
+                        ),
                         child: LunaGlyph.groupChat(size: 22, color: ink),
                       ),
                     ),

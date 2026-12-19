@@ -4,6 +4,7 @@ use super::{
 };
 use rusqlite::{params, Connection};
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Continuity {
@@ -24,7 +25,7 @@ pub(super) fn current_state(before: &str) -> String {
     format!("((m.kind<>2 AND m.event_on IS NULL AND m.expires_on IS NULL AND NOT EXISTS (
                 SELECT 1 FROM note_context x WHERE x.card_id=m.card_id AND x.note_id=m.note_id
                 AND x.phase IN ('open','closed','boundary','bond'))) OR NOT EXISTS (
-                SELECT 1 FROM memories n INDEXED BY memories_by_topic LEFT JOIN note_context v USING(card_id,note_id)
+                SELECT 1 FROM memories n INDEXED BY memories_topic_current LEFT JOIN note_context v USING(card_id,note_id)
                 WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject
                 AND n.retired=0 AND n.archived=0 AND n.source_scope='dm' AND n.source_at_ms<{before}
                 AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id)
@@ -41,41 +42,44 @@ pub(super) fn current(
     before: i64,
     activity: &Activity,
 ) -> DbResult<Continuity> {
-    let current = current_state("?3");
-    let mut query = db.prepare_cached(&format!(
-        "WITH recent AS (
-            SELECT m.row_id FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
-            WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_scope='dm'
-            AND m.source_at_ms<?3 AND (m.expires_on IS NULL OR m.expires_on>=?2)
-            AND (m.kind=2 OR c.phase IN ('open','closed','bond','boundary'))
-            AND (c.phase IS NOT 'open' OR m.followed_up_at_ms IS NULL)
-            AND {current}
-            ORDER BY m.source_at_ms DESC,m.row_id DESC LIMIT 32
-        ), ranked AS (
-            SELECT m.row_id, row_number() OVER (PARTITION BY c.phase ORDER BY
-                m.pinned DESC,m.importance DESC,m.source_at_ms DESC,m.row_id DESC) AS priority
-            FROM note_context c INDEXED BY context_phase CROSS JOIN memories m USING(card_id,note_id)
-            WHERE c.card_id=?1 AND c.phase IN ('boundary','open') AND m.source_scope='dm'
-            AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3
-            AND (m.expires_on IS NULL OR m.expires_on>=?2)
-            AND (c.phase='boundary' OR m.kind=2 OR (m.event_on BETWEEN ?2 AND date(?2,'+1 day') AND m.followed_up_at_ms IS NULL))
-            AND {current}
-        ), anchor AS (
-            SELECT m.row_id FROM memories m JOIN note_context c USING(card_id,note_id)
-            WHERE m.card_id=?1 AND (m.kind=1 OR m.note_id LIKE 'import:%') AND c.phase='bond' AND m.source_scope='dm'
-            AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3 AND m.evidence_on<?2
-            AND (m.expires_on IS NULL OR m.expires_on>=?2) AND (m.pinned OR m.importance>=4)
-            AND NOT EXISTS (SELECT 1 FROM memories n INDEXED BY memories_by_topic
-                WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject
-                AND n.retired=0 AND n.archived=0 AND n.source_scope='dm' AND n.source_at_ms<?3
-                AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id))
-            ORDER BY m.pinned DESC,m.importance DESC,m.evidence_count DESC,m.source_at_ms DESC LIMIT 1
-        ), focus AS MATERIALIZED (
-            SELECT row_id FROM ranked WHERE priority<=4 UNION SELECT row_id FROM anchor
-        ) SELECT {ROW_FIELDS}, c.phase FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
-        WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM focus)
-        ORDER BY m.row_id IN (SELECT row_id FROM focus) DESC,m.source_at_ms DESC,m.row_id DESC"
-    ))?;
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        let current = current_state("?3");
+        format!(
+            "WITH recent AS (
+                SELECT m.row_id FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
+                WHERE m.card_id=?1 AND m.retired=0 AND m.archived=0 AND m.source_scope='dm'
+                AND m.source_at_ms<?3 AND (m.expires_on IS NULL OR m.expires_on>=?2)
+                AND (m.kind=2 OR c.phase IN ('open','closed','bond','boundary'))
+                AND (c.phase IS NOT 'open' OR m.followed_up_at_ms IS NULL)
+                AND {current}
+                ORDER BY m.source_at_ms DESC,m.row_id DESC LIMIT 32
+            ), ranked AS (
+                SELECT m.row_id, row_number() OVER (PARTITION BY c.phase ORDER BY
+                    m.pinned DESC,m.importance DESC,m.source_at_ms DESC,m.row_id DESC) AS priority
+                FROM note_context c INDEXED BY context_phase CROSS JOIN memories m USING(card_id,note_id)
+                WHERE c.card_id=?1 AND c.phase IN ('boundary','open') AND m.source_scope='dm'
+                AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3
+                AND (m.expires_on IS NULL OR m.expires_on>=?2)
+                AND (c.phase='boundary' OR m.kind=2 OR (m.event_on BETWEEN ?2 AND date(?2,'+1 day') AND m.followed_up_at_ms IS NULL))
+                AND {current}
+            ), anchor AS (
+                SELECT m.row_id FROM memories m JOIN note_context c USING(card_id,note_id)
+                WHERE m.card_id=?1 AND (m.kind=1 OR m.note_id LIKE 'import:%') AND c.phase='bond' AND m.source_scope='dm'
+                AND m.retired=0 AND m.archived=0 AND m.source_at_ms<?3 AND m.evidence_on<?2
+                AND (m.expires_on IS NULL OR m.expires_on>=?2) AND (m.pinned OR m.importance>=4)
+                AND NOT EXISTS (SELECT 1 FROM memories n INDEXED BY memories_topic_current
+                    WHERE n.card_id=m.card_id AND n.topic=m.topic AND n.subject=m.subject
+                    AND n.retired=0 AND n.archived=0 AND n.source_scope='dm' AND n.source_at_ms<?3
+                    AND (n.source_at_ms,n.row_id)>(m.source_at_ms,m.row_id))
+                ORDER BY m.pinned DESC,m.importance DESC,m.evidence_count DESC,m.source_at_ms DESC LIMIT 1
+            ), focus AS MATERIALIZED (
+                SELECT row_id FROM ranked WHERE priority<=4 UNION SELECT row_id FROM anchor
+            ) SELECT {ROW_FIELDS}, c.phase FROM memories m LEFT JOIN note_context c USING(card_id,note_id)
+            WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM focus)
+            ORDER BY m.row_id IN (SELECT row_id FROM focus) DESC,m.source_at_ms DESC,m.row_id DESC"
+        )
+    });
+    let mut query = db.prepare_cached(&SQL)?;
     let mut seen = BTreeSet::new();
     let mut result = Continuity::default();
     let mut counts = [0usize; 4];

@@ -159,14 +159,17 @@ pub(crate) fn terms(text: &str) -> BTreeSet<String> {
 fn add_terms(text: &str, result: &mut BTreeSet<String>) {
     // unicode61 alone indexes a contiguous Han sentence as one token.
     let mut word = String::new();
-    let mut previous = None;
+    let mut previous: Option<char> = None;
+    let mut pair_buf = [0u8; 8];
     for ch in text.chars().chain(std::iter::once(' ')) {
         let cjk = is_cjk(ch);
         if cjk {
             if let Some(old) = previous {
-                let pair: String = [old, ch].into_iter().collect();
-                if meaningful(&pair) {
-                    result.insert(pair);
+                let first = old.encode_utf8(&mut pair_buf[..4]).len();
+                let second = ch.encode_utf8(&mut pair_buf[first..first + 4]).len();
+                let pair = std::str::from_utf8(&pair_buf[..first + second]).unwrap();
+                if meaningful(pair) && !result.contains(pair) {
+                    result.insert(pair.to_owned());
                 }
             }
             previous = Some(ch);
@@ -278,10 +281,14 @@ impl Keywords {
         tokens: impl Iterator<Item = &'a str>,
         explicit: bool,
     ) -> Match {
-        let target: BTreeSet<_> = tokens.collect();
+        let mut target: Vec<&str> = tokens.collect();
+        target.sort_unstable();
+        target.dedup();
         let mut best = Match::default();
         for ((phrase, words), weight) in self.0.iter().zip([1.0, 0.62, 0.40, 0.28]) {
-            let mut shared = words.iter().filter(|word| target.contains(word.as_str()));
+            let mut shared = words
+                .iter()
+                .filter(|word| target.binary_search(&word.as_str()).is_ok());
             let Some(first) = shared.next() else { continue };
             let count = 1 + shared.count();
             if count == 1

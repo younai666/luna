@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use chrono::{FixedOffset, TimeDelta};
@@ -190,8 +191,54 @@ impl Store {
         request: Option<u32>,
         deadline: Option<Instant>,
     ) -> DbResult<DialogueContext> {
+        let (output, ()) = self.recall_with_snapshot(
+            card,
+            conversation,
+            start,
+            today,
+            query,
+            request,
+            deadline,
+            |_| Ok(()),
+        )?;
+        Ok(output)
+    }
+
+    /// Runs DM recall and an optional caller read inside a single SQLite
+    /// connection lease and consistent read snapshot transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn recall_with_snapshot<T>(
+        &self,
+        card: &str,
+        conversation: Option<&str>,
+        start: u32,
+        today: &str,
+        query: &RecallQuery,
+        request: Option<u32>,
+        deadline: Option<Instant>,
+        extra: impl FnOnce(&Connection) -> DbResult<T>,
+    ) -> DbResult<(DialogueContext, T)> {
         let mut conn = self.connect(deadline)?;
         let tx = conn.transaction()?;
+        let output = self.recall_in_tx(&tx, card, conversation, start, today, query)?;
+        let side = extra(&tx)?;
+        tx.commit()?;
+        if request_tasks::cancelled(request) {
+            return Err("请求已取消".into());
+        }
+        Ok((output, side))
+    }
+
+    fn recall_in_tx(
+        &self,
+        tx: &Connection,
+        card: &str,
+        conversation: Option<&str>,
+        start: u32,
+        today: &str,
+        query: &RecallQuery,
+    ) -> DbResult<DialogueContext> {
+        let mut group_names = HashMap::<String, String>::new();
         let role: Option<(i64, i64, bool)> = tx
             .prepare_cached("SELECT cleared_at_ms,epoch,deleted FROM role_memory WHERE card_id=?1")?
             .query_row([card], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -200,8 +247,8 @@ impl Store {
             return Ok(DialogueContext::default());
         }
         let cutoff = role.map_or(0, |(cutoff, _, _)| cutoff);
-        let (mut recent_group, ambient_group) = recent_group_updates(&tx, card, query, cutoff)?;
-        recent_group.extend(social::moments(&tx, card, query, cutoff)?);
+        let (mut recent_group, ambient_group) = recent_group_updates(tx, card, query, cutoff)?;
+        recent_group.extend(social::moments(tx, card, query, cutoff)?);
         let Some((cutoff, epoch, _)) = role else {
             return Ok(DialogueContext {
                 recent_background: recent_group,
@@ -209,23 +256,23 @@ impl Store {
                 ..DialogueContext::default()
             });
         };
-        let activity = Activity::read(&tx, card, today)?;
+        let activity = Activity::read(tx, card, today)?;
         let mut continuity =
-            super::continuity::current(&tx, card, today, query.before_ms, &activity)?;
+            super::continuity::current(tx, card, today, query.before_ms, &activity)?;
         let represented = std::mem::take(&mut continuity.note_ids);
         let mut output = DialogueContext {
             recent_background: continuity.lines(),
             ambient_group,
-            impression: clean(&impression(&tx, card, today, &activity)?, IMPRESSION_LIMIT),
+            impression: clean(&impression(tx, card, today, &activity)?, IMPRESSION_LIMIT),
             learned_expressions: if !query.explicit {
-                self.select_expressions(&tx, super::ExpressionScope::Dm, card, &query.raw_text)?
+                self.select_expressions(tx, super::ExpressionScope::Dm, card, &query.raw_text)?
             } else {
                 Vec::new()
             },
             ..DialogueContext::default()
         };
         output.recent_background.extend(super::continuity::previous(
-            &tx,
+            tx,
             card,
             today,
             cutoff,
@@ -243,12 +290,12 @@ impl Store {
         let current = if conversation.is_empty() {
             None
         } else {
-            history(&tx, conversation)?
+            history(tx, conversation)?
         }
         .filter(|old| old.card == card && !old.deleted);
         if let Some(old) = &current {
             for thread in visible_threads(
-                &tx,
+                tx,
                 conversation,
                 &old.summary,
                 start.min(old.retained),
@@ -263,7 +310,7 @@ impl Store {
                 });
             }
             output.recent_background.extend(
-                recent_states(&tx, card, Some(conversation), query.before_ms)?
+                recent_states(tx, card, Some(conversation), query.before_ms)?
                     .into_iter()
                     .map(|state| format!("用户近况：{}", clean(&state.text, 180))),
             );
@@ -271,7 +318,7 @@ impl Store {
         output.recent_background.extend(recent_group);
         if let Some(intent) = query.history {
             output.dialogue_quotes = timeline_quotes(
-                &tx,
+                tx,
                 &Timeline {
                     card,
                     conversation,
@@ -290,12 +337,17 @@ impl Store {
                 .map_or(0, |quotes| quotes.lines.len());
         let mut seen = BTreeSet::new();
         let expression = query.keywords.expression();
-        let visible = visible_note("?3");
+        static PINS_SQL: LazyLock<String> = LazyLock::new(|| {
+            let visible = visible_note("?3");
+            format!(
+                "SELECT {ROW_FIELDS} FROM memories m
+                 WHERE card_id=?1 AND pinned=1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                 AND {visible}
+                 ORDER BY importance DESC,updated_at_ms DESC LIMIT ?4"
+            )
+        });
         if !query.explicit {
-            let mut pins = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
-                WHERE card_id=?1 AND pinned=1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
-                AND {visible}
-                ORDER BY importance DESC,updated_at_ms DESC LIMIT ?4"))?;
+            let mut pins = tx.prepare_cached(&PINS_SQL)?;
             let pin_count = if expression.is_empty() {
                 slots
             } else {
@@ -313,7 +365,8 @@ impl Store {
                     continue;
                 }
                 add_dm_memory(
-                    &tx,
+                    tx,
+                    &mut group_names,
                     &mut output.observations,
                     &mut seen,
                     &note,
@@ -325,7 +378,7 @@ impl Store {
         if query.explicit && !expression.is_empty() && output.dialogue_quotes.is_none() {
             if let Some(old) = current {
                 earlier_words(
-                    &tx,
+                    tx,
                     &scope,
                     start.min(old.ready),
                     query,
@@ -336,7 +389,7 @@ impl Store {
             }
             if output.earlier_user_words.is_empty() {
                 search_history(
-                    &tx,
+                    tx,
                     &scope,
                     query,
                     &mut output.earlier_user_words,
@@ -349,12 +402,13 @@ impl Store {
         let prior = output.observations.len();
 
         if !expression.is_empty() && prior < limit {
-            let ranked = direct(&tx, &scope, &expression, query, &activity)?;
+            let ranked = direct(tx, &scope, &expression, query, &activity)?;
             let score_floor = ranked.first().map_or(0.0, |rank| rank.score * 0.56);
             let seed = ranked.first().map(|hit| &hit.note);
             for hit in ranked.iter().take_while(|hit| hit.score >= score_floor) {
                 if represented.contains(&hit.note.id) || !add_dm_memory(
-                    &tx,
+                    tx,
+                    &mut group_names,
                     &mut output.observations,
                     &mut seen,
                     &hit.note,
@@ -368,10 +422,11 @@ impl Store {
                 }
             }
             if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
-                if let Some(note) = associated(&tx, &scope, seed, &activity, &seen, query)? {
+                if let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)? {
                     if self.allow_association(card, epoch, &seed.topic) {
                         add_dm_memory(
-                            &tx,
+                            tx,
+                            &mut group_names,
                             &mut output.observations,
                             &mut seen,
                             &note,
@@ -383,10 +438,16 @@ impl Store {
             }
         }
         if output.observations.len() == prior && query.recent {
-            let mut recent = tx.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m
-                WHERE card_id=?1 AND (origin=2 OR kind=2) AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
-                AND {visible}
-                ORDER BY updated_at_ms DESC LIMIT ?4"))?;
+            static RECENT_SQL: LazyLock<String> = LazyLock::new(|| {
+                let visible = visible_note("?3");
+                format!(
+                    "SELECT {ROW_FIELDS} FROM memories m
+                     WHERE card_id=?1 AND (origin=2 OR kind=2) AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                     AND {visible}
+                     ORDER BY updated_at_ms DESC LIMIT ?4"
+                )
+            });
+            let mut recent = tx.prepare_cached(&RECENT_SQL)?;
             let remaining = limit.saturating_sub(prior).min(2);
             for row in recent.query_map(
                 params![card, today, query.before_ms, remaining + represented.len()],
@@ -400,7 +461,8 @@ impl Store {
                     continue;
                 }
                 add_dm_memory(
-                    &tx,
+                    tx,
+                    &mut group_names,
                     &mut output.observations,
                     &mut seen,
                     &note,
@@ -411,17 +473,13 @@ impl Store {
         }
         if !query.explicit && prior == output.observations.len() && !expression.is_empty() {
             search_history(
-                &tx,
+                tx,
                 &scope,
                 query,
                 &mut output.earlier_user_words,
                 &mut seen,
                 slots.saturating_sub(prior).min(2),
             )?;
-        }
-        tx.commit()?;
-        if request_tasks::cancelled(request) {
-            return Err("请求已取消".into());
         }
         Ok(output)
     }
@@ -439,16 +497,21 @@ fn direct(
     query: &RecallQuery,
     activity: &Activity,
 ) -> DbResult<Vec<Hit>> {
-    let visible = visible_note("?3");
-    let mut statement = conn.prepare_cached(&format!(
-        "SELECT {ROW_FIELDS}
-        FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
-        WHERE memory_fts MATCH ?1 AND m.card_id=?2 AND m.retired=0 AND m.archived=0
-        AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
-        ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
-    ))?;
-    let mut hits = Vec::new();
+    static DIRECT_SQL: LazyLock<String> = LazyLock::new(|| {
+        let visible = visible_note("?3");
+        format!(
+            "SELECT {ROW_FIELDS}
+            FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
+            WHERE memory_fts MATCH ?1 AND m.card_id=?2 AND m.retired=0 AND m.archived=0
+            AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
+            ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
+        )
+    });
+    let mut statement = conn.prepare_cached(&DIRECT_SQL)?;
     let current = Keywords::new([query.raw_text.chars().take(950).collect()]);
+    let query_terms: BTreeSet<&str> = query.keywords.query_terms().into_iter().collect();
+    let mut candidates = Vec::new();
+    let mut entity_ids = Vec::new();
     for row in statement.query_map(
         params![expression, scope.card, query.before_ms, scope.today],
         Memory::read,
@@ -459,12 +522,51 @@ fn direct(
             note.terms.split_ascii_whitespace(),
             query.explicit,
         );
-        if matched.relevance > 0.0 && !pure_tag_allowed(conn, scope.card, &note, query)? {
+        let needs_entity_check = matched.relevance > 0.0
+            && query.keywords.grade(&note.content, query.explicit).relevance <= 0.0
+            && {
+                let core_text = format!("{} {} {}", note.topic, note.subject, note.content);
+                query.keywords.grade(&core_text, query.explicit).relevance <= 0.0
+            };
+        if needs_entity_check && !query_terms.is_empty() {
+            entity_ids.push(note.id.clone());
+        }
+        candidates.push((note, matched, needs_entity_check));
+    }
+    let mut entities_by_note: HashMap<String, Vec<String>> = HashMap::new();
+    if !entity_ids.is_empty() {
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.note_id,e.entity FROM json_each(?2) ids
+             JOIN memory_entities e ON e.card_id=?1 AND e.note_id=ids.value",
+        )?;
+        let rows = stmt.query_map(
+            params![scope.card, serde_json::to_string(&entity_ids)?],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        for row in rows {
+            let (note_id, entity) = row?;
+            entities_by_note.entry(note_id).or_default().push(entity);
+        }
+    }
+    let normalized_raw = if !entity_ids.is_empty() {
+        normalize(&query.raw_text)
+    } else {
+        String::new()
+    };
+    let mut hits = Vec::with_capacity(candidates.len());
+    for (note, mut matched, needs_entity_check) in candidates {
+        if needs_entity_check
+            && !pure_tag_allowed_cached(
+                entities_by_note.get(&note.id).map(Vec::as_slice),
+                &note,
+                &query_terms,
+                &normalized_raw,
+            )
+        {
             continue;
         }
         // Prefer a distinctive new topic without suppressing short followups or
         // changing the group director’s explicit quotation/peer anchors.
-        let mut matched = matched;
         if current.grade(&note.content, query.explicit).precise {
             matched.relevance *= 1.35;
         }
@@ -474,31 +576,24 @@ fn direct(
     Ok(hits)
 }
 
-fn pure_tag_allowed(
-    conn: &Connection,
-    card: &str,
+fn pure_tag_allowed_cached(
+    entities: Option<&[String]>,
     note: &Memory,
-    query: &RecallQuery,
-) -> DbResult<bool> {
-    let core_text = format!("{} {} {}", note.topic, note.subject, note.content);
-    if query.keywords.grade(&core_text, query.explicit).relevance > 0.0 {
-        return Ok(true);
-    }
-    let query_terms: BTreeSet<&str> = query.keywords.query_terms().into_iter().collect();
+    query_terms: &BTreeSet<&str>,
+    normalized_raw: &str,
+) -> bool {
     if query_terms.is_empty() {
-        return Ok(false);
+        return false;
     }
-    let mut stmt = conn.prepare_cached(
-        "SELECT entity FROM memory_entities WHERE card_id=?1 AND note_id=?2",
-    )?;
-    for entity in stmt.query_map(params![card, note.id], |row| row.get::<_, String>(0))? {
-        let entity = entity?;
-        if !super::terms::terms(&entity)
-            .iter()
-            .all(|t| !query_terms.contains(t.as_str()))
-            || normalize(&query.raw_text).contains(&entity)
-        {
-            return Ok(true);
+    if let Some(entities) = entities {
+        for entity in entities {
+            if !super::terms::terms(entity)
+                .iter()
+                .all(|t| !query_terms.contains(t.as_str()))
+                || normalized_raw.contains(entity.as_str())
+            {
+                return true;
+            }
         }
     }
     if !note.tags.is_empty() {
@@ -510,26 +605,26 @@ fn pure_tag_allowed(
                 continue;
             }
             let high_distinction = (tag.is_ascii() && tag.len() >= 4)
-                || (tag.chars().count() >= 4 && normalize(&query.raw_text).contains(&normalize(tag)));
+                || (tag.chars().count() >= 4 && normalized_raw.contains(&normalize(tag)));
             if high_distinction {
-                return Ok(true);
+                return true;
             }
             matched_tags += 1;
             if matched_tags >= 2 {
-                return Ok(true);
+                return true;
             }
         }
-        return Ok(false);
+        return false;
     }
     let matched_terms = note
         .terms
         .split_ascii_whitespace()
         .filter(|term| query_terms.contains(term))
         .collect::<BTreeSet<_>>();
-    Ok(matched_terms.len() >= 2
+    matched_terms.len() >= 2
         || matched_terms
             .iter()
-            .any(|term| term.is_ascii() && term.len() >= 4))
+            .any(|term| term.is_ascii() && term.len() >= 4)
 }
 
 fn rank_hit(note: Memory, matched: Match, activity: &Activity, query: &RecallQuery) -> Option<Hit> {
@@ -570,19 +665,36 @@ fn associated(
     seen: &BTreeSet<String>,
     query: &RecallQuery,
 ) -> DbResult<Option<Memory>> {
-    let visible = visible_note("?3");
-    let kind_filter = if seed.kind == 2 {
-        ""
+    static ALL_SQL: LazyLock<String> = LazyLock::new(|| {
+        let visible = visible_note("?3");
+        format!(
+            "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
+             AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 AND (m.expires_on IS NULL OR m.expires_on>=?4)
+             AND {visible}
+             AND (m.topic=?5 OR m.note_id IN (
+                 SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
+                 WHERE a.card_id=?1 AND a.note_id=?2))
+             ORDER BY m.importance+m.emotion DESC,m.updated_at_ms DESC LIMIT 8"
+        )
+    });
+    static NON_SELF_SQL: LazyLock<String> = LazyLock::new(|| {
+        let visible = visible_note("?3");
+        format!(
+            "SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
+             AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 AND m.kind IN (0,1) AND (m.expires_on IS NULL OR m.expires_on>=?4)
+             AND {visible}
+             AND (m.topic=?5 OR m.note_id IN (
+                 SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
+                 WHERE a.card_id=?1 AND a.note_id=?2))
+             ORDER BY m.importance+m.emotion DESC,m.updated_at_ms DESC LIMIT 8"
+        )
+    });
+    let sql = if seed.kind == 2 {
+        &*ALL_SQL
     } else {
-        "AND m.kind IN (0,1)"
+        &*NON_SELF_SQL
     };
-    let mut related = conn.prepare_cached(&format!("SELECT {ROW_FIELDS} FROM memories m WHERE m.card_id=?1
-        AND m.note_id<>?2 AND m.archived=0 AND m.retired=0 {kind_filter} AND (m.expires_on IS NULL OR m.expires_on>=?4)
-        AND {visible}
-        AND (m.topic=?5 OR m.note_id IN (
-            SELECT b.note_id FROM memory_entities a JOIN memory_entities b USING(card_id,entity)
-            WHERE a.card_id=?1 AND a.note_id=?2))
-        ORDER BY m.importance+m.emotion DESC,m.updated_at_ms DESC LIMIT 8"))?;
+    let mut related = conn.prepare_cached(sql)?;
     for row in related.query_map(
         params![
             scope.card,
@@ -624,14 +736,17 @@ pub(super) fn delivered_access(
     if expression.is_empty() {
         return Ok(());
     }
-    let visible = visible_note("?3");
-    let mut stmt = db.prepare_cached(&format!(
-        "SELECT {ROW_FIELDS} FROM memory_fts
-        JOIN memories m ON m.row_id=memory_fts.rowid WHERE memory_fts MATCH ?1
-        AND m.card_id=?2 AND m.updated_at_ms<?3 AND m.pinned=0 AND m.retired=0 AND m.archived=0
-        AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
-        ORDER BY rank LIMIT 8"
-    ))?;
+    static ACCESS_SQL: LazyLock<String> = LazyLock::new(|| {
+        let visible = visible_note("?3");
+        format!(
+            "SELECT {ROW_FIELDS} FROM memory_fts
+             JOIN memories m ON m.row_id=memory_fts.rowid WHERE memory_fts MATCH ?1
+             AND m.card_id=?2 AND m.updated_at_ms<?3 AND m.pinned=0 AND m.retired=0 AND m.archived=0
+             AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
+             ORDER BY rank LIMIT 8"
+        )
+    });
+    let mut stmt = db.prepare_cached(&ACCESS_SQL)?;
     let rows = stmt.query_map(params![expression, card, at, today], Memory::read)?;
     for row in rows {
         let note = row?;
@@ -786,6 +901,7 @@ fn add(output: &mut Vec<String>, seen: &mut BTreeSet<String>, text: &str) -> boo
 
 fn add_dm_memory(
     conn: &Connection,
+    group_names: &mut HashMap<String, String>,
     output: &mut Vec<String>,
     seen: &mut BTreeSet<String>,
     note: &Memory,
@@ -795,11 +911,19 @@ fn add_dm_memory(
     if !add_memory(output, seen, note, activity, today) {
         return Ok(false);
     }
-    if let Some(label) = source_citation(conn, &note.source_scope)? {
-        output
-            .last_mut()
-            .unwrap()
-            .insert_str(0, &format!("{label} "));
+    if let Some(group) = note.source_scope.strip_prefix("group:") {
+        let label = match group_names.get(group) {
+            Some(cached) => cached.as_str(),
+            None => {
+                let name: Option<String> = conn
+                    .prepare_cached("SELECT name FROM chat_groups WHERE group_id=?1")?
+                    .query_row([group], |r| r.get(0))
+                    .optional()?;
+                let formatted = group_citation(name.as_deref().unwrap_or_default());
+                group_names.entry(group.to_owned()).or_insert(formatted).as_str()
+            }
+        };
+        output.last_mut().unwrap().insert_str(0, &format!("{label} "));
     }
     Ok(true)
 }

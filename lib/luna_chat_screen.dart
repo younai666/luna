@@ -328,8 +328,8 @@ class _LunaChatScreenState extends State<LunaChatScreen>
 
   @override
   Widget build(BuildContext context) {
-    final EdgeInsets safePadding = MediaQuery.paddingOf(context);
-    final double topButtonTop = safePadding.top + _topVerticalOffset;
+    final double safeTop = MediaQuery.viewPaddingOf(context).top;
+    final double topButtonTop = safeTop + _topVerticalOffset;
     final replySource = _renderedReplySource = _replySource;
     final canSend = _renderedCanSend = _canSend;
     final photos = _renderedPhotos = _composerPhotos;

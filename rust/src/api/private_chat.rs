@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -188,7 +189,76 @@ pub struct PrivateChatBatchDto {
 
 #[frb(opaque)]
 pub struct PrivateChatDatabase {
+    path: PathBuf,
     connection: Mutex<Connection>,
+    readers: Mutex<Vec<Connection>>,
+}
+
+#[cfg_attr(frb_expand, frb(ignore))]
+mod pool {
+    use super::*;
+
+    pub(super) struct ReadLease<'a> {
+        connection: Option<Connection>,
+        readers: &'a Mutex<Vec<Connection>>,
+    }
+
+    impl Deref for ReadLease<'_> {
+        type Target = Connection;
+
+        fn deref(&self) -> &Connection {
+            self.connection.as_ref().expect("leased private chat reader")
+        }
+    }
+
+    impl DerefMut for ReadLease<'_> {
+        fn deref_mut(&mut self) -> &mut Connection {
+            self.connection.as_mut().expect("leased private chat reader")
+        }
+    }
+
+    impl Drop for ReadLease<'_> {
+        fn drop(&mut self) {
+            let connection = self.connection.take().expect("leased private chat reader");
+            let mut pool = self.readers.lock().expect("private chat reader pool");
+            if connection.is_autocommit() && pool.len() < 4 {
+                pool.push(connection);
+            }
+        }
+    }
+
+    pub(super) fn configure_read_pragmas(db: &Connection) -> DbResult<()> {
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(
+            "PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -8000;
+             PRAGMA mmap_size = 67108864;",
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn open_reader(path: &Path) -> DbResult<Connection> {
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        configure_read_pragmas(&connection)?;
+        Ok(connection)
+    }
+
+    impl PrivateChatDatabase {
+        pub(super) fn lease_reader(&self) -> DbResult<ReadLease<'_>> {
+            let idle = self.readers.lock().expect("private chat reader pool").pop();
+            let connection = match idle {
+                Some(connection) => connection,
+                None => open_reader(&self.path)?,
+            };
+            Ok(ReadLease {
+                connection: Some(connection),
+                readers: &self.readers,
+            })
+        }
+    }
 }
 
 pub fn open_private_chat_database(data_dir: String) -> Result<PrivateChatDatabase, String> {
@@ -205,9 +275,12 @@ pub(crate) fn observer_reply_targets(
     if ids.is_empty() || !path.try_exists()? {
         return Ok(BTreeMap::new());
     }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    let mut query = db.prepare(
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    pool::configure_read_pragmas(&db)?;
+    let mut query = db.prepare_cached(
         "SELECT m.id,json_extract(m.payload,'$.replyToMessageId')
          FROM json_each(?2) ids JOIN private_chat_messages m
             ON m.conversation_id=?1 AND m.id=ids.value
@@ -222,19 +295,30 @@ pub(crate) fn observer_reply_targets(
 impl PrivateChatDatabase {
     fn open(root: &Path) -> DbResult<Self> {
         fs::create_dir_all(root)?;
-        let mut db = Connection::open(root.join("private_chat.sqlite3"))?;
+        let path = root.join("private_chat.sqlite3");
+        let mut db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
-            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;",
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -8000;
+             PRAGMA mmap_size = 67108864;",
         )?;
         legacy::initialize(&mut db, root)?;
+        let reader = pool::open_reader(&path)?;
         Ok(Self {
+            path,
             connection: Mutex::new(db),
+            readers: Mutex::new(vec![reader]),
         })
     }
 
     pub fn catalog(&self) -> Result<PrivateChatCatalogDto, String> {
-        let mut db = self.connection.lock().expect("private chat connection");
+        let mut db = self
+            .lease_reader()
+            .map_err(|error| format!("无法读取单聊会话：{error}"))?;
         read_catalog(&mut db).map_err(|error| format!("无法读取单聊会话：{error}"))
     }
 
@@ -244,7 +328,9 @@ impl PrivateChatDatabase {
         before: Option<i64>,
         limit: u32,
     ) -> Result<PrivateChatPageDto, String> {
-        let db = self.connection.lock().expect("private chat connection");
+        let db = self
+            .lease_reader()
+            .map_err(|error| format!("无法读取单聊消息：{error}"))?;
         read_page(&db, &conversation_id, before, limit)
             .map_err(|error| format!("无法读取单聊消息：{error}"))
     }
@@ -252,21 +338,24 @@ impl PrivateChatDatabase {
     /// Use the order index and the sparse exception index. Do not decode the
     /// transcript just to translate a memory checkpoint into page coordinates.
     pub fn history_prefix(&self, conversation_id: String, before: i64) -> Result<PrivateChatPrefixDto, String> {
-        let db = self.connection.lock().expect("private chat connection");
+        let db = self
+            .lease_reader()
+            .map_err(|e| format!("无法读取单聊索引位置：{e}"))?;
         let read = || -> rusqlite::Result<PrivateChatPrefixDto> {
-            let mut indexed_rows: u32 = db.query_row(
-                // Call records are UI-only. Narrow the JSON reads to the call ID
-                // range of the primary key; the normal count stays index-only.
-                "SELECT count(*) - (SELECT count(*) FROM private_chat_messages
-                    WHERE conversation_id=?1 AND id GLOB 'call_*' AND position<?2
-                    AND id=json_extract(payload,'$.callId'))
-                 FROM private_chat_messages WHERE conversation_id=?1 AND position<?2",
-                params![conversation_id, before], |r| r.get(0),
-            )?;
+            let mut indexed_rows: u32 = db
+                .prepare_cached(
+                    // Call records are UI-only. Scan the covering partial index so
+                    // neither count needs JSON parsing at read time.
+                    "SELECT count(*) - (SELECT count(*) FROM private_chat_messages INDEXED BY private_chat_call_records
+                        WHERE conversation_id=?1 AND id GLOB 'call_*' AND position<?2
+                        AND id=json_extract(payload,'$.callId'))
+                     FROM private_chat_messages WHERE conversation_id=?1 AND position<?2",
+                )?
+                .query_row(params![conversation_id, before], |r| r.get(0))?;
             let mut stmt = db.prepare_cached(
                 "SELECT id, json_extract(payload,'$.replyTurnId') IS NOT NULL
                     AND lower(json_extract(payload,'$.sender'))='ai', json_extract(payload,'$.recall') IS NOT NULL
-                 FROM private_chat_messages INDEXED BY private_chat_memory_exceptions
+                 FROM private_chat_messages INDEXED BY private_chat_memory_exceptions_cov
                  WHERE conversation_id=?1 AND position<?2 AND
                     (json_extract(payload,'$.recall') IS NOT NULL OR json_extract(payload,'$.replyTurnId') IS NOT NULL)
                  ORDER BY position",
@@ -286,7 +375,9 @@ impl PrivateChatDatabase {
     }
 
     pub fn quote_sources(&self, conversation_id: String, ids: Vec<String>, before: i64) -> Result<Vec<PrivateChatMessageDto>, String> {
-        let db = self.connection.lock().expect("private chat connection");
+        let db = self
+            .lease_reader()
+            .map_err(|e| format!("无法读取单聊引用：{e}"))?;
         let read = || -> DbResult<Vec<PrivateChatMessageDto>> {
             let mut stmt = db.prepare_cached(
                 "SELECT m.payload FROM json_each(?2) ids CROSS JOIN private_chat_messages m
@@ -304,7 +395,9 @@ impl PrivateChatDatabase {
         conversation_id: String,
         id: String,
     ) -> Result<Vec<PrivateChatMessageDto>, String> {
-        let db = self.connection.lock().expect("private chat connection");
+        let db = self
+            .lease_reader()
+            .map_err(|e| format!("无法读取来源：{e}"))?;
         let read = || -> DbResult<Vec<PrivateChatMessageDto>> {
             let mut q=db.prepare_cached("WITH anchor AS (SELECT position FROM private_chat_messages
                 WHERE conversation_id=?1 AND id=?2 AND deferred=0 AND json_extract(payload,'$.recall') IS NULL),
@@ -320,14 +413,15 @@ impl PrivateChatDatabase {
     }
 
     pub fn has_quote(&self, conversation_id: String, id: String) -> Result<bool, String> {
-        let db = self.connection.lock().expect("private chat connection");
-        db.query_row(
+        let db = self
+            .lease_reader()
+            .map_err(|error| format!("无法读取单聊引用：{error}"))?;
+        db.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM private_chat_messages
              WHERE conversation_id = ?1 AND id = ?2 AND deferred = 0
              AND json_extract(payload, '$.recall') IS NULL)",
-            params![conversation_id, id],
-            |row| row.get(0),
         )
+        .and_then(|mut stmt| stmt.query_row(params![conversation_id, id], |row| row.get(0)))
         .map_err(|error| format!("无法读取单聊引用：{error}"))
     }
 
@@ -337,7 +431,9 @@ impl PrivateChatDatabase {
     }
 
     pub fn composer_drafts(&self) -> Result<Vec<PrivateChatComposerDraftDto>, String> {
-        let db = self.connection.lock().expect("private chat connection");
+        let db = self
+            .lease_reader()
+            .map_err(|error| format!("无法读取单聊草稿：{error}"))?;
         read_composer_drafts(&db).map_err(|error| format!("无法读取单聊草稿：{error}"))
     }
 
@@ -349,11 +445,13 @@ impl PrivateChatDatabase {
         let mut db = self.connection.lock().expect("private chat connection");
         let save = || -> DbResult<()> {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for scope in deleted_scopes {
-                tx.execute(
+            if !deleted_scopes.is_empty() {
+                let mut del = tx.prepare_cached(
                     "DELETE FROM private_chat_composer_drafts WHERE scope = ?1",
-                    [scope],
                 )?;
+                for scope in deleted_scopes {
+                    del.execute([scope])?;
+                }
             }
             write_composer_drafts(&tx, drafts)?;
             tx.commit()?;
@@ -405,18 +503,23 @@ fn write_composer_drafts(
 
 fn read_catalog(db: &mut Connection) -> DbResult<PrivateChatCatalogDto> {
     let tx = db.transaction()?;
-    let conversations = {
+    let mut conversations = {
         let mut stmt = tx.prepare_cached(
             "SELECT id, card_id, title, pinned, archived, unread_count,
                 (SELECT payload FROM private_chat_messages
                  WHERE conversation_id = c.id AND deferred = 0 ORDER BY position DESC LIMIT 1),
-                (SELECT sent_at_ms FROM private_chat_messages
-                 WHERE conversation_id = c.id AND deferred = 0 AND sent_at_ms > 0
-                 ORDER BY position DESC LIMIT 1),
                 EXISTS(SELECT 1 FROM private_chat_messages WHERE conversation_id = c.id AND deferred = 1)
              FROM private_chat_conversations c ORDER BY list_order",
         )?;
         let rows = stmt.query_map([], |row| {
+            let latest = row
+                .get::<_, Option<String>>(6)?
+                .map(decode_payload)
+                .transpose()?;
+            let last_at_ms = latest
+                .as_ref()
+                .and_then(|msg| msg.sent_at_ms)
+                .filter(|ms| *ms > 0);
             Ok(PrivateChatHeadDto {
                 conversation: PrivateChatConversationDto {
                     id: row.get(0)?,
@@ -426,29 +529,44 @@ fn read_catalog(db: &mut Connection) -> DbResult<PrivateChatCatalogDto> {
                     archived: row.get(4)?,
                     unread_count: row.get(5)?,
                 },
-                latest: row
-                    .get::<_, Option<String>>(6)?
-                    .map(decode_payload)
-                    .transpose()?,
-                last_at_ms: row.get(7)?,
-                has_deferred_reply: row.get(8)?,
+                latest,
+                last_at_ms,
+                has_deferred_reply: row.get(7)?,
             })
         })?;
-        rows.collect::<rusqlite::Result<_>>()?
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
-    let state = tx.query_row(
-        "SELECT active_conversation_id, conversation_seq, message_seq, unique_message_ids
-         FROM private_chat_state WHERE singleton = 1",
-        [],
-        |row| {
+    {
+        let mut fallback_time = None;
+        for head in &mut conversations {
+            if head.latest.is_some() && head.last_at_ms.is_none() {
+                let stmt = match fallback_time.as_mut() {
+                    Some(stmt) => stmt,
+                    None => fallback_time.insert(tx.prepare_cached(
+                        "SELECT sent_at_ms FROM private_chat_messages
+                         WHERE conversation_id = ?1 AND deferred = 0 AND sent_at_ms > 0
+                         ORDER BY position DESC LIMIT 1",
+                    )?),
+                };
+                head.last_at_ms = stmt
+                    .query_row([&head.conversation.id], |row| row.get(0))
+                    .optional()?;
+            }
+        }
+    }
+    let state = tx
+        .prepare_cached(
+            "SELECT active_conversation_id, conversation_seq, message_seq, unique_message_ids
+             FROM private_chat_state WHERE singleton = 1",
+        )?
+        .query_row([], |row| {
             Ok(PrivateChatStateDto {
                 active_conversation_id: row.get(0)?,
                 conversation_seq: row.get(1)?,
                 message_seq: row.get(2)?,
                 unique_message_ids: row.get(3)?,
             })
-        },
-    )?;
+        })?;
     let sent_drafts = {
         let mut stmt = tx.prepare_cached("SELECT scope, revision FROM private_chat_sent_drafts")?;
         let rows = stmt.query_map([], |row| {
@@ -487,7 +605,7 @@ fn read_page(
     before: Option<i64>,
     limit: u32,
 ) -> DbResult<PrivateChatPageDto> {
-    let limit = limit.clamp(1, 512) as usize;
+    let limit = limit.clamp(1, 4096) as usize;
     let mut stmt = db.prepare_cached(
         "SELECT position, payload FROM private_chat_messages
          WHERE conversation_id = ?1 AND position < ?2 ORDER BY position DESC LIMIT ?3",
@@ -497,7 +615,7 @@ fn read_page(
         before.unwrap_or(i64::MAX),
         limit + 1
     ])?;
-    let mut messages = Vec::new();
+    let mut messages = Vec::with_capacity(limit);
     let mut oldest = None;
     while messages.len() < limit {
         let Some(row) = rows.next()? else { break };
@@ -514,18 +632,29 @@ fn read_page(
 
 fn apply_batch(db: &mut Connection, batch: PrivateChatBatchDto) -> DbResult<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for id in batch.deleted_ids {
-        tx.execute("DELETE FROM private_chat_conversations WHERE id = ?1", [id])?;
+    if !batch.deleted_ids.is_empty() {
+        let mut del = tx.prepare_cached("DELETE FROM private_chat_conversations WHERE id = ?1")?;
+        for id in batch.deleted_ids {
+            del.execute([id])?;
+        }
     }
-    for conversation in batch.conversations {
-        tx.execute(
+    if !batch.conversations.is_empty() {
+        let mut upsert = tx.prepare_cached(
             "INSERT INTO private_chat_conversations(id, card_id, title, pinned, archived, unread_count, list_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT coalesce(min(list_order), 1) - 1 FROM private_chat_conversations))
              ON CONFLICT(id) DO UPDATE SET card_id = excluded.card_id, title = excluded.title,
                  pinned = excluded.pinned, archived = excluded.archived, unread_count = excluded.unread_count",
-            params![conversation.id, conversation.card_id, conversation.title, conversation.pinned,
-                conversation.archived, conversation.unread_count],
         )?;
+        for conversation in batch.conversations {
+            upsert.execute(params![
+                conversation.id,
+                conversation.card_id,
+                conversation.title,
+                conversation.pinned,
+                conversation.archived,
+                conversation.unread_count
+            ])?;
+        }
     }
     for edit in batch.edits {
         apply_edit(&tx, edit)?;
@@ -533,20 +662,20 @@ fn apply_batch(db: &mut Connection, batch: PrivateChatBatchDto) -> DbResult<()> 
     if let Some(state) = batch.state {
         write_state(&tx, &state)?;
     }
-    for draft in batch.drafts {
-        match draft.revision {
-            Some(revision) => {
-                tx.execute(
-                    "INSERT INTO private_chat_sent_drafts(scope, revision) VALUES (?1, ?2)
-                     ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision",
-                    params![draft.scope, revision],
-                )?;
-            }
-            None => {
-                tx.execute(
-                    "DELETE FROM private_chat_sent_drafts WHERE scope = ?1",
-                    [draft.scope],
-                )?;
+    if !batch.drafts.is_empty() {
+        let mut upsert = tx.prepare_cached(
+            "INSERT INTO private_chat_sent_drafts(scope, revision) VALUES (?1, ?2)
+             ON CONFLICT(scope) DO UPDATE SET revision = excluded.revision",
+        )?;
+        let mut del = tx.prepare_cached("DELETE FROM private_chat_sent_drafts WHERE scope = ?1")?;
+        for draft in batch.drafts {
+            match draft.revision {
+                Some(revision) => {
+                    upsert.execute(params![draft.scope, revision])?;
+                }
+                None => {
+                    del.execute([draft.scope])?;
+                }
             }
         }
     }
@@ -555,22 +684,22 @@ fn apply_batch(db: &mut Connection, batch: PrivateChatBatchDto) -> DbResult<()> 
 }
 
 fn write_state(db: &Connection, state: &PrivateChatStateDto) -> DbResult<()> {
-    db.execute(
+    db.prepare_cached(
         "UPDATE private_chat_state SET active_conversation_id = ?1, conversation_seq = ?2,
                  message_seq = ?3, unique_message_ids = ?4 WHERE singleton = 1",
-        params![
-            state.active_conversation_id,
-            state.conversation_seq,
-            state.message_seq,
-            state.unique_message_ids
-        ],
-    )?;
+    )?
+    .execute(params![
+        state.active_conversation_id,
+        state.conversation_seq,
+        state.message_seq,
+        state.unique_message_ids
+    ])?;
     Ok(())
 }
 
 fn apply_edit(db: &Connection, edit: PrivateChatEditDto) -> DbResult<()> {
     let chat = &edit.conversation_id;
-    {
+    if !edit.removed_ids.is_empty() {
         let mut delete = db.prepare_cached(
             "DELETE FROM private_chat_messages WHERE conversation_id = ?1 AND id = ?2",
         )?;
@@ -578,7 +707,7 @@ fn apply_edit(db: &Connection, edit: PrivateChatEditDto) -> DbResult<()> {
             delete.execute(params![chat, id])?;
         }
     }
-    {
+    if !edit.updates.is_empty() {
         let mut update = db.prepare_cached(
             "UPDATE private_chat_messages SET payload = ?3 WHERE conversation_id = ?1 AND id = ?2",
         )?;
@@ -588,36 +717,36 @@ fn apply_edit(db: &Connection, edit: PrivateChatEditDto) -> DbResult<()> {
             }
         }
     }
-    for run in edit.insertions {
-        let left = match run.after_id {
-            Some(id) => db.query_row(
-                "SELECT position FROM private_chat_messages WHERE conversation_id = ?1 AND id = ?2",
-                params![chat, id],
-                |row| row.get(0),
-            )?,
-            None => 0,
-        };
-        let right = db.query_row(
-            "SELECT min(position) FROM private_chat_messages WHERE conversation_id = ?1 AND position > ?2",
-            params![chat, left],
-            |row| row.get::<_, Option<i64>>(0),
+    if !edit.insertions.is_empty() {
+        let mut pos_by_id = db.prepare_cached(
+            "SELECT position FROM private_chat_messages WHERE conversation_id = ?1 AND id = ?2",
         )?;
-        let count = i64::try_from(run.messages.len())?;
-        let step = match right {
-            None => POSITION_STEP,
-            Some(right) if right - left > count => (right - left) / (count + 1),
-            Some(_) => {
-                // Reopen a gap only when insertions between the same neighbors
-                // have used up their spacing. Existing row payloads stay intact.
-                db.execute(
-                    "UPDATE private_chat_messages SET position = position + ?3
-                     WHERE conversation_id = ?1 AND position > ?2",
-                    params![chat, left, POSITION_STEP * count],
-                )?;
-                POSITION_STEP
-            }
-        };
-        insert_messages(db, chat, left, step, run.messages)?;
+        let mut next_pos = db.prepare_cached(
+            "SELECT min(position) FROM private_chat_messages WHERE conversation_id = ?1 AND position > ?2",
+        )?;
+        for run in edit.insertions {
+            let left = match run.after_id {
+                Some(id) => pos_by_id.query_row(params![chat, id], |row| row.get(0))?,
+                None => 0,
+            };
+            let right = next_pos.query_row(params![chat, left], |row| row.get::<_, Option<i64>>(0))?;
+            let count = i64::try_from(run.messages.len())?;
+            let step = match right {
+                None => POSITION_STEP,
+                Some(right) if right - left > count => (right - left) / (count + 1),
+                Some(_) => {
+                    // Reopen a gap only when insertions between the same neighbors
+                    // have used up their spacing. Existing row payloads stay intact.
+                    db.prepare_cached(
+                        "UPDATE private_chat_messages SET position = position + ?3
+                         WHERE conversation_id = ?1 AND position > ?2",
+                    )?
+                    .execute(params![chat, left, POSITION_STEP * count])?;
+                    POSITION_STEP
+                }
+            };
+            insert_messages(db, chat, left, step, run.messages)?;
+        }
     }
     Ok(())
 }

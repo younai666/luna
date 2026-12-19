@@ -80,33 +80,38 @@ class LunaStickerGrid extends StatelessWidget {
   final bool showContextMenu;
 
   @override
-  Widget build(BuildContext context) => GridView.builder(
-    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-      maxCrossAxisExtent: 82,
-      crossAxisSpacing: 9,
-      mainAxisSpacing: 9,
-    ),
-    itemCount: items.length + 1,
-    findChildIndexCallback: (key) {
-      if (key == addKey) return 0;
-      final index = items.indexWhere((item) => itemKey(item.stickerId) == key);
-      return index < 0 ? null : index + 1;
-    },
-    itemBuilder: (_, index) {
-      if (index == 0) return _AddStickerTile(key: addKey, onTap: onAdd);
-      final item = items[index - 1];
-      return _StickerTile(
-        key: itemKey(item.stickerId),
-        item: item,
-        index: index,
-        selected: selectedIds?.contains(item.stickerId),
-        onTap: onTap == null ? null : () => onTap!(item),
-        showContextMenu: showContextMenu,
-      );
-    },
-  );
+  Widget build(BuildContext context) {
+    late final indexById = <String, int>{
+      for (final (i, item) in items.indexed) item.stickerId: i + 1,
+    };
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 82,
+        crossAxisSpacing: 9,
+        mainAxisSpacing: 9,
+      ),
+      itemCount: items.length + 1,
+      findChildIndexCallback: (key) {
+        if (key == addKey) return 0;
+        if (key is ValueKey<String>) return indexById[key.value];
+        return null;
+      },
+      itemBuilder: (_, index) {
+        if (index == 0) return _AddStickerTile(key: addKey, onTap: onAdd);
+        final item = items[index - 1];
+        return _StickerTile(
+          key: itemKey(item.stickerId),
+          item: item,
+          index: index,
+          selected: selectedIds?.contains(item.stickerId),
+          onTap: onTap == null ? null : () => onTap!(item),
+          showContextMenu: showContextMenu,
+        );
+      },
+    );
+  }
 }
 
 class _AddStickerTile extends StatelessWidget {
@@ -172,9 +177,11 @@ class _DashedTileBorder extends CustomPainter {
   const _DashedTileBorder(this.color);
 
   final Color color;
+  static Size? _cachedSize;
+  static Path? _cachedPath;
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  static Path _pathFor(Size size) {
+    if (_cachedSize == size && _cachedPath != null) return _cachedPath!;
     final outline = Path()
       ..addRRect(
         RRect.fromRectAndRadius(
@@ -182,18 +189,30 @@ class _DashedTileBorder extends CustomPainter {
           const Radius.circular(17),
         ),
       );
-    final pen = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round;
+    final dashed = Path();
     final metric = outline.computeMetrics().first;
     final count = (metric.length / 11).round().clamp(1, 60);
     final step = metric.length / count;
     for (var index = 0; index < count; index++) {
       final start = step * index;
-      canvas.drawPath(metric.extractPath(start, start + step * .56), pen);
+      dashed.addPath(
+        metric.extractPath(start, start + step * .56),
+        Offset.zero,
+      );
     }
+    _cachedSize = size;
+    _cachedPath = dashed;
+    return dashed;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pen = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    canvas.drawPath(_pathFor(size), pen);
   }
 
   @override
@@ -297,6 +316,7 @@ class _StickerTile extends StatelessWidget {
             child: Image.file(
               File(item.thumbPath),
               fit: BoxFit.contain,
+              cacheWidth: 256,
               excludeFromSemantics: true,
               errorBuilder: (_, _, _) =>
                   Center(child: LunaGlyph.sticker(color: ink)),

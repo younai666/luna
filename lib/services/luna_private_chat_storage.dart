@@ -186,7 +186,7 @@ abstract final class LunaPrivateChatStorage {
       final page = await db.page(
         conversationId: conversationId,
         before: before,
-        limit: 512,
+        limit: 2048,
       );
       pages.add(page.messages.map(_decodeMessage).toList(growable: false));
       before = page.nextBefore;

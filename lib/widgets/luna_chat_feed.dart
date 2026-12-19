@@ -238,10 +238,12 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       widget.groupController?._feed = this;
     }
     final messagesChanged = !identical(oldWidget.messages, widget.messages);
-    if (messagesChanged) _feedMeta = null;
     final bool conversationChanged =
         oldWidget.conversationId != widget.conversationId;
-    if (conversationChanged) _replyAfter = Duration.zero;
+    if (conversationChanged) {
+      _feedMeta = null;
+      _replyAfter = Duration.zero;
+    }
     if (conversationChanged || widget.messages.isEmpty) _earlierRows = 0;
     var prepended = 0;
     // Keep the original page in the forward sliver. Older bubbles grow
@@ -768,76 +770,76 @@ class _LunaChatFeedState extends State<LunaChatFeed>
       reduceMotion,
       groupMotion,
     );
-    final Widget listView = FadeTransition(
-      // The edge effect can reparent the viewport without replacing it.
-      key: _viewportKey,
-      opacity: _switchOpacity,
-      child: NotificationListener<Notification>(
-        onNotification: _handleScrollNotification,
-        child: CustomScrollView(
-          key: LunaChatFeed.feedListKey,
-          controller: _scrollController,
-          center: _paged ? _centerKey : null,
-          reverse: false,
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          physics: messages.isEmpty
-              ? const NeverScrollableScrollPhysics()
-              : const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-          slivers: [
-            if (_paged)
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  MediaQuery.viewPaddingOf(context).top + _topControlsClearance,
-                  16,
-                  0,
-                ),
-                sliver: _buildRows(
-                  messages,
-                  meta,
-                  canvas,
-                  reduceMotion,
-                  groupMotion,
-                  earlier: true,
-                ),
-              ),
-            if (_paged && _earlierRows < messages.length)
-              _historyBoundary(meta, canvas),
-            KeyedSubtree(
-              key: _centerKey,
-              child: _withComposerGeometry(
-                onGeometry: _updateScrollGeometry,
-                child: rows,
-                builder: (context, geometry, child) => SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    _paged ? 0 : geometry.safeTop + _topControlsClearance,
-                    16,
-                    geometry.barBottomSpacing +
-                        geometry.barHeight +
-                        _bottomFeedClearance,
+    final Widget listView = _withComposerGeometry(
+      onGeometry: _updateScrollGeometry,
+      child: rows,
+      builder: (context, geometry, cachedRows) {
+        final Widget scrollView = FadeTransition(
+          // The edge effect can reparent the viewport without replacing it.
+          key: _viewportKey,
+          opacity: _switchOpacity,
+          child: NotificationListener<Notification>(
+            onNotification: _handleScrollNotification,
+            child: CustomScrollView(
+              key: LunaChatFeed.feedListKey,
+              controller: _scrollController,
+              center: _paged ? _centerKey : null,
+              reverse: false,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              physics: messages.isEmpty
+                  ? const NeverScrollableScrollPhysics()
+                  : const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+              slivers: [
+                if (_paged)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      geometry.safeTop + _topControlsClearance,
+                      16,
+                      0,
+                    ),
+                    sliver: _buildRows(
+                      messages,
+                      meta,
+                      canvas,
+                      reduceMotion,
+                      groupMotion,
+                      earlier: true,
+                    ),
                   ),
-                  sliver: child,
+                if (_paged && _earlierRows < messages.length)
+                  _historyBoundary(meta, canvas),
+                KeyedSubtree(
+                  key: _centerKey,
+                  child: SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      _paged ? 0 : geometry.safeTop + _topControlsClearance,
+                      16,
+                      geometry.barBottomSpacing +
+                          geometry.barHeight +
+                          _bottomFeedClearance,
+                    ),
+                    sliver: cachedRows,
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+        if (messages.isEmpty) return scrollView;
+        return LunaSoftScrollEdges.chat(
+          canvas: canvas,
+          bottomBarHeight: geometry.barHeight,
+          bottomBarMargin: geometry.barBottomSpacing,
+          hasWallpaper: LunaBackdropStyle.hasWallpaperOf(context),
+          child: scrollView,
+        );
+      },
     );
-    if (messages.isEmpty) return listView;
-    return _withComposerGeometry(
-      child: listView,
-      builder: (context, geometry, child) => LunaSoftScrollEdges.chat(
-        canvas: canvas,
-        bottomBarHeight: geometry.barHeight,
-        bottomBarMargin: geometry.barBottomSpacing,
-        hasWallpaper: LunaBackdropStyle.hasWallpaperOf(context),
-        child: child,
-      ),
-    );
+    return listView;
   }
 
   Widget _withComposerGeometry({

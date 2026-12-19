@@ -217,6 +217,9 @@ impl Store {
             )?;
             let mut add_state = tx.prepare_cached("INSERT INTO recent_states(card_id,conversation_id,message_id,content,expires_at_ms)
                 VALUES(?1,?2,?3,?4,?5)")?;
+            let mut link_explicit = tx.prepare_cached("INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id)
+                SELECT card_id,note_id,?3,?4 FROM memories WHERE card_id=?1 AND origin=2
+                AND source_scope='dm' AND source_at_ms=?2 AND source_at_ms>0")?;
             let appended = !indexed.is_empty();
             for (message, data) in indexed {
                 current.recalled += u32::from(message.recalled);
@@ -233,10 +236,7 @@ impl Store {
                     Store::record_checkin_delivery(tx, &card, &message.content, message.sent_at_ms, &message.local_date)?;
                 }
                 if message.is_user && !message.recalled && (cutoff == 0 || message.sent_at_ms > cutoff) {
-                    tx.execute("INSERT OR IGNORE INTO memory_evidence(card_id,note_id,conversation_id,message_id)
-                        SELECT card_id,note_id,?3,?4 FROM memories WHERE card_id=?1 AND origin=2
-                        AND source_scope='dm' AND source_at_ms=?2 AND source_at_ms>0",
-                        params![card,message.sent_at_ms,conversation,message.id])?;
+                    link_explicit.execute(params![card,message.sent_at_ms,conversation,message.id])?;
                     if message.local_date.is_empty() {
                         days.extend(utc_day(message.sent_at_ms));
                     } else {

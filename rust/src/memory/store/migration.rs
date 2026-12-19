@@ -346,6 +346,7 @@ pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<(
          DROP VIEW hidden_group_memory_sources;
          DROP INDEX group_messages_own_recent;
          DROP INDEX memories_dm_recent;
+         DROP INDEX IF EXISTS memories_topic_current;
          DROP INDEX memories_group_daily;
          DROP TABLE group_member_relations;
          DROP TABLE group_lore;

@@ -1,5 +1,41 @@
 # Performance verification
 
+## Local performance and toolchain pass · December 19, 2026
+
+Windows host debug builds (`luna-dev.ps1`), synthetic local data only, zero paid API calls. `[profile.dev.package."*"]` now sets `opt-level = 2`, which contributes substantially alongside the SQLite index/PRAGMA, caching, concurrency, and Dart UI optimizations; do not attribute the entire delta to algorithmic changes alone. No physical ARM device, live provider, or release APK measurements were taken in this pass.
+
+### Verification gate (`./tool/check.ps1 -Bridge`)
+
+| Measurement | Baseline | Updated | Delta |
+| --- | ---: | ---: | ---: |
+| Post-`benchmark.ps1` full gate (no `RUSTFLAGS` cache bust) | 148.766 s | 41.67 s | −72.0% (3.57×) |
+| Warm full gate (parallel lanes, cached bridge stamp) | 61.345 s | 42.20 s | −31.2% |
+| `check_bridge.py` (unchanged stamp hit; forced regen 12.87 s) | 12.334 s | 0.12 s | 103× |
+| `cargo test` execution (522 passed, 15 ignored) | 10.06 s | 6.72 s | −33.2% |
+| `flutter analyze --no-pub` / `flutter test --no-pub` (322 passed) | 4.17 / 34.12 s | 5.62 / 34.89 s | +1.45 / +0.77 s |
+
+`-Bridge -ForceBridge` (forced isolated regeneration of 19 bindings) also exited 0 in 57.63 s. `cargo check --lib` (warnings denied on `rust_lib_luna` only) took 0.20 s and `cargo test` build took 0.18 s on warm runs.
+
+### Storage, recall and call-window (`./tool/benchmark.ps1 -Rows 20000`)
+
+| Workload | Baseline | Updated | Delta |
+| --- | ---: | ---: | ---: |
+| `call_window` (20,000 rows, med / p95) | 170 / 241 µs | 33 / 73 µs | 5.15× / 3.30× |
+| `long_dm_tail` (192 rows + prefix + quote) | 8.929 ms (0.406 ms delay) | 9.476 ms (0.021 ms delay) | +6.1% wall / −94.8% delay |
+| `long_dm_10_pages` | 35.168 ms | 26.736 ms | −24.0% (1.32×) |
+| `long_dm_full` (20,000 rows) | 328.807 ms | 230.366 ms | −29.9% (1.43×) |
+| `reads` (40×500 catalog + page 64, 7 runs, med) | 29.877 ms | 21.428 ms (21.159–21.642) | −28.3% (1.39×) |
+| `writes` (1-msg commit, 7 runs, med) | 1.496 ms | 0.418 ms (0.367–1.519) | −72.1% (3.58×) |
+| Rust 100k (3×50 + prefix + quote) | 8.6016 ms | 2.9661 ms | −65.5% (2.90×) |
+| Rust 10k DM recall (20 calls, med / p95) | 4.9693 / 7.4915 ms | 1.4461 / 1.6501 ms | 3.44× / 4.54× |
+
+The updated `benchmark.ps1` run took 10.344 s total (4.81 s incremental `dev` build, 0.12 s `test` build; cold baseline was 35.95 s / 22.92 s). Before pre-warming one read-only pooled connection in `PrivateChatDatabase::open()`, the Rust 100k fixture measured 10.914 ms because the first read opened its reader inside the timed block; pre-warming reduced it to 2.9661 ms.
+
+### New opt-in host harnesses (post-edit baselines)
+
+- `flutter test --no-pub tool/benchmark_flutter_ui_test.dart --reporter expanded` (host widget-tree timings, not device/GPU frames): `chat_feed_2k_host` initial 1,103.2 ms, tail append 5.652 / 8.306 ms (med / p95), 20 scroll steps 116.9 ms, IME tick 1.321 / 2.992 ms; `luna_surface_200_static_host` initial 124.7 ms, rebuild 19.99 / 34.33 ms; `luna_smooth_glyph_host` (36 icons) cold 32.40 ms, warm 1.446 / 1.928 ms, fractional-size jitter 2.459 / 3.612 ms.
+- `flutter test --no-pub tool/benchmark_pipeline_test.dart --reporter expanded` (offline, zero network): `call_window_scaling` same-list vs fresh-list median — 5k 54 / 68 µs, 20k 7 / 78 µs (11.1×), 50k 7 / 186 µs (26.6×); `call_turns_utf8_tail48` 247 / 382 µs (med / p95); `message_edit_diff` (192 / 512 / 2000 rows) noop 0 µs, tail append 5 / 1 / 1 µs, replace-last 6 / 1 / 1 µs, prepend-192 47 / 16 / 8 µs.
+
 ## Beta 0.1.9 · conversation input and caching · December 13, 2026
 
 Comparison with Alpha 0.1.9 (`76937f5`). Synthetic Chinese text only. A local harness used Luna's Rust prompt builders, window and wire serialization, then sent non-streaming requests to `deepseek-v4.1-flash` through the configured gateway. Main dialogue used `low`; auxiliary tasks disabled thinking as in the app. No customer history, image calls, keys or model transcripts in this repository.

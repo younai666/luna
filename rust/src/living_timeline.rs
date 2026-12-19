@@ -732,21 +732,42 @@ pub(crate) fn advance_live_state_0token(
     now_ms: i64,
     offset_minutes: i32,
 ) -> Result<Option<(DailyPlan, LiveCharacterState)>, String> {
-    store
-        .write_with(|tx| {
-            let clock = resolve_local_clock(now_ms, offset_minutes);
-            let Some(plan) = read_plan(tx, card_id, &clock.local_date)? else {
+    let clock = resolve_local_clock(now_ms, offset_minutes);
+    // Read-first fast path: skip the exclusive SQLite writer transaction when
+    // the projected live state already matches what is persisted.
+    let fast = store
+        .read_with(|tx| {
+            let Some(mut plan) = read_plan(tx, card_id, &clock.local_date)? else {
                 return Ok(None);
             };
-            Ok(Some(advance_plan(
-                tx,
-                plan,
-                &clock,
-                now_ms,
-                offset_minutes,
-            )?))
+            let previous = read_live(tx, &plan.card_id)?;
+            let context = previous
+                .as_ref()
+                .map_or_else(LiveContext::default, |live| live.context.clone());
+            apply_night_chat(&mut plan, &context, now_ms, offset_minutes);
+            let live = slot_state(&plan, &clock, previous.as_ref(), context, now_ms);
+            let unchanged = previous.as_ref() == Some(&live) || live.updated_at_ms > now_ms;
+            Ok(Some((unchanged, plan, live)))
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    match fast {
+        None => Ok(None),
+        Some((true, plan, live)) => Ok(Some((plan, live))),
+        Some((false, _, _)) => store
+            .write_with(|tx| {
+                let Some(plan) = read_plan(tx, card_id, &clock.local_date)? else {
+                    return Ok(None);
+                };
+                Ok(Some(advance_plan(
+                    tx,
+                    plan,
+                    &clock,
+                    now_ms,
+                    offset_minutes,
+                )?))
+            })
+            .map_err(|e| e.to_string()),
+    }
 }
 
 fn advance_plan(

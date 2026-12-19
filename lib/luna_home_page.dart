@@ -61,6 +61,10 @@ class _LunaHomePageState extends State<LunaHomePage>
   late final LunaChatEngine _engine;
   late final LunaGroupChats _groups;
   late final List<AnimationController> _tabOpacities;
+  late final Listenable _chatListListenable;
+  late final Widget _chatListTab;
+  late final Widget _momentsTab;
+  bool _settingsVisited = false;
   int _selectedTab = 0;
   bool _creatingRole = false;
   bool _navigatingGroup = false;
@@ -84,6 +88,49 @@ class _LunaHomePageState extends State<LunaHomePage>
     _groups = _engine.groupChats;
     _profileReady = LunaUserProfile.load();
     runLunaDetached(_profileReady, LunaEvent.storageFailed);
+    _chatListListenable = Listenable.merge([_engine, _groups]);
+    _chatListTab = ListenableBuilder(
+      listenable: _chatListListenable,
+      builder: (context, _) => LunaChatListScreen(
+        conversations: _engine.conversations,
+        conversationPreview: _engine.conversationPreview,
+        draftPreviewFor: _engine.draftPreviewForCard,
+        isTypingFor: _engine.isTypingForCard,
+        lastDeliveredReply: _engine.lastDeliveredReply,
+        onOpenRole: _openRoleChat,
+        onCreateRole: _createRole,
+        onTogglePinRole: _engine.togglePinRole,
+        onClearRoleChat: (cardId) async {
+          try {
+            await _engine.clearRoleChat(cardId);
+            if (context.mounted) {
+              showLunaToast(
+                context,
+                '已清空聊天记录',
+                anchor: LunaToastAnchor.floating,
+              );
+            }
+          } on String catch (error) {
+            if (context.mounted) {
+              showLunaToast(
+                context,
+                error,
+                isError: true,
+                anchor: LunaToastAnchor.floating,
+              );
+            }
+          }
+        },
+        onDeleteRole: _deleteRole,
+        groups: _groups.entries,
+        onCreateGroup: _createGroup,
+        onOpenGroup: _openGroup,
+        onTogglePinGroup: _groups.togglePin,
+        onClearGroup: (id) => _manageGroup(id, delete: false),
+        onDeleteGroup: (id) => _manageGroup(id, delete: true),
+      ),
+    );
+    _momentsTab = MomentsScreen(profileReady: _profileReady);
     LunaBackgroundBridge.ensureHandlerRegistered();
     LunaBackgroundBridge.onNotificationDeepLink = _handleNotificationDeepLink;
     LunaBackgroundBridge.onGroupNotificationDeepLink = _consumeGroupDeepLink;
@@ -276,7 +323,10 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
     FocusManager.instance.primaryFocus?.unfocus();
     final bool disable = MediaQuery.disableAnimationsOf(context);
-    setState(() => _selectedTab = nextIndex);
+    setState(() {
+      _selectedTab = nextIndex;
+      if (nextIndex == 2) _settingsVisited = true;
+    });
     if (nextIndex == 2) {
       runLunaDetached(LunaStickerLibrary.ai.load(), LunaEvent.storageFailed);
     }
@@ -451,49 +501,11 @@ class _LunaHomePageState extends State<LunaHomePage>
         final Color homeBackdropColor = resolved.homeBackgroundColor;
 
         final List<Widget> tabPages = <Widget>[
-          ListenableBuilder(
-            listenable: Listenable.merge([_engine, _groups]),
-            builder: (context, _) => LunaChatListScreen(
-              conversations: _engine.conversations,
-              conversationPreview: _engine.conversationPreview,
-              draftPreviewFor: _engine.draftPreviewForCard,
-              isTypingFor: _engine.isTypingForCard,
-              lastDeliveredReply: _engine.lastDeliveredReply,
-              onOpenRole: _openRoleChat,
-              onCreateRole: _createRole,
-              onTogglePinRole: _engine.togglePinRole,
-              onClearRoleChat: (cardId) async {
-                try {
-                  await _engine.clearRoleChat(cardId);
-                  if (context.mounted) {
-                    showLunaToast(
-                      context,
-                      '已清空聊天记录',
-                      anchor: LunaToastAnchor.floating,
-                    );
-                  }
-                } on String catch (error) {
-                  if (context.mounted) {
-                    showLunaToast(
-                      context,
-                      error,
-                      isError: true,
-                      anchor: LunaToastAnchor.floating,
-                    );
-                  }
-                }
-              },
-              onDeleteRole: _deleteRole,
-              groups: _groups.entries,
-              onCreateGroup: _createGroup,
-              onOpenGroup: _openGroup,
-              onTogglePinGroup: _groups.togglePin,
-              onClearGroup: (id) => _manageGroup(id, delete: false),
-              onDeleteGroup: (id) => _manageGroup(id, delete: true),
-            ),
-          ),
-          MomentsScreen(profileReady: _profileReady),
-          const SettingsScreen(embeddedInTab: true),
+          _chatListTab,
+          _momentsTab,
+          _settingsVisited
+              ? const SettingsScreen(embeddedInTab: true)
+              : const SizedBox.shrink(),
         ];
 
         return Scaffold(

@@ -43,7 +43,9 @@ class _MomentsState extends State<MomentsScreen> {
     super.initState();
     LunaRustBridge.personaLibrary.addListener(_refresh);
     LunaUserProfile.nickname.addListener(_profileChanged);
-    _refresh();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _refresh();
+    });
   }
 
   @override

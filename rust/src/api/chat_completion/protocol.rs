@@ -25,8 +25,10 @@ mod capabilities;
 mod request;
 mod response;
 
-use request::{anthropic_chat_payload, anthropic_payload, append_followup_tail, build_provider_turns,
-    gemini_payload, openai_messages, strip_anthropic_cache};
+use request::{anthropic_chat_payload, anthropic_payload, append_followup_tail, build_provider_turns_borrowed,
+    gemini_payload, openai_messages, strip_anthropic_cache, ImagePatch};
+#[cfg(test)]
+use request::build_provider_turns;
 pub(super) use request::{build_anthropic_message, build_gemini_content, build_openai_message};
 use response::{extract_anthropic_reply, extract_gemini_reply, extract_openai_reply, extract_usage, MISSING_REPLY_TEXT};
 use capabilities::{Feature, Rejection};
@@ -124,8 +126,14 @@ impl ChatModel<'_> {
         let has_stickers = turns.iter().flat_map(|turn| &turn.images)
             .any(|image| image.is_sticker == Some(true));
         if !has_stickers || self.accepts_vision() {
-            let wire = build_provider_turns(self.protocol, turns, self.local_time, context);
-            let result = self.send_turns(system, wire, None).await;
+            let (wire, patches) = build_provider_turns_borrowed(
+                self.protocol,
+                turns,
+                self.local_time,
+                context,
+                !system.is_empty(),
+            );
+            let result = self.send_turns(system, wire, None, &patches).await;
             if !has_stickers || !result.as_ref().is_err_and(|(status, error)| self.record_vision_error(*status, error)) {
                 return result;
             }
@@ -134,8 +142,14 @@ impl ChatModel<'_> {
             turn.images.retain(|image| image.is_sticker != Some(true));
             turn
         }).collect();
-        let wire = build_provider_turns(self.protocol, &text_turns, self.local_time, context);
-        self.send_turns(system, wire, None).await
+        let (wire, patches) = build_provider_turns_borrowed(
+            self.protocol,
+            &text_turns,
+            self.local_time,
+            context,
+            !system.is_empty(),
+        );
+        self.send_turns(system, wire, None, &patches).await
     }
 
     pub(super) async fn complete_followup_with_usage(
@@ -144,20 +158,32 @@ impl ChatModel<'_> {
         turns: &[ChatTurnInput],
         tail: &str,
     ) -> DetailedReply {
-        let wire = build_provider_turns(self.protocol, turns, None, None);
-        self.send_turns(system, wire, Some(tail)).await
+        let (wire, patches) = build_provider_turns_borrowed(
+            self.protocol,
+            turns,
+            None,
+            None,
+            !system.is_empty(),
+        );
+        self.send_turns(system, wire, Some(tail), &patches).await
     }
 
-    async fn send_turns(&self, system: &str, mut wire: Vec<Value>, tail: Option<&str>) -> DetailedReply {
+    async fn send_turns(
+        &self,
+        system: &str,
+        mut wire: Vec<Value>,
+        tail: Option<&str>,
+        patches: &[ImagePatch<'_>],
+    ) -> DetailedReply {
         match self.protocol {
-            ApiProtocol::Anthropic => self.anthropic(system, wire, tail).await,
+            ApiProtocol::Anthropic => self.anthropic(system, wire, tail, patches).await,
             ApiProtocol::OpenAiCompatible => {
                 if let Some(tail) = tail { append_followup_tail(self.protocol, &mut wire, tail); }
-                self.openai(system, wire).await
+                self.openai(system, wire, patches).await
             }
             ApiProtocol::Gemini => {
                 if let Some(tail) = tail { append_followup_tail(self.protocol, &mut wire, tail); }
-                self.gemini(system, wire).await
+                self.gemini(system, wire, patches).await
             }
         }
     }
@@ -256,7 +282,13 @@ impl ChatModel<'_> {
             ReasoningEffort::Medium => 2_048,
             _ => 4_096,
         };
-        let wire = build_provider_turns(self.protocol, turns, None, Some(context));
+        let (wire, patches) = build_provider_turns_borrowed(
+            self.protocol,
+            turns,
+            None,
+            Some(context),
+            !system.is_empty(),
+        );
         let payload = match self.protocol {
             ApiProtocol::OpenAiCompatible => json!({
                 "model": self.model,
@@ -282,7 +314,7 @@ impl ChatModel<'_> {
                 body
             }
         };
-        self.send(payload).await
+        self.send_with_patches(payload, &patches).await
     }
 
     pub(super) fn accepts_vision(&self) -> bool {
@@ -385,14 +417,22 @@ impl ChatModel<'_> {
         }
     }
 
-    async fn send(&self, mut payload: Value) -> DetailedReply {
+    async fn send(&self, payload: Value) -> DetailedReply {
+        self.send_with_patches(payload, &[]).await
+    }
+
+    async fn send_with_patches(
+        &self,
+        mut payload: Value,
+        patches: &[ImagePatch<'_>],
+    ) -> DetailedReply {
         let key = capabilities::key(self.protocol, self.endpoint, self.model);
         let mut known = capabilities::known(key);
         let mut retries = 0;
         loop {
             self.apply_capabilities(&mut payload, &known);
             let stream = payload["stream"].as_bool() == Some(true);
-            match self.post(&payload, stream, retries < MAX_RETRIES).await {
+            match self.post_with_patches(&payload, patches, stream, retries < MAX_RETRIES).await {
                 Err(AttemptError::Rejected(error, rejection)) => {
                     if known.contains(&rejection) {
                         return Err(error);
@@ -511,12 +551,24 @@ impl ChatModel<'_> {
     }
 
     async fn post(&self, payload: &Value, stream_requested: bool, may_retry: bool) -> Attempt {
+        self.post_with_patches(payload, &[], stream_requested, may_retry).await
+    }
+
+    async fn post_with_patches(
+        &self,
+        payload: &Value,
+        patches: &[ImagePatch<'_>],
+        stream_requested: bool,
+        may_retry: bool,
+    ) -> Attempt {
         let client = chat_client()?;
         let url = if self.protocol == ApiProtocol::Gemini {
             std::borrow::Cow::Owned(self.endpoint.replace("{model}", self.model))
         } else {
             std::borrow::Cow::Borrowed(self.endpoint)
         };
+        let body = request::serialize_payload(self.protocol, payload, patches)
+            .map_err(|_| (0, "请求序列化失败".into()))?;
         let mut request = client
             .post(url.as_ref())
             .header(
@@ -527,7 +579,8 @@ impl ChatModel<'_> {
                     "application/json"
                 },
             )
-            .json(payload);
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
         if self.protocol == ApiProtocol::Anthropic {
             request = request.header("anthropic-version", "2023-06-01");
         }
@@ -636,16 +689,30 @@ impl ChatModel<'_> {
         Ok((code, text, usage))
     }
 
-    async fn openai(&self, system_prompt: &str, wire_messages: Vec<Value>) -> DetailedReply {
+    async fn openai(
+        &self,
+        system_prompt: &str,
+        wire_messages: Vec<Value>,
+        patches: &[ImagePatch<'_>],
+    ) -> DetailedReply {
         let wire_messages = openai_messages(system_prompt, wire_messages);
         let stream = super::call::streaming() || self
             .reply_targets
             .is_some_and(|targets| !targets.is_empty());
-        self.send(json!({"model": self.model, "messages": wire_messages, "stream": stream}))
-            .await
+        self.send_with_patches(
+            json!({"model": self.model, "messages": wire_messages, "stream": stream}),
+            patches,
+        )
+        .await
     }
 
-    async fn anthropic(&self, system_prompt: &str, wire_messages: Vec<Value>, tail: Option<&str>) -> DetailedReply {
+    async fn anthropic(
+        &self,
+        system_prompt: &str,
+        wire_messages: Vec<Value>,
+        tail: Option<&str>,
+        patches: &[ImagePatch<'_>],
+    ) -> DetailedReply {
         let (model, effort) = (self.model, self.effort);
 
         let mut payload =
@@ -658,17 +725,22 @@ impl ChatModel<'_> {
             payload["max_tokens"] = json!(budget + 2048);
         }
 
-        self.send(payload).await
+        self.send_with_patches(payload, patches).await
     }
 
-    async fn gemini(&self, system_prompt: &str, contents: Vec<Value>) -> DetailedReply {
+    async fn gemini(
+        &self,
+        system_prompt: &str,
+        contents: Vec<Value>,
+        patches: &[ImagePatch<'_>],
+    ) -> DetailedReply {
         let effort = self.effort;
 
         let mut payload = gemini_payload(system_prompt, contents);
         payload["generationConfig"] =
             json!({"thinkingConfig": {"thinkingBudget": effort.gemini_thinking_budget()}});
 
-        self.send(payload).await
+        self.send_with_patches(payload, patches).await
     }
 }
 

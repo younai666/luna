@@ -66,7 +66,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    runLunaDetached(_loadGroupSummary(), LunaEvent.storageFailed);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        runLunaDetached(_loadGroupSummary(), LunaEvent.storageFailed);
+      }
+    });
     if (!widget.embeddedInTab) {
       runLunaDetached(LunaUserProfile.load(), LunaEvent.storageFailed);
       runLunaDetached(LunaStickerLibrary.ai.load(), LunaEvent.storageFailed);

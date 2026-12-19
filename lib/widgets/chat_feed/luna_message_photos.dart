@@ -13,6 +13,8 @@ class _StickerBubble extends StatelessWidget {
     final height = width / ratio;
     final thumbnail = Image.file(
       File(sticker.thumbPath),
+      cacheWidth: ratio >= 1 ? 448 : null,
+      cacheHeight: ratio < 1 ? 448 : null,
       fit: BoxFit.contain,
       excludeFromSemantics: true,
       errorBuilder: (_, _, _) => Center(

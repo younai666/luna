@@ -12,13 +12,13 @@ pub(crate) const WEB_SEARCH_GUIDANCE: &str = r#"<web_search>
 
 pub(super) const LOCAL_COMPLETION_DEADLINE: (u16, &str) = (0, "群聊模型请求超时");
 
-pub(super) async fn complete_routed<C, S, M>(
+pub(super) async fn complete_routed_fields<C, S, M>(
     lookup: Option<Lookup>,
-    note: Option<String>,
+    fields: Option<turn_context::ContextFields>,
     english: bool,
     route_directive: Option<impl Fn(&str) -> Option<Lookup>>,
     local_search: Option<impl FnOnce(MemorySearch) -> M>,
-    complete: impl Fn(Option<String>) -> C,
+    complete: impl Fn(Option<turn_context::ContextFields>) -> C,
     search: impl Fn(SearchTarget) -> S,
 ) -> (protocol::DetailedReply, bool)
 where
@@ -29,7 +29,7 @@ where
     let lookup = match lookup {
         Some(lookup) => lookup,
         None => {
-            let first = complete(note.clone()).await;
+            let first = complete(fields.clone()).await;
             let Ok((_, output, _)) = &first else {
                 return (first, false);
             };
@@ -43,13 +43,12 @@ where
                     Some(search) => local_search(search).await,
                     None => None, // An echoed or incomplete marker carries no executable query.
                 };
-                let tail = update_runtime_context(note.as_deref(), |context| {
-                    context.insert("memory_search_results".into(), serde_json::json!(found));
-                    context.insert(
-                        "memory_search_done".into(),
-                        "本轮直接按能对上的原话接话。没翻到就坦承一时想不起来。".into(),
-                    );
-                });
+                let mut tail = fields.unwrap_or_default();
+                tail.insert("memory_search_results".into(), serde_json::json!(found));
+                tail.insert(
+                    "memory_search_done".into(),
+                    "本轮直接按能对上的原话接话。没翻到就坦承一时想不起来。".into(),
+                );
                 let final_reply = complete(Some(tail)).await.map(|(status, text, usage)| {
                     if parse_model_reply(&text).has_delivery() {
                         (status, text, usage)
@@ -77,7 +76,11 @@ where
             }
             match parsed.web_search_query.as_deref().and_then(route) {
                 Some(lookup) => lookup,
-                None => return (complete(Some(no_search_note(note.as_deref()))).await, false),
+                None => {
+                    let mut tail = fields.unwrap_or_default();
+                    tail.insert("search_action".into(), SILENT_SEARCH_CONTINUATION.into());
+                    return (complete(Some(tail)).await, false);
+                }
             }
         }
     };
@@ -95,7 +98,9 @@ where
         let hits = search(target).await;
         if hits.is_empty() {
             if !explicit {
-                return (complete(Some(no_search_note(note.as_deref()))).await, false);
+                let mut tail = fields.unwrap_or_default();
+                tail.insert("search_action".into(), SILENT_SEARCH_CONTINUATION.into());
+                return (complete(Some(tail)).await, false);
             }
             (
                 "search_outcome",
@@ -133,10 +138,9 @@ where
         )
     };
 
-    let grounded = update_runtime_context(note.as_deref(), |context| {
-        context.remove("recall_window");
-        context.insert(field.into(), value.into());
-    });
+    let mut grounded = fields.unwrap_or_default();
+    grounded.remove("recall_window");
+    grounded.insert(field.into(), value.into());
     let result = match complete(Some(grounded)).await {
         Ok((status, output, usage)) => {
             let parsed = parse_model_reply(&output);
@@ -159,6 +163,34 @@ where
     (result, true)
 }
 
+pub(super) async fn complete_routed<C, S, M>(
+    lookup: Option<Lookup>,
+    note: Option<String>,
+    english: bool,
+    route_directive: Option<impl Fn(&str) -> Option<Lookup>>,
+    local_search: Option<impl FnOnce(MemorySearch) -> M>,
+    complete: impl Fn(Option<String>) -> C,
+    search: impl Fn(SearchTarget) -> S,
+) -> (protocol::DetailedReply, bool)
+where
+    C: Future<Output = protocol::DetailedReply> + Send,
+    S: Future<Output = Vec<WebSearchHit>> + Send,
+    M: Future<Output = Option<Vec<String>>> + Send,
+{
+    let fields = note.as_deref().and_then(decode_context);
+    complete_routed_fields(
+        lookup,
+        fields,
+        english,
+        route_directive,
+        local_search,
+        |updated| complete(updated.and_then(encode_context)),
+        search,
+    )
+    .await
+}
+
+#[cfg(test)]
 pub(super) fn no_search_note(note: Option<&str>) -> String {
     update_runtime_context(note, |context| {
         context.insert("search_action".into(), SILENT_SEARCH_CONTINUATION.into());

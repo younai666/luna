@@ -189,8 +189,10 @@ abstract final class _LunaModelBridge {
         _LunaProfileBridge.characterCard(cardId) == null) {
       return;
     }
-    _textModels[cardId]?.value = loadProviderConfig(cardId: cardId);
-    _imageModels[cardId]?.value = loadImageProviderConfig(cardId: cardId);
+    final text = _textModels[cardId];
+    if (text != null) text.value = loadProviderConfig(cardId: cardId);
+    final image = _imageModels[cardId];
+    if (image != null) image.value = loadImageProviderConfig(cardId: cardId);
   }
 
   static void _applyFallbackKey(String cardId, LunaModelKeyScope scope) {

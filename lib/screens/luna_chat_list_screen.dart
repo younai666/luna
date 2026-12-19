@@ -250,6 +250,8 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     return [for (final item in items) item.entry];
   }
 
+  static final RegExp _whitespace = RegExp(r'\s+');
+
   static String _previewForMessage(
     LunaChatMessage? message, {
     required String fallbackDescription,
@@ -263,7 +265,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
     }
     if (message.voicePath != null) return '[语音]';
     if (message.callId != null && !message.hasPhotos) return '[语音通话]';
-    final cleanText = message.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final cleanText = message.text.replaceAll(_whitespace, ' ').trim();
     if (cleanText.isNotEmpty) return cleanText;
     if (message.hasSticker) return '[表情包]';
     if (message.hasPhotos) return '[图片]';
@@ -518,101 +520,92 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
         child: ValueListenableBuilder<PersonaLibraryDto>(
           valueListenable: LunaRustBridge.personaLibrary,
           builder: (context, library, _) {
-            return ValueListenableBuilder<AppearanceConfigDto>(
-              valueListenable: LunaRustBridge.appearanceConfig,
-              builder: (context, appearance, _) {
-                final entries = _mixedRows(_buildEntries(library));
-                late final rowByKey = {
-                  for (final (i, entry) in entries.indexed) entry.key: i,
-                };
-                final Color pageInk = LunaBackdropStyle.pageForegroundOf(
-                  context,
-                );
-                final bool isLight =
-                    LunaBackdropStyle.glassToneOf(context) ==
-                    LunaGlassTone.light;
-                final Color accent = LunaThemeScope.of(context).accentColor;
-                final double dockMargin =
-                    LunaFloatingNavigationDock.bottomMarginOf(context);
+            final entries = _mixedRows(_buildEntries(library));
+            late final rowByKey = {
+              for (final (i, entry) in entries.indexed) entry.key: i,
+            };
+            final Color pageInk = LunaBackdropStyle.pageForegroundOf(context);
+            final bool isLight =
+                LunaBackdropStyle.glassToneOf(context) == LunaGlassTone.light;
+            final Color accent = LunaThemeScope.of(context).accentColor;
+            final double dockMargin =
+                LunaFloatingNavigationDock.bottomMarginOf(context);
 
-                return Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    // Scrollable WeChat-style character message list with
-                    // chat-identical GPU progressive top/bottom blur & fade
-                    Positioned.fill(
-                      child: LunaSoftScrollEdges(
-                        topCrispOffset: 108.0,
-                        bottomBarHeight: LunaFloatingNavigationDock.barHeight,
-                        bottomBarMargin: dockMargin,
-                        hasWallpaper:
-                            LunaBackdropStyle.solidColorOf(context) == null,
-                        child: LiquidGlassTransformScope(
-                          repaint: _scrollController,
-                          child: CustomScrollView(
-                            controller: _scrollController,
-                            physics: const BouncingScrollPhysics(
-                              parent: AlwaysScrollableScrollPhysics(),
-                            ),
-                            slivers: <Widget>[
-                              SliverPadding(
-                                padding: EdgeInsets.only(
-                                  top: safe.top + 76.0,
-                                  bottom: bottomInset,
-                                ),
-                                sliver: SliverList(
-                                  delegate: SliverChildBuilderDelegate(
-                                    (context, index) {
-                                      final entry = entries[index];
-                                      return _LunaChatListRow(
-                                        key: entry.key,
-                                        index: index,
-                                        entry: entry,
-                                        ink: pageInk,
-                                        accent: accent,
-                                        isLight: isLight,
-                                        showDivider: index < entries.length - 1,
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          entry.onTap();
-                                        },
-                                        onLongPress: entry.onLongPress,
-                                      );
-                                    },
-                                    childCount: entries.length,
-                                    findChildIndexCallback: (key) =>
-                                        rowByKey[key],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+            return Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                // Scrollable WeChat-style character message list with
+                // chat-identical GPU progressive top/bottom blur & fade
+                Positioned.fill(
+                  child: LunaSoftScrollEdges(
+                    topCrispOffset: 108.0,
+                    bottomBarHeight: LunaFloatingNavigationDock.barHeight,
+                    bottomBarMargin: dockMargin,
+                    hasWallpaper:
+                        LunaBackdropStyle.solidColorOf(context) == null,
+                    child: LiquidGlassTransformScope(
+                      repaint: _scrollController,
+                      child: CustomScrollView(
+                        controller: _scrollController,
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
                         ),
-                      ),
-                    ),
-
-                    // Top bar: left Luna wordmark, right `+` morphing popup trigger
-                    Positioned(
-                      left: 17.0 + safe.left,
-                      right: 16.0 + safe.right,
-                      top: safe.top + 10.0,
-                      height: 46.0,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: <Widget>[
-                          LunaGlyph.wordmark(height: 25.5, color: pageInk),
-                          const Spacer(),
-                          _LunaHomePlusMenuButton(
-                            buttonKey: LunaChatListScreen.plusButtonKey,
-                            menuKey: LunaChatListScreen.plusMenuKey,
-                            itemsBuilder: _buildPlusMenuItems,
+                        slivers: <Widget>[
+                          SliverPadding(
+                            padding: EdgeInsets.only(
+                              top: safe.top + 76.0,
+                              bottom: bottomInset,
+                            ),
+                            sliver: SliverList(
+                              delegate: SliverChildBuilderDelegate(
+                                (context, index) {
+                                  final entry = entries[index];
+                                  return _LunaChatListRow(
+                                    key: entry.key,
+                                    index: index,
+                                    entry: entry,
+                                    ink: pageInk,
+                                    accent: accent,
+                                    isLight: isLight,
+                                    showDivider: index < entries.length - 1,
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      entry.onTap();
+                                    },
+                                    onLongPress: entry.onLongPress,
+                                  );
+                                },
+                                childCount: entries.length,
+                                findChildIndexCallback: (key) => rowByKey[key],
+                              ),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                  ],
-                );
-              },
+                  ),
+                ),
+
+                // Top bar: left Luna wordmark, right `+` morphing popup trigger
+                Positioned(
+                  left: 17.0 + safe.left,
+                  right: 16.0 + safe.right,
+                  top: safe.top + 10.0,
+                  height: 46.0,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: <Widget>[
+                      LunaGlyph.wordmark(height: 25.5, color: pageInk),
+                      const Spacer(),
+                      _LunaHomePlusMenuButton(
+                        buttonKey: LunaChatListScreen.plusButtonKey,
+                        menuKey: LunaChatListScreen.plusMenuKey,
+                        itemsBuilder: _buildPlusMenuItems,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             );
           },
         ),

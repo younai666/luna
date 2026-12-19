@@ -9,13 +9,18 @@ pub(super) fn moments(
     query: &RecallQuery,
     cutoff: i64,
 ) -> DbResult<Vec<String>> {
+    if db
+        .prepare_cached("SELECT 1 FROM muted_authors WHERE card_id=?1")?
+        .exists([card])?
+    {
+        return Ok(Vec::new());
+    }
     let text = &query.raw_text;
     let pointed =
         text.contains("朋友圈") || text.contains("那条动态") || text.contains("刚发的动态");
     let mut posts = db.prepare_cached(
         "SELECT body,author=?1 FROM moments m
         WHERE m.created_ms>?2 AND m.created_ms<?3 AND body<>''
-        AND NOT EXISTS(SELECT 1 FROM muted_authors WHERE card_id=?1)
         AND (author=?1 OR (author='' AND EXISTS(SELECT 1 FROM moment_comments c
             WHERE c.post=m.id AND c.author=?1 AND c.created_ms<?3)))
         ORDER BY m.created_ms DESC,m.id DESC LIMIT ?4",
