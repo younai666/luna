@@ -994,6 +994,27 @@ fn formats_structured_and_plain_provider_errors() {
 }
 
 #[test]
+fn distinguishes_missing_key_on_unauthorized() {
+    let (missing_summary, missing_detail) = upstream_status_message(401, "", "", false);
+    assert_eq!(missing_summary, "鉴权失败：未提供 API 密钥 (HTTP 401)");
+    assert!(missing_detail.contains("未向该地址发送 API 密钥"));
+
+    let (missing_with_body, missing_body_detail) = upstream_status_message(
+        401,
+        r#"{"error":{"message":"unauthorized","type":"gateway_error"}}"#,
+        "",
+        false,
+    );
+    assert_eq!(missing_with_body, "鉴权失败：未提供 API 密钥 (HTTP 401)");
+    assert_eq!(missing_body_detail, "unauthorized");
+
+    let (invalid_summary, invalid_detail) =
+        upstream_status_message(401, "", "synthetic-key", false);
+    assert_eq!(invalid_summary, "鉴权失败：API 密钥无效 (HTTP 401)");
+    assert!(invalid_detail.contains("粘贴完整"));
+}
+
+#[test]
 fn parses_openai_anthropic_and_gemini_model_catalogs() {
     let oai_json = serde_json::json!({
         "data": [
