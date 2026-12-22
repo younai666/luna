@@ -63,6 +63,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
   bool _isTestingConnection = false;
 
   late EndpointValidationDto _endpointCheck;
+  final _draftKey = DraftEndpointKeyBinding();
 
   @override
   void initState() {
@@ -103,6 +104,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
 
   void _handleBaseUrlChanged() {
     final next = _validateBaseUrl();
+    _draftKey.retainIfSameOrigin(next);
     setState(() => _endpointCheck = next);
   }
 
@@ -143,6 +145,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
           );
       if (!mounted) return;
       _apiKeyController.clear();
+      _draftKey.clear();
       setState(() {
         _baseUrlController.text = saved.baseUrl;
         _primaryModel = saved.primaryModel;
@@ -160,21 +163,56 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     }
   }
 
+  Future<({bool ok, String? overrideKey})> _resolveImageOverrideKey(
+    EndpointValidationDto check,
+  ) async {
+    final enteredKey = _apiKeyController.text.trim();
+    if (enteredKey.isNotEmpty) return (ok: true, overrideKey: enteredKey);
+    final saved = LunaRustBridge.imageModelFor(_cardId).value;
+    if (DraftEndpointKeyBinding.originOfUrl(saved.baseUrl) ==
+        DraftEndpointKeyBinding.originOf(check)) {
+      return (ok: true, overrideKey: null);
+    }
+    final slot = _draftKey.authorizedSlotFor(check);
+    if (slot == null) return (ok: true, overrideKey: null);
+    try {
+      final secret = await LunaRustBridge.resolveModelKeyOverride(
+        LunaModelKeyScope.image,
+        _cardId,
+        slot,
+      );
+      return (ok: true, overrideKey: secret);
+    } catch (_) {
+      if (mounted) {
+        showLunaToast(context, '无法读取已保存密钥', isError: true);
+      }
+      return (ok: false, overrideKey: null);
+    }
+  }
+
   Future<void> _fetchModels() async {
     FocusManager.instance.primaryFocus?.unfocus();
     if (_isFetchingModels) return;
     if (!confirmModelEndpoint(context, _endpointCheck)) return;
 
     final protocol = _protocol;
-    final baseUrl = _endpointCheck.normalizedBaseUrl;
+    final check = _endpointCheck;
+    final baseUrl = check.normalizedBaseUrl;
     setState(() => _isFetchingModels = true);
     try {
+      final keyResult = await _resolveImageOverrideKey(check);
+      if (!keyResult.ok ||
+          !mounted ||
+          _protocol != protocol ||
+          _endpointCheck.normalizedBaseUrl != baseUrl) {
+        return;
+      }
       final FetchModelsResultDto res =
           await LunaRustBridge.fetchImageModelsList(
             cardId: _cardId,
             protocol: protocol,
             baseUrl: baseUrl,
-            apiKeyOverride: _apiKeyController.text.trim(),
+            apiKeyOverride: keyResult.overrideKey,
           );
       if (!mounted ||
           _protocol != protocol ||
@@ -208,15 +246,25 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
     if (_isTestingConnection) return;
     if (!confirmModelEndpoint(context, _endpointCheck)) return;
 
+    final protocol = _protocol;
+    final check = _endpointCheck;
+    final baseUrl = check.normalizedBaseUrl;
     setState(() => _isTestingConnection = true);
     try {
+      final keyResult = await _resolveImageOverrideKey(check);
+      if (!keyResult.ok ||
+          !mounted ||
+          _protocol != protocol ||
+          _endpointCheck.normalizedBaseUrl != baseUrl) {
+        return;
+      }
       final ConnectionTestResultDto res =
           await LunaRustBridge.testImageConnection(
             cardId: _cardId,
-            protocol: _protocol,
-            baseUrl: _baseUrlController.text,
+            protocol: protocol,
+            baseUrl: baseUrl,
             modelId: _primaryModel,
-            apiKeyOverride: _apiKeyController.text.trim(),
+            apiKeyOverride: keyResult.overrideKey,
           );
       if (!mounted) return;
       HapticFeedback.lightImpact();
@@ -467,6 +515,7 @@ class _ImageModelConfigScreenState extends State<ImageModelConfigScreen>
             controller: _apiKeyController,
             fieldKey: ImageModelConfigScreen.apiKeyFieldKey,
             enabled: !_isSaving && !_isFetchingModels && !_isTestingConnection,
+            onKeySelected: (slot) => _draftKey.authorize(slot, _endpointCheck),
           ),
           const SizedBox(height: 14),
 

@@ -109,7 +109,7 @@ abstract final class _LunaModelBridge {
     }
   }
 
-  static Future<void> saveModelKey(
+  static Future<String> saveModelKey(
     LunaModelKeyScope scope,
     String cardId,
     String key,
@@ -118,7 +118,24 @@ abstract final class _LunaModelBridge {
     _LunaProfileBridge._requireCard(cardId);
     final slot = await modelKeyPool(scope).add(key);
     await _bindModelKey(scope, cardId, slot);
+    return slot;
   });
+
+  static Future<String?> resolveModelKeyOverride(
+    LunaModelKeyScope scope,
+    String cardId,
+    String slotId,
+  ) async {
+    await loadModelKeys(scope);
+    if (_LunaProfileBridge.characterCard(cardId) == null) return null;
+    if (_keySlot(scope, cardId) != slotId) return null;
+    try {
+      return await modelKeyPool(scope).readSecret(slotId);
+    } catch (_) {
+      LunaDiagnostics.record(LunaEvent.vaultFailed);
+      rethrow;
+    }
+  }
 
   static Future<void> selectModelKey(
     LunaModelKeyScope scope,

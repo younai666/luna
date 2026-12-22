@@ -92,6 +92,12 @@ class LunaModelKeyStore extends ChangeNotifier {
     );
   }
 
+  Future<String?> readSecret(String slot) async {
+    final pool = await _read();
+    final index = pool.ids.indexOf(slot);
+    return index < 0 ? null : pool.keys[index];
+  }
+
   void bindingChanged() => notifyListeners();
 
   _KeySet _decode(String payload) {
