@@ -189,6 +189,8 @@ class LunaRustBridge {
   static const saveModelKey = _LunaModelBridge.saveModelKey;
   static const selectModelKey = _LunaModelBridge.selectModelKey;
   static const removeModelKey = _LunaModelBridge.removeModelKey;
+  static const resolveModelKeyOverride =
+      _LunaModelBridge.resolveModelKeyOverride;
   static const isLiveProviderReadyFor = _LunaModelBridge.isLiveProviderReadyFor;
   static const isImageProviderReadyFor =
       _LunaModelBridge.isImageProviderReadyFor;

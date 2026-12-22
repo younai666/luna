@@ -23,6 +23,7 @@ class LunaModelKeyIsland extends StatefulWidget {
     required this.controller,
     required this.fieldKey,
     this.enabled = true,
+    this.onKeySelected,
   });
 
   static const toggleKey = Key('luna_model_keys_toggle');
@@ -33,6 +34,7 @@ class LunaModelKeyIsland extends StatefulWidget {
   final TextEditingController controller;
   final Key fieldKey;
   final bool enabled;
+  final ValueChanged<String?>? onKeySelected;
 
   @override
   State<LunaModelKeyIsland> createState() => _LunaModelKeyIslandState();
@@ -149,7 +151,12 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
     if (value.trim().isEmpty) return;
     await _edit(
       () async {
-        await LunaRustBridge.saveModelKey(widget.scope, _cardId, value);
+        final slot = await LunaRustBridge.saveModelKey(
+          widget.scope,
+          _cardId,
+          value,
+        );
+        if (mounted) widget.onKeySelected?.call(slot);
         if (mounted && widget.controller.text == value) {
           widget.controller.clear();
         }
@@ -160,7 +167,10 @@ class _LunaModelKeyIslandState extends State<LunaModelKeyIsland>
   }
 
   Future<void> _select(String? slot) => _edit(
-    () => LunaRustBridge.selectModelKey(widget.scope, _cardId, slot),
+    () async {
+      await LunaRustBridge.selectModelKey(widget.scope, _cardId, slot);
+      if (mounted) widget.onKeySelected?.call(slot);
+    },
     failure: '无法切换密钥',
     close: true,
   );

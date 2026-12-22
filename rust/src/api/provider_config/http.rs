@@ -369,6 +369,7 @@ pub(crate) fn upstream_status_message(
     let summary = match code {
         301 | 302 | 307 | 308 => format!("拒绝重定向 (HTTP {code})"),
         400 => format!("请求参数或协议不匹配 (HTTP {code})"),
+        401 if secret.is_empty() => "鉴权失败：未提供 API 密钥 (HTTP 401)".to_string(),
         401 => "鉴权失败：API 密钥无效 (HTTP 401)".to_string(),
         403 => "拒绝访问：权限不足或地区受限 (HTTP 403)".to_string(),
         404 => "接口或模型不存在 (HTTP 404)".to_string(),
@@ -380,6 +381,10 @@ pub(crate) fn upstream_status_message(
         match code {
             301 | 302 | 307 | 308 => {
                 "出于密钥安全未自动跟随重定向，请核对最终的 API 地址".to_string()
+            }
+            401 if secret.is_empty() => {
+                "未向该地址发送 API 密钥（切换新地址时不会复用旧地址密钥），请先输入并保存密钥"
+                    .to_string()
             }
             401 => "请检查 API 密钥是否粘贴完整或已过期".to_string(),
             404 => "请检查 API 地址路径（如是否需要 /v1）或所选主模型 ID".to_string(),

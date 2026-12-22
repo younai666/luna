@@ -197,6 +197,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
   bool _advanced = false;
 
   late EndpointValidationDto _endpointCheck;
+  final _draftKey = DraftEndpointKeyBinding();
 
   @override
   void initState() {
@@ -263,6 +264,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   void _handleBaseUrlChanged() {
     final EndpointValidationDto next = _validateBaseUrl();
+    _draftKey.retainIfSameOrigin(next);
     setState(() {
       _endpointCheck = next;
       _dirty = true;
@@ -401,6 +403,7 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       );
       if (!mounted) return false;
       _apiKeyController.clear();
+      _draftKey.clear();
       if (_baseUrlController.text.trim() != saved.baseUrl) {
         _baseUrlController.text = saved.baseUrl;
       }
@@ -441,7 +444,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     ApiProtocol protocol,
     String baseUrl,
     bool savedEndpoint,
-    String? overrideKey,
+    String enteredKey,
+    String? draftKeySlot,
     Future<bool>? pendingSave,
   })?
   _prepareEndpointRequest() {
@@ -457,29 +461,72 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       protocol: protocol,
       baseUrl: check.normalizedBaseUrl,
       savedEndpoint: savedEndpoint,
-      overrideKey: savedEndpoint ? null : enteredKey,
+      enteredKey: enteredKey,
+      draftKeySlot: savedEndpoint || enteredKey.isNotEmpty
+          ? null
+          : _draftKey.authorizedSlotFor(check),
       pendingSave: savedEndpoint && (enteredKey.isNotEmpty || _dirty)
           ? _persistCurrentConfig(showToast: false, validatedEndpoint: check)
           : null,
     );
   }
 
+  Future<({bool ok, String? overrideKey})> _resolveRequestKey({
+    required bool savedEndpoint,
+    required String enteredKey,
+    required String? draftKeySlot,
+  }) async {
+    if (savedEndpoint) return (ok: true, overrideKey: null);
+    if (enteredKey.isNotEmpty) return (ok: true, overrideKey: enteredKey);
+    if (draftKeySlot == null) return (ok: true, overrideKey: null);
+    try {
+      final secret = await LunaRustBridge.resolveModelKeyOverride(
+        LunaModelKeyScope.text,
+        _cardId,
+        draftKeySlot,
+      );
+      return (ok: true, overrideKey: secret);
+    } catch (_) {
+      if (mounted) {
+        showLunaToast(context, '无法读取已保存密钥', isError: true);
+      }
+      return (ok: false, overrideKey: null);
+    }
+  }
+
   Future<void> _handleFetchModels() async {
     if (_isFetchingModels || _isSaving) return;
     final request = _prepareEndpointRequest();
     if (request == null) return;
-    final (:protocol, :baseUrl, :savedEndpoint, :overrideKey, :pendingSave) =
-        request;
+    final (
+      :protocol,
+      :baseUrl,
+      :savedEndpoint,
+      :enteredKey,
+      :draftKeySlot,
+      :pendingSave,
+    ) = request;
     if (pendingSave != null && (!await pendingSave || !mounted)) return;
 
     setState(() => _isFetchingModels = true);
     final pickerWasOpen = isModelPickerOpen;
     try {
+      final keyResult = await _resolveRequestKey(
+        savedEndpoint: savedEndpoint,
+        enteredKey: enteredKey,
+        draftKeySlot: draftKeySlot,
+      );
+      if (!keyResult.ok ||
+          !mounted ||
+          _protocol != protocol ||
+          _endpointCheck.normalizedBaseUrl != baseUrl) {
+        return;
+      }
       final FetchModelsResultDto result = await LunaRustBridge.fetchModels(
         cardId: _cardId,
         protocol: protocol,
         baseUrl: baseUrl,
-        apiKeyOverride: overrideKey,
+        apiKeyOverride: keyResult.overrideKey,
       );
       if (!mounted ||
           _protocol != protocol ||
@@ -511,18 +558,35 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
     if (_isTestingConnection || _isSaving) return;
     final request = _prepareEndpointRequest();
     if (request == null) return;
-    final (:protocol, :baseUrl, savedEndpoint: _, :overrideKey, :pendingSave) =
-        request;
+    final (
+      :protocol,
+      :baseUrl,
+      :savedEndpoint,
+      :enteredKey,
+      :draftKeySlot,
+      :pendingSave,
+    ) = request;
     if (pendingSave != null && (!await pendingSave || !mounted)) return;
 
     setState(() => _isTestingConnection = true);
     try {
+      final keyResult = await _resolveRequestKey(
+        savedEndpoint: savedEndpoint,
+        enteredKey: enteredKey,
+        draftKeySlot: draftKeySlot,
+      );
+      if (!keyResult.ok ||
+          !mounted ||
+          _protocol != protocol ||
+          _endpointCheck.normalizedBaseUrl != baseUrl) {
+        return;
+      }
       await LunaRustBridge.testConnection(
         cardId: _cardId,
         protocol: protocol,
         baseUrl: baseUrl,
         primaryModel: _primaryModel,
-        apiKeyOverride: overrideKey,
+        apiKeyOverride: keyResult.overrideKey,
       );
     } finally {
       if (mounted) {
@@ -917,6 +981,8 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
                 fieldKey: CustomizeScreen.apiKeyFieldKey,
                 enabled:
                     !_isSaving && !_isFetchingModels && !_isTestingConnection,
+                onKeySelected: (slot) =>
+                    _draftKey.authorize(slot, _endpointCheck),
               ),
               const SizedBox(height: 14),
 

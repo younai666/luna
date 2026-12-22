@@ -504,3 +504,52 @@ List<ModelCatalogEntry> mergeModelCatalog(
     ...remote,
   ];
 }
+
+/// Tracks a key slot explicitly saved or selected while editing an endpoint,
+/// so probes against a not-yet-saved origin send that chosen key without
+/// reusing credentials that belonged to a previously saved origin.
+final class DraftEndpointKeyBinding {
+  String? _slotId;
+  String? _origin;
+
+  static String? originOfUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return null;
+    final scheme = uri.scheme.toLowerCase();
+    final port = uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 80);
+    return '$scheme://${uri.host.toLowerCase()}:$port';
+  }
+
+  static String? originOf(EndpointValidationDto endpoint) {
+    if (!endpoint.isValid) return null;
+    return originOfUrl(endpoint.normalizedBaseUrl);
+  }
+
+  void clear() {
+    _slotId = null;
+    _origin = null;
+  }
+
+  void authorize(String? slotId, EndpointValidationDto endpoint) {
+    final origin = originOf(endpoint);
+    if (slotId == null || slotId.isEmpty || origin == null) {
+      clear();
+      return;
+    }
+    _slotId = slotId;
+    _origin = origin;
+  }
+
+  void retainIfSameOrigin(EndpointValidationDto endpoint) {
+    if (_origin != null && originOf(endpoint) != _origin) {
+      clear();
+    }
+  }
+
+  String? authorizedSlotFor(EndpointValidationDto endpoint) {
+    final slotId = _slotId;
+    final origin = _origin;
+    if (slotId == null || origin == null) return null;
+    return originOf(endpoint) == origin ? slotId : null;
+  }
+}
