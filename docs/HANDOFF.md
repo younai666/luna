@@ -1,20 +1,16 @@
 # Luna Handoff
 
-## Current Local Status · December 20, 2026 (JST)
+## Where to resume
 
-- **Repository:** `D:\luna\luna-app` (`main`, locally ahead of public `Beta 0.2.0` / `v1.0.14+4024` `0b1fe54`; **not published**, no version bump, no schema change, no external deps).
-- **Schema & package boundary:** `memory.sqlite3` **v26**, `private_chat.sqlite3` **v1**; public package `com.luna.luna.beta`. Never run an older binary against migrated files; preserve pre-upgrade backups (both DBs + WAL sidecars).
-- **Recent local work (since `v1.0.14`):**
-  - **2026-12-19 (`e3de6f4`):** SQLite v1/v26 covering/partial indexes & 4-reader pool, off-Tokio group prep, borrowed base64 streaming, Flutter startup/render caches, parallel/fingerprint-safe `tool/check.ps1` & `tool/check_bridge.py` SHA-256 stamp.
-  - **2026-12-20 (HEAD):** `-2,954` net lines across Rust/Dart/FRB (12 dead FRB exports pruned + clean regen); **76 zero-dep property tests** with deterministic PRNG + shrinking covering `BUG-R01`–`R44` & `BUG-D01`–`D26` (`rust/src/property_tests/` 42 tests, `LUNA_PROP_SEED`/`LUNA_PROP_TRIALS`; `test/properties/` 34 tests); **11 Rust/Dart invariant counterexamples fixed** + **4 Android hardenings** (`LunaRestore.kt`, `LunaCallWindow.kt`, `LunaVaultAccess.kt`, `LunaVoiceBridge.kt`) & dead `"openNotificationSettings"` handler removed.
-  - **Detailed logs & proofs:** [DEV_SUMMARY.md](DEV_SUMMARY.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [PERFORMANCE.md](PERFORMANCE.md) · [DIALOGUE_REVIEW.md](DIALOGUE_REVIEW.md) · audit archive `D:\luna\luna-review\current\20261220-invariants-and-slimming\`.
-- **Quick start (PowerShell 7):**
-  ```powershell
-  cd D:\luna; . .\playground\scripts\luna-dev.ps1; cd luna-app
-  .\tool\check.ps1 -Bridge          # 19/19 FRB match, 564 Rust / 356 Flutter tests, 0 warnings
-  .\tool\benchmark.ps1 -Rows 20000  # storage & recall regression check
-  ```
-- **Open before next public release:** physical ARM devices; real speech/transcription/Bluetooth/interrupted call hardware checks; longitudinal recall & nickname-change retest after restart; full Android backup-picker restore UI; bump **both** version name and Android build code together when releasing.
+Luna is an Android character chat app with private and group conversations, Moments, voice calls and on-device memory. Users supply their own model provider. Start with [the local development rules](../AGENTS.md). See [architecture and targeted checks](ARCHITECTURE.md) for ownership and [history](DEV_SUMMARY.md) for prior measurements.
+
+- **Release reference** — [Beta 0.2.0](releases/v1.0.14.md), `v1.0.14` / `1.0.14+4024`, `0b1fe54`. Check `git status -sb -uall`, `git log -1` and `pubspec.yaml` for live checkout state. Matching version numbers do not establish publication.
+- **Since that release** — `e3de6f4` optimized storage, recall and rendering. `03ae72a` removed unused bindings, added 76 property tests and addressed Rust, Dart and Android edge cases. PR #1 (`bedab63`) scoped explicitly selected draft API keys to the endpoint origin and distinguished missing keys from invalid keys on HTTP 401. Preserve this when editing text or image model settings.
+- **Evidence** — The December 20 gate for `03ae72a` matched 19 bridge files, passed 564 Rust and 356 Flutter tests, and skipped 15 Rust tests. After merging PR #1, `ef4c593` passed `test/luna_model_key_store_test.dart` (6) and `distinguishes_missing_key_on_unauthorized` (1) offline. These focused tests cover only that change.
+- **Before release** — Check the integrated tree, physical ARM devices, real speech/transcription, Bluetooth and interrupted calls, long-term recall, nickname persistence after restart and the Android backup-picker restore flow. Bump version name and Android build code together.
+- **Data** — `memory.sqlite3` v26, `private_chat.sqlite3` v1, public package `com.luna.luna.beta`. Keep pre-upgrade backups of both databases and WAL sidecars. Never open migrated files with an older binary.
+
+Further references include [performance](PERFORMANCE.md) and [dialogue review](DIALOGUE_REVIEW.md).
 
 ## Core Runtime & Data Contracts
 
