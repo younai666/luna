@@ -149,6 +149,7 @@ pub(super) fn delete_character_card(card_id: String) -> Result<PersonaLibraryDto
         }
         guard.character_cards.retain(|c| c.id != trimmed);
         guard.models_by_card.remove(trimmed);
+        guard.chat_backgrounds_by_card.remove(trimmed);
         guard.pending_memory_deletions.push(trimmed.to_owned());
         if guard.active_character_id == trimmed {
             guard.active_character_id = guard

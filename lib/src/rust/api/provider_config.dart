@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `anthropic_budget_tokens`, `append_user_identity_fields`, `append_user_identity`, `as_base_api_protocol`, `as_wire_str`, `clean_nickname`, `default_accent_color`, `default_ai_bubble_color`, `default_background_color`, `default_base_url`, `default_base_url`, `default_character_card_id`, `default_color_style`, `default_monet_enabled`, `default_persona_name`, `default_preset_id`, `default_surface_style`, `default_theme_mode`, `default_user_bubble_color`, `display_name`, `display_name`, `gemini_thinking_budget`, `openai_wire_value`, `save_user_gender`, `save_user_nickname`, `user_gender`, `user_nickname`, `valid_user_gender`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Initializes Rust's local non-sensitive configuration directory and loads saved state.
 Future<ProviderConfigDto> initStorage({required String dataDir}) =>
@@ -220,6 +220,19 @@ Future<AppearanceConfigDto> saveAppearanceConfig({
   required AppearanceConfigDto config,
 }) => RustLib.instance.api.crateApiProviderConfigSaveAppearanceConfig(
   config: config,
+);
+
+/// Loads all per-character chat background overrides.
+List<RoleChatBackgroundEntryDto> loadRoleChatBackgrounds() =>
+    RustLib.instance.api.crateApiProviderConfigLoadRoleChatBackgrounds();
+
+/// Atomically updates or clears a character card's custom chat background override.
+Future<List<RoleChatBackgroundEntryDto>> saveRoleChatBackground({
+  required String cardId,
+  RoleChatBackgroundDto? background,
+}) => RustLib.instance.api.crateApiProviderConfigSaveRoleChatBackground(
+  cardId: cardId,
+  background: background,
 );
 
 /// Validates the syntax of a user-configured HTTP(S) provider base URL.
@@ -949,6 +962,59 @@ enum ReasoningEffort {
 
   static Future<ReasoningEffort> default_() =>
       RustLib.instance.api.crateApiProviderConfigReasoningEffortDefault();
+}
+
+/// Per-character chat background override. Empty path and zero color inherit global appearance.
+class RoleChatBackgroundDto {
+  final int chatBgColor;
+  final String chatBgImagePath;
+  final int chatWallpaperSeed;
+
+  const RoleChatBackgroundDto({
+    required this.chatBgColor,
+    required this.chatBgImagePath,
+    required this.chatWallpaperSeed,
+  });
+
+  static Future<RoleChatBackgroundDto> default_() =>
+      RustLib.instance.api.crateApiProviderConfigRoleChatBackgroundDtoDefault();
+
+  @override
+  int get hashCode =>
+      chatBgColor.hashCode ^
+      chatBgImagePath.hashCode ^
+      chatWallpaperSeed.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RoleChatBackgroundDto &&
+          runtimeType == other.runtimeType &&
+          chatBgColor == other.chatBgColor &&
+          chatBgImagePath == other.chatBgImagePath &&
+          chatWallpaperSeed == other.chatWallpaperSeed;
+}
+
+/// Bridge entry pairing a character card ID with its custom chat background.
+class RoleChatBackgroundEntryDto {
+  final String cardId;
+  final RoleChatBackgroundDto background;
+
+  const RoleChatBackgroundEntryDto({
+    required this.cardId,
+    required this.background,
+  });
+
+  @override
+  int get hashCode => cardId.hashCode ^ background.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RoleChatBackgroundEntryDto &&
+          runtimeType == other.runtimeType &&
+          cardId == other.cardId &&
+          background == other.background;
 }
 
 /// Request payload for "AI 帮写场景" (AI scene writer) using the role's BYOK model.

@@ -2,7 +2,8 @@ use super::http::truncate_chars;
 use super::storage::{lock_state, update_state};
 use super::{
     default_color_style, default_preset_id, default_surface_style, default_theme_mode,
-    AppearanceConfigDto, APPEARANCE_COLOR_CONFIG_ID,
+    AppearanceConfigDto, RoleChatBackgroundDto, RoleChatBackgroundEntryDto,
+    APPEARANCE_COLOR_CONFIG_ID,
 };
 #[cfg(test)]
 use super::AppSettingsDto;
@@ -92,6 +93,84 @@ pub(super) fn save_appearance_config(
     update_state(|guard| {
         guard.appearance = sanitized.clone();
         Ok(sanitized)
+    })
+}
+
+pub(super) fn sanitize_role_chat_background(
+    background: RoleChatBackgroundDto,
+) -> Option<RoleChatBackgroundDto> {
+    let chat_bg_image_path = truncate_chars(background.chat_bg_image_path.trim(), 512);
+    if !chat_bg_image_path.is_empty() {
+        return Some(RoleChatBackgroundDto {
+            chat_bg_color: 0,
+            chat_bg_image_path,
+            chat_wallpaper_seed: normalize_seed(background.chat_wallpaper_seed),
+        });
+    }
+    if background.chat_bg_color != 0 {
+        return Some(RoleChatBackgroundDto {
+            chat_bg_color: background.chat_bg_color | 0xFF000000,
+            chat_bg_image_path: String::new(),
+            chat_wallpaper_seed: 0,
+        });
+    }
+    None
+}
+
+pub(super) fn sanitize_role_chat_backgrounds(
+    map: &mut std::collections::BTreeMap<String, RoleChatBackgroundDto>,
+) {
+    let mut next = std::collections::BTreeMap::new();
+    for (card_id, bg) in std::mem::take(map) {
+        let trimmed = card_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(clean) = sanitize_role_chat_background(bg) {
+            next.insert(trimmed.to_string(), clean);
+        }
+    }
+    *map = next;
+}
+
+fn role_chat_background_entries(
+    map: &std::collections::BTreeMap<String, RoleChatBackgroundDto>,
+) -> Vec<RoleChatBackgroundEntryDto> {
+    map.iter()
+        .map(|(card_id, background)| RoleChatBackgroundEntryDto {
+            card_id: card_id.clone(),
+            background: background.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn load_role_chat_backgrounds() -> Vec<RoleChatBackgroundEntryDto> {
+    let guard = lock_state();
+    role_chat_background_entries(&guard.chat_backgrounds_by_card)
+}
+
+pub(super) fn save_role_chat_background(
+    card_id: String,
+    background: Option<RoleChatBackgroundDto>,
+) -> Result<Vec<RoleChatBackgroundEntryDto>, String> {
+    let trimmed = card_id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("未找到对应的角色卡".into());
+    }
+    let clean = background.and_then(sanitize_role_chat_background);
+    update_state(|guard| {
+        if !guard.character_cards.iter().any(|card| card.id == trimmed) {
+            return Err("未找到对应的角色卡".into());
+        }
+        match clean {
+            Some(bg) => {
+                guard.chat_backgrounds_by_card.insert(trimmed, bg);
+            }
+            None => {
+                guard.chat_backgrounds_by_card.remove(&trimmed);
+            }
+        }
+        Ok(role_chat_background_entries(&guard.chat_backgrounds_by_card))
     })
 }
 

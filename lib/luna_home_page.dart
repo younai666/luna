@@ -18,6 +18,7 @@ import 'package:luna/services/luna_sticker_library.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/stickers.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_monet.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
@@ -185,16 +186,32 @@ class _LunaHomePageState extends State<LunaHomePage>
           return;
         }
         final appearance = LunaRustBridge.appearanceConfig.value;
+        final openCardId = _engine.openCardId;
+        final effectiveAppearance = openCardId == null
+            ? appearance
+            : effectiveChatAppearance(
+                appearance,
+                LunaRustBridge.roleChatBackgroundFor(openCardId),
+              );
         final resolved = LunaThemeScope.of(context);
-        final chat = _engine.openCardId != null || _groups.hasOpenGroup;
+        final chat = openCardId != null || _groups.hasOpenGroup;
         await LunaSharedStickers.showDestination(
           context,
           id: id,
           canvas: chat
-              ? resolved.chatBackgroundColor
+              ? (openCardId != null
+                    ? LunaThemeResolver.resolve(
+                        effectiveAppearance,
+                        platformBrightness: MediaQuery.platformBrightnessOf(
+                          context,
+                        ),
+                        systemAccent: LunaMonetService.systemAccent.value,
+                        preferChatWallpaper: true,
+                      ).chatBackgroundColor
+                    : resolved.chatBackgroundColor)
               : resolved.homeBackgroundColor,
           wallpaper: chat
-              ? appearance.chatBgImagePath
+              ? effectiveAppearance.chatBgImagePath
               : appearance.settingsBgImagePath,
         );
       }

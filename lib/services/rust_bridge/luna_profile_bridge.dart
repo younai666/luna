@@ -40,6 +40,29 @@ abstract final class _LunaProfileBridge {
   static final ValueNotifier<AppearanceConfigDto> appearanceConfig =
       ValueNotifier<AppearanceConfigDto>(lunaDefaultAppearance);
 
+  static final ValueNotifier<Map<String, RoleChatBackgroundDto>>
+  roleChatBackgrounds = ValueNotifier<Map<String, RoleChatBackgroundDto>>(
+    const <String, RoleChatBackgroundDto>{},
+  );
+
+  static Map<String, RoleChatBackgroundDto> _roleBackgroundMap(
+    List<RoleChatBackgroundEntryDto> entries,
+  ) => Map<String, RoleChatBackgroundDto>.unmodifiable({
+    for (final entry in entries) entry.cardId: entry.background,
+  });
+
+  static RoleChatBackgroundDto? roleChatBackgroundFor(String cardId) =>
+      roleChatBackgrounds.value[cardId];
+
+  static bool isChatBackgroundPathInUse(String path) {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    if (appearanceConfig.value.chatBgImagePath.trim() == trimmed) return true;
+    return roleChatBackgrounds.value.values.any(
+      (bg) => bg.chatBgImagePath.trim() == trimmed,
+    );
+  }
+
   static Future<void>? _roleWrites;
 
   static Future<T> _writeRole<T>(Future<T> Function() write) {
@@ -187,6 +210,7 @@ abstract final class _LunaProfileBridge {
       _writeRole(() async {
         await LunaRustBridge.ensureInitialized();
         final String? oldAvatarPath = characterCard(cardId)?.avatarPath;
+        final String? oldBgPath = roleChatBackgrounds.value[cardId]?.chatBgImagePath;
         if (LunaRustBridge._initialized) {
           if (characterCard(cardId)?.isDefault == false) {
             _LunaMemoryBridge.cancelMemoryMaintenance(cardId: cardId);
@@ -196,10 +220,22 @@ abstract final class _LunaProfileBridge {
           } finally {
             // The card and model state are committed before SQLite cleanup.
             final library = loadPersonaLibrary();
+            final nextBgs = _roleBackgroundMap(loadRoleChatBackgrounds());
+            roleChatBackgrounds.value = nextBgs;
             if (!library.cards.any((card) => card.id == cardId)) {
               _LunaModelBridge._forgetCardModels(cardId);
               if (oldAvatarPath != null && oldAvatarPath.isNotEmpty) {
                 unawaited(LunaChatStorage.deleteCharacterAvatar(oldAvatarPath));
+              }
+              if (oldBgPath != null &&
+                  oldBgPath.isNotEmpty &&
+                  !isChatBackgroundPathInUse(oldBgPath)) {
+                unawaited(
+                  LunaSecureVault.clearBackgroundImage(
+                    'chat',
+                    onlyPath: oldBgPath,
+                  ),
+                );
               }
             }
             personaLibrary.value = library;
@@ -217,8 +253,22 @@ abstract final class _LunaProfileBridge {
         if (remaining.length != prev.cards.length) {
           _LunaMemoryBridge._fallbackMemoryVaults.remove(cardId);
           _LunaModelBridge._forgetCardModels(cardId);
+          if (roleChatBackgrounds.value.containsKey(cardId)) {
+            final nextBgs = Map<String, RoleChatBackgroundDto>.from(
+              roleChatBackgrounds.value,
+            )..remove(cardId);
+            roleChatBackgrounds.value =
+                Map<String, RoleChatBackgroundDto>.unmodifiable(nextBgs);
+          }
           if (oldAvatarPath != null && oldAvatarPath.isNotEmpty) {
             unawaited(LunaChatStorage.deleteCharacterAvatar(oldAvatarPath));
+          }
+          if (oldBgPath != null &&
+              oldBgPath.isNotEmpty &&
+              !isChatBackgroundPathInUse(oldBgPath)) {
+            unawaited(
+              LunaSecureVault.clearBackgroundImage('chat', onlyPath: oldBgPath),
+            );
           }
         }
         final PersonaLibraryDto nextLib = PersonaLibraryDto(
@@ -328,6 +378,83 @@ abstract final class _LunaProfileBridge {
       onError: (Object error, StackTrace trace) {
         if (revision == _appearanceRevision && LunaRustBridge._initialized) {
           appearanceConfig.value = loadAppearanceConfig();
+        }
+        throw error;
+      },
+    );
+  }
+
+  static Future<void> _roleBackgroundWrites = Future<void>.value();
+  static int _roleBackgroundRevision = 0;
+
+  static RoleChatBackgroundDto? _sanitizeRoleBackground(
+    RoleChatBackgroundDto? raw,
+  ) {
+    if (raw == null) return null;
+    final path = raw.chatBgImagePath.trim();
+    if (path.isNotEmpty) {
+      return RoleChatBackgroundDto(
+        chatBgColor: 0,
+        chatBgImagePath: path,
+        chatWallpaperSeed: raw.chatWallpaperSeed == 0
+            ? 0
+            : (raw.chatWallpaperSeed | 0xFF000000),
+      );
+    }
+    if (raw.chatBgColor != 0) {
+      return RoleChatBackgroundDto(
+        chatBgColor: raw.chatBgColor | 0xFF000000,
+        chatBgImagePath: '',
+        chatWallpaperSeed: 0,
+      );
+    }
+    return null;
+  }
+
+  static Future<RoleChatBackgroundDto?> updateRoleChatBackground(
+    String cardId,
+    RoleChatBackgroundDto? background,
+  ) {
+    final clean = _sanitizeRoleBackground(background);
+    final revision = ++_roleBackgroundRevision;
+    final prev = roleChatBackgrounds.value;
+    final optimistic = Map<String, RoleChatBackgroundDto>.from(prev);
+    if (clean == null) {
+      optimistic.remove(cardId);
+    } else {
+      optimistic[cardId] = clean;
+    }
+    roleChatBackgrounds.value =
+        Map<String, RoleChatBackgroundDto>.unmodifiable(optimistic);
+
+    final saved = _roleBackgroundWrites.then((_) async {
+      await LunaRustBridge.ensureInitialized();
+      if (!LunaRustBridge._initialized) {
+        _requireCard(cardId);
+        return roleChatBackgrounds.value;
+      }
+      final entries = await saveRoleChatBackground(
+        cardId: cardId,
+        background: clean,
+      );
+      return _roleBackgroundMap(entries);
+    });
+    _roleBackgroundWrites = saved.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return saved.then(
+      (map) {
+        if (revision == _roleBackgroundRevision) {
+          roleChatBackgrounds.value = map;
+        }
+        return map[cardId];
+      },
+      onError: (Object error, StackTrace trace) {
+        if (revision == _roleBackgroundRevision) {
+          roleChatBackgrounds.value = LunaRustBridge._initialized
+              ? _roleBackgroundMap(loadRoleChatBackgrounds())
+              : prev;
         }
         throw error;
       },

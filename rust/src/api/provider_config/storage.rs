@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use super::appearance::migrate_appearance_swatches;
+use super::appearance::{migrate_appearance_swatches, sanitize_role_chat_backgrounds};
 use super::character::{
     active_card_ref, ensure_character_cards_locked, sync_legacy_persona_locked,
 };
@@ -14,7 +14,7 @@ use super::models::{load_provider_config, normalize_catalog_entries, sanitize_mo
 use super::{
     default_character_card_id, valid_user_gender, ApiProtocol, AppSettingsDto, AppearanceConfigDto,
     CharacterCardDto, ImageApiProtocol, ImageQuality, ModelCatalogEntry, PersonaConfigDto,
-    ProviderConfigDto, ReasoningEffort,
+    ProviderConfigDto, ReasoningEffort, RoleChatBackgroundDto,
 };
 
 pub(super) const STATE_FILE_NAME: &str = "luna_state_v1.json";
@@ -138,6 +138,8 @@ pub(super) struct PersistedState {
     pub(super) immersive_by_card: serde_json::Value,
     #[serde(default)]
     pub(super) appearance: AppearanceConfigDto,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) chat_backgrounds_by_card: BTreeMap<String, RoleChatBackgroundDto>,
 }
 
 fn default_openai_url() -> String {
@@ -232,6 +234,7 @@ impl Default for PersistedState {
             character_cards: vec![default_card],
             immersive_by_card: serde_json::Value::Null,
             appearance: AppearanceConfigDto::default(),
+            chat_backgrounds_by_card: BTreeMap::new(),
         }
     }
 }
@@ -301,6 +304,10 @@ pub(super) fn sanitize_persisted_state(state: &mut PersistedState) {
     }
     migrate_appearance_swatches(&mut state.appearance);
     ensure_character_cards_locked(state);
+    sanitize_role_chat_backgrounds(&mut state.chat_backgrounds_by_card);
+    state.chat_backgrounds_by_card.retain(|id, _| {
+        state.character_cards.iter().any(|card| &card.id == id)
+    });
     sync_legacy_persona_locked(state);
     sanitize_card_models(&mut state.default_models);
     state.models_by_card.retain(|id, _| {

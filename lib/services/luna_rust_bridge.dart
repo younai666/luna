@@ -88,11 +88,19 @@ class LunaRustBridge {
     _memoryStorageReady = true;
     _LunaProfileBridge._appearanceWrites = Future<void>.value();
     _LunaProfileBridge._appearanceRevision = 0;
+    _LunaProfileBridge._roleBackgroundWrites = Future<void>.value();
+    _LunaProfileBridge._roleBackgroundRevision = 0;
+    _LunaProfileBridge.roleChatBackgrounds.value =
+        const <String, RoleChatBackgroundDto>{};
     return () {
       _memoryStorageReady = false;
       _initialized = false;
       _LunaProfileBridge._appearanceWrites = Future<void>.value();
       _LunaProfileBridge._appearanceRevision = 0;
+      _LunaProfileBridge._roleBackgroundWrites = Future<void>.value();
+      _LunaProfileBridge._roleBackgroundRevision = 0;
+      _LunaProfileBridge.roleChatBackgrounds.value =
+          const <String, RoleChatBackgroundDto>{};
       RustLib.dispose();
     };
   }
@@ -123,6 +131,8 @@ class LunaRustBridge {
       ).wait;
       _LunaProfileBridge.appearanceConfig.value = loadAppearanceConfig();
       _LunaProfileBridge.personaLibrary.value = loadPersonaLibrary();
+      _LunaProfileBridge.roleChatBackgrounds.value =
+          _LunaProfileBridge._roleBackgroundMap(loadRoleChatBackgrounds());
       _appearanceReady.complete();
 
       await secrets;
@@ -214,6 +224,11 @@ class LunaRustBridge {
   static String get defaultCharacterCardId =>
       _LunaProfileBridge.defaultCharacterCardId;
   static final appearanceConfig = _LunaProfileBridge.appearanceConfig;
+  static final roleChatBackgrounds = _LunaProfileBridge.roleChatBackgrounds;
+  static const roleChatBackgroundFor =
+      _LunaProfileBridge.roleChatBackgroundFor;
+  static const isChatBackgroundPathInUse =
+      _LunaProfileBridge.isChatBackgroundPathInUse;
   static CharacterCardDto get activeCharacterCard =>
       _LunaProfileBridge.activeCharacterCard;
   static const displayNameFor = _LunaProfileBridge.displayNameFor;
@@ -229,6 +244,8 @@ class LunaRustBridge {
   static const generateSceneDraft = _LunaProfileBridge.generateSceneDraft;
   static const generatePersonaDraft = _LunaProfileBridge.generatePersonaDraft;
   static const updateAppearance = _LunaProfileBridge.updateAppearance;
+  static const updateRoleChatBackground =
+      _LunaProfileBridge.updateRoleChatBackground;
 
   static final proactiveConfigs = _LunaChatBridge.proactiveConfigs;
   static const proactiveConfigFor = _LunaChatBridge.proactiveConfigFor;

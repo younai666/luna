@@ -75,18 +75,41 @@ Future<void> _backfillWallpaperSeeds(AppearanceConfigDto cfg) async {
     );
     changed = changed || nextChatSeed != 0;
   }
-  if (!changed) return;
-  final AppearanceConfigDto latest = LunaRustBridge.appearanceConfig.value;
-  if (latest.settingsBgImagePath != cfg.settingsBgImagePath ||
-      latest.chatBgImagePath != cfg.chatBgImagePath) {
-    return;
+  if (changed) {
+    final AppearanceConfigDto latest = LunaRustBridge.appearanceConfig.value;
+    if (latest.settingsBgImagePath == cfg.settingsBgImagePath &&
+        latest.chatBgImagePath == cfg.chatBgImagePath) {
+      await LunaRustBridge.updateAppearance(
+        latest.copyWith(
+          homeWallpaperSeed: nextHomeSeed != 0 ? nextHomeSeed : null,
+          chatWallpaperSeed: nextChatSeed != 0 ? nextChatSeed : null,
+        ),
+      );
+    }
   }
-  await LunaRustBridge.updateAppearance(
-    latest.copyWith(
-      homeWallpaperSeed: nextHomeSeed != 0 ? nextHomeSeed : null,
-      chatWallpaperSeed: nextChatSeed != 0 ? nextChatSeed : null,
-    ),
+  final roleEntries = LunaRustBridge.roleChatBackgrounds.value.entries.toList(
+    growable: false,
   );
+  for (final entry in roleEntries) {
+    final bg = entry.value;
+    if (bg.chatBgImagePath.isEmpty || bg.chatWallpaperSeed != 0) continue;
+    final seed = await LunaMonetService.extractWallpaperSeed(
+      bg.chatBgImagePath,
+    );
+    if (seed == 0) continue;
+    final latest = LunaRustBridge.roleChatBackgroundFor(entry.key);
+    if (latest == null || latest.chatBgImagePath != bg.chatBgImagePath) {
+      continue;
+    }
+    await LunaRustBridge.updateRoleChatBackground(
+      entry.key,
+      RoleChatBackgroundDto(
+        chatBgColor: 0,
+        chatBgImagePath: bg.chatBgImagePath,
+        chatWallpaperSeed: seed,
+      ),
+    );
+  }
 }
 
 void _scheduleLunaUpdateCheck() {

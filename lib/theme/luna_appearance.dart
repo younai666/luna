@@ -113,3 +113,34 @@ String lunaColorStyleLabel(prism.ColorStyle style) => switch (style) {
   prism.ColorStyle.soft => '柔和',
   prism.ColorStyle.monochrome => '单色',
 };
+
+extension LunaRoleChatBackgroundExt on RoleChatBackgroundDto {
+  bool get hasImage => chatBgImagePath.isNotEmpty;
+  bool get hasColor => !hasImage && chatBgColor != 0;
+  bool get isCustom => hasImage || hasColor;
+}
+
+/// Applies a character card's optional chat background override onto [base]
+/// without mutating global settings or other chats.
+AppearanceConfigDto effectiveChatAppearance(
+  AppearanceConfigDto base,
+  RoleChatBackgroundDto? roleBg,
+) {
+  if (roleBg == null) return base;
+  if (roleBg.hasImage) {
+    return base.copyWith(
+      chatBgImagePath: roleBg.chatBgImagePath,
+      chatWallpaperSeed: roleBg.chatWallpaperSeed,
+      customColorMask: base.customColorMask & ~LunaCustomColorBit.chatBg,
+    );
+  }
+  if (roleBg.hasColor) {
+    return base.copyWith(
+      chatBgColor: roleBg.chatBgColor | 0xFF000000,
+      chatBgImagePath: '',
+      chatWallpaperSeed: 0,
+      customColorMask: base.customColorMask | LunaCustomColorBit.chatBg,
+    );
+  }
+  return base;
+}

@@ -146,12 +146,14 @@ class LunaPageBackdrop extends StatelessWidget {
   const LunaPageBackdrop({
     super.key,
     required this.isChat,
+    this.cardId,
     this.adaptiveGlass = false,
     this.preview,
     required this.child,
   });
 
   final bool isChat;
+  final String? cardId;
   final bool adaptiveGlass;
   final AppearanceConfigDto? preview;
   final Widget child;
@@ -160,6 +162,24 @@ class LunaPageBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final draft = preview;
     if (draft != null) return _buildBackdrop(context, draft, child);
+    final roleId = isChat ? cardId : null;
+    if (roleId != null) {
+      return ListenableBuilder(
+        listenable: Listenable.merge(<Listenable>[
+          LunaRustBridge.appearanceConfig,
+          LunaRustBridge.roleChatBackgrounds,
+        ]),
+        builder: (context, body) => _buildBackdrop(
+          context,
+          effectiveChatAppearance(
+            LunaRustBridge.appearanceConfig.value,
+            LunaRustBridge.roleChatBackgroundFor(roleId),
+          ),
+          body!,
+        ),
+        child: child,
+      );
+    }
     return ValueListenableBuilder<AppearanceConfigDto>(
       valueListenable: LunaRustBridge.appearanceConfig,
       builder: (context, config, body) =>
@@ -180,9 +200,14 @@ class LunaPageBackdrop extends StatelessWidget {
     final LunaResolvedTheme? scoped = LunaThemeScope.maybeOf(context);
     final bool hasChatSeed =
         isChat && config.monetEnabled && config.chatWallpaperSeed != 0;
+    final bool hasRoleOverride =
+        isChat &&
+        cardId != null &&
+        LunaRustBridge.roleChatBackgroundFor(cardId!) != null;
     final LunaResolvedTheme baseResolved = preview != null ||
             scoped == null ||
-            hasChatSeed
+            hasChatSeed ||
+            hasRoleOverride
         ? LunaThemeResolver.resolve(
             config,
             platformBrightness: platformBrightness,

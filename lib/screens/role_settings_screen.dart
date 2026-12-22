@@ -5,6 +5,7 @@ import 'package:luna/chat/luna_role_chat_actions.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
+import 'package:luna/screens/role_chat_background_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
@@ -47,6 +48,7 @@ class RoleSettingsScreen extends StatefulWidget {
   static const modelRowKey = Key('luna_role_settings_model');
   static const personaRowKey = Key('luna_role_settings_persona');
   static const memoryRowKey = Key('luna_role_settings_memory');
+  static const chatBackgroundRowKey = Key('luna_role_settings_chat_bg');
   static const clearChatButtonKey = Key('luna_role_settings_clear_chat');
 
   @override
@@ -192,6 +194,31 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                         title: '记忆',
                         onTap: () =>
                             _open(context, CharacterMemoryScreen(cardId: id)),
+                      ),
+                      const LunaGlassCardDivider(),
+                      ValueListenableBuilder<
+                        Map<String, RoleChatBackgroundDto>
+                      >(
+                        valueListenable: LunaRustBridge.roleChatBackgrounds,
+                        builder: (_, backgrounds, _) {
+                          final bg = backgrounds[id];
+                          final status = bg == null
+                              ? '默认'
+                              : (bg.chatBgImagePath.isNotEmpty
+                                    ? '自定义图片'
+                                    : (bg.chatBgColor != 0 ? '自定义纯色' : '默认'));
+                          return LunaSettingsRow(
+                            rowKey: RoleSettingsScreen.chatBackgroundRowKey,
+                            icon: (color) =>
+                                LunaGlyph.photo(size: 20, color: color),
+                            title: '聊天背景',
+                            trailingText: status,
+                            onTap: () => _open(
+                              context,
+                              RoleChatBackgroundScreen(cardId: id),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),

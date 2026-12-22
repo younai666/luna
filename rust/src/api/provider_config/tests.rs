@@ -1200,3 +1200,89 @@ fn appearance_new_theme_fields_default_cleanly_on_legacy_json() {
     assert_eq!(legacy.appearance.chat_wallpaper_seed, 0);
     assert_eq!(legacy.appearance.custom_color_mask, 0);
 }
+
+#[test]
+fn role_chat_backgrounds_persist_isolate_and_clean_up_on_card_delete() {
+    let _guard = STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp_dir = std::env::temp_dir().join(format!(
+        "luna_role_chat_bg_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    init_storage(temp_dir.to_string_lossy().to_string()).unwrap();
+
+    let extra = save_character_card(
+        CharacterCardDto {
+            id: "card_bg_b".to_string(),
+            name: "小星".to_string(),
+            ..CharacterCardDto::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(extra.cards.iter().any(|c| c.id == "card_bg_b"));
+
+    // Reject unknown character cards.
+    assert!(save_role_chat_background(
+        "card_missing".to_string(),
+        Some(RoleChatBackgroundDto {
+            chat_bg_color: 0x00112233,
+            chat_bg_image_path: String::new(),
+            chat_wallpaper_seed: 0,
+        }),
+    )
+    .is_err());
+
+    // Save distinct per-role overrides: image for default, solid color for card_bg_b.
+    let saved = save_role_chat_background(
+        "luna_default".to_string(),
+        Some(RoleChatBackgroundDto {
+            chat_bg_color: 0xFF123456,
+            chat_bg_image_path: "  wallpapers/luna.img  ".to_string(),
+            chat_wallpaper_seed: 0x00336699,
+        }),
+    )
+    .unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].background.chat_bg_image_path, "wallpapers/luna.img");
+    assert_eq!(saved[0].background.chat_bg_color, 0);
+    assert_eq!(saved[0].background.chat_wallpaper_seed, 0xFF336699);
+
+    save_role_chat_background(
+        "card_bg_b".to_string(),
+        Some(RoleChatBackgroundDto {
+            chat_bg_color: 0x00224466,
+            chat_bg_image_path: String::new(),
+            chat_wallpaper_seed: 0x00998877,
+        }),
+    )
+    .unwrap();
+
+    // Reload from disk to verify persistence and normalization.
+    init_storage(temp_dir.to_string_lossy().to_string()).unwrap();
+    let reloaded = load_role_chat_backgrounds();
+    assert_eq!(reloaded.len(), 2);
+    let b = reloaded
+        .iter()
+        .find(|entry| entry.card_id == "card_bg_b")
+        .unwrap();
+    assert_eq!(b.background.chat_bg_color, 0xFF224466);
+    assert!(b.background.chat_bg_image_path.is_empty());
+    assert_eq!(b.background.chat_wallpaper_seed, 0);
+
+    // Deleting a non-default card removes its chat background override.
+    select_active_character_card("luna_default".to_string()).unwrap();
+    delete_character_card("card_bg_b".to_string()).unwrap();
+    let after_delete = load_role_chat_backgrounds();
+    assert_eq!(after_delete.len(), 1);
+    assert_eq!(after_delete[0].card_id, "luna_default");
+
+    // Passing empty/None clears the override.
+    let cleared = save_role_chat_background("luna_default".to_string(), None).unwrap();
+    assert!(cleared.is_empty());
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

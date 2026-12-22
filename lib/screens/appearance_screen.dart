@@ -223,7 +223,9 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
         ),
       );
       final String unused = saved ? previous : path;
-      if (unused.isNotEmpty && (!saved || unused != path)) {
+      if (unused.isNotEmpty &&
+          (!saved || unused != path) &&
+          (!isChat || !LunaRustBridge.isChatBackgroundPathInUse(unused))) {
         await LunaSecureVault.clearBackgroundImage(slot, onlyPath: unused);
       }
       if (saved && mounted) {
@@ -270,10 +272,12 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
     );
     if (!saved) return;
     try {
-      await LunaSecureVault.clearBackgroundImage(
-        isChat ? 'chat' : 'settings',
-        onlyPath: path,
-      );
+      if (!isChat || !LunaRustBridge.isChatBackgroundPathInUse(path)) {
+        await LunaSecureVault.clearBackgroundImage(
+          isChat ? 'chat' : 'settings',
+          onlyPath: path,
+        );
+      }
     } on PlatformException {
       if (mounted) showLunaToast(context, '无法移除背景图片', isError: true);
     }
@@ -287,7 +291,9 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
         ('chat', current.chatBgImagePath),
         ('settings', current.settingsBgImagePath),
       ]) {
-        if (path.isNotEmpty) {
+        if (path.isNotEmpty &&
+            (slot != 'chat' ||
+                !LunaRustBridge.isChatBackgroundPathInUse(path))) {
           await LunaSecureVault.clearBackgroundImage(slot, onlyPath: path);
         }
       }

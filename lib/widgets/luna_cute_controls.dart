@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_monet.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_prism_localizations.dart';

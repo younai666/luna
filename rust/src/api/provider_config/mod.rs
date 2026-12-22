@@ -556,6 +556,24 @@ impl Default for AppearanceConfigDto {
     }
 }
 
+/// Per-character chat background override. Empty path and zero color inherit global appearance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleChatBackgroundDto {
+    #[serde(default)]
+    pub chat_bg_color: u32,
+    #[serde(default)]
+    pub chat_bg_image_path: String,
+    #[serde(default)]
+    pub chat_wallpaper_seed: u32,
+}
+
+/// Bridge entry pairing a character card ID with its custom chat background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleChatBackgroundEntryDto {
+    pub card_id: String,
+    pub background: RoleChatBackgroundDto,
+}
+
 /// Validation & endpoint resolution preview for user-entered API base URLs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointValidationDto {
@@ -814,6 +832,20 @@ pub fn load_appearance_config() -> AppearanceConfigDto {
 /// Atomically persists global appearance configuration (colors & background paths).
 pub fn save_appearance_config(config: AppearanceConfigDto) -> Result<AppearanceConfigDto, String> {
     appearance::save_appearance_config(config)
+}
+
+/// Loads all per-character chat background overrides.
+#[flutter_rust_bridge::frb(sync)]
+pub fn load_role_chat_backgrounds() -> Vec<RoleChatBackgroundEntryDto> {
+    appearance::load_role_chat_backgrounds()
+}
+
+/// Atomically updates or clears a character card's custom chat background override.
+pub fn save_role_chat_background(
+    card_id: String,
+    background: Option<RoleChatBackgroundDto>,
+) -> Result<Vec<RoleChatBackgroundEntryDto>, String> {
+    appearance::save_role_chat_background(card_id, background)
 }
 
 /// Validates the syntax of a user-configured HTTP(S) provider base URL.

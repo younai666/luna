@@ -343,6 +343,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
         resizeToAvoidBottomInset: false,
         body: LunaPageBackdrop(
           isChat: true,
+          cardId: widget.cardId,
           adaptiveGlass: true,
           child: Builder(
             builder: (context) {

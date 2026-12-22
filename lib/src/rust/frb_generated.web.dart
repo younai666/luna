@@ -207,6 +207,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
 
   @protected
+  RoleChatBackgroundDto dco_decode_box_autoadd_role_chat_background_dto(
+    dynamic raw,
+  );
+
+  @protected
   SceneDraftRequestDto dco_decode_box_autoadd_scene_draft_request_dto(
     dynamic raw,
   );
@@ -516,6 +521,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ReplyTargetInput> dco_decode_list_reply_target_input(dynamic raw);
 
   @protected
+  List<RoleChatBackgroundEntryDto>
+  dco_decode_list_role_chat_background_entry_dto(dynamic raw);
+
+  @protected
   List<StickerDto> dco_decode_list_sticker_dto(dynamic raw);
 
   @protected
@@ -674,6 +683,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecallDirectiveDto? dco_decode_opt_box_autoadd_recall_directive_dto(
+    dynamic raw,
+  );
+
+  @protected
+  RoleChatBackgroundDto? dco_decode_opt_box_autoadd_role_chat_background_dto(
     dynamic raw,
   );
 
@@ -840,6 +854,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyTypingRhythm dco_decode_reply_typing_rhythm(dynamic raw);
+
+  @protected
+  RoleChatBackgroundDto dco_decode_role_chat_background_dto(dynamic raw);
+
+  @protected
+  RoleChatBackgroundEntryDto dco_decode_role_chat_background_entry_dto(
+    dynamic raw,
+  );
 
   @protected
   SceneDraftRequestDto dco_decode_scene_draft_request_dto(dynamic raw);
@@ -1067,6 +1089,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecallDirectiveDto sse_decode_box_autoadd_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RoleChatBackgroundDto sse_decode_box_autoadd_role_chat_background_dto(
     SseDeserializer deserializer,
   );
 
@@ -1472,6 +1499,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<RoleChatBackgroundEntryDto>
+  sse_decode_list_role_chat_background_entry_dto(SseDeserializer deserializer);
+
+  @protected
   List<StickerDto> sse_decode_list_sticker_dto(SseDeserializer deserializer);
 
   @protected
@@ -1662,6 +1693,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecallDirectiveDto? sse_decode_opt_box_autoadd_recall_directive_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RoleChatBackgroundDto? sse_decode_opt_box_autoadd_role_chat_background_dto(
     SseDeserializer deserializer,
   );
 
@@ -1892,6 +1928,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ReplyTypingRhythm sse_decode_reply_typing_rhythm(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RoleChatBackgroundDto sse_decode_role_chat_background_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RoleChatBackgroundEntryDto sse_decode_role_chat_background_entry_dto(
     SseDeserializer deserializer,
   );
 
@@ -2176,6 +2222,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_recall_directive_dto(
     RecallDirectiveDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_role_chat_background_dto(
+    RoleChatBackgroundDto self,
     SseSerializer serializer,
   );
 
@@ -2702,6 +2754,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_role_chat_background_entry_dto(
+    List<RoleChatBackgroundEntryDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_sticker_dto(
     List<StickerDto> self,
     SseSerializer serializer,
@@ -2944,6 +3002,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_recall_directive_dto(
     RecallDirectiveDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_role_chat_background_dto(
+    RoleChatBackgroundDto? self,
     SseSerializer serializer,
   );
 
@@ -3238,6 +3302,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_reply_typing_rhythm(
     ReplyTypingRhythm self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_role_chat_background_dto(
+    RoleChatBackgroundDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_role_chat_background_entry_dto(
+    RoleChatBackgroundEntryDto self,
     SseSerializer serializer,
   );
 
