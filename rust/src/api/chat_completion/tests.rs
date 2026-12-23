@@ -1820,6 +1820,203 @@ fn grouped_runtime_context_preserves_all_sources_and_on_demand_recall() {
         .contains("[[RECALL]]"));
 }
 
+#[tokio::test]
+async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_false_positives() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    // 1. Privacy refusal must never trigger silent tool-drop fallback retry.
+    assert!(!looks_like_silent_tool_drop("银行卡密码和手机号属于隐私，我无法联网查。"));
+    assert!(looks_like_silent_tool_drop("不好意思，我目前无法联网查询今天最新的新闻。"));
+
+    // 2. Literal `<tool_call>` block in text is recovered and executed as a native tool round.
+    let tc_rounds = Cell::new(0);
+    let tc_searches = Cell::new(0);
+    let (reply, used_web) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |_| search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query())),
+        |_| search_grounding::ToolDecision::Blocked("unused"),
+        None::<fn(&str) -> Option<Lookup>>,
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |_, _, _, exchanges| {
+            let step = tc_rounds.replace(tc_rounds.get() + 1);
+            if step == 0 {
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn::text_only(
+                        r#"<tool_call>{"name":"web_search","arguments":{"query":"八股鱼"}}</tool_call>"#
+                            .into(),
+                    ),
+                    None,
+                )))
+            } else {
+                assert_eq!(exchanges.len(), 1);
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn::text_only("恢复工具调用并查到了。".into()),
+                    None,
+                )))
+            }
+        },
+        |_| {
+            tc_searches.set(tc_searches.get() + 1);
+            ready(vec![WebSearchHit {
+                title: "八股鱼梗科普".into(),
+                snippet: "AI区谐音梗。".into(),
+                url: "https://example.org/meme".into(),
+                pub_date: None,
+                source: "test",
+            }])
+        },
+    )
+    .await;
+    assert!(used_web);
+    assert_eq!((tc_rounds.get(), tc_searches.get()), (2, 1));
+    assert_eq!(reply.unwrap().1, "恢复工具调用并查到了。");
+
+    // 3. Silent HTTP 200 tool drop ("无法联网") triggers Depth-0 fallback hint retry and completes search.
+    let sd_rounds = Cell::new(0);
+    let sd_searches = Cell::new(0);
+    let (reply, used_web) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |_| search_grounding::ToolDecision::Blocked("unused"),
+        |_| search_grounding::ToolDecision::Blocked("unused"),
+        Some(|raw: &str| {
+            assert_eq!(raw, "八股鱼");
+            Some(Lookup::Automatic(test_search_query()))
+        }),
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |note, tools, _, _| {
+            let step = sd_rounds.replace(sd_rounds.get() + 1);
+            match step {
+                0 => {
+                    assert_eq!(tools, protocol::ToolSet::WebAndMemory);
+                    ready(Ok((
+                        200,
+                        protocol::ModelTurn::text_only("抱歉，我无法联网，查不到这个最新梗。".into()),
+                        None,
+                    )))
+                }
+                1 => {
+                    assert_eq!(tools, protocol::ToolSet::None);
+                    let ctx = note.unwrap();
+                    assert!(ctx["turn"]["tool_fallback"]
+                        .as_str()
+                        .unwrap()
+                        .contains("[[WEB_SEARCH:"));
+                    ready(Ok((
+                        200,
+                        protocol::ModelTurn::text_only("[[WEB_SEARCH:八股鱼]]".into()),
+                        None,
+                    )))
+                }
+                _ => {
+                    let ctx = note.unwrap();
+                    assert!(ctx["turn"].get("search_results").is_some());
+                    ready(Ok((
+                        200,
+                        protocol::ModelTurn::text_only("降级补搜成功，是AI区谐音梗。".into()),
+                        None,
+                    )))
+                }
+            }
+        },
+        |_| {
+            sd_searches.set(sd_searches.get() + 1);
+            ready(vec![WebSearchHit {
+                title: "八股鱼梗科普".into(),
+                snippet: "AI区谐音梗。".into(),
+                url: "https://example.org/meme".into(),
+                pub_date: None,
+                source: "test",
+            }])
+        },
+    )
+    .await;
+    assert!(used_web);
+    assert_eq!((sd_rounds.get(), sd_searches.get()), (3, 1));
+    assert_eq!(reply.unwrap().1, "降级补搜成功，是AI区谐音梗。");
+}
+
+#[test]
+fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echoes() {
+    let multiline = ChatTurnInput {
+        role: "user".into(),
+        content: "第一条第一行\n第一条第二行\n第二条".into(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: Some(vec![
+            ChatMessageTimeInput {
+                after_bytes: "第一条第一行\n第一条第二行".len() as u32,
+                sent_at: Some("2026-12-01T08:00:05+08:00".into()),
+            },
+            ChatMessageTimeInput {
+                after_bytes: "第一条第一行\n第一条第二行\n第二条".len() as u32,
+                sent_at: Some("2026-12-01T08:00:25+08:00".into()),
+            },
+        ]),
+    };
+    let single_lines = ChatTurnInput {
+        role: "user".into(),
+        content: "第一条\n第二条".into(),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: Some(vec![
+            ChatMessageTimeInput {
+                after_bytes: "第一条".len() as u32,
+                sent_at: Some("2026-12-01T08:00:05+08:00".into()),
+            },
+            ChatMessageTimeInput {
+                after_bytes: "第一条\n第二条".len() as u32,
+                sent_at: Some("2026-12-01T08:00:25+08:00".into()),
+            },
+        ]),
+    };
+    let encoded_multi = protocol::prefix_for_test(
+        ApiProtocol::OpenAiCompatible,
+        "SYS",
+        &[multiline.clone()],
+        "",
+        2,
+    );
+    let multi_wire = String::from_utf8(encoded_multi).unwrap();
+    assert!(multi_wire.contains(r"第一条第一行\n第一条第二行\n[[BUBBLE]]\n第二条"));
+
+    let encoded_single = protocol::prefix_for_test(
+        ApiProtocol::OpenAiCompatible,
+        "SYS",
+        &[single_lines],
+        "",
+        2,
+    );
+    let single_wire = String::from_utf8(encoded_single).unwrap();
+    assert!(!single_wire.contains("[[BUBBLE]]"));
+
+    // Stable across volatile Depth-0 context updates for Prompt Cache in all 3 protocols.
+    let follow = [multiline, plain_turn("assistant", "收到"), plain_turn("user", "继续")];
+    for proto in [
+        ApiProtocol::OpenAiCompatible,
+        ApiProtocol::Anthropic,
+        ApiProtocol::Gemini,
+    ] {
+        let h1 = protocol::prefix_for_test(proto, "SYS", &follow, "ctx1", 2);
+        let h2 = protocol::prefix_for_test(proto, "SYS", &follow, "ctx2", 2);
+        assert_eq!(h1, h2);
+    }
+
+    // Echoed [[BUBBLE]] in assistant output is always scrubbed cleanly.
+    assert_eq!(parse_model_reply("好的\n[[BUBBLE]]\n明白").transcript(), "好的\n明白");
+    assert!(!directives::strip_request_context("你好 [[BUBBLE]] 世界").contains("BUBBLE"));
+}
+
 /// Live multi-scenario verification for the redesigned persona & prompt architecture.
 /// Reads `LUNA_LIVE_BASE_URL`, `LUNA_LIVE_API_KEY`, and `LUNA_LIVE_MODEL` from env.
 #[tokio::test]

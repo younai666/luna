@@ -34,6 +34,109 @@ fn put_turn_field(
     }
 }
 
+/// Recovers tool calls emitted as literal `<tool_call>{...}</tool_call>` text
+/// by relays or models that drop structured `tool_calls` payloads.
+pub(super) fn extract_text_tool_calls(raw: &str) -> Vec<protocol::NativeToolCall> {
+    let mut calls = Vec::new();
+    let mut rest = raw;
+    while calls.len() < MAX_TOOL_CALLS_PER_ROUND {
+        let lower = rest.to_ascii_lowercase();
+        let Some(start) = lower.find("<tool_call>") else {
+            break;
+        };
+        let body_start = start + "<tool_call>".len();
+        let after = &rest[body_start..];
+        let after_lower = &lower[body_start..];
+        let Some(end) = after_lower.find("</tool_call>") else {
+            break;
+        };
+        let snippet = after[..end].trim();
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(snippet) {
+            let name = value["name"]
+                .as_str()
+                .or_else(|| value["function"]["name"].as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            if matches!(name, "web_search" | "read_url" | "memory_search") {
+                let raw_args = value
+                    .get("arguments")
+                    .or_else(|| value.get("parameters"))
+                    .or_else(|| value["function"].get("arguments"));
+                let arguments = match raw_args {
+                    Some(serde_json::Value::String(s)) => {
+                        serde_json::from_str(s).unwrap_or_else(|_| serde_json::json!({}))
+                    }
+                    Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map.clone()),
+                    _ => serde_json::json!({}),
+                };
+                let index = calls.len() + 1;
+                calls.push(protocol::NativeToolCall {
+                    id: format!("text_call_{index}"),
+                    provider_id: None,
+                    name: name.to_owned(),
+                    arguments,
+                });
+            }
+        }
+        rest = &after[end + "</tool_call>".len()..];
+    }
+    calls
+}
+
+/// Detects high-confidence "I cannot browse the internet / knowledge cutoff"
+/// denials that indicate an upstream relay silently stripped the `tools` field
+/// while returning HTTP 200. Excludes privacy refusals so blocked PII queries
+/// never trigger a fallback retry.
+pub(super) fn looks_like_silent_tool_drop(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 360 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PRIVACY_REFUSALS: &[&str] = &[
+        "密码",
+        "银行卡",
+        "手机号",
+        "身份证",
+        "隐私",
+        "私人",
+        "个人账号",
+        "银行信息",
+        "运营商",
+        "password",
+        "private",
+        "personal data",
+    ];
+    if PRIVACY_REFUSALS.iter().any(|word| lower.contains(word)) {
+        return false;
+    }
+    const TOOL_DROP_DENIALS: &[&str] = &[
+        "无法联网",
+        "不能联网",
+        "没有联网",
+        "没法联网",
+        "不支持联网",
+        "没有搜索功能",
+        "无法实时搜索",
+        "无法实时查询",
+        "没有实时",
+        "无法访问互联网",
+        "无法访问网页",
+        "无法打开链接",
+        "知识截止",
+        "知识库截止",
+        "cannot browse",
+        "can't browse",
+        "don't have internet",
+        "no internet access",
+        "no web access",
+        "unable to browse",
+        "cannot access the internet",
+        "knowledge cutoff",
+    ];
+    TOOL_DROP_DENIALS.iter().any(|cue| lower.contains(cue))
+}
+
 pub(super) fn parse_memory_search_tool_args(args: &serde_json::Value) -> Option<MemorySearch> {
     let keyword = args
         .get("keyword")
@@ -109,9 +212,13 @@ where
     let mut exchanges: Vec<protocol::ToolExchange> = Vec::new();
     let mut used_web_search = false;
     let mut used_memory_search = false;
+    let mut active_fields = fields;
+    let mut silent_drop_retried = false;
 
     for round in 0..=MAX_TOOL_ROUNDS {
-        let (active_tools, tool_choice) = if round < MAX_TOOL_ROUNDS {
+        let (active_tools, tool_choice) = if silent_drop_retried && exchanges.is_empty() {
+            (protocol::ToolSet::None, protocol::ToolChoice::Auto)
+        } else if round < MAX_TOOL_ROUNDS {
             (tool_set, protocol::ToolChoice::Auto)
         } else if !exchanges.is_empty() {
             // Preserve the tool schema for prior tool_use/tool_calls history & prefix cache,
@@ -120,10 +227,20 @@ where
         } else {
             (protocol::ToolSet::None, protocol::ToolChoice::Auto)
         };
-        let reply = complete(fields.clone(), active_tools, tool_choice, exchanges.clone()).await;
-        let Ok((status, turn, usage)) = reply else {
+        let reply = complete(active_fields.clone(), active_tools, tool_choice, exchanges.clone()).await;
+        let Ok((status, mut turn, usage)) = reply else {
             return (Err(reply.unwrap_err()), used_web_search);
         };
+
+        // Recover literal `<tool_call>{...}</tool_call>` blocks emitted in text by
+        // relays that fail to parse structured tool_calls.
+        if !turn.has_tool_calls() && round < MAX_TOOL_ROUNDS && tool_set != protocol::ToolSet::None {
+            let recovered = extract_text_tool_calls(&turn.text);
+            if !recovered.is_empty() {
+                turn.tool_calls = recovered;
+                turn.text = strip_thinking_blocks(&turn.text);
+            }
+        }
 
         if turn.has_tool_calls() && round < MAX_TOOL_ROUNDS {
             let assistant_turn = turn
@@ -216,7 +333,7 @@ where
 
         // Fallback compatibility path for models/relays that downgrade off native
         // tools and emit legacy `[[MEM_SEARCH:...]]` or `[[WEB_SEARCH:...]]` tags.
-        if round == 0 && exchanges.is_empty() {
+        if exchanges.is_empty() && (round == 0 || silent_drop_retried) {
             let mut parsed = parse_model_reply(&turn.text);
             let stripped_lookup =
                 !parsed.has_delivery() && turn.text.to_ascii_lowercase().contains("mem_search");
@@ -227,7 +344,7 @@ where
                     Some(search) => run_local(search).await,
                     None => None,
                 };
-                let mut tail = fields.unwrap_or_default();
+                let mut tail = active_fields.unwrap_or_default();
                 put_turn_field(&mut tail, "memory_search_results", serde_json::json!(found));
                 put_turn_field(
                     &mut tail,
@@ -270,7 +387,7 @@ where
                         Some(lookup) => {
                             return finish_preflight_lookup(
                                 lookup,
-                                fields,
+                                active_fields,
                                 english,
                                 |updated| {
                                     let fut = complete(
@@ -290,7 +407,7 @@ where
                             .await;
                         }
                         None => {
-                            let mut tail = fields.unwrap_or_default();
+                            let mut tail = active_fields.unwrap_or_default();
                             put_turn_field(&mut tail, "search_action", SILENT_SEARCH_CONTINUATION.into());
                             let final_reply = complete(
                                 Some(tail),
@@ -303,6 +420,22 @@ where
                             return (final_reply, false);
                         }
                     }
+                }
+            }
+            // If an upstream relay silently ignored `tools` (HTTP 200 with no
+            // tool_calls) and the model explicitly says it cannot browse/search,
+            // retry once with Depth-0 text-directive fallback instructions.
+            if !silent_drop_retried
+                && round == 0
+                && tool_set != protocol::ToolSet::None
+                && looks_like_silent_tool_drop(&parsed.visible.text)
+            {
+                if let Some(hint) = protocol::tool_fallback_hint(tool_set) {
+                    silent_drop_retried = true;
+                    let mut retry_fields = active_fields.unwrap_or_default();
+                    put_turn_field(&mut retry_fields, "tool_fallback", hint.into());
+                    active_fields = Some(retry_fields);
+                    continue;
                 }
             }
         }

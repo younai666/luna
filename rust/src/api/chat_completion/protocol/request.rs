@@ -103,16 +103,63 @@ fn annotate_turn(
     if times.is_empty() {
         *previous = None;
     }
-    let notes = times.iter().filter_map(|bubble| {
+    // Insert explicit [[BUBBLE]] boundaries only when a coalesced turn mixes
+    // multiple bubbles AND at least one bubble contains an internal newline
+    // (where a bare `\n` separator would otherwise blur bubble boundaries).
+    let needs_bubble_boundary = times.len() >= 2 && {
+        let mut cursor = 0usize;
+        let mut non_empty = 0usize;
+        let mut has_multiline_bubble = false;
+        for bubble in times {
+            let end = bubble.after_bytes as usize;
+            if let Some(slice) = turn.content.get(cursor..end) {
+                let text = slice.trim_matches('\n');
+                if !text.is_empty() {
+                    non_empty += 1;
+                    if text.contains('\n') {
+                        has_multiline_bubble = true;
+                    }
+                }
+            }
+            cursor = end;
+        }
+        non_empty >= 2 && has_multiline_bubble
+    };
+    let mut notes = Vec::new();
+    for (index, bubble) in times.iter().enumerate() {
         let before = start;
-        start = bubble.after_bytes as usize;
+        let end = bubble.after_bytes as usize;
+        start = end;
         let current = parse_message_time(bubble.sent_at.as_deref());
         let gap = MessageGap::between(*previous, current);
         *previous = current;
-        gap.filter(|gap| gap.is_break(CHAT_SEPARATOR_GAP))
-            .map(|gap| (before, history_time_note(gap.current)))
-    });
-    reply_quote::annotate(turn, notes).into_owned()
+        if let Some(gap) = gap.filter(|gap| gap.is_break(CHAT_SEPARATOR_GAP)) {
+            notes.push((before, history_time_note(gap.current)));
+            continue;
+        }
+        if needs_bubble_boundary && index > 0 {
+            let prev_end = times[index - 1].after_bytes as usize;
+            let prev_start = index
+                .checked_sub(2)
+                .map_or(0, |i| times[i].after_bytes as usize);
+            let prev_non_empty = turn
+                .content
+                .get(prev_start..prev_end)
+                .is_some_and(|s| !s.trim().is_empty());
+            let curr_non_empty = turn
+                .content
+                .get(before..end)
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_quote_at_boundary = turn
+                .reply_quotes
+                .as_deref()
+                .is_some_and(|quotes| quotes.iter().any(|q| q.after_bytes as usize == before));
+            if prev_non_empty && curr_non_empty && !has_quote_at_boundary {
+                notes.push((before, super::super::directives::BUBBLE_SEPARATOR.to_owned()));
+            }
+        }
+    }
+    reply_quote::annotate(turn, notes.into_iter()).into_owned()
 }
 
 fn push_image_patch<'a>(

@@ -60,7 +60,7 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
     let mut protocol = format!(
         "<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
          你是群里的 {}。正文直接作为你的发言发出，省去说话人前缀、时间与内心推理；每个换行单独发一条气泡（参考 bubble_budget，brief 为 true 时只发一条）。历史中 assistant 是你，其他人有署名，群动态是通知。只依据群内可见内容，不透露私聊，不输出 [[STATUS:...]] 或文字版状态栏。\n\
-         LUNA_CONTEXT 是本轮资料（live、condition、away_members、group_memory、learned_expressions 仅作背景，intent 与 after_messages 供衔接）。\n\
+         LUNA_CONTEXT 是本轮资料：status 含时间与成员状态（live、condition、away_members 等），memory 含群记忆与过往习惯（group_memory、learned_expressions），turn 含本轮意图、引用、媒体开关与检索结果。\n\
          点名直接写 @昵称（不套方括号，后接空格或标点）；叫用户用 @你 或 @加 user_nickname，提到群友用完整群昵称。\n\
          引用气泡用 [[QREF:编号]]，贴表情用 [[REACT:单个Unicode表情]]（可单发或配 [[QREF:编号]]）；sticker_allowed 为 true 时可从 sticker_labels 选图附 [[STICKER:编号]]（配字仅作画面说明，sticker_requested 为 true 时优先回图）。\n\
          自身地点、活动或心情确有变化另行附 [[STATE:地点|正在做的事|当下心情]]；仅明确约定或确认长期事实/偏好时另行附 [[REMEMBER:topic|fact]]（最多两条）；确有下文稍后发时末尾附 [[FOLLOWUP]]；interrupted_mid_wave 为 true 时优先回应新插话。\n\
@@ -451,10 +451,14 @@ pub(super) fn format_with_proactive(
         director::BRIEF_SPEAKER_INTENT if !current.sticker_allowed => "只顺口回应一句。",
         intent => intent,
     };
-    let mut context = json!({
+    let mut status = json!({
         "local_time": format!("{} {} {}", clock.local_date, clock.hhmm, clock.weekday_label),
         "condition": current.condition,
         "live": state,
+    });
+    status.as_object_mut().unwrap().retain(|_, value| !value.is_null());
+
+    let mut turn_ctx = json!({
         "intent": intent,
         "brief": current.speaker.brief,
         "bubble_budget": current.bubbles,
@@ -466,19 +470,19 @@ pub(super) fn format_with_proactive(
         "quote_targets": quote_targets,
     });
     // Only enabled options carry instructions. Keep explicit image denials below.
-    context.as_object_mut().unwrap().retain(|_, value| {
+    turn_ctx.as_object_mut().unwrap().retain(|_, value| {
         !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
     });
     if current.recall_allowed {
-        context["recall_option"] =
+        turn_ctx["recall_option"] =
             json!("本轮允许纯文字撤回改口一次：分三行写 原短句、[[RECALL:slip]]、改口。");
     }
     let after_messages = current.after.iter().map(body).filter(|text| !text.is_empty()).collect::<Vec<_>>();
     if !after_messages.is_empty() {
-        context["after_messages"] = json!(after_messages);
+        turn_ctx["after_messages"] = json!(after_messages);
     }
     if !group.group.user_group_nickname.trim().is_empty() {
-        context["user_nickname"] = json!(group.effective_user_name);
+        turn_ctx["user_nickname"] = json!(group.effective_user_name);
     }
     if proactive.is_none()
         && !current.is_system_event
@@ -497,8 +501,8 @@ pub(super) fn format_with_proactive(
             })
             .collect();
         if !talking_to.is_empty() {
-            context["user_talking_to"] = json!(talking_to);
-            context["bystander_hint"] = json!(
+            turn_ctx["user_talking_to"] = json!(talking_to);
+            turn_ctx["bystander_hint"] = json!(
                 "用户此刻主要在对 user_talking_to 说话（话里的“你”通常指对方），你是群里旁听、顺口接话或补一句的成员。"
             );
         }
@@ -533,7 +537,7 @@ pub(super) fn format_with_proactive(
     }
     if !recent_reactions.is_empty() {
         recent_reactions.reverse();
-        context["recent_reactions"] = json!(recent_reactions);
+        turn_ctx["recent_reactions"] = json!(recent_reactions);
     }
     let current_anchor = current.search_user_id.and_then(|id| {
         let mut first = history_messages.iter().position(|m| m.message_id == id)?;
@@ -566,13 +570,13 @@ pub(super) fn format_with_proactive(
         if delta >= crate::api::chat_completion::CHAT_SEPARATOR_GAP {
             let prev_clock = resolve_local_clock(prev.sent_at_ms, prev.local_offset_minutes);
             let curr_clock = resolve_local_clock(current_at_ms, current.local_offset_minutes);
-            context["time_gap"] = json!({
+            status["time_gap"] = json!({
                 "previous_at": format!("{} {}", prev_clock.local_date, prev_clock.hhmm),
                 "current_at": format!("{} {}", curr_clock.local_date, curr_clock.hhmm),
                 "elapsed": crate::api::chat_completion::format_elapsed(delta),
             });
         } else if delta > chrono::TimeDelta::zero() {
-            context["time_gap"] = json!({"elapsed_seconds":delta.num_seconds()});
+            status["time_gap"] = json!({"elapsed_seconds":delta.num_seconds()});
         }
     }
     let my_last_spoke_ms = group
@@ -607,48 +611,53 @@ pub(super) fn format_with_proactive(
         }
         None => "未发过言".to_owned(),
     };
-    context["my_last_spoke_ago"] = json!(my_last_spoke_ago);
+    status["my_last_spoke_ago"] = json!(my_last_spoke_ago);
     if !current.away_members.is_empty() {
-        context["away_members"] = json!(current.away_members);
+        status["away_members"] = json!(current.away_members);
     }
     if current.interrupted_mid_wave && proactive.is_none() && !current.is_system_event {
-        context["interrupted_mid_wave"] = json!(true);
+        turn_ctx["interrupted_mid_wave"] = json!(true);
     }
     if current.self_followup {
-        context["self_followup"] = json!(true);
+        turn_ctx["self_followup"] = json!(true);
     }
     if current.sticker_allowed && !current.sticker_labels.is_empty() {
-        context["sticker_labels"] = json!(current.sticker_labels);
+        turn_ctx["sticker_labels"] = json!(current.sticker_labels);
     }
     if current.sticker_requested {
-        context["sticker_requested"] = json!(true);
+        turn_ctx["sticker_requested"] = json!(true);
     }
+    let mut mem_ctx = serde_json::Map::new();
     if !current.memory.is_empty() || !current.recent_threads.is_empty() {
         let mut memory = json!(current.memory);
         if !current.recent_threads.is_empty() {
             memory["recent_threads"] = json!(current.recent_threads);
         }
-        context["group_memory"] = memory;
+        mem_ctx.insert("group_memory".into(), memory);
     }
     if let Some(image) = current.image {
-        context["image_allowed"] = json!(image != ImagePermission::Blocked);
-        context["image_requested"] = json!(image == ImagePermission::Requested);
+        turn_ctx["image_allowed"] = json!(image != ImagePermission::Blocked);
+        turn_ctx["image_requested"] = json!(image == ImagePermission::Requested);
     }
     if !current.memory.expressions.is_empty() {
-        context["learned_expressions"] = json!({
-            "hint": "群内习惯，随意取舍。",
-            "items": current.memory.expressions,
-        });
+        mem_ctx.insert("learned_expressions".into(), json!(current.memory.expressions));
     }
     if let Some(scene) = proactive {
         let old_slot = current.quoted.and_then(|old| quote_ids.iter().position(|id| id == &old.message_id))
             .map(|index| index + 1);
-        context["proactive"] = json!({
+        turn_ctx["proactive"] = json!({
             "weather": scene.weather,
             "may_address_user": scene.mention_user,
             "old_quote_slot": old_slot,
         });
     }
+    let mut context = serde_json::Map::new();
+    if !mem_ctx.is_empty() {
+        context.insert("memory".into(), serde_json::Value::Object(mem_ctx));
+    }
+    context.insert("status".into(), status);
+    context.insert("turn".into(), turn_ctx);
+    let context = serde_json::Value::Object(context);
     Prompt {
         system: system(card, group, current.image.is_some()),
         turns,

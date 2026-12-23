@@ -339,7 +339,8 @@ fn group_context_dedups_static_rules_members_and_caps_quote_targets_at_5x28() {
             .unwrap(),
     )
     .unwrap();
-    let targets = json_ctx["quote_targets"].as_array().unwrap();
+    assert!(json_ctx.get("status").is_some() && json_ctx.get("turn").is_some());
+    let targets = json_ctx["turn"]["quote_targets"].as_array().unwrap();
     assert_eq!(targets.len(), 6);
     assert!(targets
         .iter()

@@ -901,7 +901,7 @@ impl ChatModel<'_> {
     }
 }
 
-fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
+pub(super) fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
     match tool_set {
         ToolSet::None => None,
         ToolSet::WebOnly => Some(

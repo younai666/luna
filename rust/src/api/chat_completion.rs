@@ -1256,7 +1256,7 @@ fn chat_protocols_block(image_ready: bool, sticker_ready: bool, voice_ready: boo
 <context_notes>
 {context}
 {quotes}
-{local_time} {timeline} {history}
+{local_time} {timeline} {history} 多行消息合并时 [[BUBBLE]] 表示不同气泡的边界。
 </context_notes>
 </system_protocols>"#,
         image = if image_ready { IMAGE } else { "" },

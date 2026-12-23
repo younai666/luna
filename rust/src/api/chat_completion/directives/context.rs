@@ -9,7 +9,7 @@ use super::syntax::{
     OPEN, PACE_TAG, REACTION_TAG,
 };
 use super::time::{HISTORY_TIME_TAG, LOCAL_TIME_TAG};
-use super::{RUNTIME_CONTEXT_TAG, TOOL_FALLBACK_TAG};
+use super::{BUBBLE_TAG, RUNTIME_CONTEXT_TAG, TOOL_FALLBACK_TAG};
 
 const REQUEST_CONTEXT_TAGS: &[&str] = &[
     LOCAL_TIME_TAG,
@@ -17,6 +17,7 @@ const REQUEST_CONTEXT_TAGS: &[&str] = &[
     reply_quote::TAG,
     RUNTIME_CONTEXT_TAG,
     TOOL_FALLBACK_TAG,
+    BUBBLE_TAG,
 ];
 
 pub(in crate::api::chat_completion) fn strip_request_context(raw: &str) -> Cow<'_, str> {
@@ -246,7 +247,7 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
                 && is_partial_marker(label, suffix, open_count, REACTION_TAG));
         let is_followup = label.eq_ignore_ascii_case("FOLLOWUP")
             || is_partial_marker(label, suffix, open_count, "FOLLOWUP");
-        let companion_marker = ["STATE", "SILENT", "CHECKIN"].iter().any(|name| {
+        let companion_marker = ["STATE", "SILENT", "CHECKIN", BUBBLE_TAG].iter().any(|name| {
             label.eq_ignore_ascii_case(name) || is_partial_marker(label, suffix, open_count, name)
         });
         let is_reply_marker = companion_marker
