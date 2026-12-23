@@ -31,11 +31,74 @@ pub(super) fn relevant_hits(query: &SearchQuery, hits: Vec<WebSearchHit>) -> Vec
     if sources::chinese_headline_feed(query) {
         return hits;
     }
+    if super::wants_paper(&query.keywords) && query.platform.is_none() {
+        let terms = query.for_engine(super::SearchEngine::HuggingFacePapers);
+        let anchors = extract_subject_tokens(&terms);
+        let acronyms: Vec<_> = terms
+            .split_whitespace()
+            .filter(|term| term.len() >= 4 && term.bytes().all(|c| c.is_ascii_uppercase()))
+            .collect();
+        if !anchors.is_empty() {
+            return hits
+                .into_iter()
+                .filter(|hit| {
+                    let in_title = anchors
+                        .iter()
+                        .filter(|a| contains_subject(&hit.title, a))
+                        .count();
+                    let matched = anchors
+                        .iter()
+                        .filter(|a| {
+                            contains_subject(&hit.title, a) || contains_subject(&hit.snippet, a)
+                        })
+                        .count();
+                    // Papers often discuss other systems in their abstract. Keep a named
+                    // model identifier such as R1 in the title when looking up its paper.
+                    let mut named = anchors.iter().filter(|a| {
+                        a.bytes().any(|c| c.is_ascii_digit())
+                            && a.bytes().any(|c| c.is_ascii_alphabetic())
+                    });
+                    matched >= (anchors.len() * 2).div_ceil(3)
+                        && in_title >= anchors.len().div_ceil(3)
+                        && named.all(|a| contains_subject(&hit.title, a))
+                        && acronyms.iter().all(|a| {
+                            contains_subject(&hit.title, a) || contains_subject(&hit.snippet, a)
+                        })
+                })
+                .collect();
+        }
+    }
+    if let Some(release) = &query.release {
+        let signals = SearchSignals::new(query, super::current_search_date());
+        return hits
+            .into_iter()
+            .filter(|hit| release.matches(hit) && signals.recent(hit))
+            .collect();
+    }
     if let Some(subject) = exact_subject(query) {
         let mut qualified: Vec<_> = hits
             .into_iter()
             .filter(|hit| {
-                contains_subject(&hit.title, &subject) || contains_subject(&hit.snippet, &subject)
+                let named = contains_subject(&hit.title, &subject)
+                    || contains_subject(&hit.snippet, &subject);
+                if named && query.keywords.ends_with(" Wiki") {
+                    let detail = query
+                        .keywords
+                        .trim_end_matches(" Wiki")
+                        .trim_start_matches(subject.as_ref())
+                        .trim();
+                    let detail = question_parts(detail).map_or(detail, |(head, _)| head);
+                    let detail = detail.trim_start_matches("隐藏");
+                    let terms = extract_subject_tokens(detail);
+                    return terms
+                        .iter()
+                        .filter(|t| {
+                            contains_subject(&hit.title, t) || contains_subject(&hit.snippet, t)
+                        })
+                        .count()
+                        >= terms.len().div_ceil(2);
+                }
+                named
             })
             .collect();
         qualified.sort_by_key(|hit| !contains_subject(&hit.title, &subject));
@@ -90,18 +153,105 @@ fn compact_cjk_phrase(text: &str) -> String {
         .collect()
 }
 
-/// Filters out off-topic / dictionary-hijacked results that share zero meaningful
-/// subject tokens with the query (e.g. Bing RSS returning definitions of `"latest"`).
+/// Extract a short subject and a predicate for secondary Chinese keyword searches.
+pub(super) fn question_parts(query: &str) -> Option<(&str, &str)> {
+    let (head, tail) = ["为什么", "为何", "怎么", "如何", "摊还", "有多"]
+        .iter()
+        .filter_map(|cue| query.split_once(cue))
+        .min_by_key(|(head, _)| head.len())?;
+    let head = head.trim().trim_end_matches('是');
+    let head = head.rsplit_once('的').map_or(head, |(_, noun)| noun);
+    let tail = tail
+        .trim()
+        .trim_start_matches(['会', '能'])
+        .trim_end_matches('的');
+    ((2..=6).contains(&head.chars().count()) && !head.contains(' ')).then_some((head, tail))
+}
+
 pub(crate) fn filter_coherent_hits(query: &str, hits: Vec<WebSearchHit>) -> Vec<WebSearchHit> {
     let anchors = extract_subject_tokens(query);
     if anchors.is_empty() {
         return hits;
     }
+    let mixed = anchors
+        .iter()
+        .any(|t| t.is_ascii() && t.bytes().any(|c| c.is_ascii_alphabetic()))
+        && anchors.iter().any(|t| !t.is_ascii());
+    let minimum =
+        if query.split_whitespace().any(|part| part.ends_with('吗')) && query.contains(' ') {
+            anchors.len().div_ceil(3).min(3)
+        } else if anchors.iter().all(|word| word.is_ascii()) {
+            anchors.len().div_ceil(2)
+        } else {
+            anchors.len().div_ceil(3).min(5)
+        };
+    let subject = question_parts(query).map(|(head, _)| head);
+    let subject_parts = subject
+        .and_then(|s| s.split_once('上'))
+        .filter(|(a, b)| a.chars().count() >= 2 && b.chars().count() >= 2);
+    let required = query
+        .split_whitespace()
+        .filter(|word| {
+            let acronym =
+                (2..=6).contains(&word.len()) && word.bytes().all(|c| c.is_ascii_uppercase());
+            let single_character = word.chars().count() == 1
+                && contains_cjk(word)
+                && (query.contains("怎么读") || query.contains("读音"));
+            acronym || single_character || (super::has_kana(word) && query.contains(' '))
+        })
+        .collect::<Vec<_>>();
+    let phrases: Vec<_> = query
+        .split_whitespace()
+        .filter(|s| {
+            contains_cjk(s)
+                && (3..=8).contains(&s.chars().count())
+                && !has_freshness_cue(s)
+                && !["现在", "为什么", "怎么", "如何", "什么", "对比", "区别"]
+                    .iter()
+                    .any(|cue| s.contains(cue))
+        })
+        .collect();
+    let comparison = query.contains("区别") || query.contains("对比");
+    let predicate = query
+        .split_once("有没有")
+        .map(|(_, predicate)| {
+            predicate
+                .split('的')
+                .filter(|part| part.chars().count() >= 2)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let mut qualified: Vec<_> = hits
         .into_iter()
         .filter_map(|hit| {
-            let title = search_spelling(&hit.title).to_ascii_lowercase();
+            let title = search_spelling(headline_content(&hit.title)).to_ascii_lowercase();
             let snippet = search_spelling(&hit.snippet).to_ascii_lowercase();
+            let mentions =
+                |term: &str| contains_subject(&title, term) || contains_subject(&snippet, term);
+            if hit.source == "europe_pmc" {
+                let names = super::research::life_science_terms(query)?;
+                return names.split_whitespace().all(mentions).then_some((100, hit));
+            }
+            if subject.is_some_and(|term| !mentions(term))
+                && !subject_parts.is_some_and(|(a, b)| mentions(a) && mentions(b))
+                || !required.iter().all(|term| mentions(term))
+                || required
+                    .iter()
+                    .any(|term| super::has_kana(term) && !contains_subject(&title, term))
+                || query.contains("游戏") && !mentions("游戏") && !mentions("game")
+                || comparison && !phrases.iter().all(|term| mentions(term))
+                || !predicate.iter().all(|term| mentions(term))
+                || !phrases.is_empty()
+                    && subject.is_none()
+                    && !mixed
+                    && query.contains(' ')
+                    && !phrases.iter().any(|term| mentions(term))
+            {
+                return None;
+            }
+            let mut matched = 0;
+            let mut latin = false;
+            let mut cjk = false;
             let score: usize = anchors
                 .iter()
                 .map(|token| {
@@ -113,10 +263,18 @@ pub(crate) fn filter_coherent_hits(query: &str, hits: Vec<WebSearchHit>) -> Vec<
                             text.contains(token)
                         }
                     };
-                    2 * usize::from(contains(&title)) + usize::from(contains(&snippet))
+                    let score = 2 * usize::from(contains(&title)) + usize::from(contains(&snippet));
+                    if score > 0 {
+                        matched += 1;
+                        latin |= token.is_ascii();
+                        cjk |= !token.is_ascii();
+                    }
+                    score
                 })
                 .sum();
-            (score > 0).then_some((score, hit))
+            (matched >= minimum
+                && (!mixed || latin && (cjk || !contains_cjk(&title) && matched >= 2)))
+                .then_some((score, hit))
         })
         .collect();
     qualified.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -157,6 +315,7 @@ pub(super) fn extract_subject_tokens(query: &str) -> Vec<String> {
         "into",
         "best",
         "top",
+        "arxiv",
         "paper",
         "papers",
         "preprint",
@@ -172,7 +331,7 @@ pub(super) fn extract_subject_tokens(query: &str) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
 
     // 1. Significant Latin / numeric tokens (>= 2 chars, excluding generic stopwords).
-    for raw in query.split(|c: char| !c.is_alphanumeric()) {
+    for raw in query.split(|c: char| !c.is_ascii_alphanumeric()) {
         let lower = raw.to_ascii_lowercase();
         if lower.len() >= 2
             && lower.is_ascii()
@@ -196,12 +355,19 @@ pub(super) fn extract_subject_tokens(query: &str) -> Vec<String> {
         "最近",
         "今年",
         "时效",
+        "为什么",
+        "为何",
+        "触发",
+        "如何",
+        "怎么",
         "什么",
         "什麼",
         "怎么样",
         "怎麼樣",
         "多少",
         "版本",
+        "论文",
+        "模型",
         "新闻",
         "新聞",
         "天气",
@@ -363,6 +529,7 @@ pub(super) fn rank_results(
 
 pub(super) struct SearchSignals {
     exact: Option<String>,
+    question_subject: Option<String>,
     anchors: Vec<String>,
     fresh: bool,
     today_only: bool,
@@ -380,10 +547,17 @@ impl SearchSignals {
             query.keywords.clone()
         };
         Self {
-            exact: (!generic_headlines)
-                .then(|| exact_subject(query))
-                .flatten()
-                .map(|value| value.into_owned()),
+            exact: query
+                .release
+                .as_ref()
+                .map(|release| release.entity.clone())
+                .or_else(|| {
+                    (!generic_headlines)
+                        .then(|| exact_subject(query))
+                        .flatten()
+                        .map(|value| value.into_owned())
+                }),
+            question_subject: question_parts(&query.keywords).map(|(head, _)| head.to_owned()),
             anchors: if generic_headlines {
                 Vec::new()
             } else {
@@ -429,6 +603,11 @@ impl SearchSignals {
         (age >= -1).then_some(age.max(0))
     }
 
+    pub(super) fn recent(&self, hit: &WebSearchHit) -> bool {
+        self.age(hit).is_some_and(|age| age <= 30)
+            || matches!(hit.source, "github_releases" | "pypi" | "npm" | "crates_io")
+    }
+
     fn rank_factor(&self, hit: &WebSearchHit) -> f64 {
         let age = self.age(hit);
         let freshness = match (age, self.fresh) {
@@ -447,10 +626,25 @@ impl SearchSignals {
         } else {
             1.0
         };
+        let information = self.information(hit);
+        let detail =
+            if self.anchors.len() >= 2 && !self.topical && self.exact.is_none() && information < 20
+            {
+                0.55
+            } else if self.question_subject.as_ref().is_some_and(|subject| {
+                hit.title.strip_prefix(subject).is_some_and(|tail| {
+                    tail.is_empty() || tail.starts_with(|ch: char| !ch.is_alphanumeric())
+                })
+            }) {
+                2.0
+            } else {
+                1.0
+            };
         site_quality(hit)
+            * detail
             * freshness
             * (0.62 + 0.92 * self.title_relevance(&hit.title))
-            * (1.0 + self.information(hit).min(160) as f64 / 650.0)
+            * (1.0 + information.min(160) as f64 / 650.0)
             * origin
     }
 
@@ -482,7 +676,13 @@ impl SearchSignals {
             let information = self.information(hit);
             if matches!(
                 hit.source,
-                "github_releases" | "pypi" | "npm" | "crates_io" | "frankfurter"
+                "official_news"
+                    | "official_release"
+                    | "github_releases"
+                    | "pypi"
+                    | "npm"
+                    | "crates_io"
+                    | "frankfurter"
             ) && !hit.snippet.trim().is_empty()
             {
                 return true;
@@ -600,6 +800,10 @@ fn site_quality(hit: &WebSearchHit) -> f64 {
     }
     let combined = format!("{} {}", hit.title, hit.snippet).to_ascii_lowercase();
     let marketing = [
+        "立即咨询",
+        "好评率",
+        "已服务",
+        "推荐权威专家",
         "点击查看",
         "一文看懂",
         "小编为大家",

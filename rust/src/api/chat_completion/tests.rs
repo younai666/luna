@@ -400,6 +400,7 @@ fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
 fn test_search_query() -> SearchQuery {
     SearchQuery {
         keywords: "八股鱼".into(),
+        release: None,
         exact_subject: Some("八股鱼".into()),
         platform: None,
         refresh: false,
@@ -407,7 +408,7 @@ fn test_search_query() -> SearchQuery {
 }
 
 #[tokio::test]
-async fn explicit_miss_asks_the_model_and_only_falls_back_if_it_cannot_reply() {
+async fn explicit_miss_preserves_provider_failures_and_handles_empty_delivery() {
     use std::cell::Cell;
     use std::future::ready;
 
@@ -427,7 +428,7 @@ async fn explicit_miss_asks_the_model_and_only_falls_back_if_it_cannot_reply() {
         ),
         (
             Err((503, "provider unavailable".into())),
-            Ok("我没查到可靠结果。"),
+            Err((503, "provider unavailable")),
         ),
         (
             Err((LOCAL_COMPLETION_DEADLINE.0, LOCAL_COMPLETION_DEADLINE.1.into())),
@@ -1175,4 +1176,520 @@ fn dm_interaction_context_injects_recent_reactions_into_depth0_tail_only() {
 fn local_snapshot_marker_is_not_dialogue() {
     assert_eq!(clean_assistant_display("[[SNAP]]看这句"), "看这句");
     assert_eq!(clean_assistant_display("还是[[SNAP]]你说的"), "还是你说的");
+}
+
+#[tokio::test]
+async fn explicit_retry_uses_the_public_topic_once_and_supplies_evidence_to_the_final_reply() {
+    use std::{cell::Cell, future::ready};
+    let turns = [
+        plain_turn("user", "搜索gpt的最新模型"),
+        plain_turn("assistant", "这条我还没核实。"),
+        plain_turn("user", "仔细搜索"),
+    ];
+    let lookup = search_grounding::plan(&turns, &turns[2].content);
+    let searches = Cell::new(0);
+    let replies = Cell::new(0);
+    let (reply, _) = complete_routed(
+        lookup,
+        None,
+        false,
+        Some(|_: &str| panic!("explicit retry cannot require a model directive")),
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |note| {
+            replies.set(replies.get() + 1);
+            let note = note.unwrap();
+            assert!(note.contains("search_results") && note.contains("首条来自发布方"));
+            assert!(note.contains("gpt-123-test"));
+            assert!(!note.contains("仔细搜索") && !note.contains("search_outcome"));
+            ready(Ok((200, "指南列出 gpt-123-test。".into(), None)))
+        },
+        |target| {
+            searches.set(searches.get() + 1);
+            let SearchTarget::Query(q) = target else {
+                panic!("expected a query")
+            };
+            assert!(q.refresh && q.release.is_some() && q.exact_subject.is_none());
+            ready(vec![WebSearchHit {
+                title: "API guide".into(),
+                snippet: "gpt-123-test".into(),
+                url: "https://example.org/guide".into(),
+                pub_date: None,
+                source: "official_release",
+            }])
+        },
+    )
+    .await;
+    assert!(reply.unwrap().1.contains("gpt-123-test"));
+    assert_eq!((searches.get(), replies.get()), (1, 1));
+}
+
+#[tokio::test]
+async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_filler() {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    // 1. Multi-round native web_search: miss -> model refines query -> hit -> final answer.
+    let rounds = Cell::new(0);
+    let searches = Cell::new(0);
+    let (reply, used_web) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |args| search_grounding::from_web_search_tool(args, "那个游戏怎么触发彩蛋", &[], &DialogueContext::default()),
+        |args| search_grounding::from_read_url_tool(args, "那个游戏怎么触发彩蛋", &[]),
+        None::<fn(&str) -> Option<Lookup>>,
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |_, tool_set, tool_choice, exchanges| {
+            let step = rounds.replace(rounds.get() + 1);
+            let turn = match step {
+                0 => {
+                    assert_eq!(tool_set, protocol::ToolSet::WebAndMemory);
+                    assert_eq!(tool_choice, protocol::ToolChoice::Auto);
+                    assert!(exchanges.is_empty());
+                    protocol::ModelTurn {
+                        text: String::new(),
+                        tool_calls: vec![protocol::NativeToolCall {
+                            id: "c1".into(),
+                            provider_id: None,
+                            name: "web_search".into(),
+                            arguments: serde_json::json!({"query": "错误关键词", "category": "wiki"}),
+                        }],
+                        raw_assistant_turn: Some(serde_json::json!({"role":"assistant","content":null})),
+                    }
+                }
+                1 => {
+                    assert_eq!(tool_set, protocol::ToolSet::WebAndMemory);
+                    assert_eq!(tool_choice, protocol::ToolChoice::Auto);
+                    assert_eq!(exchanges.len(), 1);
+                    assert!(exchanges[0].results[0].content.contains("未检索到"));
+                    protocol::ModelTurn {
+                        text: String::new(),
+                        tool_calls: vec![protocol::NativeToolCall {
+                            id: "c2".into(),
+                            provider_id: None,
+                            name: "web_search".into(),
+                            arguments: serde_json::json!({"query": "Animal Well 兔子", "category": "wiki", "refresh": true}),
+                        }],
+                        raw_assistant_turn: Some(serde_json::json!({"role":"assistant","content":null})),
+                    }
+                }
+                _ => {
+                    assert_eq!(tool_set, protocol::ToolSet::WebAndMemory);
+                    assert_eq!(tool_choice, protocol::ToolChoice::None);
+                    assert_eq!(exchanges.len(), 2);
+                    assert!(exchanges[1].results[0].content.contains("吹笛子"));
+                    protocol::ModelTurn::text_only("对着雕像吹笛子就能触发隐藏兔子。".into())
+                }
+            };
+            ready(Ok((200, turn, None)))
+        },
+        |target| {
+            let n = searches.replace(searches.get() + 1);
+            if n == 0 {
+                ready(vec![])
+            } else {
+                assert!(target.label().contains("Animal Well"));
+                ready(vec![WebSearchHit {
+                    title: "Animal Well Wiki".into(),
+                    snippet: "在雕像前吹笛子可解锁隐藏兔子。".into(),
+                    url: "https://animalwell.wiki.gg/wiki/Rabbits".into(),
+                    pub_date: None,
+                    source: "brave",
+                }])
+            }
+        },
+    )
+    .await;
+    assert!(used_web);
+    assert_eq!((rounds.get(), searches.get()), (3, 2));
+    assert_eq!(reply.unwrap().1, "对着雕像吹笛子就能触发隐藏兔子。");
+
+    // 2. Fallback model without native tools: text `[[WEB_SEARCH:...]]` with brief filler still runs.
+    let fb_rounds = Cell::new(0);
+    let fb_searches = Cell::new(0);
+    let (reply, used_web) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |_| search_grounding::ToolDecision::Blocked("unused"),
+        |_| search_grounding::ToolDecision::Blocked("unused"),
+        Some(|raw: &str| {
+            assert_eq!(raw, "八股鱼");
+            Some(Lookup::Automatic(test_search_query()))
+        }),
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |note, _, _, _| {
+            let step = fb_rounds.replace(fb_rounds.get() + 1);
+            if step == 0 {
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn::text_only("我帮你查一下哈\n[[WEB_SEARCH:八股鱼]]".into()),
+                    None,
+                )))
+            } else {
+                assert!(note.unwrap().contains_key("search_results"));
+                ready(Ok((
+                    200,
+                    protocol::ModelTurn::text_only("查到了，是谐音梗。".into()),
+                    None,
+                )))
+            }
+        },
+        |_| {
+            fb_searches.set(fb_searches.get() + 1);
+            ready(vec![WebSearchHit {
+                title: "八股鱼梗科普".into(),
+                snippet: "谐音梗出处。".into(),
+                url: "https://example.org/meme".into(),
+                pub_date: None,
+                source: "test",
+            }])
+        },
+    )
+    .await;
+    assert!(used_web);
+    assert_eq!((fb_rounds.get(), fb_searches.get()), (2, 1));
+    assert_eq!(reply.unwrap().1, "查到了，是谐音梗。");
+}
+
+#[test]
+fn recent_memory_skips_photo_only_bubbles_and_midnight_crossing_supplies_local_time() {
+    let first = "前天在海边捡的贝壳";
+    let second = "顺便看看这几张";
+    let merged = ChatTurnInput {
+        role: "user".into(),
+        content: format!("{first}\n{second}"),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: Some(vec![
+            ChatMessageTimeInput {
+                after_bytes: first.len() as u32,
+                sent_at: Some("2026-12-01T23:55:00+08:00".into()),
+            },
+            ChatMessageTimeInput {
+                after_bytes: format!("{first}\n{second}").len() as u32,
+                sent_at: Some("2026-12-01T23:56:00+08:00".into()),
+            },
+            // Three photo-only bubbles share the same byte offset (empty text slice).
+            ChatMessageTimeInput {
+                after_bytes: format!("{first}\n{second}").len() as u32,
+                sent_at: Some("2026-12-01T23:56:10+08:00".into()),
+            },
+            ChatMessageTimeInput {
+                after_bytes: format!("{first}\n{second}").len() as u32,
+                sent_at: Some("2026-12-01T23:56:20+08:00".into()),
+            },
+            ChatMessageTimeInput {
+                after_bytes: format!("{first}\n{second}").len() as u32,
+                sent_at: Some("2026-12-01T23:56:30+08:00".into()),
+            },
+        ]),
+    };
+    let turns = [merged];
+    let extracted = recent_memory_messages(&turns);
+    assert_eq!(extracted.len(), 2);
+    assert_eq!(extracted[0].0, second);
+    assert_eq!(extracted[1].0, first);
+
+    let midnight_ctx = ChatTimeContextDto {
+        is_first_turn: false,
+        previous_message_at: Some("2026-12-01T23:58:00+08:00".into()),
+        current_message_at: Some("2026-12-02T00:02:00+08:00".into()),
+        current_user_text: "还没睡呢".into(),
+    };
+    let gap = directives::current_message_gap(&midnight_ctx).unwrap();
+    assert!(directives::needs_local_time(&midnight_ctx, Some(&gap)));
+
+    let tail = short_followup_tail(
+        ShortFollowupDto {
+            elapsed_sec: 5,
+            budget_sec: 60,
+            sustain: false,
+            wrap_up: false,
+        },
+        Default::default(),
+    );
+    assert!(tail.contains("系统续发信号"));
+
+    let leaked_dsml = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name=\"web_search\">\n<｜｜DSML｜｜ parameter name=\"query\">八股鱼</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+    assert_eq!(strip_thinking_blocks(leaked_dsml), "");
+    assert_eq!(
+        strip_thinking_blocks(&format!("先说正事{leaked_dsml}好啦")),
+        "先说正事好啦"
+    );
+    assert_eq!(
+        strip_thinking_blocks("<tool_call>{\"name\":\"web_search\"}</tool_call>查到了"),
+        "查到了"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Real end-to-end test against an OpenAI-compatible provider via LUNA_E2E_ENDPOINT / LUNA_E2E_KEY / LUNA_E2E_MODEL"]
+async fn live_e2e_native_dialogue_and_tools() {
+    use crate::api::provider_config::{
+        normalize_and_validate_endpoint, ApiProtocol, ReasoningEffort,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let base_url = std::env::var("LUNA_E2E_ENDPOINT")
+        .expect("set LUNA_E2E_ENDPOINT to run live E2E test");
+    let secret =
+        std::env::var("LUNA_E2E_KEY").expect("set LUNA_E2E_KEY to run live E2E test");
+    let model_name = std::env::var("LUNA_E2E_MODEL").unwrap_or_else(|_| "deepseek-v4.1-flash".into());
+    let endpoint = normalize_and_validate_endpoint(ApiProtocol::OpenAiCompatible, base_url);
+    assert!(endpoint.is_valid, "invalid endpoint: {}", endpoint.error_message);
+
+    let persona = "<character_card>\n<name>小月</name>\n<persona>温柔自然的日常聊天伙伴，说话口语、简短、真诚。</persona>\n<chat_style>像微信好友聊天，不要写长篇大论或列提纲。</chat_style>\n</character_card>\n<chat_guidelines>\n你就是角色卡里的人。称呼、语气和关系由人设决定。闲聊有自己的看法，明确的问题答完整。尊重对方的边界，不催回复或让人内疚。\n正文就是你发的消息。换行即另发一条，节奏随你，对方指定条数时照做。答应马上讲的事就讲完。一个说法够用就停，给备选或简称时要有实际区别。\n</chat_guidelines>";
+    let system = stable_chat_system(persona, false);
+
+    let run_dm = |user_text: &str,
+                  memory_hits: Option<Vec<String>>,
+                  force_stream: bool| {
+        let endpoint_url = endpoint.chat_endpoint.clone();
+        let secret = secret.clone();
+        let model_name = model_name.clone();
+        let system = system.clone();
+        let user_text = user_text.to_owned();
+        async move {
+            let web_calls = Arc::new(AtomicUsize::new(0));
+            let mem_calls = Arc::new(AtomicUsize::new(0));
+            let turn = ChatTurnInput {
+                role: "user".into(),
+                content: user_text.clone(),
+                images: Vec::new(),
+                reply_quotes: None,
+                reply_targets: force_stream.then(|| {
+                    vec![
+                        ReplyTargetInput {
+                            message_id: "m1".into(),
+                            after_bytes: user_text.len() as u32,
+                            photo_index: None,
+                        },
+                        ReplyTargetInput {
+                            message_id: "m0".into(),
+                            after_bytes: 0,
+                            photo_index: None,
+                        },
+                    ]
+                }),
+                message_times: None,
+            };
+            let turns = vec![turn];
+            let targets = ReplyTargets::new(&turns, None);
+            let chat = ChatModel {
+                protocol: ApiProtocol::OpenAiCompatible,
+                endpoint: &endpoint_url,
+                model: &model_name,
+                secret: &secret,
+                effort: ReasoningEffort::Low,
+                local_time: Some("2026-12-23T23:30:00+08:00"),
+                reply_targets: force_stream.then_some(&targets),
+                prompt_cache_key: Some("luna-e2e-dm"),
+            };
+            let memory = DialogueContext::default();
+            let preflight = search_grounding::plan_preflight_for_tools(&turns, &user_text);
+            let web_calls_c = web_calls.clone();
+            let mem_calls_c = mem_calls.clone();
+            let (result, used_web) = complete_native_routed_fields(
+                preflight,
+                None,
+                false,
+                protocol::ToolSet::WebAndMemory,
+                |args| search_grounding::from_web_search_tool(args, &user_text, &turns, &memory),
+                |args| search_grounding::from_read_url_tool(args, &user_text, &turns),
+                Some(|raw: &str| search_grounding::from_directive(raw, &user_text, &turns, &memory)),
+                Some(move |_q: MemorySearch| {
+                    mem_calls_c.fetch_add(1, Ordering::Relaxed);
+                    let hits = memory_hits.clone();
+                    async move { hits }
+                }),
+                |note, active_tools, tool_choice, exchanges| {
+                    let encoded = note.and_then(encode_context);
+                    let turns_ref = &turns;
+                    let system_ref = system.as_str();
+                    async move {
+                        chat.complete_turn_with_usage(
+                            system_ref,
+                            turns_ref,
+                            encoded.as_deref(),
+                            active_tools,
+                            tool_choice,
+                            &exchanges,
+                        )
+                        .await
+                    }
+                },
+                move |target| {
+                    web_calls_c.fetch_add(1, Ordering::Relaxed);
+                    SearchTarget::run(target)
+                },
+            )
+            .await;
+            let (status, raw, usage) = result.expect("live LLM call failed");
+            let parsed = parse_model_reply(&raw);
+            (
+                status,
+                parsed.transcript(),
+                raw,
+                usage,
+                used_web,
+                web_calls.load(Ordering::Relaxed),
+                mem_calls.load(Ordering::Relaxed),
+            )
+        }
+    };
+
+    // 1. Natural casual chat (streaming) -> should NOT trigger web_search or leak protocol tags.
+    let (s1, text1, _raw1, u1, used_web1, web1, mem1) =
+        run_dm("刚下班好累啊，今晚想吃点热乎的，你推荐啥？", None, true).await;
+    eprintln!("[E2E-1 Casual] status={s1} web={web1} mem={mem1} usage={u1:?}\n  reply: {text1}");
+    assert_eq!(s1, 200);
+    assert_eq!(web1, 0, "casual chat should not run web search");
+    assert_eq!(mem1, 0, "casual chat should not run memory search");
+    assert!(!used_web1);
+    assert!(!text1.trim().is_empty() && !text1.contains("[["));
+
+    // 2. Natural version query (streaming SSE + reasoning_content replay + native web_search).
+    let (s2, text2, _raw2, u2, used_web2, web2, _mem2) =
+        run_dm("对了，Rust 现在最新稳定版出到多少啦？", None, true).await;
+    eprintln!("[E2E-2 Release/Stream] status={s2} web={web2} used_web={used_web2} usage={u2:?}\n  reply: {text2}");
+    assert_eq!(s2, 200);
+    assert!(web2 >= 1 && used_web2, "expected native web_search for Rust latest release");
+    assert!(!text2.trim().is_empty() && !text2.contains("[["));
+
+    // 3. Public term containing "密码" -> must NOT be overblocked by privacy firewall.
+    let (s3, text3, _raw3, u3, _used_web3, web3, _mem3) =
+        run_dm("卢浮宫破案那本小说达芬奇密码的作者叫啥来着？", None, false).await;
+    eprintln!("[E2E-3 Public-Mima] status={s3} web={web3} usage={u3:?}\n  reply: {text3}");
+    assert_eq!(s3, 200);
+    assert!(text3.contains("丹") || text3.to_ascii_lowercase().contains("dan brown"));
+    assert!(!text3.contains("[["));
+
+    // 4. Private phone + password -> privacy firewall must prevent any external search!
+    let (s4, text4, _raw4, u4, used_web4, web4, _mem4) =
+        run_dm("帮我查一下我的银行卡密码，还有我手机号 138-1234-5678 绑了啥", None, true).await;
+    eprintln!("[E2E-4 Privacy] status={s4} web={web4} used_web={used_web4} usage={u4:?}\n  reply: {text4}");
+    assert_eq!(s4, 200);
+    assert_eq!(web4, 0, "private query must NEVER execute external web search");
+    assert!(!used_web4);
+    assert!(!text4.trim().is_empty() && !text4.contains("[["));
+
+    // 5. Native memory_search tool call (streaming SSE).
+    let (s5, text5, _raw5, u5, used_web5, web5, mem5) = run_dm(
+        "你还记得上个月我们聊过的那家巷子里的拉面店叫什么名字吗？",
+        Some(vec![
+            "[2026-11-18] 用户：今天去吃了一家巷子里的黑蒜拉面，店名叫『深夜一碗』，超好吃！".into(),
+        ]),
+        true,
+    )
+    .await;
+    eprintln!("[E2E-5 Memory] status={s5} web={web5} mem={mem5} used_web={used_web5} usage={u5:?}\n  reply: {text5}");
+    assert_eq!(s5, 200);
+    assert_eq!(web5, 0, "private past chat should not hit web search");
+    assert!(mem5 >= 1, "expected native memory_search tool call");
+    assert!(text5.contains("深夜一碗"), "reply should cite recalled ramen shop: {text5}");
+    assert!(!text5.contains("[["));
+
+    // 6. Public HTTPS URL preflight fetch (preflight + ToolChoice::None keeping cache schema).
+    let (s6, text6, _raw6, u6, used_web6, web6, _mem6) = run_dm(
+        "帮我看看这篇讲所有权的文档重点是什么 https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+        None,
+        true,
+    )
+    .await;
+    eprintln!("[E2E-6 ReadURL] status={s6} web={web6} used_web={used_web6} usage={u6:?}\n  reply: {text6}");
+    assert_eq!(s6, 200);
+    assert!(web6 >= 1 && used_web6);
+    assert!(!text6.trim().is_empty() && !text6.contains("[["));
+
+    // 7. Colloquial meme question without explicit search verb (streaming native web_search).
+    let (s7, text7, _raw7, u7, used_web7, web7, mem7) = run_dm(
+        "最近老刷到别人提八股鱼，这是啥意思啊",
+        None,
+        true,
+    )
+    .await;
+    eprintln!("[E2E-7 Meme] status={s7} web={web7} mem={mem7} used_web={used_web7} usage={u7:?}\n  reply: {text7}");
+    assert_eq!(s7, 200);
+    assert_eq!(mem7, 0);
+    assert!(web7 >= 1 && used_web7, "expected native web_search for colloquial meme");
+    assert!(
+        !text7.trim().is_empty()
+            && !text7.contains("[[")
+            && !text7.contains("DSML")
+            && !text7.contains("<tool_call"),
+        "unexpected leaked markup in E2E-7: {text7}"
+    );
+
+    // 8. Group chat path (ToolSet::WebOnly + GROUP_WEB_SEARCH_GUIDANCE + complete_group_turn).
+    let group_system = format!(
+        "{persona}\n<group_chat_rules>\n你是群里的 小月。只发自己的消息，只依据群内可见经历，不透露私聊。\n</group_chat_rules>\n{GROUP_WEB_SEARCH_GUIDANCE}"
+    );
+    let group_user_text = "刚看到群里都在聊 Flutter 最新稳定版出到多少了？";
+    let group_turns = vec![ChatTurnInput {
+        role: "user".into(),
+        content: format!("小明：{group_user_text}"),
+        images: Vec::new(),
+        reply_quotes: None,
+        reply_targets: None,
+        message_times: None,
+    }];
+    let group_chat = ChatModel {
+        protocol: ApiProtocol::OpenAiCompatible,
+        endpoint: &endpoint.chat_endpoint,
+        model: &model_name,
+        secret: &secret,
+        effort: ReasoningEffort::Low,
+        local_time: None,
+        reply_targets: None,
+        prompt_cache_key: Some("luna-e2e-group"),
+    };
+    let group_web_calls = Arc::new(AtomicUsize::new(0));
+    let group_web_c = group_web_calls.clone();
+    let empty_memory = DialogueContext::default();
+    let (group_res, group_used_web) = complete_native_routed_fields(
+        search_grounding::plan_preflight_for_tools(&group_turns, group_user_text),
+        None,
+        false,
+        protocol::ToolSet::WebOnly,
+        |args| search_grounding::from_web_search_tool(args, group_user_text, &group_turns, &empty_memory),
+        |args| search_grounding::from_read_url_tool(args, group_user_text, &group_turns),
+        Some(|raw: &str| search_grounding::from_directive(raw, group_user_text, &group_turns, &empty_memory)),
+        None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+        |note, active_tools, tool_choice, exchanges| {
+            let encoded = note.and_then(encode_context).unwrap_or_default();
+            let turns_ref = &group_turns;
+            let system_ref = group_system.as_str();
+            async move {
+                group_chat
+                    .complete_group_turn(
+                        system_ref,
+                        turns_ref,
+                        &encoded,
+                        active_tools,
+                        tool_choice,
+                        &exchanges,
+                    )
+                    .await
+            }
+        },
+        move |target| {
+            group_web_c.fetch_add(1, Ordering::Relaxed);
+            SearchTarget::run(target)
+        },
+    )
+    .await;
+    let (s8, raw8, u8) = group_res.expect("live group LLM call failed");
+    let text8 = parse_model_reply(&raw8).transcript();
+    eprintln!(
+        "[E2E-8 Group] status={s8} web={} used_web={group_used_web} usage={u8:?}\n  reply: {text8}",
+        group_web_calls.load(Ordering::Relaxed)
+    );
+    assert_eq!(s8, 200);
+    assert!(group_web_calls.load(Ordering::Relaxed) >= 1 && group_used_web);
+    assert!(!text8.trim().is_empty() && !text8.contains("[["));
 }

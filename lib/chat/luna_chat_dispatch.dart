@@ -147,13 +147,22 @@ extension _LunaChatDispatch on LunaChatEngine {
                   description(sticker) == null)
             MapEntry(stickerKey(message), sticker.firstFrame),
     ];
-    final encodedStickers = stickerEntries.isEmpty
+    final usedPhotoBytes = encodedPhotos.values
+        .expand((list) => list)
+        .fold<int>(0, (sum, item) => sum + item.encodedLength);
+    final remainingImageBudget = math.max(
+      0,
+      16 * 1024 * 1024 - usedPhotoBytes,
+    );
+    final encodedStickers =
+        stickerEntries.isEmpty || remainingImageBudget == 0
         ? const <String, List<LunaEncodedPhoto>>{}
         : await encodeVisionWindow(
             stickerEntries,
             loadPhoto: loadPhoto,
             loadSlices: loadSlices,
             isCurrent: () => _isCurrentReply(turn),
+            maxEncodedBytes: remainingImageBudget,
           );
     final encodedByMessageId = encodedStickers.isEmpty
         ? encodedPhotos
@@ -197,10 +206,42 @@ extension _LunaChatDispatch on LunaChatEngine {
           _memoizedRecallHistoryText(recalled.text),
         LunaChatMessage(isRecalled: true) => '',
         LunaChatMessage(:final text) when text.isNotEmpty => text,
-        LunaChatMessage(hasPhotos: true) when !previousTurnIsSameRole =>
-          '给你发过去啦',
+        LunaChatMessage(hasPhotos: true) => '（发出了一张图片）',
         _ => '',
       };
+      final previous = previousTurnIsSameRole ? turns.last : null;
+      const int maxImagesPerTurn = 6;
+      final int existingImageCount = previous?.images.length ?? 0;
+      final int remainingImageSlots = math.max(
+        0,
+        maxImagesPerTurn - existingImageCount,
+      );
+      final List<ChatImageInput> effectiveImages =
+          images.length <= remainingImageSlots
+          ? images
+          : images.sublist(0, remainingImageSlots);
+      final photoAnchor =
+          msg.isUser &&
+              msg.hasPhotos &&
+              effectiveImages.isNotEmpty &&
+              (previousTurnIsSameRole ||
+                  (windowIndex + 1 < window.length &&
+                      window[windowIndex + 1].isUser &&
+                      !window[windowIndex + 1].isRecalled))
+          ? (() {
+              final startIndex = existingImageCount + 1;
+              final photoCount = math.min(
+                encodedPhotos[msg.id]?.length ?? 0,
+                effectiveImages.length,
+              );
+              if (photoCount <= 0) return null;
+              return photoCount == 1
+                  ? '[附图#$startIndex]'
+                  : '[附图#$startIndex-#${startIndex + photoCount - 1}]';
+            })()
+          : null;
+      final hasSnapshot =
+          !msg.isRecalled && (msg.snapshotIds?.isNotEmpty ?? false);
       final body = [
         if (text.isNotEmpty)
           msg.isUser && msg.voicePath != null
@@ -208,27 +249,31 @@ extension _LunaChatDispatch on LunaChatEngine {
               : msg.callId != null
               ? '[通话] $text'
               : text,
+        ?photoAnchor,
+        if (hasSnapshot) '[聊天截图]',
         if (msg.sticker case final sticker? when !msg.isRecalled)
           caption(sticker),
       ].join('\n');
       final isAssistantPhoto =
           previousTurnIsSameRole && !msg.isUser && msg.hasPhotos;
-      if (body.isEmpty && images.isEmpty && !isAssistantPhoto) continue;
+      if (body.isEmpty && effectiveImages.isEmpty && !isAssistantPhoto) {
+        continue;
+      }
       if (!previousTurnIsSameRole) latestUserMessages.clear();
       if (msg.isUser) latestUserMessages.add(text);
-      final previous = previousTurnIsSameRole ? turns.removeLast() : null;
-      final String previousText = previous?.content ?? '';
+      final removedPrevious = previousTurnIsSameRole ? turns.removeLast() : null;
+      final String previousText = removedPrevious?.content ?? '';
       final String mergedText = previousText.isEmpty
           ? body
           : (body.isEmpty ? previousText : '$previousText\n$body');
       final int mergedTextBytes =
-          (previous == null ? 0 : previousTextBytes) +
+          (removedPrevious == null ? 0 : previousTextBytes) +
           (previousText.isNotEmpty && body.isNotEmpty ? 1 : 0) +
           LunaChatEngine._utf8ByteLength(body);
       previousTextBytes = mergedTextBytes;
-      final List<ChatImageInput> mergedImages = previous == null
-          ? images
-          : [...previous.images, ...images];
+      final List<ChatImageInput> mergedImages = removedPrevious == null
+          ? effectiveImages
+          : [...removedPrevious.images, ...effectiveImages];
       final int? sourceIndex = quoteSourceIndices[msg.replyToMessageId];
       final source = sourceIndex == null
           ? prefix?.sources[msg.replyToMessageId]
@@ -261,16 +306,17 @@ extension _LunaChatDispatch on LunaChatEngine {
       final target =
           msg.isUser &&
               !msg.isCallTranscript &&
-              (hasTextTarget || images.isNotEmpty)
+              (hasTextTarget || effectiveImages.isNotEmpty)
           ? ReplyTargetInput(
               messageId: msg.id,
               afterBytes: mergedTextBytes,
               photoIndex: hasTextTarget
                   ? null
-                  : (previous?.images.length ?? 0) + 1,
+                  : existingImageCount + 1,
             )
           : null;
-      final messageTimes = previous?.messageTimes ?? <ChatMessageTimeInput>[];
+      final messageTimes =
+          removedPrevious?.messageTimes ?? <ChatMessageTimeInput>[];
       messageTimes.add(
         ChatMessageTimeInput(
           afterBytes: mergedTextBytes,
@@ -284,11 +330,11 @@ extension _LunaChatDispatch on LunaChatEngine {
           images: mergedImages,
           messageTimes: messageTimes,
           replyQuotes: quote == null
-              ? previous?.replyQuotes
-              : [...?previous?.replyQuotes, quote],
+              ? removedPrevious?.replyQuotes
+              : [...?removedPrevious?.replyQuotes, quote],
           replyTargets: target == null
-              ? previous?.replyTargets
-              : [...?previous?.replyTargets, target],
+              ? removedPrevious?.replyTargets
+              : [...?removedPrevious?.replyTargets, target],
         ),
       );
     }
@@ -428,7 +474,9 @@ extension _LunaChatDispatch on LunaChatEngine {
         imageDirective = ImageGenDirectiveDto(
           prompt: fallbackPrompt,
           isGif: true,
-          useImg2Img: allMessages.last.photos.isNotEmpty,
+          useImg2Img: allMessages.any(
+            (m) => m.isUser && m.replyTurnId == turn.id && m.photos.isNotEmpty,
+          ),
         );
       }
     }

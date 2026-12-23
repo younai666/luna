@@ -540,7 +540,12 @@ pub(super) fn chinese_headline_feed(query: &SearchQuery) -> bool {
 fn bilibili_search_request(query: &SearchQuery, now: u64) -> (Url, Option<(u64, u64)>) {
     const DAY: u64 = 86_400;
     const CHINA_UTC_OFFSET: u64 = 8 * 3600;
-    let keywords = bilibili_subject(query.exact_subject.as_deref().unwrap_or(&query.keywords));
+    let subject = query
+        .keywords
+        .strip_suffix(" Wiki")
+        .or(query.exact_subject.as_deref())
+        .unwrap_or(&query.keywords);
+    let keywords = bilibili_subject(subject);
     let dates = explicit_bilibili_range(&query.keywords)
         .map(|(dates, _)| dates)
         .or_else(|| {
@@ -774,6 +779,7 @@ mod tests {
     fn query(keywords: &str) -> SearchQuery {
         SearchQuery {
             keywords: keywords.into(),
+            release: None,
             exact_subject: None,
             platform: None,
             refresh: false,

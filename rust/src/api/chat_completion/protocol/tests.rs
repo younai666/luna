@@ -1321,3 +1321,194 @@ fn anthropic_and_gemini_isolate_trailing_context_across_reroutes() {
     assert_eq!(w1[2]["content"][1], w2[2]["content"][1]);
     assert_ne!(w1[2]["content"][2], w2[2]["content"][2]);
 }
+
+#[tokio::test]
+async fn native_tool_calling_works_and_preserves_exchange_shapes_across_all_protocols() {
+    let openai_call = response(
+        200,
+        &[br#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"Animal Well\",\"category\":\"wiki\"}"}}]},"finish_reason":"tool_calls"}]}"#],
+    );
+    let openai_final = response(
+        200,
+        &[r#"{"choices":[{"message":{"role":"assistant","content":"查到了，是解谜机制。"},"finish_reason":"stop"}]}"#.as_bytes()],
+    );
+    let anthropic_call = response(
+        200,
+        &[br#"{"content":[{"type":"thinking","thinking":"need lookup","signature":"sig_123"},{"type":"tool_use","id":"toolu_1","name":"web_search","input":{"query":"Animal Well","category":"wiki"}}]}"#],
+    );
+    let anthropic_final = response(
+        200,
+        &[r#"{"content":[{"type":"text","text":"查到了，是解谜机制。"}]}"#.as_bytes()],
+    );
+    let gemini_call = response(
+        200,
+        &[br#"{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"plan","thoughtSignature":"tsig_1"},{"functionCall":{"id":"gcall_1","name":"web_search","args":{"query":"Animal Well","category":"wiki"}}}]}}]}"#],
+    );
+    let gemini_final = response(
+        200,
+        &[r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"查到了，是解谜机制。"}]}}]}"#.as_bytes()],
+    );
+
+    for (protocol, first_resp, second_resp) in [
+        (ApiProtocol::OpenAiCompatible, openai_call, openai_final),
+        (ApiProtocol::Anthropic, anthropic_call, anthropic_final),
+        (ApiProtocol::Gemini, gemini_call, gemini_final),
+    ] {
+        let (endpoint, server) = provider_fixture(vec![first_resp, second_resp]).await;
+        let model = ChatModel {
+            protocol,
+            endpoint: &endpoint,
+            model: "tool-fixture",
+            secret: "",
+            effort: ReasoningEffort::Off,
+            local_time: None,
+            reply_targets: None,
+            prompt_cache_key: None,
+        };
+        let turns = [text_turn("user", "最近在玩 Animal Well")];
+        let (_, first_turn, _) = model
+            .complete_turn_with_usage(
+                "sys",
+                &turns,
+                None,
+                ToolSet::WebAndMemory,
+                ToolChoice::Auto,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(first_turn.tool_calls.len(), 1);
+        assert_eq!(first_turn.tool_calls[0].name, "web_search");
+        assert_eq!(first_turn.tool_calls[0].arguments["query"], "Animal Well");
+
+        let exchange = ToolExchange {
+            assistant_turn: first_turn.raw_assistant_turn.clone().unwrap(),
+            results: vec![ToolResult {
+                call_id: first_turn.tool_calls[0].id.clone(),
+                provider_id: first_turn.tool_calls[0].provider_id.clone(),
+                name: first_turn.tool_calls[0].name.clone(),
+                content: "wiki summary".into(),
+            }],
+        };
+        let (_, second_turn, _) = model
+            .complete_turn_with_usage(
+                "sys",
+                &turns,
+                None,
+                ToolSet::WebAndMemory,
+                ToolChoice::None,
+                &[exchange],
+            )
+            .await
+            .unwrap();
+        assert_eq!(second_turn.text, "查到了，是解谜机制。");
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].1["tools"].is_array(), "{protocol:?}");
+        assert!(requests[1].1["tools"].is_array(), "{protocol:?}");
+        match protocol {
+            ApiProtocol::OpenAiCompatible => {
+                assert_eq!(requests[1].1["tool_choice"], "none");
+                let msgs = requests[1].1["messages"].as_array().unwrap();
+                assert_eq!(msgs[msgs.len() - 2]["role"], "assistant");
+                assert_eq!(msgs[msgs.len() - 1]["role"], "tool");
+                assert_eq!(msgs[msgs.len() - 1]["tool_call_id"], "call_1");
+            }
+            ApiProtocol::Anthropic => {
+                assert_eq!(requests[1].1["tool_choice"]["type"], "none");
+                let msgs = requests[1].1["messages"].as_array().unwrap();
+                let prev = &msgs[msgs.len() - 2];
+                assert_eq!(prev["content"][0]["signature"], "sig_123");
+                let res = &msgs[msgs.len() - 1];
+                assert_eq!(res["role"], "user");
+                assert_eq!(res["content"][0]["type"], "tool_result");
+                assert_eq!(res["content"][0]["tool_use_id"], "toolu_1");
+            }
+            ApiProtocol::Gemini => {
+                assert_eq!(
+                    requests[1].1["toolConfig"]["functionCallingConfig"]["mode"],
+                    "NONE"
+                );
+                let contents = requests[1].1["contents"].as_array().unwrap();
+                let prev = &contents[contents.len() - 2];
+                assert_eq!(prev["parts"][0]["thoughtSignature"], "tsig_1");
+                let res = &contents[contents.len() - 1];
+                assert_eq!(res["parts"][0]["functionResponse"]["name"], "web_search");
+                assert_eq!(res["parts"][0]["functionResponse"]["id"], "gcall_1");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unsupported_native_tools_auto_downgrade_and_cache_across_protocols() {
+    for (protocol, reject_status, reject_body, ok_body) in [
+        (
+            ApiProtocol::OpenAiCompatible,
+            400u16,
+            &br#"{"error":{"message":"This model does not support tool calling","param":"tools"}}"#[..],
+            JSON_REPLY,
+        ),
+        (
+            ApiProtocol::Anthropic,
+            400u16,
+            &br#"{"error":{"message":"tools is not supported by this model"}}"#[..],
+            &br#"{"content":[{"type":"text","text":"reply"}]}"#[..],
+        ),
+        (
+            ApiProtocol::Gemini,
+            400u16,
+            &br#"{"error":{"message":"Unknown field: functionDeclarations"}}"#[..],
+            &br#"{"candidates":[{"content":{"parts":[{"text":"reply"}]}}]}"#[..],
+        ),
+    ] {
+        let (endpoint, server) = provider_fixture(vec![
+            response(reject_status, &[reject_body]),
+            response(200, &[ok_body]),
+            response(200, &[ok_body]),
+        ])
+        .await;
+        let model = ChatModel {
+            protocol,
+            endpoint: &endpoint,
+            model: "legacy-no-tools",
+            secret: "",
+            effort: ReasoningEffort::Off,
+            local_time: None,
+            reply_targets: None,
+            prompt_cache_key: None,
+        };
+        let turns = [text_turn("user", "hi")];
+        let (_, first, _) = model
+            .complete_turn_with_usage(
+                "sys",
+                &turns,
+                None,
+                ToolSet::WebAndMemory,
+                ToolChoice::Auto,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.text, "reply");
+        let (_, second, _) = model
+            .complete_turn_with_usage(
+                "sys",
+                &turns,
+                None,
+                ToolSet::WebAndMemory,
+                ToolChoice::Auto,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.text, "reply");
+
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 3, "{protocol:?}");
+        assert!(requests[0].1.get("tools").is_some(), "{protocol:?}");
+        assert!(requests[1].1.get("tools").is_none(), "{protocol:?}");
+        assert!(requests[2].1.get("tools").is_none(), "{protocol:?}");
+    }
+}

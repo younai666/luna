@@ -16,6 +16,9 @@ mod article;
 mod live;
 mod parsers;
 mod ranking;
+mod release;
+mod research;
+pub(crate) use release::Release;
 mod result_formats;
 mod sources;
 #[cfg(test)]
@@ -123,6 +126,18 @@ pub(crate) enum SearchEngine {
     YahooJpHtml,
     MoeWiki,
     WikipediaSummary,
+    OpenAiModels,
+    ClaudeModels,
+    RustStable,
+    RustGameNews,
+    LinuxStable,
+    PythonStable,
+    FlutterStable,
+    DartStable,
+    DeepSeekModels,
+    GeminiModels,
+    HuggingFacePapers,
+    EuropePmc,
     GitHubReleases,
     PyPi,
     Npm,
@@ -263,6 +278,8 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
             _ => unreachable!("registry route"),
         };
         vec![primary, &[BraveHtml, BingCn], &[Baidu, DuckDuckGoLite]]
+    } else if let Some(release) = &query.release {
+        release.waves(query.refresh)
     } else if sources::currency_pair(keywords).is_some() {
         vec![&[Frankfurter], &[BingCn, Baidu], &[DuckDuckGoLite]]
     } else if sources::moe_requested(query) {
@@ -282,10 +299,15 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
             &[BingCn, Baidu],
             &[So360Html],
         ]
+    } else if research::life_science_terms(keywords).is_some() {
+        vec![
+            &[EuropePmc, BingCn, DuckDuckGoLite],
+            &[Baidu, WikipediaApi, SogouHtml],
+        ]
     } else if wants_paper(keywords) {
         vec![
-            &[Arxiv, BraveHtml, WikipediaApi],
-            &[BingCn, Baidu, DuckDuckGoLite],
+            &[Arxiv, HuggingFacePapers, DuckDuckGoLite],
+            &[BingCn, Baidu, BraveHtml],
         ]
     } else if has_meme_cue(keywords) {
         vec![
@@ -294,7 +316,18 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
             &[SogouHtml, DuckDuckGoLite],
             &[So360Html],
         ]
-    } else if explicitly_global_news(keywords) {
+    } else if query.exact_subject.is_none()
+        && has_freshness_cue(keywords)
+        && contains_cjk(keywords)
+        && !topical_query(keywords)
+    {
+        vec![
+            &[BingCn, GoogleNewsRssZh, Baidu],
+            &[BingNewsZh, DuckDuckGoLite, SogouHtml],
+        ]
+    } else if explicitly_global_news(keywords)
+        || !contains_cjk(keywords) && has_freshness_cue(keywords) && query.exact_subject.is_none()
+    {
         vec![
             &[BingNews, GoogleNewsRss, BraveHtml],
             &[HackerNews, Gdelt, DuckDuckGoLite],
@@ -319,7 +352,11 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
             &[WikipediaApi],
         ]
     } else if japanese {
-        vec![&[BraveHtml, DuckDuckGoLite, WikipediaApi], &[YahooJpHtml]]
+        vec![
+            &[BraveHtml, DuckDuckGoLite, WikipediaApi],
+            &[BingCn, Baidu],
+            &[YahooJpHtml],
+        ]
     } else if (has_niche_cue(keywords) || query.exact_subject.is_some()) && contains_cjk(keywords) {
         let first_wave: &'static [SearchEngine] = if query
             .exact_subject
@@ -347,12 +384,14 @@ fn select_engine_plan(query: &SearchQuery) -> Vec<&'static [SearchEngine]> {
         vec![
             &[BingCn, Baidu, BraveHtml],
             &[SogouHtml, ChineseReference, WikipediaApi],
+            &[DuckDuckGoLite, BilibiliJson],
             &[So360Html],
         ]
     } else {
         vec![
             &[BraveHtml, DuckDuckGoLite, WikipediaApi],
-            &[BingNews, HackerNews, Arxiv],
+            &[BingNews, HackerNews, BingCn],
+            &[Baidu, SogouHtml],
         ]
     }
 }
@@ -378,6 +417,7 @@ impl SocialPlatform {
 pub(crate) struct SearchQuery {
     pub keywords: String,
     pub exact_subject: Option<String>,
+    pub release: Option<Release>,
     pub platform: Option<SocialPlatform>,
     pub refresh: bool,
 }
@@ -398,6 +438,65 @@ impl SearchQuery {
         };
         if let Some(platform) = self.platform {
             return format!("{keywords} site:{}", platform.domain());
+        }
+        if let Some(release) = &self.release {
+            return release.terms(engine, self.refresh);
+        }
+        if engine == SearchEngine::EuropePmc {
+            return research::life_science_terms(&keywords).unwrap_or_default();
+        }
+        if wants_paper(&self.keywords)
+            && matches!(
+                engine,
+                SearchEngine::Arxiv
+                    | SearchEngine::HuggingFacePapers
+                    | SearchEngine::DuckDuckGoLite
+                    | SearchEngine::BraveHtml
+            )
+        {
+            let words: Vec<_> = keywords
+                .split_whitespace()
+                .filter(|w| {
+                    w.is_ascii()
+                        && !matches!(
+                            w.to_ascii_lowercase().as_str(),
+                            "arxiv" | "paper" | "papers" | "preprint"
+                        )
+                })
+                .collect();
+            if !words.is_empty() {
+                let terms = words.join(" ");
+                return if engine == SearchEngine::Arxiv {
+                    if words.len() <= 3 {
+                        format!("\"{terms}\"")
+                    } else {
+                        terms
+                    }
+                } else if engine == SearchEngine::HuggingFacePapers {
+                    terms
+                } else {
+                    format!("{terms} site:arxiv.org")
+                };
+            }
+        }
+        if self.exact_subject.is_none()
+            && matches!(
+                engine,
+                SearchEngine::So360Html | SearchEngine::SogouHtml | SearchEngine::WikipediaApi
+            )
+        {
+            if let Some((question, name)) = keywords.rsplit_once(' ') {
+                if question.ends_with('吗') && (2..=12).contains(&name.chars().count()) {
+                    return name.into();
+                }
+            }
+            if let Some((subject, detail)) = ranking::question_parts(&keywords) {
+                return if engine == SearchEngine::WikipediaApi || detail.chars().count() < 2 {
+                    subject.into()
+                } else {
+                    format!("{subject} {detail}")
+                };
+            }
         }
         if sources::reddit_requested(&self.keywords) && engine != SearchEngine::Reddit {
             return format!(
@@ -441,7 +540,8 @@ impl SearchQuery {
 /// One bounded, cancellable race. Irrelevant results never count as evidence.
 pub(crate) async fn search_web_silently(query: &SearchQuery) -> Vec<WebSearchHit> {
     let cache_key = format!(
-        "search|{:?}|{:?}|{}",
+        "search|{:?}|{:?}|{:?}|{}",
+        query.release,
         query.platform,
         query.exact_subject.as_deref().map(str::to_ascii_lowercase),
         query.keywords.to_ascii_lowercase()
@@ -473,6 +573,8 @@ async fn search_uncached(query: &SearchQuery, deadline: Instant) -> Vec<WebSearc
             break;
         }
         let budget = match (index, *wave) {
+            (0, [SearchEngine::EuropePmc, ..]) => SEARCH_REQUEST_BUDGET,
+            (0, [_]) if query.release.is_some() => SEARCH_REQUEST_BUDGET,
             (0, [_]) => DIRECT_SOURCE_BUDGET,
             (0, _) => Duration::from_millis(2_900),
             (1, _) => Duration::from_millis(1_850),
@@ -483,21 +585,42 @@ async fn search_uncached(query: &SearchQuery, deadline: Instant) -> Vec<WebSearc
             .iter()
             .copied()
             .filter(|&engine| is_engine_ready(engine, now));
-        let next = race_sources(candidates, wave_deadline, |engine| {
-            let query = query.clone();
-            async move { run_single_engine(engine, &query, wave_deadline).await }
-        })
+        let next = race_sources(
+            candidates,
+            wave_deadline,
+            |batch| batch.len() >= 2 && signals.quality_gate(&rank_batches(batch, &signals)),
+            |engine| {
+                let query = query.clone();
+                async move { run_single_engine(engine, &query, wave_deadline).await }
+            },
+        )
         .await;
         if next.is_empty() {
+            if !hits.is_empty() && signals.quality_gate(&hits) {
+                break;
+            }
             continue;
         }
         batches.extend(next);
         hits = rank_batches(&batches, &signals);
+        if index == 0
+            && query.refresh
+            && hits.first().is_some_and(|h| h.source == "official_release")
+        {
+            continue;
+        }
         if signals.quality_gate(&hits) {
             break;
         }
     }
-    enrich_top_articles(query, &mut hits, deadline - Duration::from_millis(20)).await;
+    if !signals.quality_gate(&hits) {
+        enrich_top_articles(query, &mut hits, deadline - Duration::from_millis(20)).await;
+    }
+    if has_freshness_cue(&query.keywords) && !topical_query(&query.keywords) {
+        hits.retain(|hit| {
+            hit.pub_date.is_none() || hit.source == "official_release" || signals.recent(hit)
+        });
+    }
     hits.retain(|hit| !hit.snippet.is_empty() || hit.pub_date.is_some());
     hits
 }
@@ -505,6 +628,7 @@ async fn search_uncached(query: &SearchQuery, deadline: Instant) -> Vec<WebSearc
 async fn race_sources<Fut>(
     mut sources: impl Iterator<Item = SearchEngine>,
     cutoff: Instant,
+    sufficient: impl Fn(&[(SearchEngine, Vec<WebSearchHit>)]) -> bool,
     mut run: impl FnMut(SearchEngine) -> Fut,
 ) -> Vec<(SearchEngine, Vec<WebSearchHit>)>
 where
@@ -541,6 +665,9 @@ where
             Err(error) => Err(error),
         };
         mark_engine_outcome(engine, health, Instant::now());
+        if !pending.is_empty() && sufficient(&batches) {
+            break;
+        }
     }
     batches.sort_by_key(|(engine, _)| *engine as usize);
     batches
@@ -550,11 +677,28 @@ fn rank_batches(
     batches: &[(SearchEngine, Vec<WebSearchHit>)],
     signals: &SearchSignals,
 ) -> Vec<WebSearchHit> {
-    let ranked = batches
-        .iter()
-        .map(|(engine, hits)| (engine_weight(*engine), hits.clone()))
-        .collect();
-    rank_results(ranked, Some(signals), MAX_RESULTS)
+    // Preserve the verified publisher record before fusion, deduplication and
+    // truncation. A web excerpt must never replace its version, date or scope.
+    let mut pinned = Vec::new();
+    let mut ranked = Vec::new();
+    for (engine, hits) in batches {
+        if hits
+            .first()
+            .is_some_and(|hit| hit.source == "official_release")
+        {
+            pinned.extend(hits.iter().cloned());
+        } else {
+            ranked.push((engine_weight(*engine), hits.clone()));
+        }
+    }
+    let mut results = rank_results(ranked, Some(signals), MAX_RESULTS);
+    results.retain(|hit| !pinned.iter().any(|direct| direct.url == hit.url));
+    pinned.extend(
+        results
+            .into_iter()
+            .take(MAX_RESULTS.saturating_sub(pinned.len())),
+    );
+    pinned
 }
 
 fn engine_weight(engine: SearchEngine) -> f64 {
@@ -566,7 +710,7 @@ fn engine_weight(engine: SearchEngine) -> f64 {
         | SearchEngine::Npm
         | SearchEngine::CratesIo => WEIGHT_DIRECT_CLAIMANT,
         SearchEngine::MoeWiki | SearchEngine::WikipediaSummary => 2.0,
-        SearchEngine::Arxiv => 1.6,
+        SearchEngine::Arxiv | SearchEngine::HuggingFacePapers | SearchEngine::EuropePmc => 2.5,
         SearchEngine::BingCn
         | SearchEngine::Baidu
         | SearchEngine::BraveHtml
@@ -719,13 +863,26 @@ async fn run_single_engine(
     let encoded_query: String = form_urlencoded::byte_serialize(engine_query.as_bytes()).collect();
     let limit = CANDIDATES_PER_SOURCE;
     let mut raw_hits = match engine {
+        SearchEngine::OpenAiModels
+        | SearchEngine::ClaudeModels
+        | SearchEngine::RustStable
+        | SearchEngine::RustGameNews
+        | SearchEngine::LinuxStable
+        | SearchEngine::PythonStable
+        | SearchEngine::FlutterStable
+        | SearchEngine::DartStable
+        | SearchEngine::DeepSeekModels
+        | SearchEngine::GeminiModels => {
+            let hits = release::fetch(engine, deadline).await?;
+            return Ok((true, hits));
+        }
         SearchEngine::YahooJpHtml => {
             let url = format!("https://search.yahoo.co.jp/search?p={encoded_query}&ei=UTF-8");
             let body = fetch_bounded_text(&url, BROWSER_UA, deadline).await?;
             parse_yahoojp_html(&body, limit)
         }
         SearchEngine::DuckDuckGoLite => {
-            let market = if contains_cjk(&query.keywords) {
+            let market = if contains_cjk(&engine_query) {
                 "cn-zh"
             } else {
                 "us-en"
@@ -788,8 +945,16 @@ async fn run_single_engine(
             let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
             parse_wikipedia_json(&body, host, limit)
         }
+        SearchEngine::HuggingFacePapers | SearchEngine::EuropePmc => {
+            research::fetch(engine, &engine_query, deadline).await?
+        }
         SearchEngine::Arxiv => {
-            let url = format!("https://export.arxiv.org/api/query?search_query=all%3A{encoded_query}&max_results=6");
+            let field = if engine_query.starts_with('"') {
+                "ti"
+            } else {
+                "all"
+            };
+            let url = format!("https://export.arxiv.org/api/query?search_query={field}%3A{encoded_query}&max_results=6");
             let body = fetch_bounded_text(&url, APP_UA, deadline).await?;
             parse_arxiv(&body, limit)
         }
@@ -972,6 +1137,7 @@ pub(crate) fn has_freshness_cue(query: &str) -> bool {
             "翻車",
             "更新了",
             "目前",
+            "现在",
             "当前",
             "today",
             "latest",
@@ -1190,11 +1356,37 @@ fn extract_host_label(raw_url: &str) -> Option<String> {
 /// Formats search results into a concise, token-budgeted hidden reference block
 /// ready for silent second-pass LLM grounding without ever exposing tool syntax.
 #[flutter_rust_bridge::frb(ignore)]
-pub(crate) fn format_silent_search_context(query: &str, hits: &[WebSearchHit]) -> String {
+pub(crate) fn format_silent_search_context(
+    label: &str,
+    query: Option<&SearchQuery>,
+    hits: &[WebSearchHit],
+) -> String {
+    let guidance = match (query, hits.first().map(|hit| hit.source)) {
+        (None, _) => "仅为所给网页摘录，不能证明网页说法属实。",
+        (_, Some("official_release" | "github_releases" | "pypi" | "npm" | "crates_io")) => {
+            "首条来自发布方或注册表，只按明示的产品、渠道和日期回答。其余结果须单独判断。"
+        }
+        (_, Some("official_news")) => {
+            "来自开发商公告，按日期区分补丁、活动和预告，不能把最新公告直接当作最新补丁。"
+        }
+        (_, Some("frankfurter" | "open_meteo" | "wttr_in")) => {
+            "按数据所示地点、币种和时间回答，保留预报或参考汇率的限定。"
+        }
+        (_, Some("arxiv" | "hf_papers" | "europe_pmc")) => {
+            "首条为论文索引摘要。区分作者报告、预印本和已验证结论，不能假称已读全文。"
+        }
+        (Some(q), _) if q.release.is_some() => {
+            "未取得官方版本清单。其他报道仅为候选，不能据此断言最新版。"
+        }
+        (Some(q), _) if SearchSignals::new(q, current_search_date()).quality_gate(hits) => {
+            "有多个来源，按摘录核对具体说法，保留分歧。预告或计划不能证明事件已发生。"
+        }
+        _ => "仅有候选线索。预告或计划不能证明事件已发生。未证实的细节、时效和出处要说明无法核实。",
+    };
     let clean = |value: &str| value.replace('[', "［").replace(']', "］");
     let mut out = format!(
-        "查询：{}\n",
-        clean(query).chars().take(240).collect::<String>()
+        "查询：{}。{guidance}\n",
+        clean(label).chars().take(240).collect::<String>()
     );
     for (index, hit) in hits.iter().enumerate() {
         let host = extract_host_label(&hit.url).unwrap_or_default();

@@ -10,7 +10,21 @@ pub(super) fn private_search_text(text: &str) -> bool {
         "我的手机号",
         "我的电话号码",
         "身份证号",
-        "密码",
+        "我的密码",
+        "密码是",
+        "登录密码",
+        "登陆密码",
+        "开机密码",
+        "支付密码",
+        "银行卡密码",
+        "账号密码",
+        "帐号密码",
+        "wifi密码",
+        "锁屏密码",
+        "门禁密码",
+        "取款密码",
+        "改密码",
+        "忘密码",
         "门禁编号",
         "聊天记录",
         "聊天紀錄",
@@ -41,39 +55,14 @@ pub(super) fn private_search_text(text: &str) -> bool {
         "access_token=",
         "api_key=",
         "password=",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-        || text
-            .chars()
-            .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
-        || text.contains("[[")
-        || text.contains("［［")
-        || text.contains("【【")
-        || text.split_whitespace().any(|word| {
-            word.contains("sk-") && word.len() >= 20
-                || word.contains('@')
-                    && word
-                        .split_once('@')
-                        .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
-        })
-        || text
-            .split(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '０'..='９'))
-            .any(|digits| digits.chars().count() >= 7)
-}
-
-pub(super) fn private_model_search_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    [
         "我家",
-        "家庭地址",
         "我朋友",
         "我同事",
         "我同学",
         "我家人",
         "我的账号",
+        "我的帐号",
         "我公司",
-        "我家附近",
         "那个人的手机号",
         "私下说",
         "只告诉你",
@@ -87,7 +76,60 @@ pub(super) fn private_model_search_text(text: &str) -> bool {
         "my account",
     ]
     .iter()
-    .any(|cue| lower.contains(cue))
+    .any(|marker| lower.contains(marker))
+        || text
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
+        || text.contains("[[")
+        || text.contains("［［")
+        || text.contains("【【")
+        || text.split_whitespace().any(|word| {
+            word.to_ascii_lowercase().contains("sk-") && word.len() >= 20
+                || word.contains('@')
+                    && word
+                        .split_once('@')
+                        .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+        })
+        || text
+            .split(|ch: char| !ch.is_ascii_digit() && !matches!(ch, '０'..='９'))
+            .any(|digits| {
+                let count = digits.chars().count();
+                // Block phone/ID/card-length numeric sequences (10+ digits) without
+                // overblocking public 7-9 digit IDs, dates or catalog numbers.
+                count >= 10
+            })
+        || has_separated_phone_or_id(text)
+}
+
+fn has_separated_phone_or_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    // Catch 11-digit Chinese mobile numbers with spaces/hyphens (e.g. 138-1234-5678 / 138 1234 5678)
+    // and 18-char resident IDs ending in X/x (e.g. 11010119900101123X).
+    for i in 0..bytes.len() {
+        if bytes[i] == b'1'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && i + 13 <= bytes.len()
+            && matches!(bytes[i + 1], b'3'..=b'9')
+            && bytes[i + 2].is_ascii_digit()
+            && matches!(bytes[i + 3], b'-' | b' ')
+            && bytes[i + 4..i + 8].iter().all(u8::is_ascii_digit)
+            && matches!(bytes[i + 8], b'-' | b' ')
+            && bytes[i + 9..i + 13].iter().all(u8::is_ascii_digit)
+            && (i + 13 == bytes.len() || !bytes[i + 13].is_ascii_digit())
+        {
+            return true;
+        }
+        if bytes[i].is_ascii_digit()
+            && (i == 0 || !bytes[i - 1].is_ascii_digit())
+            && i + 18 <= bytes.len()
+            && bytes[i..i + 17].iter().all(u8::is_ascii_digit)
+            && matches!(bytes[i + 17], b'X' | b'x')
+            && (i + 18 == bytes.len() || !bytes[i + 18].is_ascii_alphanumeric())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn context_subject(text: &str) -> Option<String> {
@@ -180,7 +222,10 @@ pub(super) fn subject(raw: &str) -> Option<String> {
         }
     }
     if !asks_for_weather(raw) {
-        tail = tail.trim_end_matches(['吗', '么']).trim_end();
+        tail = tail.trim_end_matches('吗').trim_end();
+        if !tail.ends_with("什么") {
+            tail = tail.trim_end_matches('么').trim_end();
+        }
     }
     let cleaned = sanitize_search_query(trim_edge_punctuation_preserve_semver(tail));
     let placeholder = [
@@ -203,6 +248,10 @@ pub(super) fn subject(raw: &str) -> Option<String> {
         "一下",
         "看",
         "看一下",
+        "仔细点",
+        "仔细一点",
+        "详细点",
+        "清楚点",
         "刚才那个",
         "刚刚那个",
         "再",

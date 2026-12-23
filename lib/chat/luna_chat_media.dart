@@ -1,8 +1,32 @@
 part of '../luna_chat_engine.dart';
 
 extension _LunaChatMedia on LunaChatEngine {
-  bool _looksLikeGifRequest(String text) =>
-      LunaChatEngine._gifIntentRegex.hasMatch(text.trim());
+  static final RegExp _gifNegationRegex = RegExp(
+    r"(别|不要|不用|发不了|没法|不能|为什么|为啥|怎么不|不支持|don't|cannot|can't|why\b)",
+    caseSensitive: false,
+  );
+  static final RegExp _gifRequestVerbRegex = RegExp(
+    r'(发|来|做|画|生|给|变|转|弄|整|要|\bsend\b|\bmake\b|\bgenerate\b|\bcreate\b|\bgive\b)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _gifClauseSplitRegex = RegExp(r'[，,。！？!?\n；;]+');
+
+  bool _looksLikeGifRequest(String text) {
+    final trimmed = text.trim();
+    if (!LunaChatEngine._gifIntentRegex.hasMatch(trimmed)) return false;
+    final clauses = trimmed
+        .split(_gifClauseSplitRegex)
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty)
+        .toList();
+    for (final clause in clauses) {
+      if (!LunaChatEngine._gifIntentRegex.hasMatch(clause)) continue;
+      if (_gifNegationRegex.hasMatch(clause)) continue;
+      if (_gifRequestVerbRegex.hasMatch(clause)) return true;
+    }
+    return false;
+  }
 
   Future<LunaPickedPhoto?> _prepareReplyImage({
     required _LunaReplyTurn turn,

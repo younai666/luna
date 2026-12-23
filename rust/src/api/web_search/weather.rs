@@ -384,9 +384,27 @@ pub(crate) fn contains_detailed_location(text: &str) -> bool {
                     .iter()
                     .any(|part| word.contains(part))
                 || word.char_indices().any(|(index, ch)| {
-                    matches!(ch, '号' | '栋' | '楼' | '室' | '弄')
-                        && word[..index]
-                            .ends_with(|ch: char| number(ch) || "一二三四五六七八九十".contains(ch))
+                    let prefix = &word[..index];
+                    let digit = |c| number(c) || "一二三四五六七八九十".contains(c);
+                    if !matches!(ch, '号' | '栋' | '楼' | '室' | '弄') || !prefix.ends_with(digit)
+                    {
+                        return false;
+                    }
+                    // Only public mission names can disambiguate a numbered spacecraft.
+                    let name = prefix.trim_end_matches(digit);
+                    ch != '号'
+                        || prefix[name.len()..].chars().count() > 3
+                        || ![
+                            "旅行者",
+                            "阿尔忒弥斯",
+                            "嫦娥",
+                            "天问",
+                            "神舟",
+                            "长征",
+                            "阿波罗",
+                        ]
+                        .iter()
+                        .any(|mission| name.ends_with(mission))
                 })
         });
     coordinates || english_address || chinese_address

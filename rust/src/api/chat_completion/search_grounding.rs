@@ -17,6 +17,22 @@ pub(super) enum Lookup {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(super) enum ToolDecision {
+    Run(SearchTarget),
+    Blocked(&'static str),
+}
+
+/// Fast-path preflight for native-tool sessions: only run zero-RTT lookups for
+/// explicit search commands and pasted public HTTPS links; let the model decide
+/// naturally via native tools for everything else.
+pub(super) fn plan_preflight_for_tools(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
+    match plan(turns, current)? {
+        Lookup::Automatic(_) => None,
+        explicit_or_article => Some(explicit_or_article),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SearchTarget {
     Query(SearchQuery),
     Article(Url),
@@ -39,6 +55,9 @@ impl SearchTarget {
 }
 
 const SEARCH_VERBS: &[&str] = &[
+    "换个来源",
+    "换个源",
+    "重新查",
     "重新搜尋",
     "重新搜索",
     "重新搜",
@@ -47,6 +66,7 @@ const SEARCH_VERBS: &[&str] = &[
     "再搜",
     "搜索一下",
     "搜一下",
+    "搜下",
     "搜索",
     "搜尋一下",
     "搜尋",
@@ -61,8 +81,12 @@ const SEARCH_VERBS: &[&str] = &[
     "查证",
     "核对一下",
     "核对",
+    "查询一下",
+    "查询",
     "查一下",
+    "查下",
     "查查",
+    "再查下",
     "再查",
     "查",
     "search again",
@@ -188,8 +212,8 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
         .collect();
     let correction = corrected_subject(user).filter(|affirmed| {
         let rejected = user.split_once("不是").map(|(_, tail)| tail.trim());
-        prior
-            .iter()
+        std::iter::once(user)
+            .chain(prior.first().copied())
             .find_map(|text| {
                 search_command(text)
                     .target()
@@ -217,9 +241,19 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     {
         return None;
     }
+    if let Some(raw) =
+        command.filter(|raw| quoted_topic(raw).is_some() && find_platform(user).is_none())
+    {
+        if let Some(query) = discovery_query(raw) {
+            return Some(Lookup::Explicit(query));
+        }
+    }
     let correcting = correction.is_some();
+    let detail = command
+        .map(str::trim)
+        .filter(|text| matches!(*text, "价格" | "官网" | "发布日期" | "发售日期"));
     let direct = correction
-        .or_else(|| command.and_then(subject))
+        .or_else(|| command.filter(|_| detail.is_none()).and_then(subject))
         .or(meme.clone());
     let quoted = || {
         latest
@@ -238,20 +272,33 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     };
     let inherited = || {
         let mut referring_to_meme = command.is_some_and(refers_to_meme);
-        clauses(user)
-            .rev()
-            .skip(1)
-            .chain(prior.iter().copied())
-            .find_map(|text| {
-                let previous_command = search_command(text).target();
-                let target = previous_command
-                    .and_then(subject)
-                    .or_else(|| clauses(text).rev().find_map(meme_subject))
-                    .or_else(|| realtime_target(text).and_then(subject))
-                    .or_else(|| referring_to_meme.then(|| context_subject(text)).flatten());
-                referring_to_meme |= previous_command.is_some_and(refers_to_meme);
-                target.map(|target| (target, Some(text)))
-            })
+        let clues = correction_clue(user).is_some();
+        let current_clauses = clauses(user).rev().skip(1).map(|text| (text, clues));
+        let history = prior
+            .iter()
+            .flat_map(|text| text.lines().rev())
+            .map(|text| (text, false));
+        for (text, is_clue) in current_clauses.chain(history) {
+            let request = search_command(text);
+            if matches!(request, SearchCommand::Suppressed) || private_search_text(text) {
+                break;
+            }
+            let previous = request.target();
+            let target = previous
+                .and_then(subject)
+                .or_else(|| clauses(text).rev().find_map(meme_subject))
+                .or_else(|| realtime_target(text).and_then(subject))
+                .or_else(|| referring_to_meme.then(|| context_subject(text)).flatten());
+            if let Some(target) = target {
+                return Some((target, Some(text)));
+            }
+            // Skip retry instructions and their clues, never a different conversation topic.
+            if previous.is_none() && !referring_to_meme && !is_clue {
+                break;
+            }
+            referring_to_meme |= previous.is_some_and(refers_to_meme);
+        }
+        None
     };
     let Some((target, previous)) = direct
         .or_else(quoted)
@@ -260,6 +307,11 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     else {
         return latest.images.is_empty().then_some(Lookup::MissingSubject);
     };
+    let target = if let Some(detail) = detail {
+        format!("{} {detail}", release_entity(&target).unwrap_or(&target))
+    } else {
+        target
+    };
     let command_clause = clauses(user)
         .rev()
         .find(|clause| search_command(clause).target().is_some());
@@ -267,16 +319,18 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
         .and_then(find_platform)
         .or_else(|| previous.and_then(find_platform));
     let fresh = command_clause.is_some_and(|clause| {
-        ["再搜", "重新搜", "再查", "search again", "double-check"]
+        ["再搜", "重新搜", "再查", "重新查", "仔细", "认真", "详细", "换个源", "换个来源", "search again", "double-check"]
             .iter()
             .any(|word| clause.to_ascii_lowercase().contains(word))
     });
     let strict = meme.is_some()
+        || command.and_then(quoted_topic).is_some()
         || platform.is_some()
         || correcting
         || previous.is_some_and(|text| clauses(text).any(|clause| meme_subject(clause).is_some()))
-        || (compact_topic(&target) && realtime_target(&target).is_none());
-    let mut query = make_query(&target, platform, strict, fresh || correcting)?;
+        || (literal_name(&target) && realtime_target(&target).is_none());
+    let refresh = fresh || correcting || previous.is_some() && command.is_some();
+    let mut query = make_query(&target, platform, strict, refresh)?;
     if meme.is_some() || refers_to_meme(user) || command.is_some_and(refers_to_meme) {
         let query_text = format!("{}是什么梗", query.keywords);
         // The exact phrasing stays a title anchor; generic cues only select sources.
@@ -317,7 +371,6 @@ pub(super) fn from_directive(
         || [raw, current].iter().any(|text| {
             asks_about_chat(text)
                 || private_search_text(text)
-                || private_model_search_text(text)
                 || contains_detailed_location(text)
         })
         || raw.chars().any(char::is_control)
@@ -434,7 +487,7 @@ pub(super) fn from_directive(
     let strict = platform.is_some()
         || (!meme
             && !niche
-            && compact_topic(&target)
+            && literal_name(&target)
             && realtime_target(&target).is_none()
             && !topical_query(&target));
     let topical = !asks_for_weather(&target) && (topical_query(current) || topical_query(&target));
@@ -463,6 +516,272 @@ pub(super) fn from_directive(
         }
     }
     Some(Lookup::Automatic(query))
+}
+
+/// Authorize and normalize a native `web_search` tool call from the model.
+/// Drops rigid keyword/punctuation gates while keeping the privacy firewall intact.
+pub(super) fn from_web_search_tool(
+    args: &serde_json::Value,
+    current: &str,
+    turns: &[ChatTurnInput],
+    memory: &DialogueContext,
+) -> ToolDecision {
+    let authored = without_captions(current);
+    let current = authored.trim();
+    if lookup_suppressed(current) {
+        return ToolDecision::Blocked("用户明确要求本轮不联网搜索。");
+    }
+    let raw_query = args
+        .get("query")
+        .and_then(serde_json::Value::as_str)
+        .map(without_captions)
+        .unwrap_or_default();
+    let raw_query = raw_query.trim();
+    if raw_query.is_empty()
+        || raw_query.chars().count() > 140
+        || raw_query.chars().any(char::is_control)
+        || raw_query.contains("://")
+    {
+        return ToolDecision::Blocked("搜索词无效，请提供简洁的公开检索关键词。");
+    }
+    if private_search_text(raw_query)
+        || contains_detailed_location(raw_query)
+        || asks_about_chat(raw_query)
+    {
+        return ToolDecision::Blocked("搜索词包含隐私、详细地址或私人聊天内容，禁止发送到外部搜索引擎。");
+    }
+
+    let category = args
+        .get("category")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    let platform = args
+        .get("platform")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| match value.trim().to_ascii_lowercase().as_str() {
+            "bilibili" | "b站" => Some(SocialPlatform::Bilibili),
+            "x" | "twitter" => Some(SocialPlatform::X),
+            "douyin" | "抖音" => Some(SocialPlatform::Douyin),
+            _ => None,
+        })
+        .or_else(|| find_platform(raw_query));
+    let exact_subject = args
+        .get("exact_subject")
+        .and_then(serde_json::Value::as_str)
+        .map(sanitize_search_query)
+        .filter(|s| {
+            (2..=64).contains(&s.chars().count())
+                && !private_search_text(s)
+                && !contains_detailed_location(s)
+        });
+    let refresh = args
+        .get("refresh")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
+    if category.as_deref() == Some("weather") || (platform.is_none() && asks_for_weather(raw_query)) {
+        if contains_detailed_location(current) || private_search_text(current) {
+            return ToolDecision::Blocked("不能使用包含详细地址或隐私信息的定位查询天气。");
+        }
+        let Some(place) = public_weather_place(raw_query) else {
+            return ToolDecision::Blocked("查询天气需要明确的公开城市或行政区名称。");
+        };
+        // Authorize the public city from user dialogue or non-private memory,
+        // never from the character's fictional persona/impression.
+        let recent: Vec<_> = turns
+            .iter()
+            .rev()
+            .filter(|turn| turn.role == "user")
+            .take(6)
+            .map(|turn| without_captions(&turn.content))
+            .collect();
+        let memory_sources: Vec<_> = memory
+            .observations
+            .iter()
+            .chain(&memory.earlier_user_words)
+            .map(|source| without_captions(source))
+            .collect();
+        let city_grounded = std::iter::once(current)
+            .chain(recent.iter().map(|text| text.as_ref()))
+            .chain(memory_sources.iter().map(|text| text.as_ref()))
+            .filter(|source| {
+                !asks_about_chat(source)
+                    && !private_search_text(source)
+                    && !contains_detailed_location(source)
+            })
+            .flat_map(clauses)
+            .any(|source| names_place(source, &place) || mentions(source, &place));
+        if !city_grounded {
+            return ToolDecision::Blocked("当前对话和记忆里没有提到该城市，请先确认对方想查哪座城市的天气。");
+        }
+        let keywords = if place.is_ascii() {
+            format!("weather in {place}")
+        } else {
+            format!("{place} 天气")
+        };
+        return ToolDecision::Run(SearchTarget::Query(SearchQuery {
+            keywords,
+            exact_subject: None,
+            release: None,
+            platform: None,
+            refresh,
+        }));
+    }
+
+    let cleaned_base = sanitize_search_query(raw_query);
+    if cleaned_base.chars().count() < 2 {
+        return ToolDecision::Blocked("搜索词过短，请提供更明确的公开主题。");
+    }
+
+    let mut release = platform
+        .is_none()
+        .then(|| release_entity(&cleaned_base))
+        .flatten()
+        .map(|entity| crate::api::web_search::Release::new(entity, &cleaned_base));
+    let mut keywords = cleaned_base.clone();
+    let mut final_exact = exact_subject;
+
+    match category.as_deref() {
+        Some("release") if platform.is_none() => {
+            if release.is_none() {
+                let entity = final_exact
+                    .as_deref()
+                    .or_else(|| {
+                        cleaned_base.split_whitespace().find(|token| {
+                            let lower = token.to_ascii_lowercase();
+                            token.chars().count() >= 2
+                                && !matches!(
+                                    lower.as_str(),
+                                    "the" | "a" | "an" | "latest" | "new" | "current" | "version" | "release" | "最新" | "近期" | "新版" | "目前"
+                                )
+                        })
+                    })
+                    .unwrap_or(&cleaned_base);
+                if entity.chars().count() >= 2 {
+                    release = Some(crate::api::web_search::Release::new(entity, &cleaned_base));
+                }
+            }
+            final_exact = None;
+        }
+        Some("paper") if platform.is_none() => {
+            let lower = keywords.to_ascii_lowercase();
+            if !keywords.contains("论文")
+                && !keywords.contains("预印本")
+                && !lower.contains("arxiv")
+                && !lower.contains("paper")
+                && !lower.contains("preprint")
+            {
+                keywords = sanitize_search_query(&format!(
+                    "{keywords} {}",
+                    if keywords.is_ascii() { "paper" } else { "论文" }
+                ));
+            }
+        }
+        Some("meme") if platform.is_none() => {
+            let subject_anchor = final_exact.clone().unwrap_or_else(|| {
+                public_query_entity(&cleaned_base).to_owned()
+            });
+            if subject_anchor.chars().count() >= 2 {
+                final_exact = Some(subject_anchor);
+            }
+            if !has_meme_cue(&keywords) {
+                keywords = sanitize_search_query(&format!("{keywords} 网络梗 来源"));
+            }
+        }
+        Some("wiki") if platform.is_none() => {
+            if !has_niche_cue(&keywords)
+                && !keywords.contains("百科")
+                && !keywords.to_ascii_lowercase().contains("wikipedia")
+            {
+                keywords = sanitize_search_query(&format!("{keywords} Wiki"));
+            }
+        }
+        Some("news") if platform.is_none() => {
+            if !has_freshness_cue(&keywords) && !topical_query(&keywords) {
+                keywords = sanitize_search_query(&format!(
+                    "{keywords} {}",
+                    if keywords.is_ascii() {
+                        "latest news"
+                    } else {
+                        "近期 新闻"
+                    }
+                ));
+            }
+            final_exact = None;
+        }
+        _ => {}
+    }
+
+    if release.is_some() {
+        final_exact = None;
+    }
+
+    ToolDecision::Run(SearchTarget::Query(SearchQuery {
+        keywords,
+        exact_subject: final_exact,
+        release,
+        platform,
+        refresh,
+    }))
+}
+
+/// Authorize a native `read_url` tool call. Only public HTTPS URLs explicitly
+/// provided in recent user turns are readable.
+pub(super) fn from_read_url_tool(
+    args: &serde_json::Value,
+    current: &str,
+    turns: &[ChatTurnInput],
+) -> ToolDecision {
+    let authored = without_captions(current);
+    let current = authored.trim();
+    if lookup_suppressed(current) {
+        return ToolDecision::Blocked("用户明确要求本轮不联网搜索或读取网页。");
+    }
+    let raw_url = args
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let Some(parsed) = public_article_url(raw_url) else {
+        return ToolDecision::Blocked("仅支持读取不含凭据或私密参数的公开 HTTPS 链接。");
+    };
+    let normalize_for_match = |mut url: Url| {
+        url.set_fragment(None);
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let path = url.path().trim_end_matches('/').to_owned();
+        let query = url.query().unwrap_or_default().to_owned();
+        (url.scheme().to_ascii_lowercase(), host, url.port_or_known_default(), path, query)
+    };
+    let target_key = normalize_for_match(parsed.clone());
+    let user_provided = std::iter::once(current)
+        .chain(
+            turns
+                .iter()
+                .rev()
+                .filter(|turn| turn.role == "user")
+                .take(6)
+                .map(|turn| turn.content.as_str()),
+        )
+        .any(|text| {
+            let clean = without_captions(text);
+            clean.split_whitespace().any(|token| {
+                let trimmed = token.trim_matches(|ch: char| {
+                    matches!(
+                        ch,
+                        '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '，' | '。' | '；' | ';' | '!' | '！' | '？'
+                    )
+                });
+                let Some(start) = trimmed.find("https://").or_else(|| trimmed.find("http://")) else {
+                    return false;
+                };
+                public_article_url(&trimmed[start..])
+                    .is_some_and(|candidate| normalize_for_match(candidate) == target_key)
+            })
+        });
+    if !user_provided {
+        return ToolDecision::Blocked("只能读取用户对话中实际提供的公开链接。");
+    }
+    ToolDecision::Run(SearchTarget::Article(parsed))
 }
 
 /// A pasted HTTP(S) token is handled before search command parsing. A rejected
@@ -634,7 +953,12 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
     }
     let named = quoted_topic(text);
     if let Some(topic) = named {
-        if has_meme_cue(text) || mechanics_question(text) || has_niche_cue(text) {
+        if has_meme_cue(text)
+            || mechanics_question(text)
+            || has_niche_cue(text)
+            || text.contains("怎么")
+            || text.contains("如何")
+        {
             let terms = if has_meme_cue(text) {
                 format!("{topic} 网络梗 来源")
             } else {
@@ -703,6 +1027,30 @@ fn discovery_query(text: &str) -> Option<SearchQuery> {
         .flatten()
 }
 
+// Explanatory questions need concept matching, not a verbatim title.
+fn literal_name(text: &str) -> bool {
+    compact_topic(text)
+        && text.split_whitespace().count() == 1
+        && text.chars().count() <= 8
+        && !has_freshness_cue(text)
+        && ![
+            "为什么",
+            "怎么",
+            "如何",
+            "哪些",
+            "有多",
+            "多少",
+            "何时",
+            "多远",
+            "区别",
+            "原因",
+            "原理",
+            "悖论",
+        ]
+        .iter()
+        .any(|cue| text.contains(cue))
+}
+
 fn make_query(
     target: &str,
     platform: Option<SocialPlatform>,
@@ -716,6 +1064,11 @@ fn make_query(
         .is_none()
         .then(|| public_weather_place(target))
         .flatten();
+    let release = platform
+        .is_none()
+        .then(|| release_entity(target))
+        .flatten()
+        .map(|entity| crate::api::web_search::Release::new(entity, target));
     let (keywords, strict) = if let Some(place) = weather {
         // Store only the public location in the shared search query and cache.
         let keywords = if place.is_ascii() {
@@ -728,7 +1081,7 @@ fn make_query(
         if contains_detailed_location(target) || (platform.is_none() && asks_for_weather(target)) {
             return None;
         }
-        let strict = strict && !topical_query(target);
+        let strict = strict && release.is_none() && !topical_query(target);
         let keywords = if strict {
             sanitize_search_query(target)
         } else {
@@ -737,6 +1090,7 @@ fn make_query(
         (keywords, strict)
     };
     (keywords.chars().count() >= 2).then(|| SearchQuery {
+        release,
         exact_subject: strict.then(|| keywords.clone()),
         keywords,
         platform,
@@ -784,7 +1138,7 @@ pub(super) fn lookup_suppressed(current: &str) -> bool {
 fn search_command(text: &str) -> SearchCommand<'_> {
     for clause in clauses(text).rev() {
         let lower = clause.to_ascii_lowercase();
-        let request = strip_prefix(&lower, &["请你", "请", "先", "你", "please "])
+        let request = strip_prefix(&lower, &["算了", "请你", "请", "先", "你", "please "])
             .unwrap_or(&lower)
             .trim_start();
         if [
@@ -832,6 +1186,11 @@ fn search_command(text: &str) -> SearchCommand<'_> {
                 "你帮我",
                 "你给我",
                 "你去",
+                "你再仔细",
+                "再仔细",
+                "仔细",
+                "认真",
+                "详细",
                 "你再",
                 "帮我",
                 "给我",
@@ -996,6 +1355,11 @@ fn refers_to_meme(text: &str) -> bool {
 }
 
 fn corrected_subject(text: &str) -> Option<String> {
+    if let Some((_, tail)) = text.rsplit_once("不是") {
+        if let Some((_, affirmed)) = tail.split_once(['，', ',', '\n']) {
+            return context_subject(affirmed.trim().strip_prefix('是')?);
+        }
+    }
     let after = strip_prefix(text.trim(), &["我说的是", "我指的是"])?;
     let (affirmed, _) = after.split_once("不是")?;
     context_subject(affirmed)
@@ -1044,7 +1408,9 @@ fn correction_clue(text: &str) -> Option<&str> {
 }
 
 mod subject;
-use subject::{private_search_text, private_model_search_text, context_subject, compact_topic, subject, clean_fallback_search_query};
+use subject::{
+    clean_fallback_search_query, compact_topic, context_subject, private_search_text, subject,
+};
 mod intent;
 use intent::{realtime_target, reference_target, named_technical_subject, release_entity, news_entity, mentions, names_place, weather_question, identifies_public_entity, is_weather_followup, asks_for_public_fact};
 

@@ -359,7 +359,10 @@ extension _LunaReplyQueue on LunaChatEngine {
           final preceding = first <= 0
               ? -1
               : history.lastIndexWhere(
-                  (message) => !message.replyDeferred,
+                  (message) =>
+                      !message.replyDeferred &&
+                      !message.isCallRecord &&
+                      !message.isRecalled,
                   first - 1,
                 );
           final previous = preceding < 0 ? null : history[preceding];

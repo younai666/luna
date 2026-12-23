@@ -116,6 +116,8 @@ pub(super) async fn enrich_top_articles(
             || matches!(
                 hit.source,
                 "arxiv"
+                    | "hf_papers"
+                    | "europe_pmc"
                     | "wikipedia_summary"
                     | "github_releases"
                     | "pypi"

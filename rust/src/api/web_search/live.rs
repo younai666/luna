@@ -180,6 +180,7 @@ async fn live_free_search_engine_timings() {
     ] {
         let query = SearchQuery {
             keywords: keywords.into(),
+            release: None,
             exact_subject: None,
             platform: None,
             refresh: true,
@@ -242,6 +243,7 @@ async fn live_free_search_expanded_sources() {
     ] {
         let query = SearchQuery {
             keywords: keywords.into(),
+            release: None,
             exact_subject: None,
             platform: None,
             refresh: true,
@@ -420,6 +422,7 @@ async fn live_w1_engine_health() {
     ] {
         let query = SearchQuery {
             keywords: keywords.into(),
+            release: None,
             exact_subject: None,
             platform: None,
             refresh: true,
@@ -446,4 +449,17 @@ async fn live_w1_engine_health() {
         unavailable.is_empty(),
         "Core engines unavailable: {unavailable:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "Uses public model metadata and paper indexes"]
+async fn live_official_model_and_research_paper() {
+    let hits = live_lookup("搜索gpt的最新模型").await;
+    assert_eq!(hits[0].source, "official_release");
+    assert!(hits[0].url.starts_with("https://developers.openai.com/"));
+    assert!(hits[0].title.contains("gpt-"));
+    let papers = live_lookup("搜索 大语言模型 KV cache 量化 KIVI 论文").await;
+    assert!(papers
+        .iter()
+        .any(|paper| paper.url.ends_with("/2402.02750") && paper.title.contains("KIVI")));
 }

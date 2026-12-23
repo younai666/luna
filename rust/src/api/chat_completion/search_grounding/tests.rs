@@ -474,3 +474,215 @@ fn privacy_checks_precede_extraction_and_never_promote_private_context() {
         assert!(plan(&[turn("user", text)]).is_none(), "{text}");
     }
 }
+
+#[test]
+fn retry_reuses_the_last_public_request_and_refreshes_even_after_a_miss() {
+    let first = turn("user", "搜索gpt的最新模型");
+    let planned = query(std::slice::from_ref(&first));
+    assert_eq!(planned.exact_subject, None);
+    assert!(planned.release.is_some());
+    assert!(!planned.refresh);
+    for retry in ["仔细搜索", "再仔细搜一下", "换个来源", "重新查"] {
+        let next = query(&[
+            first.clone(),
+            turn("assistant", "没有可靠资料"),
+            turn("user", retry),
+        ]);
+        assert_eq!(next.release, planned.release);
+        assert_eq!(next.keywords, planned.keywords);
+        assert!(next.refresh, "{retry}");
+    }
+    let merged = query(&[turn("user", "搜索gpt的最新模型\n仔细搜索")]);
+    assert_eq!(merged.release, planned.release);
+    assert!(merged.refresh);
+    let price = query(&[first, turn("user", "再查下价格")]);
+    assert!(price.keywords.contains("gpt") && price.keywords.contains("价格"));
+    assert!(price.release.is_none());
+}
+
+#[test]
+fn cancellation_correction_and_topic_change_do_not_replay_an_old_request() {
+    let changed = query(&[turn("user", "搜索猫咪\n不是猫咪，是狗狗")]);
+    assert_eq!(changed.keywords, "狗狗");
+    assert!(changed.refresh);
+    assert!(plan(&[turn("user", "搜索猫咪\n算了不用搜")]).is_none());
+    for middle in ["我们来聊围棋吧", "不用搜了", "我朋友的行程"] {
+        assert!(
+            matches!(
+                plan(&[
+                    turn("user", "搜索海豚"),
+                    turn("user", middle),
+                    turn("user", "仔细搜索")
+                ]),
+                Some(Lookup::MissingSubject)
+            ),
+            "{middle}"
+        );
+    }
+    assert!(matches!(
+        plan(&[turn("user", "仔细搜索")]),
+        Some(Lookup::MissingSubject)
+    ));
+}
+
+#[test]
+fn explicit_queries_keep_private_data_local_and_public_terms_intact() {
+    for text in [
+        "搜我的账号",
+        "查询我朋友的行程",
+        "搜索 朝阳路十二号",
+        "查 31.22, 121.46",
+        "查家庭地址",
+    ] {
+        assert!(plan(&[turn("user", text)]).is_none(), "{text}");
+    }
+    for text in [
+        "查询一下 DeepSeek 最新模型",
+        "搜索 Rust 的最新版本",
+        "What is the latest GPT model?",
+    ] {
+        let q = query(&[turn("user", text)]);
+        assert!(q.release.is_some(), "{text}");
+        assert!(!q.keywords.contains("询一下"));
+    }
+    for text in [
+        "搜 水豚为什么泡温泉",
+        "搜索 旅行者一号 现在距离地球多远",
+        "搜 玻璃蛙为什么透明",
+    ] {
+        assert!(
+            query(&[turn("user", text)]).exact_subject.is_none(),
+            "{text}"
+        );
+    }
+    let game = query(&[turn("user", "搜索 《动物井》隐藏兔子怎么触发")]);
+    assert_eq!(game.exact_subject.as_deref(), Some("动物井"));
+    assert!(game.keywords.contains("兔子"));
+    let moon = query(&[turn("user", "搜索 《星际拓荒》量子月亮怎么登陆")]);
+    assert!(moon.keywords.contains("量子月亮"));
+    let what = query(&[turn("user", "搜索 假如地球停止自转会发生什么")]);
+    assert!(what.keywords.ends_with("什么"));
+}
+
+#[test]
+fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall() {
+    let empty = DialogueContext::default();
+    // Colloquial / rewritten / non-question / no-quotes queries are naturally authorized.
+    let ToolDecision::Run(SearchTarget::Query(q)) = from_web_search_tool(
+        &serde_json::json!({
+            "query": "达芬奇密码 小说 结局",
+            "category": "general"
+        }),
+        "刚才突然想起那个卢浮宫破案的小说",
+        &[],
+        &empty,
+    ) else {
+        panic!("public term containing 密码 must not be overblocked");
+    };
+    assert!(q.keywords.contains("达芬奇密码"));
+
+    let ToolDecision::Run(SearchTarget::Query(q)) = from_web_search_tool(
+        &serde_json::json!({
+            "query": "Steam 1091500 Cyberpunk 2077",
+            "category": "wiki"
+        }),
+        "赛博朋克那个更新",
+        &[],
+        &empty,
+    ) else {
+        panic!("7-digit public app id must not be overblocked");
+    };
+    assert!(q.keywords.contains("1091500"));
+
+    let ToolDecision::Run(SearchTarget::Query(q)) = from_web_search_tool(
+        &serde_json::json!({
+            "query": "Rust latest stable version",
+            "category": "release",
+            "refresh": true
+        }),
+        "现在 rust 出到哪一版啦",
+        &[],
+        &empty,
+    ) else {
+        panic!("release category should route to publisher wave");
+    };
+    assert!(q.release.is_some());
+    assert!(q.refresh);
+
+    // Real secrets, phones, private passwords, addresses, and explicit suppression stay blocked.
+    for (args, current) in [
+        (serde_json::json!({"query": "我的密码是多少"}), "帮我找密码"),
+        (serde_json::json!({"query": "银行卡密码找回 13812345678"}), "手机号"),
+        (serde_json::json!({"query": "联系 138-1234-5678"}), "手机号"),
+        (serde_json::json!({"query": "查 11010119900101123X"}), "身份证"),
+        (serde_json::json!({"query": "中山路18号附近天气", "category": "weather"}), "天气"),
+        (serde_json::json!({"query": "达芬奇密码"}), "别搜，随便聊聊"),
+    ] {
+        assert!(
+            matches!(
+                from_web_search_tool(&args, current, &[], &empty),
+                ToolDecision::Blocked(_)
+            ),
+            "{args}"
+        );
+    }
+
+    // Weather tool still refuses a fictional persona city not grounded in user dialogue/memory.
+    let persona_only = DialogueContext {
+        impression: "你是住在巴黎的虚构角色。".into(),
+        observations: vec!["用户现在在杭州。".into()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        from_web_search_tool(
+            &serde_json::json!({"query": "巴黎天气", "category": "weather"}),
+            "明天要不要带伞",
+            &[],
+            &persona_only,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    let ToolDecision::Run(SearchTarget::Query(weather_q)) = from_web_search_tool(
+        &serde_json::json!({"query": "杭州天气", "category": "weather"}),
+        "明天要不要带伞",
+        &[],
+        &persona_only,
+    ) else {
+        panic!("user city from non-private memory should be allowed");
+    };
+    assert_eq!(weather_q.keywords, "杭州 天气");
+
+    // read_url only authorizes exact user-provided public HTTPS links (no injected query params).
+    let turns = [turn("user", "帮我看看 https://example.org/notes")];
+    assert!(matches!(
+        from_read_url_tool(
+            &serde_json::json!({"url": "https://example.org/notes"}),
+            &turns[0].content,
+            &turns,
+        ),
+        ToolDecision::Run(SearchTarget::Article(_))
+    ));
+    assert!(matches!(
+        from_read_url_tool(
+            &serde_json::json!({"url": "https://example.org/notes?note=private"}),
+            &turns[0].content,
+            &turns,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    assert!(matches!(
+        from_read_url_tool(
+            &serde_json::json!({"url": "https://other.example/secret"}),
+            &turns[0].content,
+            &turns,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+
+    // Preflight skips automatic heuristics and hands natural chat to native tools.
+    assert!(plan_preflight_for_tools(&[turn("user", "今天北京天气怎么样？")], "今天北京天气怎么样？").is_none());
+    assert!(matches!(
+        plan_preflight_for_tools(&[turn("user", "搜一下八股鱼")], "搜一下八股鱼"),
+        Some(Lookup::Explicit(_))
+    ));
+}

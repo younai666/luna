@@ -1,4 +1,5 @@
-use super::{ApiProtocol, PromptUsage, StreamError, Value};
+use super::{ApiProtocol, ModelTurn, NativeToolCall, PromptUsage, StreamError, Value};
+use super::tools::parse_tool_arguments;
 
 pub(super) const MISSING_REPLY_TEXT: &str = "未能从上游响应解析回复文本";
 
@@ -13,7 +14,7 @@ fn join_text_parts(parts: &[Value], include: impl Fn(&Value) -> bool) -> Option<
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-pub(super) fn extract_openai_reply(root: &Value) -> Result<String, &'static str> {
+pub(super) fn extract_openai_turn(root: &Value) -> Result<ModelTurn, &'static str> {
     if root.get("error").is_some_and(|error| !error.is_null()) {
         return Err("上游对话服务返回错误");
     }
@@ -25,31 +26,144 @@ pub(super) fn extract_openai_reply(root: &Value) -> Result<String, &'static str>
         return Err(error.message());
     }
     let msg = choice.get("message").ok_or(MISSING_REPLY_TEXT)?;
-    if let Some(text) = msg
+    let text = msg
         .get("content")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        return Ok(text.to_string());
-    }
-    if let Some(text) = msg
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|parts| {
-            join_text_parts(parts, |p| {
-                super::super::openai_stream::visible_text_part(p["type"].as_str())
-            })
+        .map(str::to_string)
+        .or_else(|| {
+            msg.get("content")
+                .and_then(Value::as_array)
+                .and_then(|parts| {
+                    join_text_parts(parts, |p| {
+                        super::super::openai_stream::visible_text_part(p["type"].as_str())
+                    })
+                })
         })
-    {
-        return Ok(text);
+        .unwrap_or_default();
+    let tool_calls = extract_openai_tool_calls(msg);
+    if !tool_calls.is_empty() {
+        let mut assistant_turn = msg.clone();
+        if let Some(map) = assistant_turn.as_object_mut() {
+            map.entry("role").or_insert_with(|| serde_json::json!("assistant"));
+        }
+        return Ok(ModelTurn {
+            text,
+            tool_calls,
+            raw_assistant_turn: Some(assistant_turn),
+        });
+    }
+    if !text.is_empty() {
+        return Ok(ModelTurn::text_only(text));
     }
     Err("模型返回内容为空")
 }
 
-pub(super) fn extract_anthropic_reply(root: &Value) -> Option<String> {
+fn extract_openai_tool_calls(msg: &Value) -> Vec<NativeToolCall> {
+    let mut calls = Vec::new();
+    for (index, item) in msg
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let Some(function) = item.get("function") else {
+            continue;
+        };
+        let Some(name) = function
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("call_{index}"));
+        let arguments = function
+            .get("arguments")
+            .map(parse_tool_arguments)
+            .unwrap_or_else(|| serde_json::json!({}));
+        calls.push(NativeToolCall {
+            id,
+            provider_id: None,
+            name: name.to_owned(),
+            arguments,
+        });
+    }
+    calls
+}
+
+#[cfg(test)]
+pub(super) fn extract_openai_reply(root: &Value) -> Result<String, &'static str> {
+    let turn = extract_openai_turn(root)?;
+    if turn.text.is_empty() {
+        Err("模型返回内容为空")
+    } else {
+        Ok(turn.text)
+    }
+}
+
+pub(super) fn extract_anthropic_turn(root: &Value) -> Option<ModelTurn> {
     let parts = root.get("content")?.as_array()?;
-    join_text_parts(parts, |p| p.get("type").and_then(Value::as_str) == Some("text"))
+    let text = join_text_parts(parts, |p| {
+        p.get("type").and_then(Value::as_str) == Some("text")
+    })
+    .unwrap_or_default();
+    let mut tool_calls = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if part.get("type").and_then(Value::as_str) != Some("tool_use") {
+            continue;
+        }
+        let Some(name) = part
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let id = part
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("toolu_{index}"));
+        let arguments = part
+            .get("input")
+            .map(parse_tool_arguments)
+            .unwrap_or_else(|| serde_json::json!({}));
+        tool_calls.push(NativeToolCall {
+            id,
+            provider_id: None,
+            name: name.to_owned(),
+            arguments,
+        });
+    }
+    if !tool_calls.is_empty() {
+        return Some(ModelTurn {
+            text,
+            tool_calls,
+            raw_assistant_turn: Some(serde_json::json!({
+                "role": "assistant",
+                "content": parts,
+            })),
+        });
+    }
+    (!text.is_empty()).then(|| ModelTurn::text_only(text))
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) fn extract_anthropic_reply(root: &Value) -> Option<String> {
+    let turn = extract_anthropic_turn(root)?;
+    (!turn.text.is_empty()).then_some(turn.text)
 }
 
 pub(super) fn extract_usage(protocol: ApiProtocol, root: &Value) -> Option<PromptUsage> {
@@ -75,15 +189,66 @@ pub(super) fn extract_usage(protocol: ApiProtocol, root: &Value) -> Option<Promp
     }
 }
 
-pub(super) fn extract_gemini_reply(root: &Value) -> Option<String> {
-    let parts = root
+pub(super) fn extract_gemini_turn(root: &Value) -> Option<ModelTurn> {
+    let content = root
         .get("candidates")?
         .as_array()?
         .first()?
-        .get("content")?
-        .get("parts")?
-        .as_array()?;
-    join_text_parts(parts, |p| {
+        .get("content")?;
+    let parts = content.get("parts")?.as_array()?;
+    let text = join_text_parts(parts, |p| {
         p.get("thought").and_then(Value::as_bool) != Some(true)
     })
+    .unwrap_or_default();
+    let mut tool_calls = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        let Some(call) = part.get("functionCall") else {
+            continue;
+        };
+        let Some(name) = call
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let provider_id = call
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let id = provider_id
+            .clone()
+            .unwrap_or_else(|| format!("gemini_call_{index}"));
+        let arguments = call
+            .get("args")
+            .map(parse_tool_arguments)
+            .unwrap_or_else(|| serde_json::json!({}));
+        tool_calls.push(NativeToolCall {
+            id,
+            provider_id,
+            name: name.to_owned(),
+            arguments,
+        });
+    }
+    if !tool_calls.is_empty() {
+        let mut assistant_turn = content.clone();
+        if let Some(map) = assistant_turn.as_object_mut() {
+            map.entry("role").or_insert_with(|| serde_json::json!("model"));
+        }
+        return Some(ModelTurn {
+            text,
+            tool_calls,
+            raw_assistant_turn: Some(assistant_turn),
+        });
+    }
+    (!text.is_empty()).then(|| ModelTurn::text_only(text))
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+pub(super) fn extract_gemini_reply(root: &Value) -> Option<String> {
+    let turn = extract_gemini_turn(root)?;
+    (!turn.text.is_empty()).then_some(turn.text)
 }

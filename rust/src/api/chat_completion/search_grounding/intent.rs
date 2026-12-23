@@ -77,6 +77,10 @@ pub(super) fn release_entity(text: &str) -> Option<&str> {
             "是多少",
             "多少",
             "是哪个",
+            "是哪款",
+            "是哪一个",
+            "有哪些",
+            "叫什么",
             "什么时候发布",
         ],
     )
@@ -85,6 +89,11 @@ pub(super) fn release_entity(text: &str) -> Option<&str> {
     let zh = strip_suffix(
         zh,
         &[
+            "最新发布的模型",
+            "最新的模型",
+            "最新模型",
+            "最新大模型",
+            "当前模型",
             "最新稳定版本",
             "最新正式版本",
             "最新稳定版",
@@ -96,11 +105,13 @@ pub(super) fn release_entity(text: &str) -> Option<&str> {
             "最新发布",
             "最新版",
             "最新更新",
+            "最近更新",
+            "最新补丁",
         ],
     );
     let tail = strip_prefix(
         &lower,
-        &["what is the ", "what's the ", "what is ", "what's "],
+        &["what is the ", "what's the ", "what is ", "what's ", "the "],
     )
     .unwrap_or(&lower);
     let english = strip_prefix(
@@ -118,6 +129,8 @@ pub(super) fn release_entity(text: &str) -> Option<&str> {
         let entity = strip_suffix(
             rest,
             &[
+                " model",
+                " models",
                 " version and when was it released",
                 " version",
                 " release",
@@ -130,6 +143,8 @@ pub(super) fn release_entity(text: &str) -> Option<&str> {
         let entity = strip_suffix(
             &lower,
             &[
+                " latest model",
+                " latest models",
                 " latest stable version",
                 " latest version",
                 " current version",
@@ -138,9 +153,18 @@ pub(super) fn release_entity(text: &str) -> Option<&str> {
         )?;
         Some(&text[..entity.len()])
     });
-    zh.or(english)
+    zh.map(|name| {
+        let name = name.trim_end().trim_end_matches('的').trim();
+        strip_prefix(name, &["现在", "目前"]).unwrap_or(name)
+    })
+        .or(english)
         .map(str::trim)
-        .filter(|entity| named_technical_subject(entity))
+        .filter(|entity| {
+            entity.len() <= 140 && (named_technical_subject(entity)
+                || identifies_public_entity(entity, entity)
+                || entity.eq_ignore_ascii_case("Rust 游戏")
+                || entity.eq_ignore_ascii_case("Rust游戏"))
+    })
 }
 
 pub(super) fn news_entity(text: &str) -> Option<&str> {
@@ -298,6 +322,12 @@ pub(super) fn identifies_public_entity(source: &str, entity: &str) -> bool {
         "Dart",
         "GitHub",
         "OpenAI",
+        "GPT",
+        "ChatGPT",
+        "Claude",
+        "Gemini",
+        "DeepSeek",
+        "Qwen",
         "Anthropic",
         "Linux",
         "Windows",

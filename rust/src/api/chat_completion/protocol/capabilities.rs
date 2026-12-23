@@ -24,6 +24,7 @@ pub(super) enum Feature {
     ThinkingConfig,
     Temperature,
     Vision,
+    Tools,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +364,17 @@ fn classify_diagnostic(
                 &["prompt_cache_key"],
                 payload.get("prompt_cache_key").is_some(),
             ),
+            (
+                Feature::Tools,
+                &[
+                    "tools",
+                    "tool_choice",
+                    "tool_calls",
+                    "function_calling",
+                    "functions",
+                ],
+                payload.get("tools").is_some(),
+            ),
         ],
         ApiProtocol::Anthropic => &[
             (
@@ -384,17 +396,29 @@ fn classify_diagnostic(
                 &["thinking"],
                 payload.get("thinking").is_some(),
             ),
+            (
+                Feature::Tools,
+                &["tools", "tool_choice", "tool_use"],
+                payload.get("tools").is_some(),
+            ),
         ],
-        ApiProtocol::Gemini => &[(
-            Feature::ThinkingConfig,
-            &[
-                "thinkingconfig",
-                "thinking_config",
-                "thinkingbudget",
-                "thinking_budget",
-            ],
-            payload["generationConfig"].get("thinkingConfig").is_some(),
-        )],
+        ApiProtocol::Gemini => &[
+            (
+                Feature::ThinkingConfig,
+                &[
+                    "thinkingconfig",
+                    "thinking_config",
+                    "thinkingbudget",
+                    "thinking_budget",
+                ],
+                payload["generationConfig"].get("thinkingConfig").is_some(),
+            ),
+            (
+                Feature::Tools,
+                &["tools", "functiondeclarations", "function_declarations"],
+                payload.get("tools").is_some(),
+            ),
+        ],
     };
     for (field, names, present) in fields.iter().copied().chain(std::iter::once(
         (Feature::Temperature, &["temperature"][..], temperature_set),
@@ -442,6 +466,29 @@ fn classify_diagnostic(
                 Rejection::Field(field)
             },
         );
+    }
+    if payload.get("tools").is_some()
+        && unsupported
+        && mentions(
+            &message,
+            &[
+                "tool use",
+                "tool calling",
+                "tool_use",
+                "function calling",
+                "function call",
+                "函数调用",
+                "工具调用",
+                "不支持工具",
+                "不支持 tools",
+            ],
+        )
+    {
+        return Some(if scopes_to_streaming && streaming {
+            Rejection::StreamingField(Feature::Tools)
+        } else {
+            Rejection::Field(Feature::Tools)
+        });
     }
     if protocol == ApiProtocol::OpenAiCompatible
         && streaming

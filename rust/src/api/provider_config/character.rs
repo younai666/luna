@@ -210,25 +210,93 @@ pub(crate) fn strip_thinking_blocks(raw: &str) -> String {
     let mut rest = raw;
     loop {
         let lower = rest.to_ascii_lowercase();
-        let start_opt = lower
+        let simple = lower
             .find("<think>")
             .map(|i| (i, "</think>"))
             .into_iter()
             .chain(lower.find("<thinking>").map(|i| (i, "</thinking>")))
+            .chain(lower.find("<tool_call>").map(|i| (i, "</tool_call>")))
+            .min_by_key(|(i, _)| *i);
+        let dsml = ["<｜｜dsml｜｜", "<｜dsml｜", "</｜｜dsml｜｜", "</｜dsml｜"]
+            .into_iter()
+            .filter_map(|marker| lower.find(marker).map(|i| (i, marker)))
             .min_by_key(|(i, _)| *i);
 
-        let Some((start_idx, close_tag)) = start_opt else {
+        enum MatchKind<'a> {
+            Simple(usize, &'a str),
+            Dsml(usize, &'a str),
+        }
+        let next = match (simple, dsml) {
+            (Some((si, sc)), Some((di, dm))) => {
+                if si <= di {
+                    Some(MatchKind::Simple(si, sc))
+                } else {
+                    Some(MatchKind::Dsml(di, dm))
+                }
+            }
+            (Some((si, sc)), None) => Some(MatchKind::Simple(si, sc)),
+            (None, Some((di, dm))) => Some(MatchKind::Dsml(di, dm)),
+            (None, None) => None,
+        };
+
+        let Some(kind) = next else {
             out.push_str(rest);
             break;
         };
-        out.push_str(&rest[..start_idx]);
-        let after_start = &lower[start_idx..];
-        if let Some(close_rel) = after_start.find(close_tag) {
-            let resume = start_idx + close_rel + close_tag.len();
-            rest = &rest[resume..];
-        } else {
-            // Unclosed thinking block at end — drop trailing internal monologue.
-            break;
+        match kind {
+            MatchKind::Simple(start_idx, close_tag) => {
+                out.push_str(&rest[..start_idx]);
+                let after_start = &lower[start_idx..];
+                if let Some(close_rel) = after_start.find(close_tag) {
+                    let resume = start_idx + close_rel + close_tag.len();
+                    rest = &rest[resume..];
+                } else {
+                    // Unclosed thinking/tool block at end — drop trailing internal monologue.
+                    break;
+                }
+            }
+            MatchKind::Dsml(start_idx, marker) => {
+                out.push_str(&rest[..start_idx]);
+                let after_marker = &lower[start_idx + marker.len()..];
+                let Some(open_end_rel) = after_marker.find('>') else {
+                    break;
+                };
+                if marker.starts_with("</") {
+                    rest = &rest[start_idx + marker.len() + open_end_rel + 1..];
+                    continue;
+                }
+                let tag_word = after_marker[..open_end_rel]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                let close_prefix = if marker.starts_with("<｜｜") {
+                    "</｜｜dsml｜｜"
+                } else {
+                    "</｜dsml｜"
+                };
+                let search_from = start_idx + marker.len() + open_end_rel + 1;
+                let mut cursor = search_from;
+                let mut closed_at = None;
+                while let Some(rel) = lower[cursor..].find(close_prefix) {
+                    let pos = cursor + rel;
+                    let tail = &lower[pos + close_prefix.len()..];
+                    if let Some(gt) = tail.find('>') {
+                        let close_word = tail[..gt].split_whitespace().next().unwrap_or_default();
+                        if tag_word.is_empty() || close_word == tag_word {
+                            closed_at = Some(pos + close_prefix.len() + gt + 1);
+                            break;
+                        }
+                        cursor = pos + close_prefix.len() + gt + 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(resume) = closed_at {
+                    rest = &rest[resume..];
+                } else {
+                    break;
+                }
+            }
         }
     }
     out.trim().to_string()

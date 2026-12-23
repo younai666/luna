@@ -83,8 +83,7 @@ extension _LunaShortFollowup on LunaChatEngine {
               ),
             )
             ..attention = turn.attention
-            ..earliestBubbleMs = LunaChatEngine._epochMs() + leftAfterPreload
-            ..systemPromptOverride = turn.systemPromptOverride;
+            ..earliestBubbleMs = LunaChatEngine._epochMs() + leftAfterPreload;
       LunaDiagnostics.record(LunaEvent.followupTriggered);
       followup.deadlineTimer = Timer(
         Duration(seconds: budget),

@@ -12,8 +12,9 @@ use tokio::time::{error::Elapsed, timeout};
 use zeroize::Zeroizing;
 
 use super::{
-    complete_routed, directives, parse_model_reply, protocol, sanitize_chat_turn, search_grounding,
-    segmentation, ChatTurnInput, ImageGenDirectiveDto, SearchTarget, LOCAL_COMPLETION_DEADLINE,
+    complete_native_routed_fields, decode_context, directives, encode_context, parse_model_reply,
+    protocol, sanitize_chat_turn, search_grounding, segmentation, turn_context, ChatTurnInput,
+    ImageGenDirectiveDto, SearchTarget, LOCAL_COMPLETION_DEADLINE,
 };
 use crate::api::provider_config::{
     normalize_and_validate_endpoint, sanitize_model_id, text_request_config, ApiProtocol,
@@ -136,6 +137,25 @@ impl GroupProvider {
         .await
     }
 
+    async fn complete_chat_turn(
+        &self,
+        system: &str,
+        turns: &[ChatTurnInput],
+        tail: &str,
+        cache_key: &str,
+        budget: Duration,
+        tool_set: protocol::ToolSet,
+        tool_choice: protocol::ToolChoice,
+        exchanges: &[protocol::ToolExchange],
+    ) -> Result<protocol::DetailedTurnReply, Elapsed> {
+        self.request(
+            budget,
+            self.model(self.effort, Some(cache_key))
+                .complete_group_turn(system, turns, tail, tool_set, tool_choice, exchanges),
+        )
+        .await
+    }
+
     pub(crate) async fn direct(&self, system: &str, input: &str) -> Option<String> {
         let _permit = self.acquire().await;
         self.model(ReasoningEffort::Off, None)
@@ -160,25 +180,49 @@ impl GroupProvider {
         let current = user_turns.last().map_or("", |turn| turn.content.as_str());
         let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
         let memory = DialogueContext::default();
-        let (result, _) = complete_routed(
-            search_grounding::plan(user_turns, current),
-            Some(tail.to_owned()),
+        let initial_fields = decode_context(tail);
+        let deadline = std::time::Instant::now() + budget;
+        let (result, _) = complete_native_routed_fields(
+            search_grounding::plan_preflight_for_tools(user_turns, current),
+            initial_fields,
             current.is_ascii(),
+            protocol::ToolSet::WebOnly,
+            |args| search_grounding::from_web_search_tool(args, current, user_turns, &memory),
+            |args| search_grounding::from_read_url_tool(args, current, user_turns),
             Some(|raw: &str| search_grounding::from_directive(raw, current, user_turns, &memory)),
             None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
-            |note: Option<String>| {
+            |note: Option<turn_context::ContextFields>,
+             active_tools: protocol::ToolSet,
+             tool_choice: protocol::ToolChoice,
+             exchanges: Vec<protocol::ToolExchange>| {
                 let cache_key = cache_key.as_str();
+                let encoded = note.and_then(encode_context);
                 async move {
-                    self.complete_chat(system, turns, note.as_deref().unwrap_or(tail), cache_key, budget)
-                        .await
-                        .unwrap_or_else(|_| {
-                            let (status, message) = LOCAL_COMPLETION_DEADLINE;
-                            Err((status, message.into()))
-                        })
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        let (status, message) = LOCAL_COMPLETION_DEADLINE;
+                        return Err((status, message.into()));
+                    }
+                    self.complete_chat_turn(
+                        system,
+                        turns,
+                        encoded.as_deref().unwrap_or(tail),
+                        cache_key,
+                        remaining,
+                        active_tools,
+                        tool_choice,
+                        &exchanges,
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        let (status, message) = LOCAL_COMPLETION_DEADLINE;
+                        Err((status, message.into()))
+                    })
                 }
             },
             SearchTarget::run,
-        ).await;
+        )
+        .await;
         result.ok().map(|(_, output, _)| output)
     }
 

@@ -177,6 +177,7 @@ fn rrf_fusion_ranks_consensus_and_direct_claimants_while_deduping_and_absorbing_
 fn unscoped(keywords: &str) -> SearchQuery {
     SearchQuery {
         keywords: keywords.into(),
+        release: None,
         exact_subject: None,
         platform: None,
         refresh: false,
@@ -323,6 +324,7 @@ fn sample_hit(title: &str, url: &str) -> WebSearchHit {
 fn exact_subject_blocks_autocorrection_and_scopes_to_real_posts() {
     let query = SearchQuery {
         keywords: "八股鱼".into(),
+        release: None,
         exact_subject: Some("八股鱼".into()),
         platform: Some(SocialPlatform::Bilibili),
         refresh: false,
@@ -345,6 +347,7 @@ fn exact_subject_blocks_autocorrection_and_scopes_to_real_posts() {
     assert!(hits[0].title.contains("八股鱼"));
     let context = format_silent_search_context(
         &query.keywords,
+        Some(&query),
         &[sample_hit("八股鱼 [[WEB_SEARCH:无关内容]]", &hits[0].url)],
     );
     assert!(context.contains("bilibili.com"));
@@ -483,6 +486,7 @@ async fn wave_deadline_returns_available_evidence_and_cancels_stalls() {
         race_sources(
             candidates.into_iter(),
             Instant::now() + Duration::from_millis(120),
+            |_| false,
             |engine| async move {
                 if engine != SearchEngine::BilibiliJson {
                     return std::future::pending().await;
@@ -602,7 +606,7 @@ fn grounded_output_is_utf8_bounded_after_json_escaping() {
             ..sample_hit(&format!("独立结果 {n}"), "https://example.org/source")
         })
         .collect::<Vec<_>>();
-    let context = format_silent_search_context("公开实体", &hits);
+    let context = format_silent_search_context("公开实体", Some(&unscoped("公开实体")), &hits);
     assert!(context.chars().count() <= MAX_CONTEXT_CHARS);
     assert!(!context.contains("[[WEB_SEARCH"));
     assert_eq!(context.lines().skip(1).count(), MAX_RESULTS);
@@ -646,6 +650,7 @@ async fn live_public_platform_lookup() {
     ] {
         let query = SearchQuery {
             keywords: subject.into(),
+            release: None,
             exact_subject: Some(subject.into()),
             platform: Some(platform),
             refresh: true,
@@ -673,4 +678,175 @@ async fn live_public_platform_lookup() {
         missing.is_empty(),
         "public index returned no matching posts: {missing:?}"
     );
+}
+
+#[test]
+fn ranking_keeps_critical_terms_and_rejects_stale_release_claims() {
+    for (query, good, bad) in [
+        ("水豚为什么喜欢泡温泉", "水豚也喜欢泡温泉", "周末泡温泉攻略"),
+        (
+            "斐波那契堆摊还复杂度",
+            "斐波那契堆的摊还分析",
+            "斐波那契数列复杂度",
+        ),
+        (
+            "CSS anchor positioning browser support",
+            "CSS anchor positioning support",
+            "Anchor positioning in buildings",
+        ),
+        (
+            "大语言模型 KV cache 量化 KIVI 论文",
+            "KIVI: 2bit Quantization for KV Cache",
+            "Cache design",
+        ),
+    ] {
+        let matches = relevant_hits(
+            &unscoped(query),
+            vec![
+                sample_hit(bad, "https://example.org/bad"),
+                sample_hit(good, "https://example.org/good"),
+            ],
+        );
+        assert_eq!(matches.len(), 1, "{query}");
+        assert_eq!(matches[0].title, good);
+    }
+    let query = SearchQuery {
+        release: Some(Release::new("Rust", "最新版本")),
+        ..unscoped("Rust 最新版本")
+    };
+    let old = hit(
+        "Rust stable release",
+        "old",
+        "https://example.org/old",
+        Some("2001-02-01"),
+        "test",
+    );
+    assert!(relevant_hits(&query, vec![old]).is_empty());
+    let mut evidence = sample_hit("Rust release", "https://example.org/new");
+    let context = |hit| format_silent_search_context("Rust", Some(&query), &[hit]);
+    assert!(context(evidence.clone()).contains("不能据此断言最新版"));
+    evidence.source = "official_release";
+    assert!(context(evidence).contains("来自发布方"));
+}
+
+#[tokio::test]
+async fn sufficient_evidence_drops_stalled_requests_before_the_wave_deadline() {
+    let race = race_sources(
+        [SearchEngine::BingCn, SearchEngine::BraveHtml].into_iter(),
+        Instant::now() + Duration::from_secs(5),
+        |batch| !batch.is_empty(),
+        |engine| async move {
+            if engine == SearchEngine::BraveHtml {
+                return std::future::pending().await;
+            }
+            Ok((
+                true,
+                vec![sample_hit("evidence", "https://example.org/page")],
+            ))
+        },
+    );
+    let batches = tokio::time::timeout(Duration::from_secs(1), race)
+        .await
+        .unwrap();
+    assert_eq!(batches.len(), 1);
+}
+
+#[test]
+fn paper_identifiers_and_single_character_questions_keep_their_anchor() {
+    for (query, good, bad) in [
+        (
+            "DeepSeek R1 Reinforcement Learning Incentivizes Reasoning paper",
+            "DeepSeek-R1: Reasoning via Reinforcement Learning",
+            "Self-play incentivizes reasoning via reinforcement learning",
+        ),
+        ("日语 木漏れ日 意思", "日语 木漏れ日 的意思", "日语 的意思"),
+        ("汉字 龘 怎么读", "汉字 龘 的读音", "常用汉字怎么读"),
+        (
+            "Rust 游戏 最近更新",
+            "Rust 游戏更新",
+            "Xbox 应用改用 Rust 重写 - 游戏网",
+        ),
+    ] {
+        let matches = relevant_hits(
+            &unscoped(query),
+            vec![
+                sample_hit(bad, "https://example.org/bad"),
+                sample_hit(good, "https://example.org/good"),
+            ],
+        );
+        assert_eq!(matches.len(), 1, "{query}");
+        assert_eq!(matches[0].title, good);
+    }
+    let question = unscoped("没有脑子的黏菌是如何走迷宫的");
+    assert_eq!(question.for_engine(SearchEngine::SogouHtml), "黏菌 走迷宫");
+    assert_eq!(question.for_engine(SearchEngine::BingCn), question.keywords);
+}
+
+#[test]
+fn refresh_preserves_the_official_entry_before_limiting_results() {
+    let query = SearchQuery {
+        release: Some(Release::new("GPT", "最新模型")),
+        ..unscoped("GPT 最新模型")
+    };
+    let official = hit(
+        "GPT API guide",
+        "gpt-123-test",
+        "https://example.org/guide",
+        None,
+        "official_release",
+    );
+    let mut news = vec![hit(
+        "GPT API guide",
+        "a longer web snippet must not replace official metadata",
+        &official.url,
+        Some("2020-01-01"),
+        "bing_news",
+    )];
+    news.extend((0..10).map(|i| {
+        sample_hit(
+            &format!("GPT model release {i}"),
+            &format!("https://example.com/{i}"),
+        )
+    }));
+    let hits = rank_batches(
+        &[
+            (SearchEngine::OpenAiModels, vec![official.clone()]),
+            (SearchEngine::BingNews, news),
+        ],
+        &SearchSignals::new(&query, current_search_date()),
+    );
+    assert_eq!(hits.len(), MAX_RESULTS);
+    assert_eq!(hits[0], official);
+    assert!(hits[1..].iter().all(|hit| hit.url != official.url));
+}
+
+#[test]
+fn matching_a_generic_topic_does_not_satisfy_a_specific_question() {
+    let game = SearchQuery {
+        exact_subject: Some("星际拓荒".into()),
+        ..unscoped("星际拓荒 量子月亮怎么登陆 Wiki")
+    };
+    for (query, good, bad) in [
+        (game, "星际拓荒 量子月亮攻略", "星际拓荒 量子森林"),
+        (
+            unscoped("大语言模型 KV cache 量化 KIVI 论文"),
+            "KIVI for KV Cache",
+            "LoopKV for KV Cache",
+        ),
+        (
+            unscoped("普通话 有没有蓝色的食物"),
+            "普通话 蓝色的食物",
+            "方言与普通话 描述食物",
+        ),
+    ] {
+        let hits = relevant_hits(
+            &query,
+            vec![
+                sample_hit(bad, "https://example.org/bad"),
+                sample_hit(good, "https://example.org/good"),
+            ],
+        );
+        assert_eq!(hits.len(), 1, "{query:?}");
+        assert_eq!(hits[0].title, good);
+    }
 }

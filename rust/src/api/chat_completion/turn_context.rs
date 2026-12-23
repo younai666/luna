@@ -58,11 +58,11 @@ pub(super) fn short_followup_tail_fields(
 ) -> ContextFields {
     let mut status = serde_json::json!(state);
     status["direction"] = if state.wrap_up {
-        "这是最后一条。只把刚才没说完的话说完，以正文收尾，不另起话题。"
+        "系统续发信号（非用户新发消息）：这是最后一条。只把刚才没说完的话说完，以正文收尾，不另起话题。"
     } else if state.sustain {
-        "对方正等你持续说。接着上一句推进一小步，事情还在继续就附 [[FOLLOWUP:sustain]]。"
+        "系统续发信号（非用户新发消息）：对方正等你持续说。接着上一句推进一小步，事情还在继续就附 [[FOLLOWUP:sustain]]。"
     } else {
-        "顺着你刚才的话多说一点；说完整了就停。"
+        "系统续发信号（非用户新发消息）：顺着你刚才的话多说一点；说完整了就停。"
     }
     .into();
     context.insert("short_followup".into(), status);

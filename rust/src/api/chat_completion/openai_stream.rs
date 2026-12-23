@@ -99,6 +99,23 @@ pub(super) fn visible_text_part(kind: Option<&str>) -> bool {
     matches!(kind, None | Some("text" | "output_text"))
 }
 
+fn merge_stream_token(acc: &mut String, piece: &str) {
+    if piece.is_empty() {
+        return;
+    }
+    if acc.is_empty() {
+        acc.push_str(piece);
+    } else if acc == piece {
+        // Relay repeated the full id/name across chunks.
+    } else if piece.starts_with(acc.as_str()) {
+        // Relay sent cumulative id/name prefix.
+        acc.clear();
+        acc.push_str(piece);
+    } else {
+        acc.push_str(piece);
+    }
+}
+
 enum DeltaContent<'a> {
     Text(Cow<'a, str>),
     Parts(Vec<ContentPart<'a>>),
@@ -171,9 +188,38 @@ impl<'de: 'a, 'a> Deserialize<'de> for DeltaContent<'a> {
 }
 
 #[derive(Deserialize)]
+struct StreamFunctionDelta<'a> {
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    arguments: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct StreamToolCallDelta<'a> {
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default, borrow)]
+    id: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    function: Option<StreamFunctionDelta<'a>>,
+}
+
+#[derive(Default)]
+struct ToolCallAcc {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Deserialize)]
 struct StreamDelta<'a> {
     #[serde(default, borrow)]
     content: Option<DeltaContent<'a>>,
+    #[serde(default, borrow)]
+    reasoning_content: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    tool_calls: Option<Vec<StreamToolCallDelta<'a>>>,
 }
 
 #[derive(Deserialize)]
@@ -198,6 +244,8 @@ pub(super) struct OpenAiStream {
     line: Vec<u8>,
     event: Vec<u8>,
     output: String,
+    reasoning: String,
+    tool_calls: Vec<ToolCallAcc>,
     usage: Option<super::protocol::PromptUsage>,
     done: bool,
     finish_reason_seen: bool,
@@ -210,6 +258,8 @@ impl OpenAiStream {
             line: Vec::new(),
             event: Vec::new(),
             output: String::new(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
             usage: None,
             done: false,
             finish_reason_seen: false,
@@ -253,13 +303,27 @@ impl OpenAiStream {
 
     pub(super) fn has_content(&self) -> bool {
         !self.output.trim().is_empty()
+            || self
+                .tool_calls
+                .iter()
+                .any(|call| !call.name.trim().is_empty())
     }
 
     pub(super) fn take_usage(&mut self) -> Option<super::protocol::PromptUsage> {
         self.usage.take()
     }
 
+    #[cfg(test)]
     pub(super) fn finish(&mut self) -> Result<String, StreamError> {
+        let turn = self.finish_turn()?;
+        if turn.text.trim().is_empty() {
+            return Err(StreamError::Empty);
+        }
+        Ok(turn.text)
+    }
+
+    #[flutter_rust_bridge::frb(ignore)]
+    pub(super) fn finish_turn(&mut self) -> Result<super::protocol::ModelTurn, StreamError> {
         if !self.done {
             if !self.line.is_empty() {
                 self.read_line()?;
@@ -272,7 +336,66 @@ impl OpenAiStream {
         if !self.has_content() {
             return Err(StreamError::Empty);
         }
-        Ok(std::mem::take(&mut self.output))
+        let text = std::mem::take(&mut self.output);
+        let reasoning = std::mem::take(&mut self.reasoning);
+        let acc = std::mem::take(&mut self.tool_calls);
+        let mut tool_calls = Vec::new();
+        let mut raw_calls = Vec::new();
+        for (index, item) in acc.into_iter().enumerate() {
+            let name = item.name.trim().to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            let id = if item.id.trim().is_empty() {
+                format!("call_{index}")
+            } else {
+                item.id
+            };
+            let raw_args = if item.arguments.trim().is_empty() {
+                "{}".to_owned()
+            } else {
+                item.arguments
+            };
+            let arguments = serde_json::from_str::<serde_json::Value>(raw_args.trim())
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}));
+            raw_calls.push(serde_json::json!({
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": raw_args,
+                }
+            }));
+            tool_calls.push(super::protocol::NativeToolCall {
+                id,
+                provider_id: None,
+                name,
+                arguments,
+            });
+        }
+        if !tool_calls.is_empty() {
+            let content_val = if text.trim().is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(text.clone())
+            };
+            let mut turn_obj = serde_json::json!({
+                "role": "assistant",
+                "content": content_val,
+                "tool_calls": raw_calls,
+            });
+            if !reasoning.is_empty() {
+                turn_obj["reasoning_content"] = serde_json::Value::String(reasoning);
+            }
+            return Ok(super::protocol::ModelTurn {
+                text,
+                tool_calls,
+                raw_assistant_turn: Some(turn_obj),
+            });
+        }
+        Ok(super::protocol::ModelTurn::text_only(text))
     }
 
     fn read_line(&mut self) -> Result<(), StreamError> {
@@ -338,18 +461,72 @@ impl OpenAiStream {
                     }
                     self.finish_reason_seen |= !reason.is_empty();
                 }
-                if let Some(content) = choice.delta.and_then(|delta| delta.content) {
-                    match content {
-                        DeltaContent::Text(text) => Self::push_output(&mut self.output, &text)?,
-                        DeltaContent::Parts(parts) => {
-                            for text in parts.iter()
-                                .filter(|part| visible_text_part(part.kind.as_deref()))
-                                .filter_map(|part| part.text.as_deref())
-                            {
-                                Self::push_output(&mut self.output, text)?;
+                if let Some(delta) = choice.delta {
+                    if let Some(reasoning) = delta.reasoning_content.as_deref() {
+                        if !reasoning.is_empty() {
+                            if reasoning.len() > MAX_OUTPUT_BYTES - self.reasoning.len() {
+                                return Err(StreamError::OutputTooLong);
+                            }
+                            self.reasoning.push_str(reasoning);
+                        }
+                    }
+                    if let Some(content) = delta.content {
+                        match content {
+                            DeltaContent::Text(text) => Self::push_output(&mut self.output, &text)?,
+                            DeltaContent::Parts(parts) => {
+                                for text in parts
+                                    .iter()
+                                    .filter(|part| visible_text_part(part.kind.as_deref()))
+                                    .filter_map(|part| part.text.as_deref())
+                                {
+                                    Self::push_output(&mut self.output, text)?;
+                                }
+                            }
+                            DeltaContent::Other => {}
+                        }
+                    }
+                    if let Some(calls) = delta.tool_calls {
+                        for call in calls {
+                            let incoming_id = call.id.as_deref().filter(|id| !id.is_empty());
+                            let idx = match call.index {
+                                Some(index) => index.min(15),
+                                None => {
+                                    if self.tool_calls.is_empty() {
+                                        0
+                                    } else if let Some(id) = incoming_id {
+                                        let last_id = &self.tool_calls.last().unwrap().id;
+                                        if !last_id.is_empty()
+                                            && last_id != id
+                                            && !id.starts_with(last_id.as_str())
+                                        {
+                                            self.tool_calls.len().min(15)
+                                        } else {
+                                            self.tool_calls.len() - 1
+                                        }
+                                    } else {
+                                        self.tool_calls.len() - 1
+                                    }
+                                }
+                            };
+                            if self.tool_calls.len() <= idx {
+                                self.tool_calls.resize_with(idx + 1, ToolCallAcc::default);
+                            }
+                            let slot = &mut self.tool_calls[idx];
+                            if let Some(id) = incoming_id {
+                                merge_stream_token(&mut slot.id, id);
+                            }
+                            if let Some(function) = call.function {
+                                if let Some(name) = function.name.as_deref().filter(|n| !n.is_empty()) {
+                                    merge_stream_token(&mut slot.name, name);
+                                }
+                                if let Some(arguments) = function.arguments.as_deref() {
+                                    if arguments.len() > MAX_OUTPUT_BYTES - slot.arguments.len() {
+                                        return Err(StreamError::OutputTooLong);
+                                    }
+                                    slot.arguments.push_str(arguments);
+                                }
                             }
                         }
-                        DeltaContent::Other => {}
                     }
                 }
             }
@@ -546,5 +723,33 @@ mod tests {
                 input_tokens: 1000,
             })
         );
+    }
+
+    #[test]
+    fn aggregates_fragmented_openai_tool_calls_without_visible_text() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think step 1 \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"step 2\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"web_\",\"arguments\":\"{\\\"qu\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"function\":{\"name\":\"web_search\",\"arguments\":\"ery\\\":\\\"八股鱼\\\",\\\"category\\\":\\\"meme\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut stream = OpenAiStream::new();
+        for chunk in sse.as_bytes().chunks(7) {
+            stream.push(chunk).unwrap();
+        }
+        assert!(stream.has_content());
+        let turn = stream.finish_turn().unwrap();
+        assert!(turn.text.is_empty());
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert_eq!(turn.tool_calls[0].id, "call_abc");
+        assert_eq!(turn.tool_calls[0].name, "web_search");
+        assert_eq!(turn.tool_calls[0].arguments["query"], "八股鱼");
+        assert_eq!(turn.tool_calls[0].arguments["category"], "meme");
+        let raw = turn.raw_assistant_turn.unwrap();
+        assert_eq!(raw["role"], "assistant");
+        assert_eq!(raw["reasoning_content"], "think step 1 step 2");
+        assert_eq!(raw["tool_calls"][0]["id"], "call_abc");
+        assert_eq!(raw["tool_calls"][0]["function"]["name"], "web_search");
     }
 }

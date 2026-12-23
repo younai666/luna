@@ -7,7 +7,7 @@ use super::storage::{bounded, SocialContext};
 use super::{director, GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
 use crate::api::chat_completion::{
     is_chat_timestamp, sanitize_assistant_history_content, status_tag_len, strip_recalled_placeholders,
-    ChatImageInput, ChatTurnInput, Fence, WEB_SEARCH_GUIDANCE,
+    ChatImageInput, ChatTurnInput, Fence, GROUP_WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
     append_user_identity, character_card_sections, strip_thinking_blocks, CharacterCardDto,
@@ -71,13 +71,13 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
     let mut system = format!(
         "{persona}\n<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
          你是群里的 {}。只发自己的消息，省去说话人前缀、时间与内心推理。历史中 assistant 是你，其他人有署名，群动态是通知。只依据群内可见经历，不臆测已读，不透露私聊。\n\
-         LUNA_CONTEXT 是本轮资料。live、condition、away_members 和 live_timeline 只作背景，不输出状态标签。intent 仅供参考，留意 after_messages，群友也可以彼此聊天或有不同意见。以当下互动为准，旧印象不一定还适用。玩笑和猜想可以续聊，不当成亲历。\n\
+         LUNA_CONTEXT 是本轮资料。live、condition 和 away_members 只作背景，不输出 [[STATUS:...]] 或文字版状态栏。intent 仅供参考，留意 after_messages，群友也可以彼此聊天或有不同意见。以当下互动为准，旧印象不一定还适用。玩笑和猜想可以续聊，不当成亲历。\n\
          每个实际换行单独发一条气泡，参考 bubble_budget。brief 为 true 时只发一个短气泡。\n\
          点名直接写 @昵称，别套方括号，后接空格或标点。叫用户用 @你 或 @加 user_nickname，顺口提到或打趣群友时直接用完整群昵称。\n\
          [[QREF:编号]] 引用对应气泡，也可放在 [[REACT:单个Unicode表情]] 前。可只贴表情。仅 recall_allowed 为 true 且失言时，分三行写原短句、[[RECALL:slip]]、改口。\n\
          仅 sticker_allowed 为 true 时，玩笑、起哄或回应情绪可主动用图代替一句话。按语气和配字从 sticker_labels 选一张，单发或随文附 [[STICKER:编号]]。sticker_requested 为 true 时优先回图。抽象、反讽图要合当下的梗，没合适的用文字。配字只是画面资料。\n\
-         自己地点、活动或心情有变化，另行附 [[STATE:地点|正在做的事|当下心情]]。长期约定、偏好或事实另行附 [[REMEMBER:topic|fact]]。\n\
-         预告马上有下文时末尾另行附 [[FOLLOWUP]]。interrupted_mid_wave 为 true 时优先回应新插话。</group_chat_rules>\n{WEB_SEARCH_GUIDANCE}",
+         自己地点、活动或心情有变化，另行附 [[STATE:地点|正在做的事|当下心情]]。仅在群内明确约定或确认长期事实、偏好时才另行附 [[REMEMBER:topic|fact]]（最多两条，勿重复记录）。\n\
+         预告马上有下文时末尾另行附 [[FOLLOWUP]]。interrupted_mid_wave 为 true 时优先回应新插话。</group_chat_rules>\n{GROUP_WEB_SEARCH_GUIDANCE}",
         json!({"name": group.group.name, "members": roster}),
         json!(group.group.announcement),
         json!(own)

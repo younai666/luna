@@ -74,10 +74,12 @@ extension _LunaPromptSelection on LunaChatEngine {
     );
   }
 
-  int _messageCost(LunaChatMessage m) =>
-      m.isRecalled || m.text.isEmpty || m.replyState == LunaReplyState.failed
-      ? 0
-      : 12 + (m.text.length ~/ 2);
+  int _messageCost(LunaChatMessage m) {
+    if (m.isRecalled || m.replyState == LunaReplyState.failed) return 0;
+    final imageCost = m.isUser ? m.visualAttachmentCount * 768 : 0;
+    if (m.text.isEmpty && imageCost == 0) return 0;
+    return 12 + (m.text.length ~/ 2) + imageCost;
+  }
 
   int _promptCost(List<LunaChatMessage> rows) =>
       rows.fold(0, (sum, m) => sum + _messageCost(m));

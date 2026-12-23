@@ -23,6 +23,7 @@ use crate::request_tasks;
 mod ai_reply_quote;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod directives;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod openai_stream;
 mod protocol;
 mod recall;
@@ -80,8 +81,10 @@ use ai_reply_quote::ReplyTargets;
 #[cfg(test)]
 use directives::extract_silent_directives;
 mod routing;
-pub(crate) use routing::WEB_SEARCH_GUIDANCE;
-use routing::{complete_routed, complete_routed_fields, LOCAL_COMPLETION_DEADLINE};
+pub(crate) use routing::{GROUP_WEB_SEARCH_GUIDANCE, WEB_SEARCH_GUIDANCE};
+use routing::{complete_native_routed_fields, LOCAL_COMPLETION_DEADLINE};
+#[cfg(test)]
+use routing::complete_routed;
 use protocol::ChatModel;
 use search_grounding::{Lookup, SearchTarget};
 
@@ -90,7 +93,9 @@ pub(crate) const MAX_IMAGE_BASE64_CHARS: usize = 12 * 1024 * 1024;
 /// Maximum image attachments per single turn.
 const MAX_IMAGES_PER_TURN: usize = 6;
 pub(crate) const MAX_REQUEST_BASE64_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MEMORY_READ_BUDGET: Duration = Duration::from_millis(120);
+pub(super) const MEMORY_READ_BUDGET: Duration = Duration::from_millis(250);
+static LAST_STICKER_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn within_image_budget(messages: &[ChatTurnInput]) -> bool {
     let mut remaining = MAX_REQUEST_BASE64_BYTES;
@@ -151,11 +156,17 @@ fn recent_memory_messages(turns: &[ChatTurnInput]) -> Vec<(&str, Option<MessageT
             break;
         }
         if let Some(times) = &turn.message_times {
-            for (index, bubble) in times.iter().enumerate().rev().take(capacity) {
+            for (index, bubble) in times.iter().enumerate().rev() {
+                if messages.len() >= RECENT_QUERY_MESSAGES {
+                    break;
+                }
                 let start = index
                     .checked_sub(1)
                     .map_or(0, |i| times[i].after_bytes as usize);
                 let text = turn.content[start..bubble.after_bytes as usize].trim();
+                if text.is_empty() {
+                    continue;
+                }
                 messages.push((text, parse_message_time(bubble.sent_at.as_deref())));
             }
             continue;
@@ -174,15 +185,21 @@ fn recent_memory_messages(turns: &[ChatTurnInput]) -> Vec<(&str, Option<MessageT
             })
             .unwrap_or_default();
         let trailing = turn.content[targets.last().map_or(0, end)..].trim();
-        if targets.is_empty() || !trailing.is_empty() {
+        if !trailing.is_empty() {
             messages.push((trailing, None));
         }
-        let capacity = RECENT_QUERY_MESSAGES - messages.len();
-        for (index, target) in targets.iter().enumerate().rev().take(capacity) {
+        for (index, target) in targets.iter().enumerate().rev() {
+            if messages.len() >= RECENT_QUERY_MESSAGES {
+                break;
+            }
             let start = index
                 .checked_sub(1)
                 .map_or(0, |earlier| end(&targets[earlier]));
-            messages.push((turn.content[start..end(target)].trim(), None));
+            let text = turn.content[start..end(target)].trim();
+            if text.is_empty() {
+                continue;
+            }
+            messages.push((text, None));
         }
     }
     messages
@@ -540,7 +557,7 @@ pub(crate) async fn complete_chat_internal(
         sticker_roll,
     );
     let lookup = (followup.is_none() && !memory_command)
-        .then(|| search_grounding::plan(&clean_turns, query))
+        .then(|| search_grounding::plan_preflight_for_tools(&clean_turns, query))
         .flatten();
     let time_gap = time_context.and_then(directives::current_message_gap);
     let opening = time_context.map_or_else(
@@ -651,8 +668,19 @@ pub(crate) async fn complete_chat_internal(
         }
     };
     let (sticker_ready, sticker_menu) = match tokio::time::timeout_at(deadline.into(), sticker_task).await {
-        Ok(Ok(Ok(data))) => data,
-        _ => { memory_unavailable = true; (false, StickerMenu::default()) }
+        Ok(Ok(Ok((ready, menu)))) => {
+            LAST_STICKER_READY.store(ready, std::sync::atomic::Ordering::Relaxed);
+            (ready, menu)
+        }
+        _ => {
+            memory_unavailable = true;
+            // Preserve the last known sticker readiness on transient SQLite timeouts
+            // so the static system prompt prefix does not flap and bust Prompt Cache.
+            (
+                LAST_STICKER_READY.load(std::sync::atomic::Ordering::Relaxed),
+                StickerMenu::default(),
+            )
+        }
     };
     let (mut checkin, timeline_snapshot) = if let Some(mut task) = timeline_task {
         match tokio::time::timeout_at(deadline.into(), &mut task).await {
@@ -708,12 +736,18 @@ pub(crate) async fn complete_chat_internal(
     let extra = system_prompt_override.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(extra) = extra {
         fields.insert("turn_override".into(), extra.into());
-    } else if followup.is_none() && !memory_command && !history_recall && lookup.is_none() && !has_images {
+    }
+    if followup.is_none() && !memory_command && !history_recall && lookup.is_none() && !has_images {
         if closing {
             fields.insert("conversation_hint".into(), "对方在告别，可以自然收尾。".into());
-        } else if let Some(hint) = repeated_habit(&clean_turns) {
-            fields.insert("expression_hint".into(), hint.into());
+        } else if extra.is_none() {
+            if let Some(hint) = repeated_habit(&clean_turns) {
+                fields.insert("expression_hint".into(), hint.into());
+            }
         }
+    }
+    if memory_unavailable {
+        fields.insert("memory_unavailable".into(), true.into());
     }
     if followup.is_none() {
         add_reactions(&mut fields, &interaction_context);
@@ -750,7 +784,7 @@ pub(crate) async fn complete_chat_internal(
     let (chat, system, turns) = (&chat, full_system.as_str(), clean_turns.as_slice());
     let search_card = &card_id;
     let search_day = &today;
-    let unavailable = &mut memory_unavailable;
+    let memory_search_failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (result, searched) = if let Some(state) = followup {
         let mut tail = Some(short_followup_tail_fields(state, fields));
         let result = match window::prepare_fields(turns, retained_start, context_length, system, &mut tail) {
@@ -764,34 +798,64 @@ pub(crate) async fn complete_chat_internal(
         (result, false)
     } else {
         let initial_fields = (!fields.is_empty()).then_some(fields);
-        complete_routed_fields(
+        let tool_set = if memory_command {
+            protocol::ToolSet::None
+        } else {
+            protocol::ToolSet::WebAndMemory
+        };
+        let memory_ref = &memory;
+        complete_native_routed_fields(
             lookup,
             initial_fields,
             prefers_english,
+            tool_set,
+            |args| search_grounding::from_web_search_tool(args, query, &clean_turns, memory_ref),
+            |args| search_grounding::from_read_url_tool(args, query, &clean_turns),
             (!history_recall && !memory_command).then_some(|raw: &str| {
-                search_grounding::from_directive(raw, query, &clean_turns, &memory)
+                search_grounding::from_directive(raw, query, &clean_turns, memory_ref)
             }),
-            (!memory_command).then_some(move |search: MemorySearch| {
-                let card = search_card.clone();
-                let today = search_day.clone();
-                async move {
-                    match tokio::task::spawn_blocking(move || search.run(&card, &today, source_at)).await {
-                        Ok(Ok(lines)) => Some(lines),
-                        _ => { *unavailable = true; None }
+            (!memory_command).then_some({
+                let failed = memory_search_failed.clone();
+                move |search: MemorySearch| {
+                    let card = search_card.clone();
+                    let today = search_day.clone();
+                    let failed = failed.clone();
+                    async move {
+                        match tokio::task::spawn_blocking(move || search.run(&card, &today, source_at))
+                            .await
+                        {
+                            Ok(Ok(lines)) => Some(lines),
+                            _ => {
+                                failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                                None
+                            }
+                        }
                     }
                 }
             }),
-            move |mut note: Option<turn_context::ContextFields>| async move {
-                let window = window::prepare_fields(turns, retained_start, context_length, system, &mut note)?;
+            move |mut note: Option<turn_context::ContextFields>,
+                  active_tools: protocol::ToolSet,
+                  tool_choice: protocol::ToolChoice,
+                  exchanges: Vec<protocol::ToolExchange>| async move {
+                let window =
+                    window::prepare_fields(turns, retained_start, context_length, system, &mut note)?;
                 let encoded = note.and_then(encode_context);
-                chat.complete_with_usage(system, window, encoded.as_deref())
-                    .await
+                chat.complete_turn_with_usage(
+                    system,
+                    window,
+                    encoded.as_deref(),
+                    active_tools,
+                    tool_choice,
+                    &exchanges,
+                )
+                .await
             },
             SearchTarget::run,
         )
         .await
     };
     let latency_ms = elapsed_ms(started);
+    memory_unavailable |= memory_search_failed.load(std::sync::atomic::Ordering::Relaxed);
     let mut reply = match result {
         Ok((status_code, raw_text, usage)) => {
             let (cached_input_tokens, total_input_tokens) = usage.map_or((None, None), |usage| {
@@ -1172,7 +1236,7 @@ fn stable_chat_system(base: &str, image_ready: bool) -> String {
 <memory_and_context>
 {context}
 {quotes}
-确实聊过的旧事缺细节时，可单发一次 [[MEM_SEARCH:关键词]] 查本地原话，也可用 [[MEM_SEARCH:关键词|起始日期|结束日期]]（YYYY-MM-DD，仅查日期时关键词留空）。有 memory_search_done、续发或管理记忆时不再查。不确定就直说。
+确实聊过的旧事缺细节时，优先调用 memory_search 工具查本地原话；若当前模型不支持工具调用，可单发一次 [[MEM_SEARCH:关键词]]，也可用 [[MEM_SEARCH:关键词|起始日期|结束日期]]（YYYY-MM-DD，仅查日期时关键词留空）。有工具结果、memory_search_done、续发或管理记忆时不再查。不确定就直说。
 {remember}
 {checkin}
 </memory_and_context>
@@ -1185,7 +1249,7 @@ fn stable_chat_system(base: &str, image_ready: bool) -> String {
 <time_and_pace>
 {local_time}
 {timeline}
-按当前时间和实际间隔续聊，告别不代表已经过了一夜。作息是参考，和刚聊到的近况有出入时以对话为准，不输出状态标签。turn_override 是本轮补充，以人设和边界为准。
+按当前时间和实际间隔续聊，告别不代表已经过了一夜。作息是参考，和刚聊到的近况有出入时以对话为准，不输出 [[STATUS:...]] 或文字版状态栏。turn_override 是本轮补充，以人设和边界为准。
 确有下文要稍后说，末尾附 [[FOLLOWUP]]；应要求持续说或剧情连续时用 [[FOLLOWUP:sustain]]。short_followup 接着自己上句说，wrap_up 为真时收尾。
 只有自己当下的地点、活动或心情确实改变，才另起一行附 [[STATE:地点|正在做的事|当下心情]]。可追加 |忙闲|精力|情绪走向，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset。
 </time_and_pace>
