@@ -326,7 +326,7 @@ fn group_context_dedups_static_rules_members_and_caps_quote_targets_at_5x28() {
         &rows,
         formatter::Current { search_user_id: Some("msg_7"), quoted: Some(&rows[0]), ..base_current(&speaker, 1_796_663_400_000) },
     );
-    assert!(prompt_default_nick.system.contains("顺口提到或打趣群友时直接用完整群昵称"));
+    assert!(prompt_default_nick.system.contains("提到群友用完整群昵称"));
     assert!(prompt_default_nick.system.contains("sticker_requested 为 true"));
     assert!(!prompt_default_nick.tail.contains("\"mention_names\""));
     assert!(!prompt_default_nick.tail.contains("\"peer_exchange\""));
@@ -408,7 +408,7 @@ fn w1_unwraps_bracketed_mentions_and_purifies_persisted_history() {
         &history_rows,
         formatter::Current { search_user_id: Some("m1"), ..base_current(&speaker, 1_796_663_120_000) },
     );
-    assert!(prompt.system.contains("直接写 @昵称，别套方括号"));
+    assert!(prompt.system.contains("点名直接写 @昵称（不套方括号"));
     assert!(prompt.turns.iter().any(|t| t.content.contains("@晚晚 来接一下 @阿茶 一起看 [笑死]")));
     assert!(!prompt.turns.iter().any(|t| t.content.contains("[[@晚晚]]") || t.content.contains("[@阿茶]")));
 }
@@ -541,7 +541,8 @@ fn group_prompt_removes_model_typo_and_keeps_dynamic_hints_in_luna_context_only(
         formatter::Current { search_user_id: Some("user"), local_offset_minutes: user.local_offset_minutes, recall_allowed: true, memory: mem, ..base_current(&speaker, user.sent_at_ms) },
     );
     assert!(!prompt.system.contains("RECALL:typo"));
-    assert!(prompt.system.contains("RECALL:slip"));
+    assert!(!prompt.system.contains("RECALL:slip"));
+    assert!(prompt.tail.contains("RECALL:slip"));
     assert!(!prompt.system.contains("走起"));
     assert!(prompt.tail.contains("learned_expressions"));
     assert!(prompt.tail.contains("走起"));

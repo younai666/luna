@@ -8,8 +8,6 @@ const MAX_TARGETS: usize = 8;
 const MAX_TURNS_BACK: usize = 4;
 pub(super) const MAX_QUOTES_PER_REPLY: usize = 2;
 
-pub(super) const GUIDANCE: &str = "quote_targets 按由近到远列出用户气泡，image 指图片。需区分话题或回到某句时，在该行正文前加 [[QREF:编号]]，只用本轮编号。每气泡最多一条，每轮最多两个不同来源。";
-
 #[derive(Serialize)]
 pub(super) struct CatalogEntry {
     index: usize,

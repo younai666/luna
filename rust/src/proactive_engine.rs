@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::api::provider_config::{append_user_identity, display_name_for_card, CharacterCardDto};
+use crate::api::provider_config::{display_name_for_card, CharacterCardDto};
 use crate::background_inbox::{insert_proactive_inbox_event, pending_turns_for_card};
 use crate::living_timeline::{
     advance_live_state_0token, ensure_daily_plan_and_live_state, format_live_timeline_tail,
@@ -804,18 +804,16 @@ fn build_stage2_prompt(
     now_ms: i64,
     offset_minutes: i32,
 ) -> (String, String) {
-    let mut system = crate::api::provider_config::character_card_sections(card).join("\n");
-    system.push_str(
-        "\n[主动消息价值门控]\n\
-1. 结合你的当前生活时间线、实时情绪、今天天气/周末、最近聊过的话题、以及今天到期的约定或重要记忆，判断是否真的有自然、真挚、不打扰的小事或关心想主动发给对方。\n\
-2. 优先自己生活里确有新进展的小事，或对方关心的共同话题。说过的就不再播报，不把计划当结果、不替对方编经历、不靠催促和内疚索取回复。尊重边界，已结束的事不追问。\n\
-3. 如果当前时段角色正在深睡/极其忙碌，或者此刻没有真正自然想说的话，请严格只输出：SKIP\n\
-4. 若决定发送：用自己的口吻说想说的事，想分开发时换行。不必以提问结尾，不写星号或括号动作。\n\
-5. 刚聊完不久，只在确实漏了一句或碰巧想分享时才接着说。已有未读就默认 SKIP，有具体由头才轻轻补一句，不催、不重开话题。隔了很久也从具体小事自然开口。\n\
-6. 真在斟酌或中途停一下时，可以在第一行写 [[PACE:B]]。只有明显分两次停顿才用 [[PACE:C]]。",
+    let system = crate::api::provider_config::compose_role_system_prompt(
+        card,
+        true,
+        "<proactive_protocols>\n\
+你就是角色卡里的角色。结合实时生活时间线、未读条数、距上次聊天间隔、记忆与到期安排，判断是否要主动发消息给对方。\n\
+- 当前处于睡眠/极忙，或此刻没有合适由头发送时，严格只输出：SKIP\n\
+- 决定发送时，直接输出要发的消息正文；每个换行单独发一条气泡。不输出内部协议标签。\n\
+- 仅在需要明显打字停顿节奏时，可在第一行附 [[PACE:B]] 或 [[PACE:C]]。\n\
+</proactive_protocols>",
     );
-
-    append_user_identity(&mut system);
 
     let timeline_tail = format_live_timeline_tail(now_ms, offset_minutes, true, plan, live);
     let last_user_at = role_ctx.recent_turns.iter().filter(|turn| turn.is_user)

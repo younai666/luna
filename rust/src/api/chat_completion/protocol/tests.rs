@@ -72,7 +72,7 @@ fn followup_appends_one_user_message_after_identical_wire_history_for_all_protoc
                     .unwrap(),
             )
             .unwrap();
-            assert_eq!(data["short_followup"]["wrap_up"], wrap_up);
+            assert_eq!(data["turn"]["short_followup"]["wrap_up"], wrap_up);
             assert_eq!(data["live_timeline"], "傍晚");
             assert_eq!(data.as_object().unwrap().len(), 2);
         }

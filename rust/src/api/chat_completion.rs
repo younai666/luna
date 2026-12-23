@@ -4,9 +4,10 @@ use zeroize::Zeroizing;
 
 use super::reply_delivery::ReplyAttention;
 use crate::api::provider_config::{
-    character_reply_context, elapsed_ms, is_image_provider_ready_internal,
-    normalize_and_validate_endpoint, redact_secret, sanitize_model_id,
-    strip_thinking_blocks, text_request_config, CharacterCardDto, ReasoningEffort,
+    character_reply_context, compose_role_system_prompt, elapsed_ms,
+    is_image_provider_ready_internal, normalize_and_validate_endpoint, redact_secret,
+    sanitize_model_id, strip_thinking_blocks, text_request_config, CharacterCardDto,
+    ReasoningEffort,
 };
 use crate::api::stickers::StickerMediaDto;
 use crate::stickers::StickerMenu;
@@ -34,7 +35,9 @@ mod search_grounding;
 pub(crate) mod segmentation;
 mod window;
 mod turn_context;
-use turn_context::{add_reactions, encode_context, repeated_habit, runtime_context, short_followup_tail_fields};
+use turn_context::{
+    add_reactions, encode_context, runtime_context, set_section_field, short_followup_tail_fields,
+};
 #[cfg(test)]
 use turn_context::{runtime_context_note, short_followup_tail};
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
@@ -442,7 +445,7 @@ pub(crate) async fn complete_chat_internal(
     time_context: Option<ChatTimeContextDto>,
     request_id: Option<u32>,
 ) -> ChatReplyResultDto {
-    let Some((active_card, card_prompt)) = character_reply_context(card_id.as_deref()) else {
+    let Some((active_card, _)) = character_reply_context(card_id.as_deref()) else {
         return err_reply(0, 0, "该会话的角色卡已删除", String::new(), ReasoningEffort::Off);
     };
     let Some((provider, secret)) = text_request_config(Some(&active_card.id), api_key_override) else {
@@ -524,8 +527,6 @@ pub(crate) async fn complete_chat_internal(
         .is_some_and(|turn| turn.role == "user" && turn.images.is_empty())
         && interaction_roll.is_some_and(|roll| recall::window_open(&interaction_context, roll));
 
-    let mut system_persona = card_prompt;
-    super::provider_config::append_user_identity(&mut system_persona);
     let today = device_time
         .as_ref()
         .map_or_else(current_date_ymd, |(_, time)| time.date_naive().to_string());
@@ -697,10 +698,16 @@ pub(crate) async fn complete_chat_internal(
     } else {
         (None, None)
     };
-    let mut full_system = chat_system_with_stickers(
-        &system_persona,
-        is_image_provider_ready_internal(&card_id),
-        sticker_ready,
+    let voice_available = super::voice::available();
+    let voice_enabled = social && voice_available;
+    let full_system = compose_role_system_prompt(
+        &timeline_card,
+        true,
+        &chat_protocols_block(
+            is_image_provider_ready_internal(&card_id),
+            sticker_ready,
+            voice_available,
+        ),
     );
     if followup.is_some() {
         // Carry the relationship and current events across a short continuation,
@@ -714,11 +721,6 @@ pub(crate) async fn complete_chat_internal(
         interaction_context.single_user_message_id.as_deref(),
     );
     let quote_catalog = reply_targets.catalog(&clean_turns);
-    let snapshot_enabled = social && clean_turns.iter().any(|t| t.role == "assistant");
-    if snapshot_enabled {
-        full_system.push_str("\n刚才的对话本身值得回看时，可在文字开头加 [[SNAP]] 附上你这边最近几句的聊天截图。由客户端取原文，不编写截图内容。");
-    }
-    let voice_enabled = social && super::voice::guide(&mut full_system);
     let mut state_attention: Option<ReplyAttention> = None;
     let mut deferred_plan = None;
     let live_timeline_note = timeline_snapshot.map(|snapshot| {
@@ -731,39 +733,47 @@ pub(crate) async fn complete_chat_internal(
     memory.compact();
     let mut fields = runtime_context(&memory, &quote_catalog, allow_recall, None, time_gap.as_ref());
     if let Some(live) = live_timeline_note {
-        fields.insert("live_timeline".into(), live.into());
+        set_section_field(&mut fields, "status", "live_timeline", live.into());
     }
     let extra = system_prompt_override.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(extra) = extra {
-        fields.insert("turn_override".into(), extra.into());
-    }
-    if followup.is_none() && !memory_command && !history_recall && lookup.is_none() && !has_images {
-        if closing {
-            fields.insert("conversation_hint".into(), "对方在告别，可以自然收尾。".into());
-        } else if extra.is_none() {
-            if let Some(hint) = repeated_habit(&clean_turns) {
-                fields.insert("expression_hint".into(), hint.into());
-            }
-        }
+        set_section_field(&mut fields, "turn", "turn_override", extra.into());
     }
     if memory_unavailable {
-        fields.insert("memory_unavailable".into(), true.into());
+        set_section_field(&mut fields, "memory", "memory_unavailable", true.into());
     }
     if followup.is_none() {
         add_reactions(&mut fields, &interaction_context);
-        if !current_stickers.is_empty() { fields.insert("sticker_exchange".into(), true.into()); }
+        if !current_stickers.is_empty() {
+            set_section_field(&mut fields, "turn", "sticker_exchange", true.into());
+        }
     }
     if let Some(event) = &checkin {
-        fields.insert("post_event_checkins".into(), event.prompt());
+        set_section_field(&mut fields, "memory", "post_event_checkins", event.prompt());
     }
     if !sticker_menu.labels.is_empty() {
-        fields.insert("sticker_labels".into(), serde_json::json!(sticker_menu.labels));
+        set_section_field(
+            &mut fields,
+            "turn",
+            "sticker_labels",
+            serde_json::json!(sticker_menu.labels),
+        );
     }
     if let Some(target) = &forget_request {
-        fields.insert("forget_target".into(), target.text().into());
-        fields.insert("memory_action".into(), "原样复制 forget_target，另起一行输出 [[FORGET:目标原文]]。只复制这个目标。".into());
+        set_section_field(&mut fields, "turn", "forget_target", target.text().into());
+        set_section_field(
+            &mut fields,
+            "turn",
+            "memory_action",
+            "原样复制 forget_target，另起一行输出 [[FORGET:目标原文]]。只复制这个目标。".into(),
+        );
     } else if remember_request {
-        fields.insert("memory_action".into(), "本轮有明确的记忆请求。对已确认的相关人物、事实或约定可输出 [[REMEMBER:topic|fact]]。相对日期保留用户原词，已有明确日期照录。".into());
+        set_section_field(
+            &mut fields,
+            "turn",
+            "memory_action",
+            "本轮有明确的记忆请求。对已确认的相关人物、事实或约定可输出 [[REMEMBER:topic|fact]]。相对日期保留用户原词，已有明确日期照录。".into(),
+        );
     }
 
     let cache_key = protocol::stable_cache_key(&card_id);
@@ -864,7 +874,6 @@ pub(crate) async fn complete_chat_internal(
                     Some(usage.input_tokens.min(u32::MAX as u64) as u32),
                 )
             });
-            let snapshot = snapshot_enabled && !searched && raw_text.trim_start().starts_with(directives::SNAP);
             let (voice, raw_text) = super::voice::choice(&raw_text, voice_enabled);
             let mut parsed = parse_model_reply(&raw_text);
             if closing { parsed.followup = None; }
@@ -1079,8 +1088,7 @@ pub(crate) async fn complete_chat_internal(
                 });
             }
             ChatReplyResultDto {
-                snapshot_requested: (snapshot && !voice && !segments.is_empty()
-                    && recall_directive.is_none() && image_gen_request.is_none() && sticker.is_none()).then_some(true),
+                snapshot_requested: None,
                 voice_requested: (voice && recall_directive.is_none() && !segments.is_empty()).then_some(true),
                 checkin_delivery,
                 followup_delay_sec,
@@ -1207,65 +1215,63 @@ fn chat_system_with_card(
     chat_system_with_stickers(card_prompt, image_ready, false)
 }
 
+#[cfg(test)]
 fn chat_system_with_stickers(
     card_prompt: &str,
     image_ready: bool,
     sticker_ready: bool,
 ) -> String {
-    let mut system = stable_chat_system(card_prompt, image_ready);
-    if sticker_ready {
-        system.push_str(directives::STICKER_GUIDANCE);
-    }
-    system
+    format!(
+        "{card_prompt}\n\n{}",
+        chat_protocols_block(image_ready, sticker_ready, false)
+    )
 }
 
-fn stable_chat_system(base: &str, image_ready: bool) -> String {
+fn chat_protocols_block(image_ready: bool, sticker_ready: bool, voice_ready: bool) -> String {
     const IMAGE: &str = r#"
 <image_gen>
-对方要图、自拍、改图、重发图片或你答应发图时，当轮附 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]；动图用 [[GEN_GIF:{"prompt":"英文连贯动作描述","img2img":false}]]。符合人设和要求，沿用参考图设 img2img 为 true。指令处投递，后文随图发出。
+需发图、自拍、改图或重发图时附 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]，动图用 [[GEN_GIF:{"prompt":"英文动作描述","img2img":false}]]；沿用参考图时 img2img 为 true，指令放在图片出现位置。
 </image_gen>"#;
-
-    format!(r#"{base}
-
-<system_protocols>
-[[...]] 和 LUNA_CONTEXT 是内部协议，不写进正文。
-<react>
-[[REACT:单个Unicode表情]] 可单发或配文字。告别或收尾后的应声可只贴表情或 [[SILENT]]；若 last_reply_reacted 为真且只是应声，或对方明确不用回，优先静默。新话题照常聊。
-</react>
-{WEB_SEARCH_GUIDANCE}{image}
-<memory_and_context>
+    let voice = if voice_ready {
+        format!("\n<voice>{}</voice>", super::voice::GUIDANCE)
+    } else {
+        String::new()
+    };
+    let stickers = if sticker_ready {
+        directives::STICKER_GUIDANCE
+    } else {
+        ""
+    };
+    format!(
+        r#"<system_protocols>
+你就是角色卡里的角色。正文直接作为聊天消息发出；每个换行单独发一条气泡。[[...]] 与 LUNA_CONTEXT 是内部协议，禁止输出到正文，也不要输出 [[STATUS:...]] 或文字版状态栏。
+{WEB_SEARCH_GUIDANCE}{image}{stickers}{voice}
+<actions>
+- 贴表情/静默：[[REACT:单个Unicode表情]] 可单发或配文字；无需文字回复时可用 [[SILENT]]。
+- 引用：[[REPLY_QUOTE:…]] 是上条气泡引用的原话或图片（source:"assistant" 为你，"user" 为对方）。回复特定气泡时在行首加 [[QREF:编号]]（仅用本轮 quote_targets 编号，每轮最多两条）。
+- 续发：确有下文稍后接着发时末尾附 [[FOLLOWUP]]（持续输出用 [[FOLLOWUP:sustain]]）；short_followup 接上句，wrap_up 为真时收尾。
+- 状态：仅自身地点、活动或心情确有变化时另行附 [[STATE:地点|正在做的事|当下心情]]（可追加 |available/distracted/busy|low/normal/high|neutral/excited/reflective/upset）。
+- 记忆工具与指令：确需核对已聊过的旧事细节时调用 memory_search，未查到就直说，不编造。{remember}
+</actions>
+<context_notes>
 {context}
 {quotes}
-确实聊过的旧事缺细节时，优先调用 memory_search 工具查本地原话；若当前模型不支持工具调用，可单发一次 [[MEM_SEARCH:关键词]]，也可用 [[MEM_SEARCH:关键词|起始日期|结束日期]]（YYYY-MM-DD，仅查日期时关键词留空）。有工具结果、memory_search_done、续发或管理记忆时不再查。不确定就直说。
-{remember}
-{checkin}
-</memory_and_context>
-<quote_and_recall>
-{reply_quote}
-{quote_target}
-{history}
-{recall}
-</quote_and_recall>
-<time_and_pace>
-{local_time}
-{timeline}
-按当前时间和实际间隔续聊，告别不代表已经过了一夜。作息是参考，和刚聊到的近况有出入时以对话为准，不输出 [[STATUS:...]] 或文字版状态栏。turn_override 是本轮补充，以人设和边界为准。
-确有下文要稍后说，末尾附 [[FOLLOWUP]]；应要求持续说或剧情连续时用 [[FOLLOWUP:sustain]]。short_followup 接着自己上句说，wrap_up 为真时收尾。
-只有自己当下的地点、活动或心情确实改变，才另起一行附 [[STATE:地点|正在做的事|当下心情]]。可追加 |忙闲|精力|情绪走向，依次选 available/distracted/busy、low/normal/high、neutral/excited/reflective/upset。
-</time_and_pace>
+{local_time} {timeline} {history}
+</context_notes>
 </system_protocols>"#,
         image = if image_ready { IMAGE } else { "" },
+        remember = directives::REMEMBER_GUIDANCE,
         context = directives::RUNTIME_CONTEXT_GUIDANCE,
         quotes = directives::DIALOGUE_QUOTES_GUIDANCE,
-        remember = directives::REMEMBER_GUIDANCE,
-        checkin = crate::memory::CHECKIN_GUIDANCE,
-        reply_quote = reply_quote::GUIDANCE,
-        quote_target = ai_reply_quote::GUIDANCE,
-        history = recall::HISTORY_GUIDANCE,
-        recall = recall::PROMPT,
         local_time = directives::LOCAL_TIME_GUIDANCE,
         timeline = directives::TIMELINE_GUIDANCE,
+        history = recall::HISTORY_GUIDANCE,
     )
+}
+
+#[cfg(test)]
+fn stable_chat_system(base: &str, image_ready: bool) -> String {
+    chat_system_with_card(base, image_ready)
 }
 
 fn decode_context(note: &str) -> Option<serde_json::Map<String, serde_json::Value>> {

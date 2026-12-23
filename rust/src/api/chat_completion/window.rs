@@ -55,12 +55,11 @@ fn prepare_fields_tracked<'a>(
     Ok(window)
 }
 
-fn compact_observations_fields(
+fn compact_background_observations(
     window: &[ChatTurnInput],
-    note: &mut Option<super::turn_context::ContextFields>,
+    holder: &mut serde_json::Map<String, serde_json::Value>,
 ) -> bool {
-    let Some(fields) = note.as_mut() else { return false };
-    let Some(background) = fields.get_mut("background").and_then(|v| v.as_object_mut()) else {
+    let Some(background) = holder.get_mut("background").and_then(|v| v.as_object_mut()) else {
         return false;
     };
     let Some(items) = background.get_mut("observations").and_then(|v| v.as_array_mut()) else {
@@ -68,15 +67,43 @@ fn compact_observations_fields(
     };
     let count = items.len();
     items.retain(|item| {
-        let Some(words) = item.as_str().and_then(|s| s.strip_prefix("用户说「"))
-            .and_then(|s| s.strip_suffix('」')) else { return true };
+        let Some(words) = item
+            .as_str()
+            .and_then(|s| s.strip_prefix("用户说「"))
+            .and_then(|s| s.strip_suffix('」'))
+        else {
+            return true;
+        };
         !window.iter().any(|t| t.role == "user" && t.content.trim() == words)
     });
-    if count == items.len() { return false; }
-    if items.is_empty() { background.remove("observations"); }
-    if background.is_empty() { fields.remove("background"); }
-    if fields.is_empty() { *note = None; }
+    if count == items.len() {
+        return false;
+    }
+    if items.is_empty() {
+        background.remove("observations");
+    }
+    if background.is_empty() {
+        holder.remove("background");
+    }
     true
+}
+
+fn compact_observations_fields(
+    window: &[ChatTurnInput],
+    note: &mut Option<super::turn_context::ContextFields>,
+) -> bool {
+    let Some(fields) = note.as_mut() else { return false };
+    let mut changed = compact_background_observations(window, fields);
+    if let Some(memory) = fields.get_mut("memory").and_then(|v| v.as_object_mut()) {
+        changed |= compact_background_observations(window, memory);
+        if memory.is_empty() {
+            fields.remove("memory");
+        }
+    }
+    if changed && fields.is_empty() {
+        *note = None;
+    }
+    changed
 }
 
 fn tail_units(fields: Option<&super::turn_context::ContextFields>) -> usize {
@@ -161,6 +188,26 @@ fn select_fields<'a>(
         trimmed |= background.remove("ambient_group").is_some();
         if background.is_empty() {
             fields.remove("background");
+        }
+    }
+    if let Some(memory) = fields.get_mut("memory").and_then(|v| v.as_object_mut()) {
+        trimmed |= memory.remove("learned_expressions").is_some();
+        if let Some(background) = memory.get_mut("background").and_then(|v| v.as_object_mut()) {
+            trimmed |= background.remove("ambient_group").is_some();
+            if background.is_empty() {
+                memory.remove("background");
+            }
+        }
+        if memory.is_empty() {
+            fields.remove("memory");
+        }
+    }
+    if let Some(turn) = fields.get_mut("turn").and_then(|v| v.as_object_mut()) {
+        for key in ["recent_reactions", "expression_hint", "sticker_labels"] {
+            trimmed |= turn.remove(key).is_some();
+        }
+        if turn.is_empty() {
+            fields.remove("turn");
         }
     }
     if trimmed {
@@ -310,20 +357,34 @@ mod tests {
         }
     }
     #[test]
-    fn hundred_turn_habit_hint_expires_after_a_change_of_tone() {
-        let mut turns = Vec::new();
-        for _ in 0..100 {
-            turns.push(turn("user", 8));
-            let mut reply = turn("assistant", 12);
-            reply.content.push('？');
-            turns.push(reply);
+    fn grouped_pressure_removes_only_style_and_ambient_while_keeping_core_memory() {
+        let turns = [
+            turn("user", 2200),
+            turn("assistant", 475),
+            turn("user", 570),
+        ];
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert("memory".into(), serde_json::json!({
+                "learned_expressions": ["月".repeat(400)],
+                "background": {
+                    "ambient_group": ["闲聊".repeat(120)],
+                    "recent_background": ["相处边界：别叫小名"],
+                    "earlier_user_words": ["蓝色"]
+                }
+            }));
+            fields.insert("turn".into(), serde_json::json!({
+                "recent_reactions": [{"by":"对方","emoji":"👍","to":"你","excerpt":"嗯"}],
+                "short_followup": {"wrap_up": true}
+            }));
+        }));
+        assert_eq!(prepare(&turns, 0, 4096, "", &mut note).unwrap(), turns);
+        let tail = note.unwrap();
+        assert!(!tail.contains("learned_expressions"));
+        assert!(!tail.contains("闲聊"));
+        assert!(!tail.contains("recent_reactions"));
+        for cue in ["别叫小名", "蓝色", "wrap_up"] {
+            assert!(tail.contains(cue));
         }
-        assert!(super::super::repeated_habit(&turns).is_some());
-        turns.push(turn("user", 3));
-        let mut answer = turn("assistant", 4);
-        answer.content = "刚听到窗外的雨声了。".into();
-        turns.push(answer);
-        assert!(super::super::repeated_habit(&turns).is_none());
     }
     #[test]
     fn overflow_reuses_an_exchange_boundary_without_dropping_quotes() {

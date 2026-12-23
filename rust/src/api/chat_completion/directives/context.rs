@@ -9,13 +9,14 @@ use super::syntax::{
     OPEN, PACE_TAG, REACTION_TAG,
 };
 use super::time::{HISTORY_TIME_TAG, LOCAL_TIME_TAG};
-use super::RUNTIME_CONTEXT_TAG;
+use super::{RUNTIME_CONTEXT_TAG, TOOL_FALLBACK_TAG};
 
 const REQUEST_CONTEXT_TAGS: &[&str] = &[
     LOCAL_TIME_TAG,
     HISTORY_TIME_TAG,
     reply_quote::TAG,
     RUNTIME_CONTEXT_TAG,
+    TOOL_FALLBACK_TAG,
 ];
 
 pub(in crate::api::chat_completion) fn strip_request_context(raw: &str) -> Cow<'_, str> {
@@ -210,6 +211,7 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
             .next()
             .unwrap_or_default();
         let is_runtime = label.eq_ignore_ascii_case(RUNTIME_CONTEXT_TAG);
+        let is_tool_fallback = label.eq_ignore_ascii_case(TOOL_FALLBACK_TAG);
         let is_json = [reply_quote::TAG, RUNTIME_CONTEXT_TAG]
             .iter()
             .any(|tag| label.eq_ignore_ascii_case(tag));
@@ -289,6 +291,34 @@ fn strip_bracketed_context(raw: &str, collect_quotes: bool) -> (Cow<'_, str>, Re
                     };
                     (payload, closer.unwrap_or(end))
                 }
+            } else if is_tool_fallback {
+                let end = payload.find(['\r', '\n']).unwrap_or(payload.len());
+                let line = &payload[..end];
+                let mut depth = 0usize;
+                let mut stop = end;
+                let mut idx = 0usize;
+                while idx < line.len() {
+                    let rest = &line[idx..];
+                    if rest.starts_with("[[") {
+                        depth += 1;
+                        idx += 2;
+                    } else if rest.starts_with("]]") {
+                        if depth == 0 {
+                            stop = idx;
+                            break;
+                        }
+                        depth -= 1;
+                        idx += 2;
+                    } else {
+                        let ch = rest.chars().next().unwrap();
+                        if open_count == 1 && CLOSE.contains(&ch) && depth == 0 {
+                            stop = idx;
+                            break;
+                        }
+                        idx += ch.len_utf8();
+                    }
+                }
+                (payload, stop)
             } else if is_time {
                 (
                     payload,

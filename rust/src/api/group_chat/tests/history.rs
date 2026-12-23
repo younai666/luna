@@ -91,11 +91,12 @@ fn group_history_remaps_roles_and_preserves_the_static_wire_prefix() {
         .turns
         .iter()
         .all(|turn| turn.images.is_empty() && !turn.content.contains("隐私")));
-    assert!(first.system.find("修复旧地图").unwrap() < first.system.find("周五见").unwrap());
+    assert!(first.system.contains("修复旧地图"));
+    assert!(!first.system.contains("<opening_example>"));
     assert!(!first.system.contains("私有备注") && !first.system.contains("2026-12-08"));
     assert!(!first.system.contains(&"很长".repeat(22)));
-    assert!(first.system.contains("[[WEB_SEARCH:"));
-    assert!(first.system.contains("每个实际换行单独发一条气泡"));
+    assert!(first.system.contains("web_search") && !first.system.contains("[[WEB_SEARCH:"));
+    assert!(first.system.contains("每个换行单独发一条气泡"));
     let grounded = crate::api::chat_completion::update_runtime_context(Some(&next.tail), |context| {
         context.insert("search_results".into(), "公开索引证据".into());
     });

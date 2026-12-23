@@ -10,7 +10,7 @@ use crate::api::chat_completion::{
     ChatImageInput, ChatTurnInput, Fence, GROUP_WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
-    append_user_identity, character_card_sections, strip_thinking_blocks, CharacterCardDto,
+    compose_role_system_prompt, strip_thinking_blocks, CharacterCardDto,
 };
 use crate::living_timeline::{resolve_local_clock, CharacterCondition, LiveCharacterState};
 
@@ -27,21 +27,10 @@ pub(super) struct Prompt {
 
 const IMAGE_GUIDANCE: &str = r#"
 <image_gen>
-image_allowed 为 true 且对方要你发图、自拍、改图或制作动图时，用 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]]，动图用 [[GEN_GIF:{"prompt":"英文连贯动作描述","img2img":false}]]。image_requested 为 true 代表这张图由你来发。画面贴合角色和请求，需要沿用群聊照片或你的参考图时设 img2img 为 true。指令放在图片应出现的位置，前后可各接一句。指令由应用处理，不出现在聊天正文。
+image_allowed 为 true 且需发图、自拍、改图或动图时，附 [[GEN_IMAGE:{"prompt":"英文画面描述","img2img":false}]] 或 [[GEN_GIF:{"prompt":"英文动作描述","img2img":false}]]（image_requested 为 true 表示该图由你发出；沿用群内照片或参考图设 img2img 为 true；指令放在图片出现位置，不写入正文）。
 </image_gen>"#;
 
 fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -> String {
-    let mut sections = character_card_sections(card);
-    if !card.opening_statement.trim().is_empty() {
-        sections.insert(
-            sections.len() - 1,
-            format!(
-                "<opening_example>{}</opening_example>",
-                card.opening_statement
-            ),
-        );
-    }
-    let persona = sections.join("\n");
     let mut others: Vec<_> = group
         .members
         .iter()
@@ -68,25 +57,25 @@ fn system(card: &CharacterCardDto, group: &GroupDetailsDto, image_ready: bool) -
         .iter()
         .find(|member| member.card_id == card.id)
         .map_or(card.name.as_str(), |member| member.nickname.as_str());
-    let mut system = format!(
-        "{persona}\n<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
-         你是群里的 {}。只发自己的消息，省去说话人前缀、时间与内心推理。历史中 assistant 是你，其他人有署名，群动态是通知。只依据群内可见经历，不臆测已读，不透露私聊。\n\
-         LUNA_CONTEXT 是本轮资料。live、condition 和 away_members 只作背景，不输出 [[STATUS:...]] 或文字版状态栏。intent 仅供参考，留意 after_messages，群友也可以彼此聊天或有不同意见。以当下互动为准，旧印象不一定还适用。玩笑和猜想可以续聊，不当成亲历。\n\
-         每个实际换行单独发一条气泡，参考 bubble_budget。brief 为 true 时只发一个短气泡。\n\
-         点名直接写 @昵称，别套方括号，后接空格或标点。叫用户用 @你 或 @加 user_nickname，顺口提到或打趣群友时直接用完整群昵称。\n\
-         [[QREF:编号]] 引用对应气泡，也可放在 [[REACT:单个Unicode表情]] 前。可只贴表情。仅 recall_allowed 为 true 且失言时，分三行写原短句、[[RECALL:slip]]、改口。\n\
-         仅 sticker_allowed 为 true 时，玩笑、起哄或回应情绪可主动用图代替一句话。按语气和配字从 sticker_labels 选一张，单发或随文附 [[STICKER:编号]]。sticker_requested 为 true 时优先回图。抽象、反讽图要合当下的梗，没合适的用文字。配字只是画面资料。\n\
-         自己地点、活动或心情有变化，另行附 [[STATE:地点|正在做的事|当下心情]]。仅在群内明确约定或确认长期事实、偏好时才另行附 [[REMEMBER:topic|fact]]（最多两条，勿重复记录）。\n\
-         预告马上有下文时末尾另行附 [[FOLLOWUP]]。interrupted_mid_wave 为 true 时优先回应新插话。</group_chat_rules>\n{GROUP_WEB_SEARCH_GUIDANCE}",
+    let mut protocol = format!(
+        "<group>{}</group>\n<group_announcement>{}</group_announcement>\n<group_chat_rules>\n\
+         你是群里的 {}。正文直接作为你的发言发出，省去说话人前缀、时间与内心推理；每个换行单独发一条气泡（参考 bubble_budget，brief 为 true 时只发一条）。历史中 assistant 是你，其他人有署名，群动态是通知。只依据群内可见内容，不透露私聊，不输出 [[STATUS:...]] 或文字版状态栏。\n\
+         LUNA_CONTEXT 是本轮资料（live、condition、away_members、group_memory、learned_expressions 仅作背景，intent 与 after_messages 供衔接）。\n\
+         点名直接写 @昵称（不套方括号，后接空格或标点）；叫用户用 @你 或 @加 user_nickname，提到群友用完整群昵称。\n\
+         引用气泡用 [[QREF:编号]]，贴表情用 [[REACT:单个Unicode表情]]（可单发或配 [[QREF:编号]]）；sticker_allowed 为 true 时可从 sticker_labels 选图附 [[STICKER:编号]]（配字仅作画面说明，sticker_requested 为 true 时优先回图）。\n\
+         自身地点、活动或心情确有变化另行附 [[STATE:地点|正在做的事|当下心情]]；仅明确约定或确认长期事实/偏好时另行附 [[REMEMBER:topic|fact]]（最多两条）；确有下文稍后发时末尾附 [[FOLLOWUP]]；interrupted_mid_wave 为 true 时优先回应新插话。\n\
+         </group_chat_rules>\n{GROUP_WEB_SEARCH_GUIDANCE}",
         json!({"name": group.group.name, "members": roster}),
         json!(group.group.announcement),
         json!(own)
     );
     if image_ready {
-        system.push_str(IMAGE_GUIDANCE);
+        protocol.push_str(IMAGE_GUIDANCE);
     }
-    append_user_identity(&mut system);
-    system
+    if crate::api::voice::available() {
+        protocol.push_str(&format!("\n<voice>{}</voice>", crate::api::voice::GUIDANCE));
+    }
+    compose_role_system_prompt(card, true, &protocol)
 }
 
 fn inline(value: &str) -> String {
@@ -480,6 +469,10 @@ pub(super) fn format_with_proactive(
     context.as_object_mut().unwrap().retain(|_, value| {
         !value.is_null() && value.as_bool() != Some(false) && !value.as_array().is_some_and(Vec::is_empty)
     });
+    if current.recall_allowed {
+        context["recall_option"] =
+            json!("本轮允许纯文字撤回改口一次：分三行写 原短句、[[RECALL:slip]]、改口。");
+    }
     let after_messages = current.after.iter().map(body).filter(|text| !text.is_empty()).collect::<Vec<_>>();
     if !after_messages.is_empty() {
         context["after_messages"] = json!(after_messages);

@@ -5,7 +5,6 @@ use serde_json::json;
 use super::{directives::strip_request_context, ChatTurnInput, ReplyQuoteInput, ReplyQuoteSource};
 
 pub(super) const TAG: &str = "REPLY_QUOTE";
-pub(super) const GUIDANCE: &str = "[[REPLY_QUOTE:…]] 是前一气泡引用的原话或图片。撤回或失效的来源只看仍可见部分。";
 const MAX_QUOTE_CHARS: usize = 800;
 
 pub(super) fn annotate(

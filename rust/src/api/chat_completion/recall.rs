@@ -4,8 +4,9 @@ use super::directives::{matching_brackets, trim_horizontal_start, CLOSE, OPEN};
 use super::ChatInteractionContextDto;
 
 pub(super) const HISTORY_NOTE: &str = "【角色已撤回｜仅供续聊】";
-pub(super) const HISTORY_GUIDANCE: &str = "「角色已撤回｜仅供续聊」只作背景，事实和承诺以改口为准。";
-pub(super) const PROMPT: &str = "仅 recall_window 为 true 且失言或想说得含蓄时，纯文字可撤回一次。分三行发：原短句（≤60字）、[[RECALL]]、改口。";
+pub(super) const HISTORY_GUIDANCE: &str = "历史中「角色已撤回｜仅供续聊」仅作背景，事实以改口为准。";
+pub(super) const DYNAMIC_PROMPT: &str =
+    "本轮允许纯文字撤回改口一次：分三行写 原短句（≤60字）、[[RECALL]]、改口。";
 
 pub(super) fn hide_history_notes(raw: &str) -> String {
     raw.lines()

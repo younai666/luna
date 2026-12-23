@@ -288,7 +288,7 @@ pub(super) async fn prepare_current(
     if !recent_voice_senders.is_empty() {
         memory.recent_voice_senders = recent_voice_senders;
     }
-    let mut prompt = formatter::format(
+    let prompt = formatter::format(
         &persona,
         &context.details,
         &window.messages,
@@ -318,7 +318,7 @@ pub(super) async fn prepare_current(
             self_followup: plan_ref.self_followup,
         },
     );
-    let voice_enabled = crate::api::voice::guide(&mut prompt.system);
+    let voice_enabled = crate::api::voice::available();
     let Some(raw) = provider
         .reply(group, card, &prompt.system, prompt.turns, &prompt.tail, &prompt.search_turns, REPLY_DEADLINE)
         .await

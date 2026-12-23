@@ -12,8 +12,8 @@ mod vault;
 // FRB generates bindings from the definitions in this module. Keep its
 // public DTOs and entry points here while the domains own the implementations.
 pub(crate) use character::{
-    all_character_cards_snapshot, character_card_sections, character_reply_context, display_name_for_card,
-    strip_thinking_blocks,
+    all_character_cards_snapshot, character_reply_context, compose_role_system_prompt,
+    display_name_for_card, strip_thinking_blocks,
 };
 pub(crate) use http::{
     apply_reqwest_auth_headers, block_on_http, elapsed_ms, external_image_http_client,
@@ -313,7 +313,7 @@ fn default_character_card_id() -> String {
     "luna_default".to_string()
 }
 
-const DEFAULT_IMMERSIVE_PROMPT: &str = "正文就是你发的消息。换行即另发一条，节奏随你，对方指定条数时照做。答应马上讲的事就讲完。一个说法够用就停，给备选或简称时要有实际区别。";
+const DEFAULT_IMMERSIVE_PROMPT: &str = "正文直接作为聊天消息发出；每个换行单独发一条气泡。";
 
 impl Default for PersonaConfigDto {
     fn default() -> Self {

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `available`, `choice`, `decode_speech`, `finish_wav`, `frames`, `guide`, `new`, `parse_voice_models`, `pcm_wav`, `receive`, `recognition_request`, `request`, `strip_history_prefix`, `synthesis_request`, `transcript`
+// These functions are ignored because they are not marked as `pub`: `available`, `choice`, `decode_speech`, `finish_wav`, `frames`, `new`, `parse_voice_models`, `pcm_wav`, `receive`, `recognition_request`, `request`, `strip_history_prefix`, `synthesis_request`, `transcript`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Provider`, `Service`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `eq`, `fmt`
 

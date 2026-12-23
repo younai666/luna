@@ -511,7 +511,7 @@ async fn value_gate_skip_and_concurrent_multi_role_independence() {
     // Run role_a (outputs SKIP) and role_b (outputs 2 segmented bubbles) CONCURRENTLY!
     let (res_a, res_b) = tokio::join!(
         execute_proactive_tick_with_runner(&store, &card_a, now, 8 * 60, 10, |system, user| async move {
-            assert!(system.contains("已有未读就默认 SKIP"));
+            assert!(system.contains("严格只输出：SKIP"));
             assert!(user.contains("连续未读的主动消息：1 条"));
             assert!(user.contains("0 小时 15 分 0 秒"));
             Ok("<think>此刻没什么特别想打扰的</think>\nSKIP".to_string())

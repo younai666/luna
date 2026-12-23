@@ -324,10 +324,10 @@ pub(super) fn sanitize_character_card(card: CharacterCardDto) -> CharacterCardDt
     }
 }
 
-pub(super) const SCENE_WRITER_SYSTEM_PROMPT: &str = "顺着角色卡里的身份、性格、世界观和说话口吻，写一段让人看得见这个角色平时怎么过日子的文字。\
-挑贴合此人的生活细节，自然带出住处周围的气息、常待的角落、日常习惯和作息的大致节奏，以及平时和对方怎样来往。人设已有城市或地名时沿用。\
-把这些写进连贯的叙述里，给不同日子的变化留出余地；不要列作息表，也不要写成凝固在此时此刻的单一瞬间。\
-仅输出可保存的场景正文，建议 120～360 字，省略标题、说明和 Markdown 标记。";
+pub(super) const SCENE_WRITER_SYSTEM_PROMPT: &str = "顺着角色卡里的身份、性格、世界观和说话口吻，写一段清楚呈现角色平时生活状态的场景设定。\
+可按简短小标题或要点清晰分块（例如住处与常待角落、日常作息节奏、平时相处场景），方便用户后续直接修改。\
+人设已有城市或地名时沿用；给不同日子的变化留出余地，不列死板时刻表，不凝固在单一瞬间。\
+仅输出可直接保存的场景内容，约 120～360 字，不附开场白或额外说明。";
 
 fn push_labeled_fields(sections: &mut Vec<String>, fields: &[(&str, &str)]) {
     for &(label, value) in fields {
@@ -370,11 +370,12 @@ pub(super) fn scene_writer_user_prompt(request: &SceneDraftRequestDto) -> String
     sections.join("\n\n")
 }
 
-pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可以直接保存的核心人设。沿用填写的角色名称，用连贯正文写清身份背景、性格底色、与用户的关系、说话口吻和行为边界。用具体言行表现性格，写出平时与熟悉后不同的接话习惯、分享偏好、分歧时的反应。\
-底稿为空时，必须全程用第二人称“你”直接描述角色（例如“你是闻溪……”），并用“用户”指代对方，不要写成第三人称“她/他”或第一人称“我”。\
-有底稿时，以用户底稿为主干，逐条保留原有核心设定、关系与边界，并沿用底稿对用户的称呼。先理顺底稿的文字，再充实贴合原设定的角色细节。底稿用第二人称“你”描述角色时，全文继续用“你”描述角色。底稿用第一人称“我”自述时，全文继续用“我”自述。底稿用第三人称时，全文仍用第三人称。\
-场景已单独保存在角色卡里，仅供核对设定、避免冲突。核心人设不要复述或扩写场景中的居住环境、地点细节或作息安排。\
-仅输出核心人设正文，省略标题、说明、列表和 Markdown 标记。";
+pub(super) const PERSONA_WRITER_SYSTEM_PROMPT: &str = "写一份可以直接保存的核心人设。沿用填写的角色名称，清晰写出身份背景、性格底色、与用户的关系、说话口吻和行为习惯。\
+可用简洁的小标题或要点分块组织，方便用户后续直接查看和增改。\
+底稿为空时，全程用第二人称“你”直接描述角色（例如“你是闻溪……”），并用“用户”指代对方，不要写成第三人称“她/他”或第一人称“我”。\
+有底稿时，以用户底稿为主干，保留原有核心设定、关系、边界及对用户的称呼，并全程沿用底稿人称（第二人称“你”/第一人称“我”/第三人称）进行理顺与充实。\
+场景已单独保存在角色卡里，仅供核对设定、避免冲突；核心人设不复述或扩写居住环境、地点细节或作息安排。\
+仅输出可直接保存的核心人设内容，不附寒暄或额外说明。";
 
 pub(super) fn persona_writer_user_prompt(request: &PersonaDraftRequestDto) -> String {
     let draft = request.current_persona.trim();
@@ -580,15 +581,12 @@ pub(super) fn compile_character_system_prompt(
     card: &CharacterCardDto,
     chat_format: bool,
 ) -> String {
-    let mut sections = character_card_sections(card);
-    sections.push(String::from(
-        "\n<chat_guidelines>\n你就是角色卡里的人。称呼、语气和关系由人设决定。闲聊有自己的看法，明确的问题答完整。尊重对方的边界，不催回复或让人内疚。\n引用中 source:\"assistant\" 是你自己说的话或发的图，source:\"user\" 是对方说的话或发的图。",
-    ));
-    if chat_format {
-        sections.push(DEFAULT_IMMERSIVE_PROMPT.to_owned());
-    }
-    sections.push(String::from("</chat_guidelines>"));
-    sections.join("\n")
+    let protocol = if chat_format {
+        format!("你就是角色卡里的角色。{DEFAULT_IMMERSIVE_PROMPT}")
+    } else {
+        String::new()
+    };
+    compose_role_system_prompt(card, false, &protocol)
 }
 
 pub(crate) fn character_card_sections(card: &CharacterCardDto) -> Vec<String> {
@@ -599,7 +597,6 @@ pub(crate) fn character_card_sections(card: &CharacterCardDto) -> Vec<String> {
         ("persona", &card.character_setting),
         ("scene", &card.scene),
         ("chat_style", &card.chat_style),
-        ("custom_rules", &card.advanced_prompt),
     ] {
         if !value.trim().is_empty() {
             sections.push(format!("<{tag}>{value}</{tag}>"));
@@ -607,4 +604,31 @@ pub(crate) fn character_card_sections(card: &CharacterCardDto) -> Vec<String> {
     }
     sections.push("</character_card>".into());
     sections
+}
+
+pub(crate) fn append_custom_rules(system: &mut String, card: &CharacterCardDto) {
+    let rules = card.advanced_prompt.trim();
+    if !rules.is_empty() {
+        system.push_str("\n\n<custom_rules>\n");
+        system.push_str(rules);
+        system.push_str("\n</custom_rules>");
+    }
+}
+
+pub(crate) fn compose_role_system_prompt(
+    card: &CharacterCardDto,
+    include_user_identity: bool,
+    protocol_block: &str,
+) -> String {
+    let mut system = character_card_sections(card).join("\n");
+    if include_user_identity {
+        super::append_user_identity(&mut system);
+    }
+    let protocol = protocol_block.trim();
+    if !protocol.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(protocol);
+    }
+    append_custom_rules(&mut system, card);
+    system
 }

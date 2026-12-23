@@ -16,21 +16,42 @@ pub fn set_voice_available(available: bool) {
     ENABLED.store(available, Ordering::Relaxed);
 }
 
+pub(crate) const GUIDANCE: &str =
+    "想用语音条发送时，在正文前加 [[VOICE]]（仅首条气泡读出，其余为文字）。";
+
 pub(crate) fn available() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-pub(crate) fn guide(system: &mut String) -> bool {
-    let enabled = available();
-    if enabled {
-        system.push_str("\n通常用文字。按你的习惯、当下情境和对方意愿，想亲口说时在回复开头加 [[VOICE]]。仅第一条按原文读出，后续为文字。");
-    }
-    enabled
-}
-
 pub(crate) fn choice(text: &str, enabled: bool) -> (bool, String) {
-    let spoken = enabled && text.trim_start().starts_with(MARKER);
-    (spoken, text.replace(MARKER, ""))
+    let mut spoken = false;
+    let mut fence = super::chat_completion::Fence::default();
+    let mut cleaned = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if fence.consume(trimmed) || fence.inside() {
+            cleaned.push_str(line);
+            continue;
+        }
+        if !spoken {
+            let mut probe = trimmed;
+            loop {
+                if probe.starts_with(MARKER) {
+                    spoken = true;
+                    break;
+                }
+                if let Some(after_open) = probe.strip_prefix("[[") {
+                    if let Some(close) = after_open.find("]]") {
+                        probe = after_open[close + 2..].trim_start();
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+        cleaned.push_str(&line.replace(MARKER, ""));
+    }
+    (enabled && spoken, cleaned)
 }
 
 // A copied history label is not a request to synthesize speech.

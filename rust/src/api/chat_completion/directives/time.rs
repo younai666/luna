@@ -10,10 +10,10 @@ pub(super) const HISTORY_TIME_TAG: &str = "CHAT_TIME";
 // Matches the chat feed's separator for dated, forward-moving messages.
 pub(crate) const CHAT_SEPARATOR_GAP: TimeDelta = TimeDelta::minutes(20);
 
-pub(in crate::api::chat_completion) const TIMELINE_GUIDANCE: &str = "[[CHAT_TIME:…]] 是其后气泡的发送时间，time_gap 是本轮首条与上条的间隔，不代表事件时长。live_timeline 中的时间、作息与天气仅作角色自身参考，不代表用户所在地点或天气。";
+pub(in crate::api::chat_completion) const TIMELINE_GUIDANCE: &str = "[[CHAT_TIME:…]] 是气泡发送时间；time_gap 是首条与上条间隔；live_timeline 仅作角色自身参考，不代表用户地点或天气。";
 
 pub(in crate::api::chat_completion) const LOCAL_TIME_GUIDANCE: &str =
-    "[[LOCAL_TIME:…]] 是设备时间，不能据此推断对方作息、地点或天气。";
+    "[[LOCAL_TIME:…]] 是设备时间，不代表对方作息、地点或天气。";
 
 pub(in crate::api::chat_completion) fn local_time_note(local_time: &str) -> String {
     format!("[[{LOCAL_TIME_TAG}:{local_time}]]")

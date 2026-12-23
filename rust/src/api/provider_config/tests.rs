@@ -255,7 +255,8 @@ fn scene_writer_distinguishes_a_draft_from_an_alternative() {
         assert!(!fresh.contains(preset) && !SCENE_WRITER_SYSTEM_PROMPT.contains(preset));
     }
     assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("单一瞬间"));
-    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("仅输出可保存的场景正文"));
+    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("仅输出可直接保存的场景内容"));
+    assert!(SCENE_WRITER_SYSTEM_PROMPT.contains("小标题或要点清晰分块"));
 
     request.character_setting = "海图修复师".into();
     request.current_scene = "釜山港的阁楼".into();
@@ -303,7 +304,7 @@ fn persona_writer_places_a_long_scene_after_the_draft_as_reference() {
     assert!(!primary.contains("蓝窗阁楼"));
     assert_eq!(reference, request.scene.trim());
     assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("场景已单独保存在角色卡里"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("不要复述或扩写场景中的居住环境、地点细节或作息安排"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("核心人设不复述或扩写居住环境、地点细节或作息安排"));
 }
 
 #[test]
@@ -316,12 +317,10 @@ fn persona_writer_polishes_the_second_person_draft_in_its_original_voice() {
     assert!(prompt.contains("逐条保留原有核心设定、关系与边界，全文沿用底稿人称"));
     assert!(prompt.contains("打磨语言并充实细节"));
     assert!(!prompt.contains("从零构思"));
-    for voice in ["全文继续用“你”描述角色", "全文继续用“我”自述", "全文仍用第三人称"] {
-        assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains(voice));
-    }
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("全程沿用底稿人称"));
     assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用填写的角色名称"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("沿用底稿对用户的称呼"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("仅输出核心人设正文"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("小标题或要点分块"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("仅输出可直接保存的核心人设内容"));
 }
 
 #[test]
@@ -362,7 +361,7 @@ fn persona_writer_starts_from_scratch_without_a_draft() {
         assert!(fresh.contains(section));
     }
     assert!(fresh.contains("全文必须用第二人称“你”描述角色，并用“用户”指代对方"));
-    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("底稿为空时，必须全程用第二人称“你”直接描述角色"));
+    assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("底稿为空时，全程用第二人称“你”直接描述角色"));
     assert!(PERSONA_WRITER_SYSTEM_PROMPT.contains("并用“用户”指代对方"));
     request.previous_persona = Some("闻溪的上一版以职业开篇。".into());
     let alternative = persona_writer_user_prompt(&request);
@@ -387,16 +386,21 @@ fn character_prompt_anchors_speakers_in_both_formats() {
     let mut card = active_card_ref(&state).clone();
     card.description = "  <char> 对 <user> 说 <3 & 晚安\n第二行  ".into();
     card.scene = "  ".into();
+    card.advanced_prompt = "兜底规则：永远用轻松语气。".into();
     for chat_format in [true, false] {
         let prompt = compile_character_system_prompt(&card, chat_format);
         assert!(prompt.starts_with("<character_card>\n<name>"));
         assert!(prompt.contains(&format!("<profile>{}</profile>", card.description)));
         assert!(!prompt.contains("<scene>"));
-        assert!(prompt.contains("</character_card>\n\n<chat_guidelines>"));
-        assert!(prompt.contains(r#"source:"assistant" 是你自己说的话"#));
-        assert!(prompt.contains(r#"source:"user" 是对方说的话"#));
+        assert!(!prompt.contains("<chat_guidelines>"));
         assert_eq!(prompt.contains(DEFAULT_IMMERSIVE_PROMPT), chat_format);
-        assert!(prompt.ends_with("</chat_guidelines>"));
+        assert!(prompt.ends_with("</custom_rules>"));
+        let card_end = prompt.find("</character_card>").unwrap();
+        let rules_start = prompt.find("<custom_rules>").unwrap();
+        assert!(rules_start > card_end);
+        if chat_format {
+            assert!(prompt.find(DEFAULT_IMMERSIVE_PROMPT).unwrap() < rules_start);
+        }
     }
 }
 

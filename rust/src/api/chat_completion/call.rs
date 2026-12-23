@@ -52,10 +52,14 @@ async fn context(
     opening: bool,
 ) -> Result<(String, Option<String>), String> {
     let (card, _) = character_reply_context(Some(card_id)).ok_or("角色已删除")?;
-    let mut system = crate::api::provider_config::character_card_sections(&card).join("\n");
-    crate::api::provider_config::append_user_identity(&mut system);
-    system.push_str("\n对方打来了语音电话。语气随关系和当下情绪，是否提起来电看情境。给对方留出说话的空间。不要念出渠道和时间标签，也不要写动作、表情符号或聊天指令。尊重双方边界。照片只按实际看到的内容聊，分享不等于亲历。");
-    system.push_str(directives::RUNTIME_CONTEXT_GUIDANCE);
+    let call_protocols = format!(
+        "<call_protocols>\n\
+         你就是角色卡里的角色，正在进行语音电话。直接输出要说出口的话，不念出渠道、时间或内部标签，不写动作描写、表情符号或聊天指令。照片仅按实际可见内容聊。\n\
+         {}\n\
+         </call_protocols>",
+        directives::RUNTIME_CONTEXT_GUIDANCE
+    );
+    let system = crate::api::provider_config::compose_role_system_prompt(&card, true, &call_protocols);
     let time = parse_message_time(Some(local_time)).ok_or("时间无效")?;
     let gap = call_gap(messages, opening.then_some(time));
     let last = messages
@@ -95,7 +99,7 @@ async fn context(
             .map_err(|_| "无法读取通话记忆或作息")?;
         memory.compact();
         let mut fields = runtime_context(&memory, &[], false, None, gap.as_ref());
-        fields.insert("live_timeline".into(), timeline.into());
+        super::turn_context::set_section_field(&mut fields, "status", "live_timeline", timeline.into());
         Ok::<_, &str>(encode_context(fields))
     });
     let tail = tokio::time::timeout_at(deadline.into(), task)
@@ -145,7 +149,7 @@ pub async fn realtime_call_context(
 fn connected_event() -> ChatTurnInput {
     ChatTurnInput {
         role: "user".into(),
-        content: "[通话事件：刚刚接通，对方还没开口。根据当下的情境和心情，先简短说一句，给对方留出回应的空间。]".into(),
+        content: "[通话事件：刚刚接通，对方还没开口。]".into(),
         images: Vec::new(),
         message_times: None,
         reply_quotes: None,
