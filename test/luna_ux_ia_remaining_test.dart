@@ -146,7 +146,7 @@ void main() {
     expect(decoration.color!.a, lessThan(0.5));
   });
 
-  testWidgets('LunaPrismSwitch renders outlined M3 switch in standard mode', (
+  testWidgets('LunaPrismSwitch renders soft-rimmed Apple-style switch in standard mode', (
     tester,
   ) async {
     bool current = false;
@@ -169,13 +169,13 @@ void main() {
     final decorated = tester.widgetList<DecoratedBox>(
       find.byType(DecoratedBox),
     );
-    final hasOutlinedTrack = decorated.any((box) {
+    final hasSoftRimTrack = decorated.any((box) {
       final shape = (box.decoration is ShapeDecoration)
           ? (box.decoration as ShapeDecoration).shape
           : null;
-      return shape is OutlinedBorder && shape.side.width >= 1.5;
+      return shape is OutlinedBorder && shape.side.width >= 1.0;
     });
-    expect(hasOutlinedTrack, isTrue);
+    expect(hasSoftRimTrack, isTrue);
 
     await tester.tap(find.bySemanticsLabel('测试开关'));
     await tester.pumpAndSettle();
