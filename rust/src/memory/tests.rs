@@ -245,6 +245,7 @@ async fn live_memory_api_evaluation() {
                 reply_quotes: None,
                 reply_targets: None,
                 message_times: None,
+                bubbles: None,
             }],
             Some(conversation.into()),
             0,

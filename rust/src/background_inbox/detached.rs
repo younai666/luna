@@ -254,6 +254,36 @@ fn detached_payload_reads_large_context_and_private_image_files() {
     fs::write(&outside, b"outside").unwrap();
     images[0].file_path = Some(outside.to_string_lossy().into_owned());
     assert!(prepare_images(&root, job_id, images.iter_mut()).is_err());
+
+    // Structured bubble images also hydrate from private spool paths while keeping quote metadata.
+    let bubble_json = serde_json::to_vec(&serde_json::json!({"messages": [{
+        "role": "user",
+        "bubbles": [{
+            "message_id": "m1",
+            "text": "看看这张",
+            "kind": "normal",
+            "batch_id": "b1",
+            "is_current_turn": true,
+            "images": [{"mime_type": "image/png", "file_path": first, "source_message_id": "m1"}],
+            "reply_quote": {"source": "assistant", "text": "好呀", "target_message_id": "m0"}
+        }]
+    }]})).unwrap();
+    fs::write(root.join(JOBS_DIR).join("job_large.json"), &bubble_json).unwrap();
+    let mut bubble_input: DetachedJobInput = read_job(&root, job_id).unwrap();
+    prepare_images(
+        &root,
+        job_id,
+        bubble_input
+            .messages
+            .iter_mut()
+            .flat_map(crate::api::chat_completion::message_flow::turn_images_mut),
+    )
+    .unwrap();
+    let b = &bubble_input.messages[0].bubbles.as_ref().unwrap()[0];
+    assert_eq!(b.images[0].base64_data, "iVBORw==");
+    assert!(b.images[0].file_path.is_none());
+    assert_eq!(b.images[0].source_message_id.as_deref(), Some("m1"));
+    assert_eq!(b.reply_quote.as_ref().unwrap().target_message_id.as_deref(), Some("m0"));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -509,7 +539,14 @@ async fn execute_registered_job(
         .local_time
         .or_else(|| Some(rfc3339_from_ms(created_ms, input.local_offset_minutes)));
 
-    prepare_images(data_root, job_id, input.messages.iter_mut().flat_map(|turn| &mut turn.images))?;
+    prepare_images(
+        data_root,
+        job_id,
+        input
+            .messages
+            .iter_mut()
+            .flat_map(crate::api::chat_completion::message_flow::turn_images_mut),
+    )?;
     let reply = complete_chat_internal(
         input.messages,
         Some(conversation_id.clone()),
@@ -630,6 +667,7 @@ fn timed_turn(
         reply_quotes: None,
         reply_targets,
         message_times: Some(vec![ChatMessageTimeInput { after_bytes, sent_at }]),
+        bubbles: None,
     }
 }
 

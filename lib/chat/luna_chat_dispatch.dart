@@ -85,9 +85,27 @@ extension _LunaChatDispatch on LunaChatEngine {
             },
           )
         : null;
-    final photoEntries = [
+    final currentTurnQuoteIds = <String>{
+      for (final message in window)
+        if (message.isUser &&
+            !message.isRecalled &&
+            message.replyTurnId == turn.id)
+          ?message.replyToMessageId,
+    };
+    final addedPhotoMessageIds = <String>{};
+    final photoEntries = <MapEntry<String, LunaPickedPhoto>>[
       for (final message in window.reversed)
-        if (message.isUser && !message.isRecalled)
+        if (message.isUser &&
+            !message.isRecalled &&
+            message.photos.isNotEmpty &&
+            currentTurnQuoteIds.contains(message.id) &&
+            addedPhotoMessageIds.add(message.id))
+          for (final photo in message.photos) MapEntry(message.id, photo),
+      for (final message in window.reversed)
+        if (message.isUser &&
+            !message.isRecalled &&
+            message.photos.isNotEmpty &&
+            addedPhotoMessageIds.add(message.id))
           for (final photo in message.photos) MapEntry(message.id, photo),
     ];
     final loadPhoto = jobId == null
@@ -172,7 +190,6 @@ extension _LunaChatDispatch on LunaChatEngine {
 
     final List<ChatTurnInput> turns = <ChatTurnInput>[];
     final quoteSourceIndices = _quoteSourceIndices(prompt);
-    int previousTextBytes = 0;
     final latestUserMessages = <String>[];
     for (final (windowIndex, msg) in window.indexed) {
       if (msg.isUser && msg.isRecalled) continue;
@@ -183,6 +200,7 @@ extension _LunaChatDispatch on LunaChatEngine {
             mimeType: image.mimeType,
             base64Data: image.base64Data,
             filePath: image.filePath,
+            sourceMessageId: msg.id,
           ),
         for (final image in encodedByMessageId[stickerKey(msg)] ?? const [])
           ChatImageInput(
@@ -190,28 +208,35 @@ extension _LunaChatDispatch on LunaChatEngine {
             base64Data: image.base64Data,
             filePath: image.filePath,
             isSticker: true,
+            sourceMessageId: msg.id,
           ),
       ];
       final bool previousTurnIsSameRole =
           turns.isNotEmpty && turns.last.role == role;
-      final text = switch (msg) {
-        LunaChatMessage(isSystemEvent: true) => '（初遇时：${msg.text}）',
-        LunaChatMessage(isUser: true) when msg.text.trim().isNotEmpty =>
-          msg.text.trim(),
-        LunaChatMessage(isUser: true) when msg.hasPhotos && images.isEmpty =>
-          '（分享了一张图片）',
-        LunaChatMessage(isUser: true) => '',
+      final ChatBubbleKind kind = switch (msg) {
+        LunaChatMessage(isSystemEvent: true) => ChatBubbleKind.systemEvent,
+        LunaChatMessage(isRecalled: true) => ChatBubbleKind.recalled,
+        LunaChatMessage(voicePath: != null) => ChatBubbleKind.voice,
+        LunaChatMessage(callId: != null) => ChatBubbleKind.call,
+        _ => ChatBubbleKind.normal,
+      };
+      final String pureText = switch (msg) {
+        LunaChatMessage(isSystemEvent: true) => msg.text,
+        LunaChatMessage(isUser: true) => msg.text.trim(),
         LunaChatMessage(recall: final recalled?)
             when LunaRustBridge.hasNativeEngine =>
-          _memoizedRecallHistoryText(recalled.text),
+          recalled.text,
         LunaChatMessage(isRecalled: true) => '',
-        LunaChatMessage(:final text) when text.isNotEmpty => text,
-        LunaChatMessage(hasPhotos: true) => '（发出了一张图片）',
-        _ => '',
+        _ => msg.text,
       };
       final previous = previousTurnIsSameRole ? turns.last : null;
       const int maxImagesPerTurn = 6;
-      final int existingImageCount = previous?.images.length ?? 0;
+      final int existingImageCount = previous == null
+          ? 0
+          : (previous.bubbles ?? const <ChatBubbleInput>[]).fold<int>(
+              0,
+              (sum, b) => sum + b.images.length,
+            );
       final int remainingImageSlots = math.max(
         0,
         maxImagesPerTurn - existingImageCount,
@@ -220,60 +245,31 @@ extension _LunaChatDispatch on LunaChatEngine {
           images.length <= remainingImageSlots
           ? images
           : images.sublist(0, remainingImageSlots);
-      final photoAnchor =
-          msg.isUser &&
-              msg.hasPhotos &&
-              effectiveImages.isNotEmpty &&
-              (previousTurnIsSameRole ||
-                  (windowIndex + 1 < window.length &&
-                      window[windowIndex + 1].isUser &&
-                      !window[windowIndex + 1].isRecalled))
-          ? (() {
-              final startIndex = existingImageCount + 1;
-              final photoCount = math.min(
-                encodedPhotos[msg.id]?.length ?? 0,
-                effectiveImages.length,
-              );
-              if (photoCount <= 0) return null;
-              return photoCount == 1
-                  ? '[附图#$startIndex]'
-                  : '[附图#$startIndex-#${startIndex + photoCount - 1}]';
-            })()
-          : null;
-      final hasSnapshot =
+      final int effectivePhotoCount = math.min(
+        encodedPhotos[msg.id]?.length ?? 0,
+        effectiveImages.length,
+      );
+      final bool hasUnencodedPhoto =
+          msg.hasPhotos && effectivePhotoCount == 0 && pureText.isEmpty;
+      final bool hasSnapshot =
           !msg.isRecalled && (msg.snapshotIds?.isNotEmpty ?? false);
-      final body = [
-        if (text.isNotEmpty)
-          msg.isUser && msg.voicePath != null
-              ? '[语音] $text'
-              : msg.callId != null
-              ? '[通话] $text'
-              : text,
-        ?photoAnchor,
-        if (hasSnapshot) '[聊天截图]',
-        if (msg.sticker case final sticker? when !msg.isRecalled)
-          caption(sticker),
-      ].join('\n');
+      final String? stickerCaption = !msg.isRecalled && msg.sticker != null
+          ? (description(msg.sticker!) ?? '')
+          : null;
       final isAssistantPhoto =
           previousTurnIsSameRole && !msg.isUser && msg.hasPhotos;
-      if (body.isEmpty && effectiveImages.isEmpty && !isAssistantPhoto) {
+      if (pureText.isEmpty &&
+          effectiveImages.isEmpty &&
+          !hasSnapshot &&
+          stickerCaption == null &&
+          !hasUnencodedPhoto &&
+          !isAssistantPhoto) {
         continue;
       }
-      if (!previousTurnIsSameRole) latestUserMessages.clear();
-      if (msg.isUser) latestUserMessages.add(text);
+      if (msg.isUser && msg.replyTurnId == turn.id && pureText.isNotEmpty) {
+        latestUserMessages.add(pureText);
+      }
       final removedPrevious = previousTurnIsSameRole ? turns.removeLast() : null;
-      final String previousText = removedPrevious?.content ?? '';
-      final String mergedText = previousText.isEmpty
-          ? body
-          : (body.isEmpty ? previousText : '$previousText\n$body');
-      final int mergedTextBytes =
-          (removedPrevious == null ? 0 : previousTextBytes) +
-          (previousText.isNotEmpty && body.isNotEmpty ? 1 : 0) +
-          LunaChatEngine._utf8ByteLength(body);
-      previousTextBytes = mergedTextBytes;
-      final List<ChatImageInput> mergedImages = removedPrevious == null
-          ? effectiveImages
-          : [...removedPrevious.images, ...effectiveImages];
       final int? sourceIndex = quoteSourceIndices[msg.replyToMessageId];
       final source = sourceIndex == null
           ? prefix?.sources[msg.replyToMessageId]
@@ -282,7 +278,7 @@ extension _LunaChatDispatch on LunaChatEngine {
           : null;
       final quote = !msg.isRecalled && msg.replyToMessageId != null
           ? ReplyQuoteInput(
-              afterBytes: mergedTextBytes,
+              afterBytes: 0,
               source: switch (source) {
                 null => ReplyQuoteSource.unavailable,
                 _ when source.isRecalled => ReplyQuoteSource.recalled,
@@ -300,50 +296,42 @@ extension _LunaChatDispatch on LunaChatEngine {
               imageCount: source?.isRecalled == false
                   ? source!.visualAttachmentCount
                   : 0,
+              targetMessageId: msg.replyToMessageId,
             )
           : null;
-      final hasTextTarget = msg.hasText || msg.hasSticker;
-      final target =
-          msg.isUser &&
-              !msg.isCallTranscript &&
-              (hasTextTarget || effectiveImages.isNotEmpty)
-          ? ReplyTargetInput(
-              messageId: msg.id,
-              afterBytes: mergedTextBytes,
-              photoIndex: hasTextTarget
-                  ? null
-                  : existingImageCount + 1,
-            )
-          : null;
-      final messageTimes =
-          removedPrevious?.messageTimes ?? <ChatMessageTimeInput>[];
-      messageTimes.add(
-        ChatMessageTimeInput(
-          afterBytes: mergedTextBytes,
-          sentAt: LunaChatEngine._messageTime(msg),
-        ),
+      final bubble = ChatBubbleInput(
+        text: pureText,
+        messageId: msg.id,
+        sentAt: LunaChatEngine._messageTime(msg),
+        kind: kind,
+        batchId: msg.replyTurnId,
+        isCurrentTurn: msg.isUser && msg.replyTurnId == turn.id,
+        images: effectiveImages,
+        replyQuote: quote,
+        stickerCaption: stickerCaption,
+        hasSnapshot: hasSnapshot,
+        hasUnencodedPhoto: hasUnencodedPhoto,
+        isMentionAll: false,
       );
       turns.add(
         ChatTurnInput(
           role: role,
-          content: mergedText,
-          images: mergedImages,
-          messageTimes: messageTimes,
-          replyQuotes: quote == null
-              ? removedPrevious?.replyQuotes
-              : [...?removedPrevious?.replyQuotes, quote],
-          replyTargets: target == null
-              ? removedPrevious?.replyTargets
-              : [...?removedPrevious?.replyTargets, target],
+          content: '',
+          images: const [],
+          bubbles: [...?removedPrevious?.bubbles, bubble],
         ),
       );
     }
 
     final String latestUserTurnText =
         timeContext?.currentUserText ??
-        (turns.isNotEmpty && turns.last.role == 'user'
+        (latestUserMessages.isNotEmpty
             ? latestUserMessages.join('\n')
-            : allMessages.last.text);
+            : (allMessages
+                      .where((m) => m.isUser && !m.isRecalled)
+                      .lastOrNull
+                      ?.text ??
+                  allMessages.last.text));
 
     final interactionContext = _replyInteractionContext(
       allMessages,
@@ -588,20 +576,6 @@ extension _LunaChatDispatch on LunaChatEngine {
 }
 
 typedef _ReplyBubble = ({String text, String? quoteId});
-
-const int _maxRecallTextCache = 256;
-final _recallTextCache = <String, String>{};
-
-String _memoizedRecallHistoryText(String raw) {
-  final cached = _recallTextCache[raw];
-  if (cached != null) return cached;
-  final formatted = assistantRecallHistoryText(raw: raw);
-  if (_recallTextCache.length >= _maxRecallTextCache) {
-    _recallTextCache.remove(_recallTextCache.keys.first);
-  }
-  _recallTextCache[raw] = formatted;
-  return formatted;
-}
 
 ({
   List<_ReplyBubble> segments,

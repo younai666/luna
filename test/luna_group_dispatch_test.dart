@@ -22,6 +22,7 @@ import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/image_generation.dart';
 import 'package:luna/src/rust/api/proactive.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
+import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_theme.dart';
@@ -50,6 +51,7 @@ GroupMessageDto _row(
   List<String> mentions = const [],
   List<GroupReactionDto> reactions = const [],
   int photos = 0,
+  StickerMediaDto? sticker,
   String? quote,
 }) => GroupMessageDto(
   position: _int64(position),
@@ -63,6 +65,7 @@ GroupMessageDto _row(
   mentionsUser: mentionsUser,
   reactions: reactions,
   photoCount: photos,
+  sticker: sticker,
   replyToMessageId: quote,
   sentAtMs: _int64(_now),
   localDate: '2026-12-08',
@@ -78,6 +81,7 @@ class _GroupApi extends RustLibApi {
   final scheduledFlags =
       <({String group, String user, bool interruptedMidWave})>[];
   final prepared = <_Call>[];
+  final preparedPhotos = <List<ChatImageInput>>[];
   final followupsPrepared = <_Call>[];
   final committed =
       <({String group, String turn, String card, int index, int at})>[];
@@ -216,6 +220,7 @@ class _GroupApi extends RustLibApi {
       feed.length + 1,
       message.content,
       photos: message.photoCount,
+      sticker: message.sticker,
       quote: message.replyToMessageId,
     );
     feed.add(row);
@@ -321,6 +326,7 @@ class _GroupApi extends RustLibApi {
       request: requestId,
     );
     prepared.add(call);
+    preparedPhotos.add(currentPhotos);
     await beforePrepare?.call(call);
     final image = _hasImage(groupId, turnId, cardId);
     return GroupPreparedReplyDto(
@@ -1494,6 +1500,113 @@ void main() {
 
       await tester.pump(const Duration(seconds: 9));
       expect(api.followupsPrepared, isEmpty);
+      await pumpUntilIo(tester, () => api.observations.isNotEmpty);
+      await _snapshot(tester, _oak);
+    },
+  );
+
+  testWidgets(
+    'group _encodePhotos tags sourceMessageId for current batch, sticker, quoted and recent 2-turn photos',
+    (tester) async {
+      final pOld = File('${root.path}/old_quoted.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      final pRecent = File('${root.path}/recent.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      final pCurrent = File('${root.path}/current.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      final pSticker = File('${root.path}/sticker.png')
+        ..writeAsBytesSync(base64Decode(_png));
+      stubMedia(tester, pCurrent);
+      final localOld = LunaPickedPhoto(path: pOld.path, name: 'old.png');
+      final localRecent = LunaPickedPhoto(
+        path: pRecent.path,
+        name: 'recent.png',
+      );
+      await tester.runAsync(() async {
+        await LunaChatStorage.persistGroupPhotos(
+          _oak,
+          [localOld],
+          messageId: 'm_old_q',
+        );
+        await LunaChatStorage.persistGroupPhotos(
+          _oak,
+          [localRecent],
+          messageId: 'm_recent',
+        );
+      });
+      api.history(_oak).addAll([
+        _row('m_old_q', 1, '', photos: 1),
+        _row('m_a1', 2, '旧回复', card: 'lin'),
+        _row('m_u2', 3, '间隔1'),
+        _row('m_a2', 4, '间隔回复', card: 'yun'),
+        _row('m_recent', 5, '', card: 'lin', photos: 1),
+      ]);
+      api.singleBubble = true;
+      api.speakers = (_) => ['lin'];
+      await _open(tester, chats, _oak);
+
+      // Build current batch with one photo (quoting m_old_q) and one unlabeled sticker.
+      final turn = chats.messagesFor(_oak);
+      expect(turn.map((m) => m.id), containsAll(['m_old_q', 'm_recent']));
+      bool? sent;
+      unawaited(
+        chats
+            .send(
+              _oak,
+              LunaOutgoingMessage(
+                text: '看看这几张',
+                photos: [LunaPickedPhoto(path: pCurrent.path, name: 'cur.png')],
+                replyToMessageId: 'm_old_q',
+              ),
+            )
+            .then((ok) => sent = ok),
+      );
+      await pumpUntilIo(tester, () => sent != null);
+      expect(sent, isTrue);
+      bool? stickerSent;
+      final sticker = StickerDto(
+        stickerId: 'stk_group_1',
+        filePath: pSticker.path,
+        thumbPath: pSticker.path,
+        mimeType: 'image/png',
+        isAnimated: false,
+        width: 1,
+        height: 1,
+        sha256: 'group-sticker-hash',
+        sortOrder: 0,
+        createdAtMs: _int64(_now),
+      );
+      unawaited(
+        chats
+            .send(
+              _oak,
+              const LunaOutgoingMessage(text: ''),
+              sticker: sticker,
+            )
+            .then((ok) => stickerSent = ok),
+      );
+      await pumpUntilIo(tester, () => stickerSent != null);
+      expect(stickerSent, isTrue);
+      await _advance(tester, () => api.preparedPhotos.isNotEmpty);
+      final currentPhotos = api.preparedPhotos.single;
+      final currentId = api
+          .history(_oak)
+          .firstWhere((r) => r.content == '看看这几张')
+          .messageId;
+      final stickerId = api
+          .history(_oak)
+          .firstWhere((r) => r.sticker?.stickerId == 'stk_group_1')
+          .messageId;
+      expect(
+        currentPhotos.map((img) => (img.sourceMessageId, img.isSticker)),
+        [
+          (currentId, false),
+          (stickerId, true),
+          ('m_old_q', false),
+          ('m_recent', false),
+        ],
+      );
+      await _advance(tester, () => api.committed.length == 1);
       await pumpUntilIo(tester, () => api.observations.isNotEmpty);
       await _snapshot(tester, _oak);
     },

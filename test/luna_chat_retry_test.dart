@@ -459,10 +459,19 @@ void main() {
     await _send(tester, '然后呢');
     await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
     final context = fixture.calls.single.messages;
-    expect(context.map((m) => m.content).join(), contains('[通话] 测试我什么？'));
-    expect(context.map((m) => m.content).join(), isNot(contains('通话时长')));
+    final contextBubbles = context
+        .expand((m) => m.bubbles ?? const <ChatBubbleInput>[])
+        .toList();
     expect(
-      context.expand((m) => m.replyTargets ?? const []).map((t) => t.messageId),
+      contextBubbles.any(
+        (b) => b.kind == ChatBubbleKind.call && b.text == '测试我什么？',
+      ),
+      isTrue,
+    );
+    expect(contextBubbles.any((b) => b.text.contains('[通话]')), isFalse);
+    expect(contextBubbles.any((b) => b.text.contains('通话时长')), isFalse);
+    expect(
+      contextBubbles.where((b) => b.isCurrentTurn).map((b) => b.messageId),
       [engine.conversationEntryMessageId],
     );
     fixture.calls.single.result.complete(_reply(['继续']));
@@ -699,18 +708,34 @@ void main() {
     await tester.pump(_mergeWindow);
     await pumpUntilIo(tester, () => fixture.calls.isNotEmpty);
     final user = fixture.calls.single.messages.last;
-    expect(user.images, hasLength(5));
+    expect(user.content, isEmpty);
+    expect(user.images, isEmpty);
+    final bubbles = user.bubbles!;
+    expect(bubbles, hasLength(5));
+    expect(bubbles.expand((b) => b.images), hasLength(5));
     expect(
-      user.images.every(
-        (image) =>
-            image.mimeType == 'image/png' &&
-            image.base64Data == png &&
-            image.isSticker == true,
+      bubbles
+          .expand((b) => b.images)
+          .every(
+            (image) =>
+                image.mimeType == 'image/png' &&
+                image.base64Data == png &&
+                image.isSticker == true &&
+                image.sourceMessageId != null,
+          ),
+      isTrue,
+    );
+    expect(
+      bubbles.every(
+        (b) =>
+            b.text.isEmpty &&
+            b.stickerCaption == '' &&
+            b.kind == ChatBubbleKind.normal &&
+            b.isCurrentTurn &&
+            b.messageId != null,
       ),
       isTrue,
     );
-    expect(user.content.split('\n'), List.filled(5, '[表情包]'));
-    expect(user.replyTargets, hasLength(5));
     fixture.calls.single.result.complete(_reply(['收到表情包']));
     await _finishMotion(tester);
     expect(engine.visibleMessagesForCard(card).last.text, '收到表情包');
@@ -1021,7 +1046,10 @@ void main() {
       await tick(900);
       await tick(1400);
       final call = fixture.calls.last;
-      expect(call.messages.map((m) => m.content), ['数吧', '一\n二', '等一下']);
+      expect(
+        call.messages.map((m) => m.bubbles!.map((b) => b.text).join('\n')),
+        ['数吧', '一\n二', '等一下'],
+      );
       expect(call.interactionContext.shortFollowup, isNull);
       expect(call.systemPromptOverride, isNotNull);
       call.result.complete(_reply(['好']));
@@ -1096,7 +1124,22 @@ void main() {
       isTrue,
     );
     await _waitFor(() => fixture.calls.isNotEmpty);
-    expect(fixture.calls.single.messages.last.replyQuotes!.single.text, '内容1');
+    expect(
+      fixture.calls.single.messages.last.bubbles!.single.replyQuote!.text,
+      '内容1',
+    );
+    expect(
+      fixture
+          .calls
+          .single
+          .messages
+          .last
+          .bubbles!
+          .single
+          .replyQuote!
+          .targetMessageId,
+      'msg_1',
+    );
     expect(
       fixture.retainedStarts.single,
       greaterThanOrEqualTo(count - LunaPrivateChatStorage.pageSize),
@@ -1197,12 +1240,26 @@ void main() {
       );
       await _waitFor(() => fixture.calls.isNotEmpty);
       final sent = fixture.calls.single.messages;
-      expect(sent.first.content, '内容300');
-      expect(sent[1].content, '内容301');
-      expect(sent[2].content, '[语音] 内容302');
+      expect(sent.first.bubbles!.single.text, '内容300');
+      expect(sent[1].bubbles!.single.text, '内容301');
+      expect(sent[1].bubbles!.single.kind, ChatBubbleKind.voice);
+      expect(sent[2].bubbles!.single.text, '内容302');
+      expect(sent[2].bubbles!.single.kind, ChatBubbleKind.voice);
       expect(fixture.retainedStarts.single, 300);
-      expect(sent.expand((m) => m.replyQuotes ?? const []).single.text, '内容1');
-      expect(sent.map((m) => m.content).join(' '), isNot(contains('内容407')));
+      final singleQuote = sent
+          .expand((m) => m.bubbles ?? const <ChatBubbleInput>[])
+          .map((b) => b.replyQuote)
+          .nonNulls
+          .single;
+      expect(singleQuote.text, '内容1');
+      expect(singleQuote.targetMessageId, 'msg_1');
+      expect(
+        sent
+            .expand((m) => m.bubbles ?? const <ChatBubbleInput>[])
+            .map((b) => b.text)
+            .join(' '),
+        isNot(contains('内容407')),
+      );
       expect(engine.visibleMessagesForCard(card).first.id, 'msg_407');
       expect(db.pageReads.length, reads + 1);
       fixture.calls.single.result.complete(
@@ -1751,7 +1808,10 @@ void main() {
     expect(find.textContaining('private fixture marker'), findsNothing);
     await _send(tester, '随后发送的用户消息');
     expect(fixture.calls, hasLength(2));
-    expect(fixture.calls[1].messages.single.content, '随后发送的用户消息');
+    expect(
+      fixture.calls[1].messages.single.bubbles!.single.text,
+      '随后发送的用户消息',
+    );
     final secondTime = fixture.calls[1].timeContext!;
     expect(secondTime.isFirstTurn, isFalse);
     expect(secondTime.previousMessageAt, firstTime.currentMessageAt);
@@ -1765,7 +1825,10 @@ void main() {
     staleTap();
     await tester.pump();
     expect(fixture.calls, hasLength(3));
-    expect(fixture.calls[2].messages.single.content, '较早的用户消息');
+    expect(
+      fixture.calls[2].messages.single.bubbles!.single.text,
+      '较早的用户消息',
+    );
     expect(fixture.calls[2].timeContext, firstTime);
     expect(_retry('msg_1'), findsNothing);
     expect(find.text('较早的用户消息'), findsOneWidget);
@@ -1839,24 +1902,22 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1));
       expect(fixture.calls, hasLength(2));
       final replacement = fixture.calls.last;
-      expect(replacement.messages.single.content, '先说这句\n还想补一句');
+      final mergedBubbles = replacement.messages.single.bubbles!;
+      expect(mergedBubbles.map((b) => b.text), ['先说这句', '还想补一句']);
+      expect(mergedBubbles.map((b) => b.messageId), ['msg_1', 'msg_2']);
       expect(
-        replacement.messages.single.replyTargets!.map(
-          (target) => target.messageId,
-        ),
-        ['msg_1', 'msg_2'],
+        mergedBubbles.every((b) => b.isCurrentTurn && b.batchId == 'msg_2'),
+        isTrue,
       );
-      final bubbleTimes = replacement.messages.single.messageTimes!;
-      expect(bubbleTimes.map((stamp) => stamp.afterBytes), [12, 28]);
       expect(
-        bubbleTimes.map(
-          (stamp) => DateTime.parse(stamp.sentAt!).millisecondsSinceEpoch,
+        mergedBubbles.map(
+          (b) => DateTime.parse(b.sentAt!).millisecondsSinceEpoch,
         ),
         _feedMessages(tester).map((message) => message.sentAtMs),
       );
       expect(
         replacement.timeContext!.currentMessageAt,
-        bubbleTimes.first.sentAt,
+        mergedBubbles.first.sentAt,
       );
       expect(replacement.timeContext!.currentUserText, '先说这句\n还想补一句');
       expect(replacement.timeContext!.isFirstTurn, isTrue);
@@ -1924,7 +1985,10 @@ void main() {
 
       await _send(tester, '正文前的插话');
       expect(fixture.calls, hasLength(2));
-      expect(fixture.calls.last.messages.single.content, '旧轮的用户消息\n正文前的插话');
+      expect(
+        fixture.calls.last.messages.single.bubbles!.map((b) => b.text),
+        ['旧轮的用户消息', '正文前的插话'],
+      );
       fixture.calls.last.result.complete(
         _reply([], status: 429, error: 'rate limited'),
       );
@@ -1957,7 +2021,10 @@ void main() {
         LunaReplyState.pending,
       ]);
       expect(fixture.calls, hasLength(3));
-      expect(fixture.calls.last.messages.single.content, '旧轮的用户消息\n正文前的插话');
+      expect(
+        fixture.calls.last.messages.single.bubbles!.map((b) => b.text),
+        ['旧轮的用户消息', '正文前的插话'],
+      );
       fixture.calls.last.result.complete(_reply(['重试成功'], reactionEmoji: '👍'));
       await _finishMotion(tester);
       expect(_feedMessages(tester).map((message) => message.text), [
@@ -2026,11 +2093,12 @@ void main() {
           'assistant',
           'user',
         ]);
-        expect(queued.messages.map((turn) => turn.content), [
-          '先说一件事',
-          '收到',
-          '我想问周六的事\n下午可以吗',
-        ]);
+        expect(
+          queued.messages.map(
+            (turn) => turn.bubbles!.map((b) => b.text).join('\n'),
+          ),
+          ['先说一件事', '收到', '我想问周六的事\n下午可以吗'],
+        );
         expect(queued.systemPromptOverride, contains('实际发出'));
         queued.result.complete(_reply(['一起回答完了']));
         await _finishMotion(tester);
@@ -2110,11 +2178,12 @@ void main() {
       await pumpUntilIo(tester, () => fixture.calls.length == 2);
       final context = fixture.calls.last.systemPromptOverride;
       expect(context, contains('实际发出'));
-      expect(fixture.calls.last.messages.map((turn) => turn.content), [
-        '前一个问题',
-        '好\n前一个问题的补充',
-        '那周六呢',
-      ]);
+      expect(
+        fixture.calls.last.messages.map(
+          (turn) => turn.bubbles!.map((b) => b.text).join('\n'),
+        ),
+        ['前一个问题', '好\n前一个问题的补充', '那周六呢'],
+      );
       fixture.calls.last.result.complete(_reply([], status: 429));
       await _finishMotion(tester);
       final retryId = _feedMessages(tester)
@@ -2133,7 +2202,10 @@ void main() {
       await tester.tap(_retry(retryId));
       await pumpUntilIo(tester, () => fixture.calls.length == 3);
       expect(fixture.calls.last.systemPromptOverride, context);
-      expect(fixture.calls.last.messages[1].content, '好\n前一个问题的补充');
+      expect(
+        fixture.calls.last.messages[1].bubbles!.map((b) => b.text),
+        ['好', '前一个问题的补充'],
+      );
       fixture.calls.last.result.complete(_reply(['周六见']));
       await _finishMotion(tester);
       expect(
@@ -2170,7 +2242,9 @@ void main() {
         fixture.calls.last.messages
             .where((turn) => turn.role == 'assistant')
             .single
-            .content,
+            .bubbles!
+            .single
+            .text,
         text,
       );
       fixture.calls.last.result.complete(_reply(['好']));
@@ -2521,7 +2595,10 @@ void main() {
 
       await _send(tester, '还想说一句');
       expect(badge, findsNothing);
-      expect(fixture.calls.last.messages.single.content, '晚安\n还想说一句');
+      expect(
+        fixture.calls.last.messages.single.bubbles!.map((b) => b.text),
+        ['晚安', '还想说一句'],
+      );
       expect(fixture.calls.last.interactionContext.singleUserMessageId, isNull);
       fixture.calls.last.result.complete(
         _reply(['合并后才发送'], replyToMessageId: 'msg_1'),
@@ -2590,20 +2667,26 @@ void main() {
       final assistant = fixture.calls.last.messages.singleWhere(
         (turn) => turn.role == 'assistant',
       );
-      expect(assistant.content, '我在呢\n晚上给你留一份\n那就先出门看海');
-      expect(assistant.replyQuotes!.map((quote) => quote.text), [
+      expect(assistant.content, isEmpty);
+      expect(assistant.bubbles!.map((b) => b.text), [
+        '我在呢',
+        '晚上给你留一份',
+        '那就先出门看海',
+      ]);
+      expect(assistant.bubbles!.map((b) => b.replyQuote?.text), [
+        null,
         '晚上吃关东煮',
         '想看海',
       ]);
-      expect(
-        assistant.replyQuotes!.every(
-          (quote) => quote.source == ReplyQuoteSource.user,
-        ),
-        isTrue,
-      );
-      expect(assistant.replyQuotes!.map((quote) => quote.afterBytes), [
-        utf8.encode('我在呢\n晚上给你留一份').length,
-        utf8.encode(assistant.content).length,
+      expect(assistant.bubbles!.map((b) => b.replyQuote?.targetMessageId), [
+        null,
+        sources.last.id,
+        sources.first.id,
+      ]);
+      expect(assistant.bubbles!.map((b) => b.replyQuote?.source), [
+        null,
+        ReplyQuoteSource.user,
+        ReplyQuoteSource.user,
       ]);
       fixture.calls.last.result.complete(_reply(['刚才说的关东煮和看海呀']));
       await _finishMotion(tester);
@@ -2689,7 +2772,7 @@ void main() {
         fixture.calls.last.interactionContext.singleUserMessageId,
         'msg_4',
       );
-      expect(fixture.calls.last.messages.single.replyTargets, hasLength(4));
+      expect(fixture.calls.last.messages.single.bubbles, hasLength(4));
       fixture.calls.last.result.complete(
         _reply([], silentCompletion: true, followupDelay: 3),
       );
@@ -2834,7 +2917,7 @@ void main() {
       expect(fixture.calls, isEmpty);
       await tester.enterText(find.byType(TextField), '');
       await tester.pump();
-      expect(fixture.calls.single.messages.single.content, '第一句');
+      expect(fixture.calls.single.messages.single.bubbles!.single.text, '第一句');
       fixture.calls.single.result.complete(_reply(['好呀！']));
       await _finishMotion(tester);
     },
@@ -2856,7 +2939,10 @@ void main() {
       await tester.enterText(find.byType(TextField), '这句尚未发送');
       expect(fixture.calls, isEmpty);
       await tester.pump(const Duration(milliseconds: 1));
-      expect(fixture.calls.single.messages.single.content, '第一句\n第二句');
+      expect(
+        fixture.calls.single.messages.single.bubbles!.map((b) => b.text),
+        ['第一句', '第二句'],
+      );
       expect(find.text('这句尚未发送'), findsOneWidget);
       fixture.calls.single.result.complete(_reply(['收到！']));
       await _finishMotion(tester);
@@ -2877,10 +2963,12 @@ void main() {
     expect(fixture.calls, isEmpty);
     await _switchToRole(tester, 'other_role');
     await _send(tester, '新对话');
-    expect(fixture.calls.map((call) => call.messages.single.content), [
-      '切换前发送',
-      '新对话',
-    ]);
+    expect(
+      fixture.calls.map(
+        (call) => call.messages.single.bubbles!.single.text,
+      ),
+      ['切换前发送', '新对话'],
+    );
     fixture.calls.first.result.complete(_reply(['前一角色答复']));
     fixture.calls.last.result.complete(_reply(['好！']));
     await _finishMotion(tester);
@@ -2902,7 +2990,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 2199));
     expect(fixture.calls, isEmpty);
     await tester.pump(const Duration(milliseconds: 1));
-    expect(fixture.calls.single.messages.single.content, '合并的第一句\n合并的第二句');
+    expect(
+      fixture.calls.single.messages.single.bubbles!.map((b) => b.text),
+      ['合并的第一句', '合并的第二句'],
+    );
     expect(fixture.calls.single.timeContext!.currentUserText, '合并的第一句\n合并的第二句');
     expect(fixture.calls.single.timeContext!.isFirstTurn, isTrue);
 
@@ -2976,6 +3067,340 @@ void main() {
         (entry) => entry.event == LunaEvent.chatReady,
       );
       expect(withoutCache.detail, isNull);
+    },
+  );
+
+  test(
+    'DM dispatch emits pure authored bubbles with separated metadata and quote targetMessageId',
+    () async {
+      final storage = Directory.systemTemp.createTempSync('luna_pure_bubbles_');
+      LunaChatStorage.storageDirOverride = storage.path;
+      const media = MethodChannel('com.luna.luna/media');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(media, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(media, null);
+        LunaChatStorage.resetForTest();
+        storage.deleteSync(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      const convId = 'chat_1';
+      await seedPrivateHistory(
+        LunaChatHistorySnapshot(
+          conversations: [
+            LunaConversationSummary(
+              id: convId,
+              title: '纯净气泡',
+              characterCardId: card,
+            ),
+          ],
+          messagesByConversation: {
+            convId: const [
+              LunaChatMessage(
+                id: 'sys_1',
+                sender: LunaMessageSender.ai,
+                text: '初遇在雨夜',
+                isSystemEvent: true,
+                sentAtMs: 1000,
+              ),
+              LunaChatMessage(
+                id: 'voice_1',
+                sender: LunaMessageSender.user,
+                text: '早上好',
+                voicePath: 'voice_1.wav',
+                sentAtMs: 2000,
+              ),
+              LunaChatMessage(
+                id: 'call_line',
+                sender: LunaMessageSender.ai,
+                text: '喂听得到吗',
+                callId: 'call_1',
+                sentAtMs: 3000,
+              ),
+              LunaChatMessage(
+                id: 'recalled_voice',
+                sender: LunaMessageSender.ai,
+                voicePath: 'rv.wav',
+                photos: [
+                  LunaPickedPhoto(path: '/missing/rv.jpg', name: 'rv.jpg'),
+                ],
+                recall: (text: '撤回的语音', atMs: 3500),
+                sentAtMs: 3500,
+              ),
+              LunaChatMessage(
+                id: 'recalled_call',
+                sender: LunaMessageSender.ai,
+                callId: 'call_2',
+                photos: [
+                  LunaPickedPhoto(path: '/missing/rc.jpg', name: 'rc.jpg'),
+                ],
+                recall: (text: '撤回的通话', atMs: 3600),
+                sentAtMs: 3600,
+              ),
+              LunaChatMessage(
+                id: 'snap_1',
+                sender: LunaMessageSender.ai,
+                text: '给你看记录',
+                snapshotIds: ['voice_1', 'call_line'],
+                sentAtMs: 4000,
+              ),
+              LunaChatMessage(
+                id: 'stk_1',
+                sender: LunaMessageSender.user,
+                sticker: LunaStickerAttachment(
+                  filePath: '/missing/s.png',
+                  thumbPath: '/missing/s.thumb.png',
+                  isAnimated: false,
+                  width: 64,
+                  height: 64,
+                  description: '猫咪点头',
+                ),
+                sentAtMs: 5000,
+              ),
+              LunaChatMessage(
+                id: 'photo_1',
+                sender: LunaMessageSender.user,
+                photos: [
+                  LunaPickedPhoto(path: '/missing/p.jpg', name: 'p.jpg'),
+                ],
+                sentAtMs: 6000,
+              ),
+            ],
+          },
+          activeConversationId: convId,
+          conversationSeq: 1,
+          messageSeq: 6,
+        ),
+      );
+      final fixture = _ChatFixture();
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
+      addTearDown(engine.dispose);
+      await engine.enterRoleChat(card);
+      expect(
+        engine.sendMessage(
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '看到了', photos: []),
+          photos: const [],
+          quoteId: 'stk_1',
+        ),
+        isTrue,
+      );
+      await _waitFor(() => fixture.calls.isNotEmpty);
+      final turns = fixture.calls.single.messages;
+      expect(turns.every((t) => t.content.isEmpty && t.images.isEmpty), isTrue);
+      final bubbles = turns.expand((t) => t.bubbles!).toList();
+      final byId = {for (final b in bubbles) b.messageId: b};
+
+      expect(byId['sys_1']!.kind, ChatBubbleKind.systemEvent);
+      expect(byId['sys_1']!.text, '初遇在雨夜');
+      expect(byId['voice_1']!.kind, ChatBubbleKind.voice);
+      expect(byId['voice_1']!.text, '早上好');
+      expect(byId['call_line']!.kind, ChatBubbleKind.call);
+      expect(byId['call_line']!.text, '喂听得到吗');
+      expect(byId['recalled_voice']!.kind, ChatBubbleKind.recalled);
+      expect(byId['recalled_call']!.kind, ChatBubbleKind.recalled);
+      expect(byId['snap_1']!.kind, ChatBubbleKind.normal);
+      expect(byId['snap_1']!.hasSnapshot, isTrue);
+      expect(byId['snap_1']!.text, '给你看记录');
+      expect(byId['stk_1']!.kind, ChatBubbleKind.normal);
+      expect(byId['stk_1']!.text, isEmpty);
+      expect(byId['stk_1']!.stickerCaption, '猫咪点头');
+      expect(byId['photo_1']!.kind, ChatBubbleKind.normal);
+      expect(byId['photo_1']!.text, isEmpty);
+      expect(byId['photo_1']!.hasUnencodedPhoto, isTrue);
+      expect(byId['photo_1']!.images, isEmpty);
+
+      final current = bubbles.last;
+      expect(current.text, '看到了');
+      expect(current.isCurrentTurn, isTrue);
+      expect(current.batchId, current.messageId);
+      expect(current.replyQuote!.targetMessageId, 'stk_1');
+      expect(current.replyQuote!.source, ReplyQuoteSource.user);
+      expect(byId['stk_1']!.isCurrentTurn, isFalse);
+      fixture.calls.single.result.complete(_reply(['嗯嗯']));
+    },
+  );
+
+  test(
+    'DM prioritizes quoted historical photo ahead of newer photos within 16 MiB budget',
+    () async {
+      final storage = Directory.systemTemp.createTempSync('luna_quoted_photo_');
+      LunaChatStorage.storageDirOverride = storage.path;
+      const media = MethodChannel('com.luna.luna/media');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final encodeOrder = <String>[];
+      final tenMib = 'A' * (10 * 1024 * 1024);
+      messenger.setMockMethodCallHandler(media, (call) async {
+        if (call.method == 'encodePhotoForVision') {
+          final path = call.arguments['path'] as String;
+          encodeOrder.add(path);
+          return {'mimeType': 'image/jpeg', 'base64': tenMib};
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(media, null);
+        LunaChatStorage.resetForTest();
+        storage.deleteSync(recursive: true);
+      });
+      final card = LunaRustBridge.activeCharacterCard.id;
+      const convId = 'chat_1';
+      await seedPrivateHistory(
+        LunaChatHistorySnapshot(
+          conversations: [
+            LunaConversationSummary(
+              id: convId,
+              title: '引用保活',
+              characterCardId: card,
+            ),
+          ],
+          messagesByConversation: const {
+            convId: [
+              LunaChatMessage(
+                id: 'old_photo',
+                sender: LunaMessageSender.user,
+                photos: [
+                  LunaPickedPhoto(path: '/quoted.jpg', name: 'quoted.jpg'),
+                ],
+                sentAtMs: 1000,
+              ),
+              LunaChatMessage(
+                id: 'a1',
+                sender: LunaMessageSender.ai,
+                text: '第一张收到',
+                sentAtMs: 2000,
+              ),
+              LunaChatMessage(
+                id: 'new_photo',
+                sender: LunaMessageSender.user,
+                photos: [
+                  LunaPickedPhoto(path: '/newer.jpg', name: 'newer.jpg'),
+                ],
+                sentAtMs: 3000,
+              ),
+              LunaChatMessage(
+                id: 'a2',
+                sender: LunaMessageSender.ai,
+                text: '第二张收到',
+                sentAtMs: 4000,
+              ),
+            ],
+          },
+          activeConversationId: convId,
+          conversationSeq: 1,
+          messageSeq: 4,
+        ),
+      );
+      final fixture = _ChatFixture();
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
+      addTearDown(engine.dispose);
+      await engine.enterRoleChat(card);
+      expect(
+        engine.sendMessage(
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '看最早那张', photos: []),
+          photos: const [],
+          quoteId: 'old_photo',
+        ),
+        isTrue,
+      );
+      await _waitFor(() => fixture.calls.isNotEmpty);
+      expect(encodeOrder, ['/quoted.jpg', '/newer.jpg']);
+      final byId = {
+        for (final b in fixture.calls.single.messages.expand((t) => t.bubbles!))
+          b.messageId: b,
+      };
+      expect(byId['old_photo']!.images, hasLength(1));
+      expect(byId['old_photo']!.images.single.sourceMessageId, 'old_photo');
+      expect(byId['old_photo']!.hasUnencodedPhoto, isFalse);
+      expect(byId['new_photo']!.images, isEmpty);
+      expect(byId['new_photo']!.hasUnencodedPhoto, isTrue);
+      fixture.calls.single.result.complete(_reply(['看到了']));
+    },
+  );
+
+  test(
+    'old unanswered GIF request does not pollute current turn userAskedForGif',
+    () async {
+      final storage = Directory.systemTemp.createTempSync('luna_gif_isolate_');
+      LunaChatStorage.storageDirOverride = storage.path;
+      final card = LunaRustBridge.activeCharacterCard.id;
+      final imageConfig = LunaRustBridge.imageModelFor(card);
+      final originalImageConfig = imageConfig.value;
+      imageConfig.value = const ImageProviderConfigDto(
+        protocol: ImageApiProtocol.openAiImages,
+        baseUrl: 'http://127.0.0.1:8888/v1',
+        primaryModel: 'fixture',
+        models: [],
+        quality: ImageQuality.auto,
+        hasApiKey: false,
+        apiKeyPreview: '',
+        inheritsTextApiKey: false,
+      );
+      final imageFixture = _ImageFixture();
+      final resetImage = LunaRustBridge.useMockMemoryApi(imageFixture);
+      addTearDown(() {
+        resetImage();
+        imageConfig.value = originalImageConfig;
+        LunaChatStorage.resetForTest();
+        storage.deleteSync(recursive: true);
+      });
+      const convId = 'chat_1';
+      await seedPrivateHistory(
+        LunaChatHistorySnapshot(
+          conversations: [
+            LunaConversationSummary(
+              id: convId,
+              title: '隔离',
+              characterCardId: card,
+            ),
+          ],
+          messagesByConversation: const {
+            convId: [
+              LunaChatMessage(
+                id: 'old_unanswered',
+                sender: LunaMessageSender.user,
+                text: '给我画一张动图',
+                replyTurnId: 'old_batch',
+                sentAtMs: 1000,
+              ),
+            ],
+          },
+          activeConversationId: convId,
+          conversationSeq: 1,
+          messageSeq: 1,
+        ),
+      );
+      final fixture = _ChatFixture();
+      final engine = LunaChatEngine(chatCompletion: fixture.complete);
+      addTearDown(engine.dispose);
+      await engine.enterRoleChat(card);
+      expect(
+        engine.sendMessage(
+          cardId: card,
+          scope: engine.composerScopeForCard(card),
+          message: const LunaOutgoingMessage(text: '今天天气不错', photos: []),
+          photos: const [],
+          quoteId: null,
+        ),
+        isTrue,
+      );
+      await _waitFor(() => fixture.calls.isNotEmpty);
+      final call = fixture.calls.single;
+      final bubbles = call.messages.single.bubbles!;
+      expect(bubbles.map((b) => b.messageId), ['old_unanswered', 'msg_2']);
+      expect(bubbles.map((b) => b.isCurrentTurn), [false, true]);
+      expect(bubbles.map((b) => b.batchId), [null, 'msg_2']);
+      expect(call.timeContext!.currentUserText, '今天天气不错');
+      call.result.complete(_reply(['嗯，风很舒服']));
+      await _waitFor(
+        () => engine.visibleMessagesForCard(card).last.text == '嗯，风很舒服',
+      );
+      expect(imageFixture.requestedCardId, isNull);
     },
   );
 }

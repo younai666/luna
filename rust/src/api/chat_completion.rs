@@ -25,6 +25,8 @@ mod ai_reply_quote;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod directives;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
+pub(crate) mod message_flow;
+#[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod openai_stream;
 mod protocol;
 mod recall;
@@ -102,7 +104,7 @@ static LAST_STICKER_READY: std::sync::atomic::AtomicBool =
 
 fn within_image_budget(messages: &[ChatTurnInput]) -> bool {
     let mut remaining = MAX_REQUEST_BASE64_BYTES;
-    for image in messages.iter().flat_map(|turn| &turn.images) {
+    for image in messages.iter().flat_map(message_flow::turn_images) {
         let Some(bytes_left) = remaining.checked_sub(image.base64_data.len()) else {
             return false;
         };
@@ -124,6 +126,72 @@ pub struct ChatImageInput {
     pub file_path: Option<String>,
     #[serde(default)]
     pub is_sticker: Option<bool>,
+    /// Original message ID that owns this image (used for group photo attribution & fallbacks).
+    #[serde(default)]
+    pub source_message_id: Option<String>,
+}
+
+/// Semantic kind of a single chat bubble, separating decorators from pure authored text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(from = "String")]
+pub enum ChatBubbleKind {
+    #[default]
+    Normal,
+    Voice,
+    Call,
+    SystemEvent,
+    Recalled,
+    SyntheticTrigger,
+}
+
+impl From<String> for ChatBubbleKind {
+    fn from(raw: String) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "voice" => Self::Voice,
+            "call" => Self::Call,
+            "system_event" | "systemevent" => Self::SystemEvent,
+            "recalled" => Self::Recalled,
+            "synthetic_trigger" | "synthetictrigger" => Self::SyntheticTrigger,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// Single structured dialogue bubble with pure authored text and separated metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ChatBubbleInput {
+    /// Pure authored text (no `[语音]`, `[通话]`, `[表情包]`, `[附图#N]`, or `[聊天截图]`).
+    pub text: String,
+    pub message_id: Option<String>,
+    /// RFC 3339 local send time. Legacy or synthetic bubbles may be undated.
+    pub sent_at: Option<String>,
+    pub kind: ChatBubbleKind,
+    /// Sender batch identifier (DM `replyTurnId`) to detect cross-batch mixed tails.
+    pub batch_id: Option<String>,
+    /// True only for bubbles in the active user send batch (NEVER read when rendering history).
+    pub is_current_turn: bool,
+    pub images: Vec<ChatImageInput>,
+    pub reply_quote: Option<ReplyQuoteInput>,
+    /// Sticker description/caption stored separately from `text`.
+    pub sticker_caption: Option<String>,
+    /// Optional photo description/caption stored separately from `text` (used by group chat).
+    pub photo_caption: Option<String>,
+    pub has_snapshot: bool,
+    /// True for a photo-only bubble whose pixels were evicted by the 6-image / 16 MiB budget.
+    pub has_unencoded_photo: bool,
+    /// Group speaker display name (`None` in DM).
+    pub sender_name: Option<String>,
+    /// True for group messages authored by another AI member (`wire_role == "user"`, not human).
+    pub is_peer: Option<bool>,
+    /// Group display names explicitly addressed (`@who`) in this bubble.
+    pub addressed_names: Option<Vec<String>>,
+    /// True when this group bubble mentions `@所有人`.
+    pub is_mention_all: bool,
+    /// Optional pre-formatted local date (`YYYY-MM-DD`) for group bubbles.
+    pub local_date: Option<String>,
+    /// Optional pre-formatted local clock (`HH:MM`) for group bubbles.
+    pub local_hhmm: Option<String>,
 }
 
 /// Single dialogue turn forwarded into live LLM completion.
@@ -138,6 +206,9 @@ pub struct ChatTurnInput {
     pub reply_targets: Option<Vec<ReplyTargetInput>>,
     /// Bubble times in conversation order, including the first and last coalesced bubbles.
     pub message_times: Option<Vec<ChatMessageTimeInput>>,
+    /// Structured bubbles. When `None`, the canonical IR normalizes legacy `content`/offset fields.
+    #[serde(default)]
+    pub bubbles: Option<Vec<ChatBubbleInput>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -148,6 +219,7 @@ pub struct ChatMessageTimeInput {
     pub sent_at: Option<String>,
 }
 
+#[cfg(test)]
 fn recent_memory_messages(turns: &[ChatTurnInput]) -> Vec<(&str, Option<MessageTime>)> {
     let mut messages = Vec::with_capacity(RECENT_QUERY_MESSAGES);
     if turns.last().is_none_or(|turn| turn.role != "user") {
@@ -157,6 +229,32 @@ fn recent_memory_messages(turns: &[ChatTurnInput]) -> Vec<(&str, Option<MessageT
         let capacity = RECENT_QUERY_MESSAGES - messages.len();
         if capacity == 0 {
             break;
+        }
+        if let Some(bubbles) = &turn.bubbles {
+            if bubbles.iter().all(|b| b.kind == ChatBubbleKind::SyntheticTrigger)
+                && turn == turns.last().unwrap()
+            {
+                return messages;
+            }
+            for bubble in bubbles.iter().rev() {
+                if messages.len() >= RECENT_QUERY_MESSAGES {
+                    break;
+                }
+                if matches!(
+                    bubble.kind,
+                    ChatBubbleKind::SystemEvent
+                        | ChatBubbleKind::SyntheticTrigger
+                        | ChatBubbleKind::Recalled
+                ) {
+                    continue;
+                }
+                let text = bubble.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                messages.push((text, parse_message_time(bubble.sent_at.as_deref())));
+            }
+            continue;
         }
         if let Some(times) = &turn.message_times {
             for (index, bubble) in times.iter().enumerate().rev() {
@@ -229,11 +327,18 @@ pub enum ReplyQuoteSource {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct ReplyQuoteInput {
     /// UTF-8 byte offset just after the user bubble in the coalesced turn.
+    #[serde(default)]
     pub after_bytes: u32,
     pub source: ReplyQuoteSource,
     pub text: String,
     #[serde(default)]
     pub image_count: u32,
+    /// Original message ID referenced by this reply quote (used for vision retention & group attribution).
+    #[serde(default)]
+    pub target_message_id: Option<String>,
+    /// Optional quoted speaker display name for group chat (used for off-window quotes).
+    #[serde(default)]
+    pub speaker_name: Option<String>,
 }
 
 /// Silent autonomous image / img2img / animated GIF directive extracted from
@@ -475,8 +580,7 @@ pub(crate) async fn complete_chat_internal(
     }
     let mut clean_turns: Vec<ChatTurnInput> =
         messages.into_iter().map(sanitize_chat_turn).collect();
-    let has_content =
-        |turn: &ChatTurnInput| !turn.content.trim().is_empty() || !turn.images.is_empty();
+    let has_content = message_flow::turn_has_content;
     // A discarded current turn must not move its time note onto an older turn.
     let time_context = time_context.as_ref().filter(|_| {
         clean_turns
@@ -524,20 +628,26 @@ pub(crate) async fn complete_chat_internal(
             .unwrap_or_default();
     let allow_recall = followup.is_none() && clean_turns
         .last()
-        .is_some_and(|turn| turn.role == "user" && turn.images.is_empty())
+        .is_some_and(|turn| turn.role == "user" && !message_flow::turn_has_images(turn))
         && interaction_roll.is_some_and(|roll| recall::window_open(&interaction_context, roll));
 
-    let today = device_time
-        .as_ref()
-        .map_or_else(current_date_ymd, |(_, time)| time.date_naive().to_string());
-    let query = time_context
-        .map(|context| context.current_user_text.as_str())
-        .or_else(|| {
+    let canonical = message_flow::normalize_dm_turns(&clean_turns);
+    let current_text_owned = message_flow::current_turn_user_text(&canonical);
+    let query_fallback_owned = (current_text_owned.is_none() && time_context.is_none())
+        .then(|| {
             clean_turns
                 .last()
                 .filter(|turn| turn.role == "user")
-                .map(|turn| turn.content.as_str())
+                .map(|turn| message_flow::turn_plain_text(turn).into_owned())
         })
+        .flatten();
+    let today = device_time
+        .as_ref()
+        .map_or_else(current_date_ymd, |(_, time)| time.date_naive().to_string());
+    let query = current_text_owned
+        .as_deref()
+        .or_else(|| time_context.map(|context| context.current_user_text.as_str()))
+        .or(query_fallback_owned.as_deref())
         .unwrap_or_default();
     let plain_query = crate::stickers::without_captions(query);
     let query = plain_query.trim();
@@ -547,7 +657,7 @@ pub(crate) async fn complete_chat_internal(
     let forget_request = ForgetTarget::from_request(query);
     let remember_request = forget_request.is_none() && asks_to_remember(query);
     let current_stickers = interaction_context.current_stickers.as_deref().unwrap_or_default();
-    let has_images = clean_turns.last().is_some_and(|turn| !turn.images.is_empty());
+    let has_images = clean_turns.last().is_some_and(message_flow::turn_has_images);
     let memory_command = forget_request.is_some() || remember_request;
     let social = followup.is_none() && !memory_command && !history_recall;
     let need_labels = social && should_inject_sticker_labels(
@@ -578,9 +688,18 @@ pub(crate) async fn complete_chat_internal(
     let deadline = Instant::now() + MEMORY_READ_BUDGET;
     let sticker_input = need_labels.then(|| {
         // A caption may guide a visual reply, but it isn't the user's utterance for memory.
-        let cue = clean_turns.last()
-            .filter(|turn| turn.role == "user" && !current_stickers.is_empty())
-            .map_or(query, |turn| turn.content.as_str());
+        let cue = if !current_stickers.is_empty() {
+            message_flow::current_sticker_cue(&canonical)
+                .or_else(|| {
+                    clean_turns
+                        .last()
+                        .filter(|turn| turn.role == "user")
+                        .map(|turn| turn.content.clone())
+                })
+                .unwrap_or_else(|| query.to_owned())
+        } else {
+            query.to_owned()
+        };
         (
             timeline_card.clone(),
             cue.chars().take(240).collect::<String>(),
@@ -659,7 +778,7 @@ pub(crate) async fn complete_chat_internal(
     let (mut memory, mut memory_unavailable) = if forget_request.is_some() {
         (DialogueContext::default(), false)
     } else {
-        let memory_messages: Vec<_> = recent_memory_messages(&clean_turns)
+        let memory_messages: Vec<_> = message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES)
             .into_iter().map(|(text, time)| (crate::stickers::without_captions(text), time)).collect();
         let recall_query = RecallQuery::new(history_recall, memory_messages.iter().map(|(text, time)| (text.as_ref(), *time)))
             .with_current_text(query, local_offset, source_at);
@@ -749,6 +868,11 @@ pub(crate) async fn complete_chat_internal(
     });
     memory.compact();
     let mut fields = runtime_context(&memory, &quote_catalog, allow_recall, None, time_gap.as_ref());
+    if let Some(boundary) = message_flow::detect_mixed_tail(&canonical) {
+        if let Ok(value) = serde_json::to_value(boundary) {
+            set_section_field(&mut fields, "turn", "current_turn", value);
+        }
+    }
     if let Some(live) = live_timeline_note {
         set_section_field(&mut fields, "status", "live_timeline", live.into());
     }
@@ -1357,10 +1481,12 @@ impl StickerVisionProvider {
             images: vec![ChatImageInput {
                 mime_type: "image/png".into(), base64_data: png_base64, file_path: None,
                 is_sticker: Some(true),
+                source_message_id: None,
             }],
             reply_quotes: None,
             reply_targets: None,
             message_times: None,
+            bubbles: None,
         };
         let chat = self.chat();
         if !chat.accepts_vision() { return Ok(None); }
@@ -1385,10 +1511,12 @@ impl StickerVisionProvider {
                 base64_data: base64_data.into(),
                 file_path: None,
                 is_sticker: None,
+                source_message_id: None,
             }],
             reply_quotes: None,
             reply_targets: None,
             message_times: None,
+            bubbles: None,
         };
         let chat = self.chat();
         if !chat.accepts_vision() {
@@ -1569,44 +1697,55 @@ fn normalize_image_mime(raw: &str) -> String {
     }
 }
 
+fn sanitize_image_input(img: ChatImageInput) -> Option<ChatImageInput> {
+    let mut b64 = img.base64_data;
+    // Canonical payloads from Android have no whitespace. Keep their allocation.
+    if b64.chars().any(char::is_whitespace) {
+        b64.retain(|c| !c.is_whitespace());
+    }
+    if let Some(prefix) = b64.find(";base64,") {
+        b64.drain(..prefix + ";base64,".len());
+    }
+    if b64.is_empty() || b64.len() > MAX_IMAGE_BASE64_CHARS {
+        return None;
+    }
+    Some(ChatImageInput {
+        mime_type: normalize_image_mime(&img.mime_type),
+        base64_data: b64,
+        file_path: None,
+        is_sticker: img.is_sticker,
+        source_message_id: img.source_message_id,
+    })
+}
+
 fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
     let mut clean_images = Vec::with_capacity(turn.images.len().min(MAX_IMAGES_PER_TURN));
-    for img in turn.images.into_iter().take(MAX_IMAGES_PER_TURN) {
-        let mut b64 = img.base64_data;
-        // Canonical payloads from Android have no whitespace. Keep their allocation.
-        if b64.chars().any(char::is_whitespace) {
-            b64.retain(|c| !c.is_whitespace());
+    for img in turn.images {
+        if clean_images.len() == MAX_IMAGES_PER_TURN {
+            break;
         }
-        if let Some(prefix) = b64.find(";base64,") {
-            b64.drain(..prefix + ";base64,".len());
+        if let Some(clean) = sanitize_image_input(img) {
+            clean_images.push(clean);
         }
-        if b64.is_empty() || b64.len() > MAX_IMAGE_BASE64_CHARS {
-            continue;
-        }
-        clean_images.push(ChatImageInput {
-            mime_type: normalize_image_mime(&img.mime_type),
-            base64_data: b64,
-            file_path: None,
-            is_sticker: img.is_sticker,
-        });
     }
-    let (content, message_times, reply_quotes) =
-        if matches!(turn.role.as_str(), "assistant" | "model") {
-            let content = sanitize_assistant_history_content(&turn.content);
-            // Offsets from a legacy or malformed assistant bubble can no longer locate its text.
-            let unchanged = content == turn.content;
-            (
-                content,
-                turn.message_times.filter(|_| unchanged),
-                turn.reply_quotes.filter(|_| unchanged),
-            )
-        } else {
-            (
-                turn.content,
-                turn.message_times,
-                turn.reply_quotes.filter(|_| turn.role == "user"),
-            )
-        };
+    let is_assistant = matches!(turn.role.as_str(), "assistant" | "model");
+    let is_user = turn.role == "user";
+    let (content, message_times, reply_quotes) = if is_assistant {
+        let content = sanitize_assistant_history_content(&turn.content);
+        // Offsets from a legacy or malformed assistant bubble can no longer locate its text.
+        let unchanged = content == turn.content;
+        (
+            content,
+            turn.message_times.filter(|_| unchanged),
+            turn.reply_quotes.filter(|_| unchanged),
+        )
+    } else {
+        (
+            turn.content,
+            turn.message_times,
+            turn.reply_quotes.filter(|_| is_user),
+        )
+    };
     let message_times = message_times.filter(|times| {
         let mut end = 0;
         !times.is_empty()
@@ -1618,7 +1757,33 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
             })
             && end == content.len()
     });
-    let is_user = turn.role == "user";
+    let mut remaining_images = MAX_IMAGES_PER_TURN.saturating_sub(clean_images.len());
+    let bubbles = turn.bubbles.map(|items| {
+        items
+            .into_iter()
+            .map(|mut bubble| {
+                let mut bubble_images =
+                    Vec::with_capacity(bubble.images.len().min(remaining_images));
+                for img in bubble.images {
+                    if bubble_images.len() == remaining_images {
+                        break;
+                    }
+                    if let Some(clean) = sanitize_image_input(img) {
+                        bubble_images.push(clean);
+                    }
+                }
+                remaining_images = remaining_images.saturating_sub(bubble_images.len());
+                bubble.images = bubble_images;
+                if is_assistant && bubble.kind != ChatBubbleKind::Recalled {
+                    bubble.text = sanitize_assistant_history_content(&bubble.text);
+                }
+                if !is_user {
+                    bubble.reply_quote = None;
+                }
+                bubble
+            })
+            .collect()
+    });
     ChatTurnInput {
         role: turn.role,
         content,
@@ -1626,6 +1791,7 @@ fn sanitize_chat_turn(turn: ChatTurnInput) -> ChatTurnInput {
         reply_quotes,
         reply_targets: turn.reply_targets.filter(|_| is_user),
         message_times,
+        bubbles,
     }
 }
 

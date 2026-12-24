@@ -28,6 +28,7 @@ fn incremental_observation_and_archival_keep_the_raw_tail_and_cached_prefix() {
                     reply_targets: None,
                     reply_quotes: None,
                     message_times: None,
+                    bubbles: None,
                 }),
         );
         let at = i64::from(turn) * 10_000 + 2_000;

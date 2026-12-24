@@ -11,6 +11,7 @@ fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnIn
         reply_quotes: None,
         reply_targets: None,
         message_times: None,
+        bubbles: None,
     }
 }
 
@@ -107,6 +108,7 @@ fn memory_uses_the_four_newest_user_bubbles_across_merged_turns() {
         images: vec![],
         message_times: None,
         reply_quotes: None,
+        bubbles: None,
         reply_targets: Some(
             ends.iter()
                 .enumerate()
@@ -157,6 +159,7 @@ fn memory_reads_the_original_times_of_coalesced_user_bubbles() {
         images: Vec::new(),
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         message_times: Some(
             [("旧话题", old), ("旧话题\n我刚回来", resumed), (content, last)]
                 .into_iter()
@@ -879,18 +882,24 @@ fn assistant_quote_history_is_stable_and_redacts_hidden_sources_in_all_protocols
             source: ReplyQuoteSource::User,
             text: "窗边看雪 [约好]".into(),
             image_count: 1,
+            target_message_id: None,
+            speaker_name: None,
         },
         ReplyQuoteInput {
             after_bytes: "第一句\n第二句".len() as u32,
             source: ReplyQuoteSource::Recalled,
             text: "撤回的隐私".into(),
             image_count: 2,
+            target_message_id: None,
+            speaker_name: None,
         },
         ReplyQuoteInput {
             after_bytes: assistant.content.len() as u32,
             source: ReplyQuoteSource::Unavailable,
             text: "不可用的隐私".into(),
             image_count: 3,
+            target_message_id: None,
+            speaker_name: None,
         },
     ]);
     let assistant = sanitize_chat_turn(assistant);
@@ -959,11 +968,13 @@ fn image_budget_is_shared_across_all_turns() {
         base64_data: "a".repeat(MAX_REQUEST_BASE64_BYTES / 2),
         file_path: None,
         is_sticker: None,
+        source_message_id: None,
     };
     let turn = || ChatTurnInput {
         message_times: None,
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         role: "user".into(),
         content: String::new(),
         images: vec![image()],
@@ -1045,6 +1056,7 @@ fn multimodal_payload_builders_encode_images_across_all_three_protocols() {
         message_times: None,
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         role: "user".to_string(),
         content: "图里写了什么？".to_string(),
         images: vec![ChatImageInput {
@@ -1052,6 +1064,7 @@ fn multimodal_payload_builders_encode_images_across_all_three_protocols() {
             base64_data: "data:image/png;base64, iVBORw0KGgo= \n".to_string(),
             file_path: None,
             is_sticker: None,
+            source_message_id: None,
         }],
     });
     assert_eq!(turn.images.len(), 1);
@@ -1089,6 +1102,7 @@ fn multimodal_payload_builders_encode_images_across_all_three_protocols() {
         message_times: None,
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         role: "user".to_string(),
         content: String::new(),
         images: vec![ChatImageInput {
@@ -1096,6 +1110,7 @@ fn multimodal_payload_builders_encode_images_across_all_three_protocols() {
             base64_data: "/9j/4AAQ".to_string(),
             file_path: None,
             is_sticker: None,
+            source_message_id: None,
         }],
     });
     assert_eq!(img_only.images[0].mime_type, "image/jpeg");
@@ -1454,6 +1469,7 @@ fn recent_memory_skips_photo_only_bubbles_and_midnight_crossing_supplies_local_t
         images: Vec::new(),
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         message_times: Some(vec![
             ChatMessageTimeInput {
                 after_bytes: first.len() as u32,
@@ -1552,6 +1568,7 @@ async fn live_e2e_native_dialogue_and_tools() {
                 content: user_text.clone(),
                 images: Vec::new(),
                 reply_quotes: None,
+                bubbles: None,
                 reply_targets: force_stream.then(|| {
                     vec![
                         ReplyTargetInput {
@@ -1727,6 +1744,7 @@ async fn live_e2e_native_dialogue_and_tools() {
         reply_quotes: None,
         reply_targets: None,
         message_times: None,
+        bubbles: None,
     }];
     let group_chat = ChatModel {
         protocol: ApiProtocol::OpenAiCompatible,
@@ -2025,6 +2043,7 @@ fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echo
         images: Vec::new(),
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         message_times: Some(vec![
             ChatMessageTimeInput {
                 after_bytes: "第一条第一行\n第一条第二行".len() as u32,
@@ -2042,6 +2061,7 @@ fn multiline_same_minute_bubbles_insert_explicit_bubble_separator_and_scrub_echo
         images: Vec::new(),
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         message_times: Some(vec![
             ChatMessageTimeInput {
                 after_bytes: "第一条".len() as u32,

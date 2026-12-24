@@ -207,6 +207,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecallDirectiveDto dco_decode_box_autoadd_recall_directive_dto(dynamic raw);
 
   @protected
+  ReplyQuoteInput dco_decode_box_autoadd_reply_quote_input(dynamic raw);
+
+  @protected
   RoleChatBackgroundDto dco_decode_box_autoadd_role_chat_background_dto(
     dynamic raw,
   );
@@ -241,6 +244,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CharacterMemoryVaultDto dco_decode_character_memory_vault_dto(dynamic raw);
+
+  @protected
+  ChatBubbleInput dco_decode_chat_bubble_input(dynamic raw);
+
+  @protected
+  ChatBubbleKind dco_decode_chat_bubble_kind(dynamic raw);
 
   @protected
   ChatImageInput dco_decode_chat_image_input(dynamic raw);
@@ -392,6 +401,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CharacterCardImportDto> dco_decode_list_character_card_import_dto(
     dynamic raw,
   );
+
+  @protected
+  List<ChatBubbleInput> dco_decode_list_chat_bubble_input(dynamic raw);
 
   @protected
   List<ChatImageInput> dco_decode_list_chat_image_input(dynamic raw);
@@ -725,6 +737,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ReplyQuoteInput? dco_decode_opt_box_autoadd_reply_quote_input(dynamic raw);
+
+  @protected
   RoleChatBackgroundDto? dco_decode_opt_box_autoadd_role_chat_background_dto(
     dynamic raw,
   );
@@ -740,6 +755,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<ChatBubbleInput>? dco_decode_opt_list_chat_bubble_input(dynamic raw);
 
   @protected
   List<ChatMessageTimeInput>? dco_decode_opt_list_chat_message_time_input(
@@ -1137,6 +1155,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ReplyQuoteInput sse_decode_box_autoadd_reply_quote_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RoleChatBackgroundDto sse_decode_box_autoadd_role_chat_background_dto(
     SseDeserializer deserializer,
   );
@@ -1181,6 +1204,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CharacterMemoryVaultDto sse_decode_character_memory_vault_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ChatBubbleInput sse_decode_chat_bubble_input(SseDeserializer deserializer);
+
+  @protected
+  ChatBubbleKind sse_decode_chat_bubble_kind(SseDeserializer deserializer);
 
   @protected
   ChatImageInput sse_decode_chat_image_input(SseDeserializer deserializer);
@@ -1372,6 +1401,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CharacterCardImportDto> sse_decode_list_character_card_import_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ChatBubbleInput> sse_decode_list_chat_bubble_input(
     SseDeserializer deserializer,
   );
 
@@ -1795,6 +1829,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ReplyQuoteInput? sse_decode_opt_box_autoadd_reply_quote_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RoleChatBackgroundDto? sse_decode_opt_box_autoadd_role_chat_background_dto(
     SseDeserializer deserializer,
   );
@@ -1814,6 +1853,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<ChatBubbleInput>? sse_decode_opt_list_chat_bubble_input(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ChatMessageTimeInput>? sse_decode_opt_list_chat_message_time_input(
@@ -2334,6 +2378,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_reply_quote_input(
+    ReplyQuoteInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_role_chat_background_dto(
     RoleChatBackgroundDto self,
     SseSerializer serializer,
@@ -2387,6 +2437,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_character_memory_vault_dto(
     CharacterMemoryVaultDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_chat_bubble_input(
+    ChatBubbleInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_chat_bubble_kind(
+    ChatBubbleKind self,
     SseSerializer serializer,
   );
 
@@ -2648,6 +2710,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_character_card_import_dto(
     List<CharacterCardImportDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_chat_bubble_input(
+    List<ChatBubbleInput> self,
     SseSerializer serializer,
   );
 
@@ -3180,6 +3248,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_reply_quote_input(
+    ReplyQuoteInput? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_role_chat_background_dto(
     RoleChatBackgroundDto? self,
     SseSerializer serializer,
@@ -3202,6 +3276,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_chat_bubble_input(
+    List<ChatBubbleInput>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_chat_message_time_input(

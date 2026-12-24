@@ -365,19 +365,28 @@ class _LunaGroupDispatch {
   }
 
   Future<List<ChatImageInput>> _encodePhotos(_GroupTurn turn) async {
-    final candidates = <(LunaPickedPhoto, bool)>[];
+    final candidates =
+        <({LunaPickedPhoto photo, bool isSticker, String sourceMessageId})>[];
     final batchIds = {for (final message in turn.batch) message.id};
     for (final message in turn.batch) {
       if (candidates.length >= 6) break;
       final sticker = message.sticker;
       for (final photo in message.photos) {
         if (candidates.length >= 6) break;
-        candidates.add((photo, false));
+        candidates.add((
+          photo: photo,
+          isSticker: false,
+          sourceMessageId: message.id,
+        ));
       }
       if (candidates.length < 6 &&
           sticker != null &&
           (sticker.description?.trim().isEmpty ?? true)) {
-        candidates.add((sticker.firstFrame, true));
+        candidates.add((
+          photo: sticker.firstFrame,
+          isSticker: true,
+          sourceMessageId: message.id,
+        ));
       }
     }
 
@@ -398,7 +407,11 @@ class _LunaGroupDispatch {
           addedMessageIds.add(quoted.id)) {
         for (final photo in quoted.photos) {
           if (candidates.length >= 6) break;
-          candidates.add((photo, false));
+          candidates.add((
+            photo: photo,
+            isSticker: false,
+            sourceMessageId: quoted.id,
+          ));
         }
       }
     }
@@ -419,14 +432,18 @@ class _LunaGroupDispatch {
       if (!message.hasPhotos || !addedMessageIds.add(message.id)) continue;
       for (final photo in message.photos) {
         if (candidates.length >= 6) break;
-        candidates.add((photo, false));
+        candidates.add((
+          photo: photo,
+          isSticker: false,
+          sourceMessageId: message.id,
+        ));
       }
     }
     if (candidates.isEmpty) return const [];
 
     // Encode cache misses concurrently while preserving exact candidate order.
     final encodedList = await Future.wait([
-      for (final (photo, _) in candidates) _encodePhotoCached(photo),
+      for (final candidate in candidates) _encodePhotoCached(candidate.photo),
     ]);
     if (!current(turn)) return const [];
 
@@ -440,7 +457,8 @@ class _LunaGroupDispatch {
         ChatImageInput(
           mimeType: encoded.mimeType,
           base64Data: encoded.base64Data,
-          isSticker: candidates[i].$2,
+          isSticker: candidates[i].isSticker,
+          sourceMessageId: candidates[i].sourceMessageId,
         ),
       );
     }

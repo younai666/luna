@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+
+use super::message_flow::{normalize_turns, BubbleKind, CanonicalTurn};
 use super::{ChatTurnInput, ReplyQuoteSource};
 use crate::api::web_search::{
     asks_for_weather, contains_detailed_location, currency_code, current_date_ymd,
@@ -154,9 +157,57 @@ const MEME_SUFFIXES: &[&str] = &[
     "是哪里来的",
 ];
 
+fn human_turn_text(turn: &CanonicalTurn<'_>) -> Option<String> {
+    if turn.wire_role != "user" {
+        return None;
+    }
+    let parts: Vec<&str> = turn
+        .bubbles
+        .iter()
+        .filter(|bubble| bubble.source.is_human_authored() && bubble.kind != BubbleKind::Recalled)
+        .map(|bubble| bubble.pure_text.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+fn recent_human_turn_texts<'a>(turns: &'a [CanonicalTurn<'a>], limit: usize) -> Vec<Cow<'a, str>> {
+    turns
+        .iter()
+        .rev()
+        .filter_map(human_turn_text)
+        .take(limit)
+        .map(|text| Cow::Owned(without_captions(&text).into_owned()))
+        .collect()
+}
+
+fn is_weather_followup_canonical(text: &str, turns: &[CanonicalTurn<'_>], place: &str) -> bool {
+    let text = text.trim().trim_end_matches(['?', '？']);
+    matches!(
+        text,
+        "明天呢" | "那明天呢" | "后天呢" | "今晚呢" | "what about tomorrow" | "and tomorrow"
+    ) && turns
+        .iter()
+        .rev()
+        .filter_map(human_turn_text)
+        .nth(1)
+        .and_then(|text| public_weather_place(&text))
+        .is_some_and(|name| name.eq_ignore_ascii_case(place))
+}
+
 pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
-    let (latest, history) = turns.split_last()?;
-    if latest.role != "user" {
+    let canonical = normalize_turns(turns);
+    let (latest_c, history_c) = canonical.split_last()?;
+    let (latest, _history) = turns.split_last()?;
+    if latest_c.wire_role != "user" {
+        return None;
+    }
+    if !latest_c.is_legacy
+        && latest_c
+            .bubbles
+            .iter()
+            .all(|bubble| !bubble.source.is_human_authored() || bubble.kind == BubbleKind::Recalled)
+    {
         return None;
     }
     let authored = without_captions(current);
@@ -196,26 +247,102 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     }
     let command = command.target();
     let meme = clauses(user).rev().find_map(meme_subject);
-    let quote_floor = latest
-        .content
-        .trim_end()
-        .strip_suffix(current.trim_end())
-        .map_or_else(
-            || latest.content.rfind(user).unwrap_or(latest.content.len()),
-            str::len,
-        );
-    let latest_literal = without_captions(&latest.content);
-    let coalesced_history = latest_literal
-        .trim_end()
-        .strip_suffix(user)
-        .unwrap_or_default();
-    let history_literals: Vec<_> = history
-        .iter()
-        .rev()
-        .filter(|turn| turn.role == "user")
-        .map(|turn| without_captions(&turn.content))
-        .collect();
-    let prior: Vec<_> = std::iter::once(coalesced_history.trim_end())
+    let latest_has_images = latest_c.has_wire_images();
+    let (coalesced_history, current_quote_texts): (String, Vec<String>) = if latest_c.is_legacy {
+        let quote_floor = latest
+            .content
+            .trim_end()
+            .strip_suffix(current.trim_end())
+            .map_or_else(
+                || latest.content.rfind(user).unwrap_or(latest.content.len()),
+                str::len,
+            );
+        let latest_literal = without_captions(&latest.content);
+        let prior_in_turn = latest_literal
+            .trim_end()
+            .strip_suffix(user)
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned();
+        let quotes = latest
+            .reply_quotes
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .filter(|quote| {
+                matches!(
+                    quote.source,
+                    ReplyQuoteSource::User | ReplyQuoteSource::Assistant
+                ) && quote.after_bytes as usize >= quote_floor
+            })
+            .map(|quote| quote.text.clone())
+            .collect();
+        (prior_in_turn, quotes)
+    } else {
+        let human_bubbles: Vec<_> = latest_c
+            .bubbles
+            .iter()
+            .filter(|b| b.source.is_human_authored() && b.kind != BubbleKind::Recalled)
+            .collect();
+        let has_current_flag = human_bubbles.iter().any(|b| b.is_current_turn);
+        let (prior_bubbles, current_bubbles): (Vec<_>, Vec<_>) = if has_current_flag {
+            human_bubbles.into_iter().partition(|b| !b.is_current_turn)
+        } else {
+            let mut split = human_bubbles.len();
+            let mut matched = String::new();
+            for idx in (0..human_bubbles.len()).rev() {
+                let piece = human_bubbles[idx].pure_text.trim();
+                if piece.is_empty() {
+                    continue;
+                }
+                let candidate = if matched.is_empty() {
+                    piece.to_owned()
+                } else {
+                    format!("{piece}\n{matched}")
+                };
+                if candidate == user {
+                    matched = candidate;
+                    split = idx;
+                    break;
+                }
+                if user.ends_with(&candidate) {
+                    matched = candidate;
+                    split = idx;
+                } else {
+                    break;
+                }
+            }
+            if matched == user {
+                (human_bubbles[..split].to_vec(), human_bubbles[split..].to_vec())
+            } else if let Some((last_b, rest)) = human_bubbles.split_last() {
+                (rest.to_vec(), vec![*last_b])
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+        let prior_in_turn = prior_bubbles
+            .iter()
+            .map(|b| b.pure_text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let quotes = current_bubbles
+            .iter()
+            .rev()
+            .filter_map(|b| b.reply_quote.as_ref())
+            .filter(|quote| {
+                matches!(
+                    quote.source,
+                    ReplyQuoteSource::User | ReplyQuoteSource::Assistant
+                )
+            })
+            .map(|quote| quote.text.as_ref().to_owned())
+            .collect();
+        (prior_in_turn, quotes)
+    };
+    let history_literals = recent_human_turn_texts(history_c, 6);
+    let prior: Vec<_> = std::iter::once(coalesced_history.as_str())
         .chain(history_literals.iter().map(|text| text.as_ref()))
         .filter(|text| !text.is_empty())
         .take(6)
@@ -236,7 +363,7 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
             })
     });
     if command.is_none() && meme.is_none() && correction.is_none() {
-        if !latest.images.is_empty() || private_search_text(user) {
+        if latest_has_images || private_search_text(user) {
             return None;
         }
         return realtime_target(user)
@@ -266,19 +393,9 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
         .or_else(|| command.filter(|_| detail.is_none()).and_then(subject))
         .or(meme.clone());
     let quoted = || {
-        latest
-            .reply_quotes
-            .as_deref()?
+        current_quote_texts
             .iter()
-            .rev()
-            .find_map(|quote| {
-                (matches!(
-                    quote.source,
-                    ReplyQuoteSource::User | ReplyQuoteSource::Assistant
-                ) && quote.after_bytes as usize >= quote_floor)
-                    .then(|| context_subject(&without_captions(&quote.text)))
-                    .flatten()
-            })
+            .find_map(|text| context_subject(&without_captions(text)))
     };
     let inherited = || {
         let mut referring_to_meme = command.is_some_and(refers_to_meme);
@@ -313,9 +430,9 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
     let Some((target, previous)) = direct
         .or_else(quoted)
         .map(|target| (target, None))
-        .or_else(|| latest.images.is_empty().then(inherited).flatten())
+        .or_else(|| (!latest_has_images).then(inherited).flatten())
     else {
-        return latest.images.is_empty().then_some(Lookup::MissingSubject);
+        return (!latest_has_images).then_some(Lookup::MissingSubject);
     };
     let target = if let Some(detail) = detail {
         format!("{} {detail}", release_entity(&target).unwrap_or(&target))
@@ -358,7 +475,8 @@ pub(super) fn plan(turns: &[ChatTurnInput], current: &str) -> Option<Lookup> {
 
 #[cfg(test)]
 pub(crate) fn query_for_live_test(turns: &[ChatTurnInput]) -> Option<SearchQuery> {
-    match plan(turns, &turns.last()?.content)? {
+    let last = super::message_flow::turn_plain_text(turns.last()?);
+    match plan(turns, &last)? {
         Lookup::Explicit(query) | Lookup::Automatic(query) => Some(query),
         Lookup::Article(_) | Lookup::MissingSubject => None,
     }
@@ -391,13 +509,8 @@ pub(super) fn from_directive(
     }
     let platform = find_platform(raw);
     let target = subject(raw)?;
-    let recent: Vec<_> = turns
-        .iter()
-        .rev()
-        .filter(|turn| turn.role == "user")
-        .take(6)
-        .map(|turn| without_captions(&turn.content))
-        .collect();
+    let canonical = normalize_turns(turns);
+    let recent = recent_human_turn_texts(&canonical, 6);
     let memory_sources: Vec<_> = memory
         .observations
         .iter()
@@ -412,7 +525,7 @@ pub(super) fn from_directive(
         let sources = std::iter::once(current)
             .chain(recent.iter().map(|text| text.as_ref()))
             .chain(memory_sources.iter().map(|text| text.as_ref()));
-        if !(weather_question(current) || is_weather_followup(current, turns, &place))
+        if !(weather_question(current) || is_weather_followup_canonical(current, &canonical, &place))
             || !sources
                 .filter(|source| {
                     !asks_about_chat(source)
@@ -718,13 +831,8 @@ pub(super) fn from_web_search_tool_with_taint(
         // Authorize the public city from user dialogue, non-private memory, or
         // Round-1 `memory_search` results (strictly normalized to `<city> 天气`).
         // Never from the character's fictional persona/impression.
-        let recent: Vec<_> = turns
-            .iter()
-            .rev()
-            .filter(|turn| turn.role == "user")
-            .take(6)
-            .map(|turn| without_captions(&turn.content))
-            .collect();
+        let canonical = normalize_turns(turns);
+        let recent = recent_human_turn_texts(&canonical, 6);
         let memory_sources: Vec<_> = memory
             .observations
             .iter()
@@ -912,15 +1020,10 @@ pub(super) fn from_read_url_tool(
         (url.scheme().to_ascii_lowercase(), host, url.port_or_known_default(), path, query)
     };
     let target_key = normalize_for_match(parsed.clone());
+    let canonical = normalize_turns(turns);
+    let recent = recent_human_turn_texts(&canonical, 6);
     let user_provided = std::iter::once(current)
-        .chain(
-            turns
-                .iter()
-                .rev()
-                .filter(|turn| turn.role == "user")
-                .take(6)
-                .map(|turn| turn.content.as_str()),
-        )
+        .chain(recent.iter().map(|text| text.as_ref()))
         .any(|text| {
             let clean = without_captions(text);
             clean.split_whitespace().any(|token| {
@@ -1571,7 +1674,7 @@ use subject::{
     clean_fallback_search_query, compact_topic, context_subject, private_search_text, subject,
 };
 mod intent;
-use intent::{realtime_target, reference_target, named_technical_subject, release_entity, news_entity, mentions, names_place, weather_question, identifies_public_entity, is_weather_followup, asks_for_public_fact};
+use intent::{realtime_target, reference_target, named_technical_subject, release_entity, news_entity, mentions, names_place, weather_question, identifies_public_entity, asks_for_public_fact};
 
 #[cfg(test)]
 mod tests;

@@ -10,15 +10,15 @@ use zeroize::Zeroizing;
 
 use super::{
     ai_reply_quote::ReplyTargets,
-    directives::{history_time_note, local_time_note, CHAT_SEPARATOR_GAP},
+    directives::local_time_note,
+    message_flow,
     openai_stream::{OpenAiStream, StreamError},
-    reply_quote, ChatTurnInput,
+    ChatTurnInput,
 };
 use crate::api::provider_config::{
     is_html_content_type, upstream_status_message, ApiProtocol, ReasoningEffort,
     MAX_ERROR_RESPONSE_BYTES, MAX_RESPONSE_BYTES,
 };
-use crate::chat_time::{parse_message_time, MessageGap};
 use crate::provider_endpoint::dns_error_message;
 
 mod capabilities;
@@ -27,10 +27,13 @@ mod response;
 #[cfg_attr(frb_expand, flutter_rust_bridge::frb(ignore))]
 mod tools;
 
-use request::{anthropic_chat_payload, anthropic_payload, append_followup_tail, build_provider_turns_borrowed,
+use request::{anthropic_chat_payload, anthropic_payload, append_followup_tail,
     gemini_payload, openai_messages, strip_anthropic_cache, ImagePatch};
+pub(super) use request::build_provider_turns_borrowed;
 #[cfg(test)]
 use request::build_provider_turns;
+#[cfg(test)]
+pub(super) use request::serialize_payload;
 pub(super) use request::{build_anthropic_message, build_gemini_content, build_openai_message};
 use response::{extract_anthropic_turn, extract_gemini_turn, extract_openai_turn, extract_usage, MISSING_REPLY_TEXT};
 #[cfg(test)]
@@ -143,10 +146,7 @@ impl ChatModel<'_> {
         tool_choice: ToolChoice,
         exchanges: &[ToolExchange],
     ) -> DetailedTurnReply {
-        let has_stickers = turns
-            .iter()
-            .flat_map(|turn| &turn.images)
-            .any(|image| image.is_sticker == Some(true));
+        let has_stickers = turns.iter().any(message_flow::turn_has_stickers);
         if !has_stickers || self.accepts_vision() {
             let (wire, patches) = build_provider_turns_borrowed(
                 self.protocol,
@@ -170,7 +170,7 @@ impl ChatModel<'_> {
             .iter()
             .cloned()
             .map(|mut turn| {
-                turn.images.retain(|image| image.is_sticker != Some(true));
+                message_flow::strip_turn_stickers(&mut turn);
                 turn
             })
             .collect();
@@ -320,7 +320,7 @@ impl ChatModel<'_> {
         tool_choice: ToolChoice,
         exchanges: &[ToolExchange],
     ) -> DetailedTurnReply {
-        let has_images = turns.iter().any(|turn| !turn.images.is_empty());
+        let has_images = turns.iter().any(message_flow::turn_has_images);
         if !has_images || self.accepts_vision() {
             let result = self
                 .send_group_chat(system, turns, context, tool_set, tool_choice, exchanges)
@@ -336,7 +336,7 @@ impl ChatModel<'_> {
         // The group history already carries the caption or media marker.
         let mut text = turns.to_vec();
         for turn in &mut text {
-            turn.images.clear();
+            message_flow::clear_turn_images(turn);
         }
         self.send_group_chat(system, &text, context, tool_set, tool_choice, exchanges)
             .await

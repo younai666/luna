@@ -45,6 +45,7 @@ fn plain_turn(role: impl Into<String>, content: impl Into<String>) -> ChatTurnIn
         reply_quotes: None,
         reply_targets: None,
         message_times: None,
+        bubbles: None,
     }
 }
 

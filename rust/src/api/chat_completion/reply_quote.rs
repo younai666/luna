@@ -1,71 +1,35 @@
-use std::borrow::Cow;
-
-use serde_json::json;
-
-use super::{directives::strip_request_context, ChatTurnInput, ReplyQuoteInput, ReplyQuoteSource};
-
 pub(super) const TAG: &str = "REPLY_QUOTE";
-const MAX_QUOTE_CHARS: usize = 800;
 
-pub(super) fn annotate(
-    turn: &ChatTurnInput,
-    annotations: impl Iterator<Item = (usize, String)>,
-) -> Cow<'_, str> {
-    let content = &turn.content;
-    let mut notes: Vec<_> = turn
-        .reply_quotes
-        .iter()
-        .flatten()
-        .map(|quote| (quote.after_bytes as usize, note(quote)))
-        // A quote at a bubble's end belongs before the next bubble's time note.
-        .chain(annotations)
-        .collect();
-    notes.sort_by_key(|(end, _)| *end);
-    let mut last_end = 0;
-    let mut request = String::new();
-    for (end, annotation) in notes {
-        let Some(part) = content.get(last_end..end) else {
-            continue;
-        };
-        if !request.is_empty() && !part.is_empty() && !part.starts_with('\n') {
-            request.push('\n');
-        }
-        request.push_str(part);
-        if !request.is_empty() {
-            request.push('\n');
-        }
-        request.push_str(&annotation);
-        last_end = end;
-    }
-    if request.is_empty() {
-        return Cow::Borrowed(content);
-    }
-    let remainder = &content[last_end..];
-    if !remainder.is_empty() && !remainder.starts_with('\n') {
-        request.push('\n');
-    }
-    request.push_str(remainder);
-    Cow::Owned(request)
-}
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
 
-fn note(quote: &ReplyQuoteInput) -> String {
-    let (source, visible) = match quote.source {
-        ReplyQuoteSource::User => ("user", true),
-        ReplyQuoteSource::Assistant => ("assistant", true),
-        ReplyQuoteSource::Recalled => ("recalled", false),
-        ReplyQuoteSource::Unavailable => ("unavailable", false),
-    };
-    let payload = if visible {
-        let text = strip_request_context(&quote.text);
-        let text: String = text.trim().chars().take(MAX_QUOTE_CHARS).collect();
-        json!({"source": source, "text": text, "images": quote.image_count})
-    } else {
-        json!({"source": source})
-    };
-    // Encode the delimiters inside JSON strings separately from the wire tag.
-    let payload = payload
-        .to_string()
-        .replace('[', r"\u005b")
-        .replace(']', r"\u005d");
-    format!("[[{TAG}:{payload}]]")
+    use super::super::message_flow::{format_quote_note, CanonicalQuote};
+
+    fn format_note(quote: &CanonicalQuote<'_>) -> String {
+        format_quote_note(quote)
+    }
+
+    #[test]
+    fn formats_quote_note_escaping_brackets_and_redacting_hidden_sources() {
+        let visible = format_note(&CanonicalQuote {
+            target_message_id: Some("u1"),
+            source: super::super::ReplyQuoteSource::User,
+            speaker_name: None,
+            text: Cow::Borrowed("窗边看雪 [约好]"),
+            image_count: 1,
+        });
+        assert!(visible.starts_with("[[REPLY_QUOTE:") && visible.ends_with("]]"));
+        assert!(visible.contains(r"\u005b约好\u005d"));
+
+        let recalled = format_note(&CanonicalQuote {
+            target_message_id: Some("u2"),
+            source: super::super::ReplyQuoteSource::Recalled,
+            speaker_name: None,
+            text: Cow::Borrowed("隐私正文"),
+            image_count: 2,
+        });
+        assert!(!recalled.contains("隐私正文"));
+        assert!(recalled.contains(r#""source":"recalled""#));
+    }
 }

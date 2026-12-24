@@ -17,12 +17,14 @@ import 'package:luna/screens/startup_agreement.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_diagnostics.dart';
+import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/chat_completion.dart';
 import 'package:luna/src/rust/api/proactive.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/api/reply_delivery.dart';
+import 'package:luna/src/rust/api/stickers.dart';
 import 'package:luna/src/rust/frb_generated.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
@@ -989,7 +991,11 @@ void main() {
         await pumpUntilIo(tester, () => submitted.length == 2);
         expect(canceled, [submitted.first['job_id']]);
         expect(
-          (submitted.last['messages'] as List).map((turn) => turn['content']),
+          (submitted.last['messages'] as List).map(
+            (turn) => (turn['bubbles'] as List)
+                .map((b) => b['text'])
+                .join('\n'),
+          ),
           prefixLanded ? ['先说第一句', '已送达的前缀', '再补第二句'] : ['先说第一句\n再补第二句'],
         );
 
@@ -1436,6 +1442,195 @@ void main() {
         (entry) => entry.event == LunaEvent.chatReady,
       );
       expect(chatReady.detail, '缓存命中 4120/4800 (85%)');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _drainDiskIo(tester);
+    },
+  );
+
+  testWidgets(
+    'detached job payload serializes structured bubbles, media paths, stickers and quote target_message_id',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'luna_detached_bubbles_',
+      );
+      LunaChatStorage.storageDirOverride = tempDir.path;
+      const mediaChannel = MethodChannel('com.luna.luna/media');
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(mediaChannel, null);
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      LunaBackgroundBridge.isAndroidOverride = true;
+      final card = LunaRustBridge.activeCharacterCard;
+      final prevModel = LunaRustBridge.textModelFor(card.id).value;
+      LunaRustBridge.textModelFor(card.id).value = const ProviderConfigDto(
+        protocol: ApiProtocol.openAiCompatible,
+        baseUrl: 'http://localhost:8080/v1',
+        primaryModel: 'test-model',
+        models: [],
+        hasApiKey: true,
+        apiKeyPreview: 'sk-***',
+        contextLength: 128000,
+        contextThreshold: 100000,
+        reasoningEffort: ReasoningEffort.off,
+      );
+      addTearDown(() => LunaRustBridge.textModelFor(card.id).value = prevModel);
+
+      final stkFile = File('${tempDir.path}/s.png')
+        ..writeAsBytesSync(const [1, 2, 3, 4]);
+      final stkThumb = File('${tempDir.path}/s.thumb.png')
+        ..writeAsBytesSync(const [5, 6, 7, 8]);
+      await tester.runAsync(
+        () => seedPrivateHistory(
+          LunaChatHistorySnapshot(
+            conversations: [
+              LunaConversationSummary(
+                id: 'chat_1',
+                title: '气泡序列化',
+                characterCardId: card.id,
+              ),
+            ],
+            messagesByConversation: const {
+              'chat_1': [
+                LunaChatMessage(
+                  id: 'm_photo',
+                  sender: LunaMessageSender.user,
+                  photos: [
+                    LunaPickedPhoto(path: '/orig/p1.jpg', name: 'p1.jpg'),
+                  ],
+                  sentAtMs: 1000,
+                ),
+                LunaChatMessage(
+                  id: 'm_ai_voice',
+                  sender: LunaMessageSender.ai,
+                  text: '看到了',
+                  sentAtMs: 2000,
+                ),
+              ],
+            },
+            activeConversationId: 'chat_1',
+            conversationSeq: 1,
+            messageSeq: 2,
+          ),
+        ),
+      );
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'encodePhotoForVision') {
+          final path = call.arguments['path'] as String;
+          if (path == '/orig/p1.jpg') {
+            return {
+              'mimeType': 'image/jpeg',
+              'path': '/spool/job/p1.jpg',
+              'byteLength': 512,
+            };
+          }
+          if (path.endsWith('.thumb.png')) {
+            return {'mimeType': 'image/png', 'base64': 'c3Rr'};
+          }
+        }
+        return null;
+      });
+      final submitted = <Map<String, dynamic>>[];
+      messenger.setMockMethodCallHandler(bgChannel, (call) async {
+        if (call.method == 'submitDetachedJob') {
+          final args = call.arguments as Map;
+          submitted.add(
+            jsonDecode(utf8.decode(args['payload'] as List<int>))
+                as Map<String, dynamic>,
+          );
+          return {'jobId': args['jobId'], 'status': 'running'};
+        }
+        return null;
+      });
+      LunaRustBridge.listInboxEventsOverrideForTest = () async => const [];
+      LunaRustBridge.listActiveDetachedJobsOverrideForTest = () async =>
+          const [];
+
+      await _mountAppWithStorage(tester);
+      await tester.tap(find.byKey(LunaChatListScreen.roleTileKey(card.id)));
+      await tester.pumpAndSettle();
+      await waitForComposer(tester);
+
+      final engine = tester
+          .widget<LunaChatScreen>(find.byType(LunaChatScreen))
+          .engine;
+      String? sentStickerId;
+      unawaited(
+        engine
+            .sendSticker(
+              card.id,
+              StickerDto(
+                stickerId: 'stk_detached',
+                filePath: stkFile.path,
+                thumbPath: stkThumb.path,
+                mimeType: 'image/png',
+                isAnimated: false,
+                width: 64,
+                height: 64,
+                sha256: 'detached-sticker-hash',
+                sortOrder: 0,
+                createdAtMs: 1000,
+              ),
+            )
+            .then((id) => sentStickerId = id),
+      );
+      await pumpUntilIo(tester, () => sentStickerId != null);
+      expect(
+        engine.sendMessage(
+          cardId: card.id,
+          scope: engine.composerScopeForCard(card.id),
+          message: const LunaOutgoingMessage(text: '看这张', photos: []),
+          photos: const [],
+          quoteId: 'm_photo',
+        ),
+        isTrue,
+      );
+      await tester.pump(const Duration(milliseconds: 2300));
+      await pumpUntilIo(tester, () => submitted.isNotEmpty);
+
+      final messages = submitted.single['messages'] as List<dynamic>;
+      expect(messages, hasLength(3));
+      expect(messages.every((t) => (t['images'] as List).isEmpty), isTrue);
+
+      final firstBubble =
+          (messages[0]['bubbles'] as List<dynamic>).single
+              as Map<String, dynamic>;
+      expect(firstBubble['message_id'], 'm_photo');
+      expect(firstBubble['kind'], 'normal');
+      expect(firstBubble['is_current_turn'], isFalse);
+      final spoolImage =
+          (firstBubble['images'] as List<dynamic>).single
+              as Map<String, dynamic>;
+      expect(spoolImage['file_path'], '/spool/job/p1.jpg');
+      expect(spoolImage['source_message_id'], 'm_photo');
+      expect(spoolImage.containsKey('base64_data'), isFalse);
+
+      final tailBubbles = (messages[2]['bubbles'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      expect(tailBubbles, hasLength(2));
+      final batchId = tailBubbles[0]['batch_id'] as String;
+      expect(batchId, isNotEmpty);
+      expect(tailBubbles[0]['message_id'], sentStickerId);
+      expect(tailBubbles[0]['is_current_turn'], isTrue);
+      expect(tailBubbles[0]['sticker_caption'], '');
+      final stickerImg =
+          (tailBubbles[0]['images'] as List<dynamic>).single
+              as Map<String, dynamic>;
+      expect(stickerImg['base64_data'], 'c3Rr');
+      expect(stickerImg['is_sticker'], isTrue);
+      expect(stickerImg['source_message_id'], sentStickerId);
+
+      expect(tailBubbles[1]['message_id'], 'msg_4');
+      expect(tailBubbles[1]['batch_id'], batchId);
+      expect(tailBubbles[1]['text'], '看这张');
+      expect(tailBubbles[1]['is_current_turn'], isTrue);
+      expect(tailBubbles[1]['has_snapshot'], isFalse);
+      expect(tailBubbles[1]['has_unencoded_photo'], isFalse);
+      expect(tailBubbles[1]['is_mention_all'], isFalse);
+      final quote = tailBubbles[1]['reply_quote'] as Map<String, dynamic>;
+      expect(quote['source'], 'user');
+      expect(quote['target_message_id'], 'm_photo');
+      expect(quote['image_count'], 1);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await _drainDiskIo(tester);
     },

@@ -116,15 +116,43 @@ pub(super) fn short_followup_tail(state: super::ShortFollowupDto, context: Conte
         .expect("short_followup is always present")
 }
 
+#[cfg(test)]
+pub(super) fn set_current_turn_boundary(
+    context: &mut ContextFields,
+    boundary: &super::message_flow::CurrentTurnBoundary,
+) {
+    if let Ok(value) = serde_json::to_value(boundary) {
+        set_section_field(context, "turn", "current_turn", value);
+    }
+}
+
 pub(super) fn is_closing(turns: &[ChatTurnInput]) -> bool {
-    let Some((last, earlier)) = turns.split_last() else {
+    let canonical = super::message_flow::normalize_turns(turns);
+    let Some((last, earlier)) = canonical.split_last() else {
         return false;
     };
-    last.role == "user"
-        && earlier.last().is_none_or(|turn| turn.role != "user")
-        && last.images.is_empty()
-        && last.reply_quotes.as_ref().is_none_or(Vec::is_empty)
-        && crate::api::group_chat::is_farewell(&last.content)
+    if last.wire_role != "user"
+        || earlier.last().is_some_and(|turn| turn.wire_role == "user")
+        || last.has_wire_images()
+    {
+        return false;
+    }
+    let authored: Vec<_> = last
+        .bubbles
+        .iter()
+        .filter(|bubble| !bubble.is_empty_for_wire(last.wire_role))
+        .collect();
+    let [bubble] = authored.as_slice() else {
+        return false;
+    };
+    bubble.source.is_human_authored()
+        && bubble.kind == super::message_flow::BubbleKind::Normal
+        && bubble.images.is_empty()
+        && bubble.sticker_caption.is_none()
+        && !bubble.has_snapshot
+        && !bubble.has_unencoded_photo
+        && bubble.reply_quote.is_none()
+        && crate::api::group_chat::is_farewell(&bubble.pure_text)
 }
 
 #[cfg(test)]
@@ -177,5 +205,57 @@ mod tests {
             serde_json::json!({"role":"user","content":"晚安","images":[{"mime_type":"image/png"}]})
         )
         .unwrap()]));
+        let structured = |bubbles: Vec<super::super::ChatBubbleInput>| ChatTurnInput {
+            role: "user".into(),
+            content: String::new(),
+            images: Vec::new(),
+            reply_quotes: None,
+            reply_targets: None,
+            message_times: None,
+            bubbles: Some(bubbles),
+        };
+        assert!(is_closing(&[structured(vec![super::super::ChatBubbleInput {
+            text: "晚安啦～".into(),
+            ..Default::default()
+        }])]));
+        assert!(!is_closing(&[structured(vec![
+            super::super::ChatBubbleInput {
+                text: "明早几点见？".into(),
+                ..Default::default()
+            },
+            super::super::ChatBubbleInput {
+                text: "晚安".into(),
+                ..Default::default()
+            },
+        ])]));
+        assert!(!is_closing(&[structured(vec![super::super::ChatBubbleInput {
+            text: "晚安".into(),
+            kind: super::super::ChatBubbleKind::SyntheticTrigger,
+            ..Default::default()
+        }])]));
+        assert!(!is_closing(&[structured(vec![super::super::ChatBubbleInput {
+            text: "晚安".into(),
+            reply_quote: Some(super::super::ReplyQuoteInput {
+                source: super::super::ReplyQuoteSource::Assistant,
+                after_bytes: 0,
+                text: "好的".into(),
+                image_count: 0,
+                target_message_id: Some("a1".into()),
+                speaker_name: None,
+            }),
+            ..Default::default()
+        }])]));
+        let mut fields = ContextFields::new();
+        set_current_turn_boundary(
+            &mut fields,
+            &super::super::message_flow::CurrentTurnBoundary {
+                earlier_count: 2,
+                new_messages: vec!["晚上吃啥".into()],
+            },
+        );
+        assert_eq!(
+            fields["turn"]["current_turn"],
+            serde_json::json!({"earlier_count": 2, "new_messages": ["晚上吃啥"]})
+        );
     }
 }

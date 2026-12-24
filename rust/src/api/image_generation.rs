@@ -226,6 +226,7 @@ fn sanitize_reference_image(mut img: ChatImageInput) -> Option<ChatImageInput> {
         base64_data: img.base64_data,
         file_path: None,
         is_sticker: None,
+        source_message_id: None,
     })
 }
 
@@ -1036,6 +1037,7 @@ mod tests {
                 base64_data: "iVBORw0KGgo=".into(),
                 file_path: None,
                 is_sticker: None,
+                source_message_id: None,
             };
             crate::request_tasks::run(Some(request), call_openai_images(
                 image_provider_http_client().unwrap(), &endpoint, "", "fixture-image",
@@ -1118,6 +1120,7 @@ mod tests {
             base64_data: format!("data:image/png;base64, {b64} \n"),
             file_path: None,
             is_sticker: None,
+            source_message_id: None,
         })
         .expect("sanitized reference image");
         assert_eq!(cleaned_ref.mime_type, "image/png");

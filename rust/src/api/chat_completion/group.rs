@@ -12,8 +12,8 @@ use tokio::time::{error::Elapsed, timeout};
 use zeroize::Zeroizing;
 
 use super::{
-    complete_native_routed_fields, decode_context, directives, encode_context, parse_model_reply,
-    protocol, sanitize_chat_turn, search_grounding, segmentation, turn_context, ChatTurnInput,
+    complete_native_routed_fields, decode_context, directives, encode_context, message_flow,
+    parse_model_reply, protocol, search_grounding, segmentation, turn_context, ChatTurnInput,
     ImageGenDirectiveDto, SearchTarget, LOCAL_COMPLETION_DEADLINE,
 };
 use crate::api::provider_config::{
@@ -169,16 +169,14 @@ impl GroupProvider {
         group_id: &str,
         card_id: &str,
         system: &str,
-        mut turns: Vec<ChatTurnInput>,
+        turns: Vec<ChatTurnInput>,
         tail: &str,
         user_turns: &[ChatTurnInput],
         budget: Duration,
     ) -> Option<String> {
-        if let Some(last) = turns.pop() {
-            turns.push(sanitize_chat_turn(last));
-        }
         let turns = &turns;
-        let current = user_turns.last().map_or("", |turn| turn.content.as_str());
+        let current_owned = user_turns.last().map(message_flow::turn_plain_text);
+        let current = current_owned.as_deref().unwrap_or("");
         let cache_key = super::protocol::stable_cache_key(&format!("group:{group_id}:{card_id}"));
         let memory = DialogueContext::default();
         let initial_fields = decode_context(tail);

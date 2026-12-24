@@ -1,13 +1,17 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::json;
 
 use super::storage::{bounded, SocialContext};
 use super::{director, GroupDetailsDto, GroupMessageDto, GroupSpeakerPlanDto};
+use crate::api::chat_completion::message_flow::{
+    detect_mixed_tail, group_bubble_input, normalize_turns, synthetic_trigger_turn,
+};
 use crate::api::chat_completion::{
-    is_chat_timestamp, sanitize_assistant_history_content, status_tag_len, strip_recalled_placeholders,
-    ChatImageInput, ChatTurnInput, Fence, GROUP_WEB_SEARCH_GUIDANCE,
+    is_chat_timestamp, sanitize_assistant_history_content, status_tag_len,
+    strip_recalled_placeholders, ChatBubbleInput, ChatBubbleKind, ChatImageInput, ChatTurnInput,
+    Fence, ReplyQuoteInput, ReplyQuoteSource, GROUP_WEB_SEARCH_GUIDANCE,
 };
 use crate::api::provider_config::{
     compose_role_system_prompt, strip_thinking_blocks, CharacterCardDto,
@@ -82,9 +86,9 @@ fn inline(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(super) fn body(message: &GroupMessageDto) -> String {
+fn pure_group_text(message: &GroupMessageDto) -> String {
     if message.recalled {
-        return "［已撤回一条消息］".into();
+        return String::new();
     }
     let content = if message.sender_card_id.is_some() {
         let headers_cleaned = clean_group_lines(&message.content, &[&message.sender_name], &[], true);
@@ -97,34 +101,65 @@ pub(super) fn body(message: &GroupMessageDto) -> String {
     } else {
         message.content.clone()
     };
-    let mut result = bounded(&content, 2_000);
-    if message.sticker_id.is_some() || message.sticker.is_some() || message.sticker_desc.is_some() {
-        if !result.is_empty() {
-            result.push('\n');
-        }
-        match message
+    bounded(&content, 2_000)
+}
+
+fn sticker_caption(message: &GroupMessageDto) -> Option<String> {
+    if message.recalled
+        || (message.sticker_id.is_none()
+            && message.sticker.is_none()
+            && message.sticker_desc.is_none())
+    {
+        return None;
+    }
+    Some(
+        message
             .sticker_desc
             .as_deref()
             .filter(|value| !value.trim().is_empty())
-        {
-            Some(description) => {
-                result.push_str(&format!("[表情包: {}]", bounded(&inline(description), 240)))
-            }
-            None => result.push_str("[表情包]"),
+            .map(|description| bounded(&inline(description), 240))
+            .unwrap_or_default(),
+    )
+}
+
+fn photo_caption(message: &GroupMessageDto) -> Option<String> {
+    if message.recalled || message.photo_count == 0 {
+        return None;
+    }
+    message
+        .photo_desc
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|description| bounded(&inline(description), 160))
+}
+
+fn message_rfc3339(message: &GroupMessageDto) -> Option<String> {
+    let utc = chrono::DateTime::from_timestamp_millis(message.sent_at_ms)?;
+    let offset = chrono::FixedOffset::east_opt(message.local_offset_minutes * 60)?;
+    Some(utc.with_timezone(&offset).to_rfc3339())
+}
+
+pub(super) fn body(message: &GroupMessageDto) -> String {
+    if message.recalled {
+        return "［已撤回一条消息］".into();
+    }
+    let mut result = pure_group_text(message);
+    if let Some(caption) = sticker_caption(message) {
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        if caption.is_empty() {
+            result.push_str("[表情包]");
+        } else {
+            result.push_str(&format!("[表情包: {caption}]"));
         }
     }
     if message.photo_count > 0 {
         if !result.is_empty() {
             result.push('\n');
         }
-        match message
-            .photo_desc
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            Some(description) => {
-                result.push_str(&format!("[图片: {}]", bounded(&inline(description), 160)))
-            }
+        match photo_caption(message) {
+            Some(description) => result.push_str(&format!("[图片: {description}]")),
             None => result.push_str("[图片]"),
         }
     }
@@ -144,7 +179,7 @@ fn labeled(message: &GroupMessageDto, text: &str, include_date: bool) -> String 
     }
 }
 
-fn turn(role: &str, content: String) -> ChatTurnInput {
+fn turn(role: &str, content: String, bubbles: Vec<ChatBubbleInput>) -> ChatTurnInput {
     ChatTurnInput {
         role: role.into(),
         content,
@@ -152,7 +187,19 @@ fn turn(role: &str, content: String) -> ChatTurnInput {
         reply_quotes: None,
         reply_targets: None,
         message_times: None,
+        bubbles: Some(bubbles),
     }
+}
+
+fn plain_search_turn(message: &GroupMessageDto, text: String, is_current_turn: bool) -> ChatTurnInput {
+    let bubble = ChatBubbleInput {
+        text: text.clone(),
+        message_id: Some(message.message_id.clone()),
+        kind: ChatBubbleKind::Normal,
+        is_current_turn,
+        ..Default::default()
+    };
+    turn("user", text, vec![bubble])
 }
 
 fn message_wire_bytes(message: &GroupMessageDto, text: &str) -> usize {
@@ -226,27 +273,59 @@ fn history_turns(
     lookup: &HashMap<&str, &GroupMessageDto>,
     user_name: Option<&str>,
     group: Option<&GroupDetailsDto>,
+    current_ids: &HashSet<&str>,
 ) -> Vec<ChatTurnInput> {
     let mut turns: Vec<ChatTurnInput> = Vec::new();
     if rows.first().is_some_and(|(row, _)| row.sender_card_id.is_some()) {
         // A quiet gap can begin with an AI wave. Keep the same opening across views.
-        turns.push(turn("user", "群聊正在进行。".into()));
+        turns.push(synthetic_trigger_turn("群聊正在进行。"));
     }
     // Anchor the first visible date and each date change. Never use today's
     // date to abbreviate history: yesterday's wire prefix must survive midnight.
     let mut labeled_date = None;
     for (message, text) in rows {
         let own = message.sender_card_id.as_deref() == Some(card);
+        let is_peer = !own && message.sender_card_id.is_some();
         let cleaned_text = match (message.sender_card_id.as_deref(), group) {
             (Some(sender), Some(group)) if !message.recalled => {
                 Cow::Owned(super::social::unwrap_bracketed_mentions(text, sender, group))
             }
             _ => Cow::Borrowed(text.as_str()),
         };
-        let quote_prefix = (!own && !message.recalled)
+        let pure_text = if message.recalled {
+            String::new()
+        } else {
+            let raw_pure = pure_group_text(message);
+            match (message.sender_card_id.as_deref(), group) {
+                (Some(sender), Some(group)) => {
+                    super::social::unwrap_bracketed_mentions(&raw_pure, sender, group)
+                }
+                _ => raw_pure,
+            }
+        };
+        let quote_target = (!own && !message.recalled)
             .then_some(message.reply_to_message_id.as_deref())
             .flatten()
-            .and_then(|id| lookup.get(id))
+            .and_then(|id| lookup.get(id).copied());
+        let reply_quote = quote_target.map(|target| ReplyQuoteInput {
+            source: if target.recalled {
+                ReplyQuoteSource::Recalled
+            } else if target.sender_card_id.is_some() {
+                ReplyQuoteSource::Assistant
+            } else {
+                ReplyQuoteSource::User
+            },
+            after_bytes: 0,
+            text: if target.recalled {
+                String::new()
+            } else {
+                body(target)
+            },
+            image_count: target.photo_count,
+            target_message_id: Some(target.message_id.clone()),
+            speaker_name: Some(quote_speaker_name(target, user_name)),
+        });
+        let quote_prefix = quote_target
             .map(|target| {
                 let who = quote_speaker_name(target, user_name);
                 let excerpt = if target.recalled {
@@ -263,7 +342,46 @@ fn history_turns(
             Cow::Owned(format!("{quote_prefix}{cleaned_text}"))
         };
         let role = if own { "assistant" } else { "user" };
-        let text = if own {
+        let clock = resolve_local_clock(message.sent_at_ms, message.local_offset_minutes);
+        let kind = if message.recalled {
+            ChatBubbleKind::Recalled
+        } else if message.is_system_event {
+            ChatBubbleKind::SystemEvent
+        } else {
+            ChatBubbleKind::Normal
+        };
+        let addressed: Vec<String> = group
+            .map(|g| {
+                message
+                    .mentioned_card_ids
+                    .iter()
+                    .filter_map(|id| {
+                        g.members
+                            .iter()
+                            .find(|member| &member.card_id == id)
+                            .map(|member| member.nickname.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bubble = group_bubble_input(
+            Some(message.message_id.clone()),
+            pure_text,
+            kind,
+            Some(message.sender_name.clone()),
+            is_peer,
+            (!addressed.is_empty()).then_some(addressed),
+            message.is_mention_all,
+            message_rfc3339(message),
+            Some(message.local_date.clone()),
+            Some(clock.hhmm),
+            reply_quote,
+            sticker_caption(message),
+            photo_caption(message),
+            !message.recalled && message.photo_count > 0,
+            !message.recalled && !message.is_system_event && current_ids.contains(message.message_id.as_str()),
+        );
+        let rendered_line = if own {
             with_quote.into_owned()
         } else {
             let date = message.local_date.as_str();
@@ -271,12 +389,87 @@ fn history_turns(
         };
         if let Some(last) = turns.last_mut().filter(|last| last.role == role) {
             last.content.push('\n');
-            last.content.push_str(&text);
+            last.content.push_str(&rendered_line);
+            last.bubbles.get_or_insert_with(Vec::new).push(bubble);
         } else {
-            turns.push(turn(role, text));
+            turns.push(turn(role, rendered_line, vec![bubble]));
         }
     }
     turns
+}
+
+fn attach_group_photos(
+    turns: &mut [ChatTurnInput],
+    photos: Vec<ChatImageInput>,
+    quoted: Option<&GroupMessageDto>,
+) {
+    if photos.is_empty() {
+        return;
+    }
+    let mut visible_by_id: HashMap<String, (usize, usize, bool, bool)> = HashMap::new();
+    for (ti, turn) in turns.iter().enumerate() {
+        let is_assistant = turn.role == "assistant";
+        if let Some(bubbles) = &turn.bubbles {
+            for (bi, bubble) in bubbles.iter().enumerate() {
+                if let Some(id) = bubble.message_id.as_deref().filter(|s| !s.is_empty()) {
+                    let is_non_attachable = matches!(
+                        bubble.kind,
+                        ChatBubbleKind::SyntheticTrigger
+                            | ChatBubbleKind::SystemEvent
+                            | ChatBubbleKind::Recalled
+                    );
+                    visible_by_id.insert(id.to_owned(), (ti, bi, is_assistant, is_non_attachable));
+                }
+            }
+        }
+    }
+    let off_window_quote_id = quoted
+        .map(|q| q.message_id.as_str())
+        .filter(|id| !id.is_empty() && !visible_by_id.contains_key(*id));
+    let last_real_user_pos = turns.iter().enumerate().rev().find_map(|(ti, turn)| {
+        if turn.role != "user" {
+            return None;
+        }
+        let bubbles = turn.bubbles.as_deref()?;
+        bubbles.iter().enumerate().rev().find_map(|(bi, b)| {
+            (!matches!(
+                b.kind,
+                ChatBubbleKind::SyntheticTrigger
+                    | ChatBubbleKind::SystemEvent
+                    | ChatBubbleKind::Recalled
+            ))
+            .then_some((ti, bi))
+        })
+    });
+    for photo in photos {
+        if let Some(source_id) = photo.source_message_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(&(ti, bi, is_assistant, is_non_attachable)) = visible_by_id.get(source_id) {
+                if is_assistant && !is_non_attachable {
+                    if let Some(last) = turns.last_mut().filter(|t| t.role == "user") {
+                        last.images.push(photo);
+                    }
+                } else if !is_non_attachable {
+                    if let Some(bubbles) = turns[ti].bubbles.as_mut() {
+                        bubbles[bi].images.push(photo);
+                    }
+                }
+                continue;
+            }
+            if off_window_quote_id == Some(source_id) {
+                if let Some(last) = turns.last_mut().filter(|t| t.role == "user") {
+                    last.images.push(photo);
+                }
+                continue;
+            }
+        }
+        // Legacy unattributed (or unmatched) photo attaches only to the last real
+        // non-synthetic `user`-role bubble, never onto "接续当前群聊。" / "群聊正在进行。".
+        if let Some((ti, bi)) = last_real_user_pos {
+            if let Some(bubbles) = turns[ti].bubbles.as_mut() {
+                bubbles[bi].images.push(photo);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -285,7 +478,7 @@ pub(super) fn history(card: &str, messages: &[GroupMessageDto]) -> Vec<ChatTurnI
         .iter()
         .map(|row| (row.message_id.as_str(), row))
         .collect();
-    history_turns(card, &visible_history(messages), &lookup, None, None)
+    history_turns(card, &visible_history(messages), &lookup, None, None, &HashSet::new())
 }
 
 fn is_human(message: &GroupMessageDto) -> bool {
@@ -307,7 +500,13 @@ where
         .filter(|row| is_human(row))
         .skip_while(|row| row.message_id != user_message_id)
         .take(7)
-        .map(|message| turn("user", search_text(message, group)))
+        .map(|message| {
+            plain_search_turn(
+                message,
+                search_text(message, group),
+                message.message_id == user_message_id,
+            )
+        })
         .collect();
     turns.reverse();
     turns
@@ -400,6 +599,15 @@ pub(super) fn format_with_proactive(
         .chain(current.quoted)
         .map(|row| (row.message_id.as_str(), row))
         .collect();
+    let mut current_ids: HashSet<&str> = HashSet::new();
+    if !current.is_system_event && proactive.is_none() {
+        if let Some(id) = current.search_user_id {
+            current_ids.insert(id);
+        }
+        for id in current.merged_user_message_ids {
+            current_ids.insert(id.as_str());
+        }
+    }
     let history = visible_history(history_messages);
     let mut turns = history_turns(
         &card.id,
@@ -407,14 +615,13 @@ pub(super) fn format_with_proactive(
         &lookup,
         Some(group.effective_user_name.as_str()),
         Some(group),
+        &current_ids,
     );
     if turns.last().is_none_or(|last| last.role != "user") {
         // Keep the previous assistant message, but place a user trigger after it.
-        turns.push(turn("user", "接续当前群聊。".into()));
+        turns.push(synthetic_trigger_turn("接续当前群聊。"));
     }
-    if let Some(last) = turns.last_mut() {
-        last.images = current.photos;
-    }
+    attach_group_photos(&mut turns, current.photos, current.quoted);
     let mut targets = history
         .iter()
         .rev()
@@ -480,6 +687,12 @@ pub(super) fn format_with_proactive(
     let after_messages = current.after.iter().map(body).filter(|text| !text.is_empty()).collect::<Vec<_>>();
     if !after_messages.is_empty() {
         turn_ctx["after_messages"] = json!(after_messages);
+    }
+    let canonical = normalize_turns(&turns);
+    if let Some(boundary) = detect_mixed_tail(&canonical) {
+        if let Ok(value) = serde_json::to_value(boundary) {
+            turn_ctx["current_turn"] = value;
+        }
     }
     if !group.group.user_group_nickname.trim().is_empty() {
         turn_ctx["user_nickname"] = json!(group.effective_user_name);

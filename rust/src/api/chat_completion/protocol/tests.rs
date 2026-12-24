@@ -19,6 +19,7 @@ fn text_turn(role: &str, content: &str) -> ChatTurnInput {
         message_times: None,
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
         role: role.into(),
         content: content.into(),
         images: Vec::new(),
@@ -1002,18 +1003,24 @@ fn reply_quotes_follow_their_own_bubbles_and_time_stays_at_the_tail() {
             source: ReplyQuoteSource::User,
             text: "Invalid byte offset".into(),
             image_count: 0,
+            target_message_id: None,
+            speaker_name: None,
         },
         ReplyQuoteInput {
             after_bytes: "这句更好".len() as u32,
             source: ReplyQuoteSource::Assistant,
             text: "先去看海[约定]".into(),
             image_count: 0,
+            target_message_id: None,
+            speaker_name: None,
         },
         ReplyQuoteInput {
             after_bytes: user.content.len() as u32,
             source: ReplyQuoteSource::Assistant,
             text: String::new(),
             image_count: 2,
+            target_message_id: None,
+            speaker_name: None,
         },
     ]);
     let turns = [text_turn("assistant", "之前的消息"), user];
@@ -1062,6 +1069,7 @@ fn active_reply_slots_follow_each_coalesced_text_and_photo_bubble() {
             base64_data: "dGVzdA==".into(),
             file_path: None,
             is_sticker: None,
+            source_message_id: None,
         };
         2
     ];
@@ -1127,6 +1135,8 @@ fn recalled_reply_source_keeps_its_state_without_the_original_content() {
         source: ReplyQuoteSource::Recalled,
         text: "withdrawn text".into(),
         image_count: 1,
+        target_message_id: None,
+        speaker_name: None,
     }]);
     assert_eq!(
         build_provider_turns(ApiProtocol::OpenAiCompatible, &[user], None, None)[0]["content"],
@@ -1143,6 +1153,7 @@ fn local_time_follows_existing_multimodal_parts_with_or_without_text() {
                 base64_data: "aGVsbG8=".into(),
                 file_path: None,
                 is_sticker: None,
+                source_message_id: None,
             }],
             ..text_turn("user", caption)
         }];

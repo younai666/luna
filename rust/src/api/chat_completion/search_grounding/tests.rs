@@ -9,6 +9,7 @@ fn turn(role: &str, text: &str) -> ChatTurnInput {
         reply_targets: None,
         message_times: None,
         reply_quotes: None,
+        bubbles: None,
     }
 }
 
@@ -42,6 +43,7 @@ fn screenshots_preserve_exact_terms_through_corrections_and_media() {
         base64_data: "YQ==".into(),
         file_path: None,
         is_sticker: None,
+        source_message_id: None,
     });
     let meme = turn("user", "冷崩冷崩一冷崩，我这窝囊的前半生");
     let ask = turn("user", "你跟不上时代了我看，你去搜一下这是什么梗");
@@ -74,6 +76,8 @@ fn scoped_search_uses_quoted_subject_and_ignores_ordinary_chat() {
         after_bytes: 0,
         text: "冷崩冷崩一冷崩".into(),
         image_count: 0,
+        target_message_id: None,
+        speaker_name: None,
     }]);
     let lookup = query(&[older, ask]);
     assert_eq!(lookup.exact_subject.as_deref(), Some("冷崩冷崩一冷崩"));

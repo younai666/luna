@@ -1,6 +1,7 @@
 use serde::Serialize;
 
-use super::{ChatTurnInput, ReplyTargetInput};
+use super::message_flow::{normalize_turns, BubbleKind};
+use super::ChatTurnInput;
 
 pub(super) const INDEX_TAG: &str = "U";
 pub(super) const COMMAND_TAG: &str = "QREF";
@@ -18,54 +19,99 @@ pub(super) struct CatalogEntry {
     image: Option<u32>,
 }
 
+struct TargetEntry<'a> {
+    turn_index: usize,
+    message_id: &'a str,
+    excerpt: String,
+    photo_index: Option<u32>,
+}
+
 pub(super) struct ReplyTargets<'a> {
-    entries: Vec<(usize, &'a ReplyTargetInput)>,
+    entries: Vec<TargetEntry<'a>>,
 }
 
 impl<'a> ReplyTargets<'a> {
     pub(super) fn new(turns: &'a [ChatTurnInput], single_user_message_id: Option<&str>) -> Self {
-        let mut entries: Vec<(usize, &ReplyTargetInput)> = Vec::with_capacity(MAX_TARGETS);
+        let canonical = normalize_turns(turns);
+        let mut entries: Vec<TargetEntry<'a>> = Vec::with_capacity(MAX_TARGETS);
         let mut ambiguous = false;
-        for (turn_index, turn) in turns.iter().enumerate().rev().take(MAX_TURNS_BACK + 1) {
-            if turn.role != "user" {
+        for (turn_index, turn) in canonical.iter().enumerate().rev().take(MAX_TURNS_BACK + 1) {
+            if turn.wire_role != "user" {
                 continue;
             }
+            let mut image_cursor = 1u32;
+            let bubble_photo_indices: Vec<Option<u32>> = if turn.is_legacy {
+                turn.bubbles
+                    .iter()
+                    .map(|bubble| bubble.photo_index_override)
+                    .collect()
+            } else {
+                turn.bubbles
+                    .iter()
+                    .map(|bubble| {
+                        let start = image_cursor;
+                        image_cursor += bubble.images.len() as u32;
+                        bubble
+                            .images
+                            .iter()
+                            .position(|img| img.is_sticker != Some(true))
+                            .map(|offset| start + offset as u32)
+                    })
+                    .collect()
+            };
             let initial_count = entries.len();
-            for target in turn
-                .reply_targets
-                .as_deref()
-                .unwrap_or_default()
+            let includes_current = turn
+                .bubbles
                 .iter()
-                .rev()
-            {
-                let offset = target.after_bytes as usize;
-                if target.message_id.is_empty()
-                    || !turn.content.is_char_boundary(offset)
-                    || match target.photo_index {
-                        Some(first) => first == 0 || first as usize > turn.images.len(),
-                        None => offset == 0,
+                .any(|bubble| bubble.message_id.is_some() && single_user_message_id == bubble.message_id);
+            for (bubble_pos, bubble) in turn.bubbles.iter().enumerate().rev() {
+                if !bubble.source.is_human_authored()
+                    || matches!(
+                        bubble.kind,
+                        BubbleKind::SyntheticTrigger | BubbleKind::SystemEvent | BubbleKind::Recalled
+                    )
+                {
+                    continue;
+                }
+                let Some(message_id) = bubble.message_id.filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let photo_index = if turn.is_legacy {
+                    match bubble_photo_indices[bubble_pos] {
+                        Some(first) if first == 0 || first as usize > turn.legacy_images.len() => {
+                            continue;
+                        }
+                        other => other,
                     }
+                } else {
+                    bubble_photo_indices[bubble_pos]
+                };
+                if photo_index.is_none() && bubble.pure_text.trim().is_empty() {
+                    continue;
+                }
+                if single_user_message_id == Some(message_id)
+                    || entries.iter().any(|entry| entry.message_id == message_id)
                 {
                     continue;
                 }
-                if single_user_message_id == Some(target.message_id.as_str())
-                    || entries
-                        .iter()
-                        .any(|(_, entry)| entry.message_id == target.message_id)
+                let excerpt = if (turn.is_legacy && photo_index.is_some())
+                    || bubble.pure_text.trim().is_empty()
                 {
-                    continue;
-                }
-                entries.push((turn_index, target));
+                    String::new()
+                } else {
+                    summarize(&bubble.pure_text)
+                };
+                entries.push(TargetEntry {
+                    turn_index,
+                    message_id,
+                    excerpt,
+                    photo_index,
+                });
                 if entries.len() == MAX_TARGETS {
                     break;
                 }
             }
             let added = entries.len() - initial_count;
-            let includes_current = turn
-                .reply_targets
-                .iter()
-                .flatten()
-                .any(|target| single_user_message_id == Some(target.message_id.as_str()));
             ambiguous |= added + usize::from(includes_current) > 1;
             if entries.len() == MAX_TARGETS {
                 break;
@@ -73,7 +119,9 @@ impl<'a> ReplyTargets<'a> {
         }
         if single_user_message_id.is_some() && !ambiguous {
             // Keep a recent image available without numbering ordinary text exchanges.
-            entries.retain(|(index, target)| turns.len() - 1 - index <= 2 && target.photo_index.is_some());
+            entries.retain(|entry| {
+                turns.len() - 1 - entry.turn_index <= 2 && entry.photo_index.is_some()
+            });
             entries.truncate(1);
         }
         Self { entries }
@@ -87,29 +135,11 @@ impl<'a> ReplyTargets<'a> {
         self.entries
             .iter()
             .enumerate()
-            .map(|(slot, (turn_index, target))| {
-                let turn = &turns[*turn_index];
-                let end = target.after_bytes as usize;
-                let start = turn
-                    .reply_targets
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|earlier| earlier.after_bytes as usize)
-                    .filter(|&offset| offset < end && turn.content.is_char_boundary(offset))
-                    .max()
-                    .unwrap_or(0);
-                let excerpt = if target.photo_index.is_some() {
-                    String::new()
-                } else {
-                    summarize(&turn.content[start..end])
-                };
-                CatalogEntry {
-                    index: slot + 1,
-                    turns_back: turns.len() - 1 - *turn_index,
-                    excerpt,
-                    image: target.photo_index,
-                }
+            .map(|(slot, entry)| CatalogEntry {
+                index: slot + 1,
+                turns_back: turns.len() - 1 - entry.turn_index,
+                excerpt: entry.excerpt.clone(),
+                image: entry.photo_index,
             })
             .collect()
     }
@@ -117,7 +147,7 @@ impl<'a> ReplyTargets<'a> {
     pub(super) fn resolve(&self, slot: usize) -> Option<&str> {
         self.entries
             .get(slot.checked_sub(1)?)
-            .map(|(_, target)| target.message_id.as_str())
+            .map(|entry| entry.message_id)
     }
 }
 
@@ -163,6 +193,7 @@ pub(super) fn header_slot(label: &str, value: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{ChatBubbleInput, ChatBubbleKind, ChatImageInput, ReplyTargetInput};
     use super::*;
 
     #[test]
@@ -174,6 +205,7 @@ mod tests {
                 images: vec![],
                 message_times: None,
                 reply_quotes: None,
+                bubbles: None,
                 reply_targets: Some(vec![
                     ReplyTargetInput {
                         message_id: format!("message-{index}"),
@@ -217,6 +249,7 @@ mod tests {
             images: vec![],
             message_times: None,
             reply_quotes: None,
+            bubbles: None,
             reply_targets: Some(vec![ReplyTargetInput {
                 message_id: "current".into(),
                 after_bytes: "晚安".len() as u32,
@@ -259,6 +292,7 @@ mod tests {
             images: vec![],
             message_times: None,
             reply_quotes: None,
+            bubbles: None,
             reply_targets: Some(vec![ReplyTargetInput {
                 message_id: id.into(),
                 after_bytes: "一句".len() as u32,
@@ -279,11 +313,12 @@ mod tests {
             &crate::memory::DialogueContext::default(), &targets.catalog(&turns), false, None, None,
         ).is_some_and(|note| note.contains("quote_targets")));
 
-        turns[2].images.push(super::super::ChatImageInput {
+        turns[2].images.push(ChatImageInput {
             mime_type: "image/png".into(),
             base64_data: "AA==".into(),
             file_path: None,
             is_sticker: None,
+            source_message_id: None,
         });
         turns[2].reply_targets.as_mut().unwrap()[0].photo_index = Some(1);
         let targets = ReplyTargets::new(&turns, Some("current"));
@@ -297,6 +332,63 @@ mod tests {
             turns[4].clone(),
         ];
         assert!(ReplyTargets::new(&sparse, Some("current")).is_empty());
+    }
+
+    #[test]
+    fn structured_bubbles_index_interleaved_photos_and_skip_non_human_sources() {
+        let img = |is_sticker: Option<bool>| ChatImageInput {
+            mime_type: "image/png".into(),
+            base64_data: "AA==".into(),
+            file_path: None,
+            is_sticker,
+            source_message_id: None,
+        };
+        let turns = [ChatTurnInput {
+            role: "user".into(),
+            content: String::new(),
+            images: vec![],
+            message_times: None,
+            reply_quotes: None,
+            reply_targets: None,
+            bubbles: Some(vec![
+                ChatBubbleInput {
+                    message_id: Some("sys".into()),
+                    text: "系统开场".into(),
+                    kind: ChatBubbleKind::SystemEvent,
+                    ..Default::default()
+                },
+                ChatBubbleInput {
+                    message_id: Some("syn".into()),
+                    text: "接续当前群聊。".into(),
+                    kind: ChatBubbleKind::SyntheticTrigger,
+                    ..Default::default()
+                },
+                ChatBubbleInput {
+                    message_id: Some("sticker".into()),
+                    sticker_caption: Some("笑猫".into()),
+                    images: vec![img(Some(true))],
+                    ..Default::default()
+                },
+                ChatBubbleInput {
+                    message_id: Some("photo_msg".into()),
+                    text: "窗外下雪了".into(),
+                    images: vec![img(Some(false))],
+                    ..Default::default()
+                },
+                ChatBubbleInput {
+                    message_id: Some("current".into()),
+                    text: "你看".into(),
+                    is_current_turn: true,
+                    ..Default::default()
+                },
+            ]),
+        }];
+        let targets = ReplyTargets::new(&turns, Some("current"));
+        let catalog = targets.catalog(&turns);
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(targets.resolve(1), Some("photo_msg"));
+        assert_eq!(catalog[0].image, Some(2));
+        assert_eq!(catalog[0].excerpt, "窗外下雪了");
     }
 
     #[test]

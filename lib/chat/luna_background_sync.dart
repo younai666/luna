@@ -48,6 +48,36 @@ extension _LunaBackgroundSync on LunaChatEngine {
     required bool autoGenerateImage,
   }) {
     final now = clock.now();
+    Map<String, Object?> encodeImage(ChatImageInput img) => <String, Object?>{
+      'mime_type': img.mimeType,
+      'is_sticker': ?img.isSticker,
+      'source_message_id': ?img.sourceMessageId,
+      if (img.filePath case final path?)
+        'file_path': path
+      else
+        'base64_data': img.base64Data,
+    };
+    Map<String, Object?> encodeQuote(ReplyQuoteInput q) => <String, Object?>{
+      'after_bytes': q.afterBytes,
+      'source': switch (q.source) {
+        ReplyQuoteSource.user => 'user',
+        ReplyQuoteSource.assistant => 'assistant',
+        ReplyQuoteSource.recalled => 'recalled',
+        ReplyQuoteSource.unavailable => 'unavailable',
+      },
+      'text': q.text,
+      'image_count': q.imageCount,
+      'target_message_id': ?q.targetMessageId,
+      'speaker_name': ?q.speakerName,
+    };
+    String encodeBubbleKind(ChatBubbleKind kind) => switch (kind) {
+      ChatBubbleKind.normal => 'normal',
+      ChatBubbleKind.voice => 'voice',
+      ChatBubbleKind.call => 'call',
+      ChatBubbleKind.systemEvent => 'system_event',
+      ChatBubbleKind.recalled => 'recalled',
+      ChatBubbleKind.syntheticTrigger => 'synthetic_trigger',
+    };
     return <String, Object?>{
       'job_id': jobId,
       if (turn.requestId != null) ...{
@@ -74,30 +104,38 @@ extension _LunaBackgroundSync on LunaChatEngine {
             'role': t.role,
             'content': t.content,
             'images': <Map<String, Object?>>[
-              for (final img in t.images)
-                <String, Object?>{
-                  'mime_type': img.mimeType,
-                  'is_sticker': ?img.isSticker,
-                  if (img.filePath case final path?)
-                    'file_path': path
-                  else
-                    'base64_data': img.base64Data,
-                },
+              for (final img in t.images) encodeImage(img),
             ],
+            if (t.bubbles case final bubbles?)
+              'bubbles': <Map<String, Object?>>[
+                for (final b in bubbles)
+                  <String, Object?>{
+                    'text': b.text,
+                    'message_id': ?b.messageId,
+                    'sent_at': ?b.sentAt,
+                    'kind': encodeBubbleKind(b.kind),
+                    'batch_id': ?b.batchId,
+                    'is_current_turn': b.isCurrentTurn,
+                    'images': <Map<String, Object?>>[
+                      for (final img in b.images) encodeImage(img),
+                    ],
+                    if (b.replyQuote case final q?)
+                      'reply_quote': encodeQuote(q),
+                    'sticker_caption': ?b.stickerCaption,
+                    'photo_caption': ?b.photoCaption,
+                    'has_snapshot': b.hasSnapshot,
+                    'has_unencoded_photo': b.hasUnencodedPhoto,
+                    'sender_name': ?b.senderName,
+                    'is_peer': ?b.isPeer,
+                    'addressed_names': ?b.addressedNames,
+                    'is_mention_all': b.isMentionAll,
+                    'local_date': ?b.localDate,
+                    'local_hhmm': ?b.localHhmm,
+                  },
+              ],
             if (t.replyQuotes case final quotes?)
               'reply_quotes': <Map<String, Object?>>[
-                for (final q in quotes)
-                  <String, Object?>{
-                    'after_bytes': q.afterBytes,
-                    'source': switch (q.source) {
-                      ReplyQuoteSource.user => 'user',
-                      ReplyQuoteSource.assistant => 'assistant',
-                      ReplyQuoteSource.recalled => 'recalled',
-                      ReplyQuoteSource.unavailable => 'unavailable',
-                    },
-                    'text': q.text,
-                    'image_count': q.imageCount,
-                  },
+                for (final q in quotes) encodeQuote(q),
               ],
             if (t.replyTargets case final targets?)
               'reply_targets': <Map<String, Object?>>[

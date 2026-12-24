@@ -846,6 +846,38 @@ void main() {
         '[本次通话] 听得到吗',
         '听到了',
       ]);
+      expect(after.map((m) => m.bubbles!.single.kind), [
+        ChatBubbleKind.call,
+        ChatBubbleKind.voice,
+        ChatBubbleKind.normal,
+        ChatBubbleKind.call,
+        ChatBubbleKind.call,
+      ]);
+      expect(after.map((m) => m.bubbles!.single.text), [
+        '之前的电话',
+        '方便吗',
+        '可以打来',
+        '听得到吗',
+        '听到了',
+      ]);
+      expect(after[2].bubbles!.single.sentAt, before.last.messageTimes!.single.sentAt);
+      expect(after.last.bubbles!.single.sentAt, isNull);
+      expect(after.every((m) => m.images.isEmpty), isTrue);
+      final withPhoto = LunaChatEngine.callTurns(
+        const [
+          LunaChatMessage(
+            id: 'p_old',
+            sender: LunaMessageSender.user,
+            callId: 'old',
+            photos: [LunaPickedPhoto(path: '/old.jpg', name: 'old.jpg')],
+          ),
+        ],
+        'new',
+      );
+      expect(withPhoto.single.bubbles!.single.kind, ChatBubbleKind.call);
+      expect(withPhoto.single.bubbles!.single.text, isEmpty);
+      expect(withPhoto.single.bubbles!.single.hasUnencodedPhoto, isTrue);
+      expect(withPhoto.single.bubbles!.single.images, isEmpty);
       expect(LunaChatEngine.callTurns([], 'new'), isEmpty);
     },
   );
@@ -1084,8 +1116,10 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
     final turns = api.history.last;
-    expect(turns.first.images.single.base64Data, frame.base64Data);
-    expect(turns.last.content, '语音1');
+    expect(turns.first.images, isEmpty);
+    expect(turns.first.bubbles!.single.images.single.base64Data, frame.base64Data);
+    expect(turns.first.bubbles!.single.images.single.sourceMessageId, isNotNull);
+    expect(turns.last.bubbles!.single.text, '语音1');
     expect(api.openings.where((v) => !v), hasLength(1));
     expect(chat.lines.first, '语音1');
     await tester.tap(find.byTooltip('挂断'));
@@ -1102,12 +1136,21 @@ void main() {
       api.first.complete('看到了');
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(api.history.last.last.images.single.base64Data, frame.base64Data);
+      expect(
+        api.history.last.last.bubbles!.single.images.single.base64Data,
+        frame.base64Data,
+      );
       expect(api.openings.where((v) => !v), hasLength(1));
       LunaVoice.events.add(const MethodCall('speech'));
       LunaVoice.events.add(MethodCall('utterance', _wav()));
       await tester.pumpAndSettle();
-      expect(api.history.last.expand((m) => m.images), isEmpty);
+      expect(
+        api.history.last.expand(
+          (m) => [...m.images, ...?m.bubbles?.expand((b) => b.images)],
+        ),
+        isEmpty,
+      );
+      expect(api.history.last.first.bubbles!.single.hasUnencodedPhoto, isTrue);
       expect(api.history.last.first.content, contains('分享了一张照片'));
       await tester.tap(find.byTooltip('挂断'));
       await tester.pumpAndSettle();

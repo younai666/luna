@@ -35,8 +35,15 @@ pub(super) fn on_progress(raw: &str) {
 
 fn call_gap(messages: &[ChatTurnInput], connected_at: Option<MessageTime>) -> Option<crate::chat_time::MessageGap> {
     // At connection the clock is the endpoint, not an invented user message.
-    let mut times = messages.iter().rev().map(|turn| {
-        parse_message_time(turn.message_times.as_ref()?.last()?.sent_at.as_deref())
+    let mut times = messages.iter().rev().filter_map(|turn| {
+        if turn
+            .bubbles
+            .as_deref()
+            .is_some_and(|items| !items.is_empty() && items.iter().all(|b| b.kind == ChatBubbleKind::SyntheticTrigger))
+        {
+            return None;
+        }
+        Some(message_flow::last_bubble_time(turn))
     });
     let current = connected_at.or_else(|| times.next().flatten());
     crate::chat_time::MessageGap::between(times.next().flatten(), current)
@@ -62,14 +69,12 @@ async fn context(
     let system = crate::api::provider_config::compose_role_system_prompt(&card, true, &call_protocols);
     let time = parse_message_time(Some(local_time)).ok_or("时间无效")?;
     let gap = call_gap(messages, opening.then_some(time));
-    let last = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
-        .map_or("", |m| m.content.as_str());
+    let canonical = message_flow::normalize_dm_turns(messages);
+    let last_owned = message_flow::last_human_user_text(&canonical);
+    let last = last_owned.as_deref().unwrap_or("");
     let query = RecallQuery::new(
         asks_about_chat(last),
-        recent_memory_messages(messages).into_iter(),
+        message_flow::recent_user_messages(&canonical, RECENT_QUERY_MESSAGES).into_iter(),
     )
     .with_current_text(last, Some(*time.offset()), time.timestamp_millis());
     let card = card_id.to_owned();
@@ -132,7 +137,7 @@ pub async fn realtime_call_context(
         for t in window::prepare(&messages, retained_start, 16000, &system, &mut tail)
             .map_err(|(_, message)| message)?
         {
-            history.push(serde_json::json!({"role":t.role,"content":t.content}));
+            history.push(serde_json::json!({"role":t.role,"content":message_flow::turn_plain_text(t)}));
         }
     }
     system.push_str(&format!(
@@ -147,14 +152,7 @@ pub async fn realtime_call_context(
 // A transient event for text APIs that require a final user turn. It never
 // enters recall, the transcript or long-term memory as something the user said.
 fn connected_event() -> ChatTurnInput {
-    ChatTurnInput {
-        role: "user".into(),
-        content: "[通话事件：刚刚接通，对方还没开口。]".into(),
-        images: Vec::new(),
-        message_times: None,
-        reply_quotes: None,
-        reply_targets: None,
-    }
+    message_flow::synthetic_trigger_turn("[通话事件：刚刚接通，对方还没开口。]")
 }
 
 /// A call shares identity and recall, not the message delivery protocol. The
@@ -178,9 +176,9 @@ pub async fn voice_call_reply(
         if !within_image_budget(&messages) {
             return Err("通话照片过大".into());
         }
-        let image_count = messages.iter().map(|t| t.images.len()).sum::<usize>();
+        let image_count = messages.iter().map(message_flow::turn_image_count).sum::<usize>();
         let mut messages: Vec<_> = messages.into_iter().map(sanitize_chat_turn).collect();
-        if messages.iter().map(|t| t.images.len()).sum::<usize>() != image_count {
+        if messages.iter().map(message_flow::turn_image_count).sum::<usize>() != image_count {
             return Err("通话照片无效".into());
         }
         let (system, mut tail) = context(
@@ -204,7 +202,7 @@ pub async fn voice_call_reply(
             &mut tail,
         )
         .map_err(|(_, message)| message)?;
-        if turns.iter().map(|t| t.images.len()).sum::<usize>() != image_count {
+        if turns.iter().map(message_flow::turn_image_count).sum::<usize>() != image_count {
             return Err("当前上下文无法容纳通话照片".into());
         }
         let cache = protocol::stable_cache_key(&format!("call:{card_id}"));

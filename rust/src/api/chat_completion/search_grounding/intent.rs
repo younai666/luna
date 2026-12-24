@@ -348,20 +348,6 @@ pub(super) fn identifies_public_entity(source: &str, entity: &str) -> bool {
                     .any(|cue| source.to_ascii_lowercase().contains(cue))))
 }
 
-pub(super) fn is_weather_followup(text: &str, turns: &[ChatTurnInput], place: &str) -> bool {
-    let text = text.trim().trim_end_matches(['?', '？']);
-    matches!(
-        text,
-        "明天呢" | "那明天呢" | "后天呢" | "今晚呢" | "what about tomorrow" | "and tomorrow"
-    ) && turns
-        .iter()
-        .rev()
-        .filter(|turn| turn.role == "user")
-        .nth(1)
-        .and_then(|turn| public_weather_place(&turn.content))
-        .is_some_and(|name| name.eq_ignore_ascii_case(place))
-}
-
 pub(super) fn asks_for_public_fact(text: &str) -> bool {
     if search_command(text).target().is_some()
         || realtime_target(text).is_some()

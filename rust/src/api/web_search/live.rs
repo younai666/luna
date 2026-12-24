@@ -11,6 +11,7 @@ async fn live_lookup(text: &str) -> Vec<WebSearchHit> {
         message_times: None,
         reply_quotes: None,
         reply_targets: None,
+        bubbles: None,
     }];
     let query = crate::api::chat_completion::query_for_live_test(&turns)
         .unwrap_or_else(|| panic!("chat did not plan a live lookup for {text:?}"));

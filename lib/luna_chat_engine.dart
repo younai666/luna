@@ -1102,6 +1102,18 @@ class LunaChatEngine extends ChangeNotifier {
           : '';
       previous = channel;
       final content = '$label${m.hasText ? m.text : '（分享了一张照片）'}';
+      final bubbleKind = m.callId != null
+          ? ChatBubbleKind.call
+          : (m.voicePath != null ? ChatBubbleKind.voice : ChatBubbleKind.normal);
+      final bubbleImages = <ChatImageInput>[
+        if (m.callId == call && m.isUser && m.hasPhotos)
+          if (photos[m.id] case final image?)
+            ChatImageInput(
+              mimeType: image.mimeType,
+              base64Data: image.base64Data,
+              sourceMessageId: m.id,
+            ),
+      ];
       turns.add(
         ChatTurnInput(
           role: m.isUser ? 'user' : 'assistant',
@@ -1114,13 +1126,21 @@ class LunaChatEngine extends ChangeNotifier {
                     sentAt: sentAt,
                   ),
                 ],
-          images: [
-            if (m.callId == call && m.isUser && m.hasPhotos)
-              if (photos[m.id] case final image?)
-                ChatImageInput(
-                  mimeType: image.mimeType,
-                  base64Data: image.base64Data,
-                ),
+          images: const [],
+          bubbles: [
+            ChatBubbleInput(
+              text: m.hasText ? m.text : '',
+              messageId: m.id,
+              sentAt: sentAt,
+              kind: bubbleKind,
+              batchId: m.callId,
+              isCurrentTurn: m.isUser && m.callId == call,
+              images: bubbleImages,
+              hasSnapshot: false,
+              hasUnencodedPhoto:
+                  m.hasPhotos && !m.hasText && bubbleImages.isEmpty,
+              isMentionAll: false,
+            ),
           ],
         ),
       );

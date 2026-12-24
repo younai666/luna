@@ -10,9 +10,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'provider_config.dart';
 import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `asks_for_dm_sticker`, `chat_protocols_block`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_memory_json`, `complete_plain_prompt`, `decode_context`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `memory_json_request`, `normalize_image_mime`, `parse_model_reply`, `private_timeline`, `proactive_reply_body`, `recent_memory_messages`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `should_inject_sticker_labels`, `sticker_vision_provider`, `turn_times`, `update_runtime_context`, `within_image_budget`
+// These functions are ignored because they are not marked as `pub`: `asks_for_dm_sticker`, `chat_protocols_block`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_memory_json`, `complete_plain_prompt`, `decode_context`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `memory_json_request`, `normalize_image_mime`, `parse_model_reply`, `private_timeline`, `proactive_reply_body`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `sanitize_image_input`, `should_inject_sticker_labels`, `sticker_vision_provider`, `turn_times`, `update_runtime_context`, `within_image_budget`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PrivateTimeline`, `StickerVisionProvider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Cleans AI text read from a pre-existing local conversation snapshot.
 String assistantDisplayText({required String raw}) =>
@@ -50,6 +50,135 @@ Future<ChatReplyResultDto> sendChatCompletion({
   timeContext: timeContext,
 );
 
+/// Single structured dialogue bubble with pure authored text and separated metadata.
+class ChatBubbleInput {
+  /// Pure authored text (no `[语音]`, `[通话]`, `[表情包]`, `[附图#N]`, or `[聊天截图]`).
+  final String text;
+  final String? messageId;
+
+  /// RFC 3339 local send time. Legacy or synthetic bubbles may be undated.
+  final String? sentAt;
+  final ChatBubbleKind kind;
+
+  /// Sender batch identifier (DM `replyTurnId`) to detect cross-batch mixed tails.
+  final String? batchId;
+
+  /// True only for bubbles in the active user send batch (NEVER read when rendering history).
+  final bool isCurrentTurn;
+  final List<ChatImageInput> images;
+  final ReplyQuoteInput? replyQuote;
+
+  /// Sticker description/caption stored separately from `text`.
+  final String? stickerCaption;
+
+  /// Optional photo description/caption stored separately from `text` (used by group chat).
+  final String? photoCaption;
+  final bool hasSnapshot;
+
+  /// True for a photo-only bubble whose pixels were evicted by the 6-image / 16 MiB budget.
+  final bool hasUnencodedPhoto;
+
+  /// Group speaker display name (`None` in DM).
+  final String? senderName;
+
+  /// True for group messages authored by another AI member (`wire_role == "user"`, not human).
+  final bool? isPeer;
+
+  /// Group display names explicitly addressed (`@who`) in this bubble.
+  final List<String>? addressedNames;
+
+  /// True when this group bubble mentions `@所有人`.
+  final bool isMentionAll;
+
+  /// Optional pre-formatted local date (`YYYY-MM-DD`) for group bubbles.
+  final String? localDate;
+
+  /// Optional pre-formatted local clock (`HH:MM`) for group bubbles.
+  final String? localHhmm;
+
+  const ChatBubbleInput({
+    required this.text,
+    this.messageId,
+    this.sentAt,
+    required this.kind,
+    this.batchId,
+    required this.isCurrentTurn,
+    required this.images,
+    this.replyQuote,
+    this.stickerCaption,
+    this.photoCaption,
+    required this.hasSnapshot,
+    required this.hasUnencodedPhoto,
+    this.senderName,
+    this.isPeer,
+    this.addressedNames,
+    required this.isMentionAll,
+    this.localDate,
+    this.localHhmm,
+  });
+
+  static Future<ChatBubbleInput> default_() =>
+      RustLib.instance.api.crateApiChatCompletionChatBubbleInputDefault();
+
+  @override
+  int get hashCode =>
+      text.hashCode ^
+      messageId.hashCode ^
+      sentAt.hashCode ^
+      kind.hashCode ^
+      batchId.hashCode ^
+      isCurrentTurn.hashCode ^
+      images.hashCode ^
+      replyQuote.hashCode ^
+      stickerCaption.hashCode ^
+      photoCaption.hashCode ^
+      hasSnapshot.hashCode ^
+      hasUnencodedPhoto.hashCode ^
+      senderName.hashCode ^
+      isPeer.hashCode ^
+      addressedNames.hashCode ^
+      isMentionAll.hashCode ^
+      localDate.hashCode ^
+      localHhmm.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatBubbleInput &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          messageId == other.messageId &&
+          sentAt == other.sentAt &&
+          kind == other.kind &&
+          batchId == other.batchId &&
+          isCurrentTurn == other.isCurrentTurn &&
+          images == other.images &&
+          replyQuote == other.replyQuote &&
+          stickerCaption == other.stickerCaption &&
+          photoCaption == other.photoCaption &&
+          hasSnapshot == other.hasSnapshot &&
+          hasUnencodedPhoto == other.hasUnencodedPhoto &&
+          senderName == other.senderName &&
+          isPeer == other.isPeer &&
+          addressedNames == other.addressedNames &&
+          isMentionAll == other.isMentionAll &&
+          localDate == other.localDate &&
+          localHhmm == other.localHhmm;
+}
+
+/// Semantic kind of a single chat bubble, separating decorators from pure authored text.
+enum ChatBubbleKind {
+  normal,
+  voice,
+  call,
+  systemEvent,
+  recalled,
+  syntheticTrigger;
+
+  static Future<ChatBubbleKind> default_() =>
+      RustLib.instance.api.crateApiChatCompletionChatBubbleKindDefault();
+}
+
 /// Single base64-encoded image attachment forwarded into multimodal LLM chat.
 class ChatImageInput {
   /// Standard MIME type (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
@@ -62,11 +191,15 @@ class ChatImageInput {
   final String? filePath;
   final bool? isSticker;
 
+  /// Original message ID that owns this image (used for group photo attribution & fallbacks).
+  final String? sourceMessageId;
+
   const ChatImageInput({
     required this.mimeType,
     required this.base64Data,
     this.filePath,
     this.isSticker,
+    this.sourceMessageId,
   });
 
   @override
@@ -74,7 +207,8 @@ class ChatImageInput {
       mimeType.hashCode ^
       base64Data.hashCode ^
       filePath.hashCode ^
-      isSticker.hashCode;
+      isSticker.hashCode ^
+      sourceMessageId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -84,7 +218,8 @@ class ChatImageInput {
           mimeType == other.mimeType &&
           base64Data == other.base64Data &&
           filePath == other.filePath &&
-          isSticker == other.isSticker;
+          isSticker == other.isSticker &&
+          sourceMessageId == other.sourceMessageId;
 }
 
 class ChatInteractionContextDto {
@@ -386,6 +521,9 @@ class ChatTurnInput {
   /// Bubble times in conversation order, including the first and last coalesced bubbles.
   final List<ChatMessageTimeInput>? messageTimes;
 
+  /// Structured bubbles. When `None`, the canonical IR normalizes legacy `content`/offset fields.
+  final List<ChatBubbleInput>? bubbles;
+
   const ChatTurnInput({
     required this.role,
     required this.content,
@@ -393,6 +531,7 @@ class ChatTurnInput {
     this.replyQuotes,
     this.replyTargets,
     this.messageTimes,
+    this.bubbles,
   });
 
   @override
@@ -402,7 +541,8 @@ class ChatTurnInput {
       images.hashCode ^
       replyQuotes.hashCode ^
       replyTargets.hashCode ^
-      messageTimes.hashCode;
+      messageTimes.hashCode ^
+      bubbles.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -414,7 +554,8 @@ class ChatTurnInput {
           images == other.images &&
           replyQuotes == other.replyQuotes &&
           replyTargets == other.replyTargets &&
-          messageTimes == other.messageTimes;
+          messageTimes == other.messageTimes &&
+          bubbles == other.bubbles;
 }
 
 /// Silent autonomous image / img2img / animated GIF directive extracted from
@@ -471,11 +612,19 @@ class ReplyQuoteInput {
   final String text;
   final int imageCount;
 
+  /// Original message ID referenced by this reply quote (used for vision retention & group attribution).
+  final String? targetMessageId;
+
+  /// Optional quoted speaker display name for group chat (used for off-window quotes).
+  final String? speakerName;
+
   const ReplyQuoteInput({
     required this.afterBytes,
     required this.source,
     required this.text,
     required this.imageCount,
+    this.targetMessageId,
+    this.speakerName,
   });
 
   @override
@@ -483,7 +632,9 @@ class ReplyQuoteInput {
       afterBytes.hashCode ^
       source.hashCode ^
       text.hashCode ^
-      imageCount.hashCode;
+      imageCount.hashCode ^
+      targetMessageId.hashCode ^
+      speakerName.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -493,7 +644,9 @@ class ReplyQuoteInput {
           afterBytes == other.afterBytes &&
           source == other.source &&
           text == other.text &&
-          imageCount == other.imageCount;
+          imageCount == other.imageCount &&
+          targetMessageId == other.targetMessageId &&
+          speakerName == other.speakerName;
 }
 
 enum ReplyQuoteSource { user, assistant, recalled, unavailable }

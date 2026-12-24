@@ -76,11 +76,11 @@ pub(super) fn append_followup_tail(protocol: ApiProtocol, wire: &mut Vec<Value>,
     });
 }
 
-pub(super) struct ImagePatch<'a> {
-    pub(super) turn_index: usize,
-    pub(super) part_index: usize,
-    pub(super) mime_type: &'a str,
-    pub(super) base64_data: &'a str,
+pub(in crate::api::chat_completion) struct ImagePatch<'a> {
+    pub(in crate::api::chat_completion) turn_index: usize,
+    pub(in crate::api::chat_completion) part_index: usize,
+    pub(in crate::api::chat_completion) mime_type: &'a str,
+    pub(in crate::api::chat_completion) base64_data: &'a str,
 }
 
 struct DataUrlDisplay<'a>(&'a str, &'a str);
@@ -94,72 +94,83 @@ impl std::fmt::Display for DataUrlDisplay<'_> {
     }
 }
 
-fn annotate_turn(
-    turn: &ChatTurnInput,
-    previous: &mut Option<crate::chat_time::MessageTime>,
+use super::super::message_flow::{
+    dm_bubble_prefix_note, format_quote_note, needs_bubble_boundary, normalize_turns,
+    render_bubble_body, render_group_labeled_line, CanonicalTurn,
+};
+
+fn render_turn_text<'a>(
+    turn: &CanonicalTurn<'a>,
+    previous_time: &mut Option<crate::chat_time::MessageTime>,
+    labeled_group_date: &mut Option<&'a str>,
 ) -> String {
-    let mut start = 0;
-    let times = turn.message_times.as_deref().unwrap_or_default();
-    if times.is_empty() {
-        *previous = None;
+    if turn.bubbles.is_empty() {
+        *previous_time = None;
+        return String::new();
     }
-    // Insert explicit [[BUBBLE]] boundaries only when a coalesced turn mixes
-    // multiple bubbles AND at least one bubble contains an internal newline
-    // (where a bare `\n` separator would otherwise blur bubble boundaries).
-    let needs_bubble_boundary = times.len() >= 2 && {
-        let mut cursor = 0usize;
-        let mut non_empty = 0usize;
-        let mut has_multiline_bubble = false;
-        for bubble in times {
-            let end = bubble.after_bytes as usize;
-            if let Some(slice) = turn.content.get(cursor..end) {
-                let text = slice.trim_matches('\n');
-                if !text.is_empty() {
-                    non_empty += 1;
-                    if text.contains('\n') {
-                        has_multiline_bubble = true;
-                    }
-                }
+    if turn.bubbles.iter().all(|b| b.sent_at.is_none()) && turn.is_legacy {
+        *previous_time = None;
+    }
+    let needs_boundary = needs_bubble_boundary(turn);
+    let mut out = String::new();
+    let mut prev_bubble = None;
+    for bubble in &turn.bubbles {
+        let body = render_bubble_body(bubble, turn.wire_role, turn.is_legacy);
+        let line = if bubble.is_group() {
+            render_group_labeled_line(bubble, turn.wire_role, body, labeled_group_date)
+        } else {
+            body
+        };
+        let prefix = dm_bubble_prefix_note(bubble, prev_bubble, previous_time, needs_boundary);
+        let quote_note = (!bubble.is_group())
+            .then_some(bubble.reply_quote.as_ref())
+            .flatten()
+            .map(format_quote_note);
+        if let Some(note) = prefix {
+            if !out.is_empty() {
+                out.push('\n');
             }
-            cursor = end;
+            out.push_str(&note);
         }
-        non_empty >= 2 && has_multiline_bubble
-    };
-    let mut notes = Vec::new();
-    for (index, bubble) in times.iter().enumerate() {
-        let before = start;
-        let end = bubble.after_bytes as usize;
-        start = end;
-        let current = parse_message_time(bubble.sent_at.as_deref());
-        let gap = MessageGap::between(*previous, current);
-        *previous = current;
-        if let Some(gap) = gap.filter(|gap| gap.is_break(CHAT_SEPARATOR_GAP)) {
-            notes.push((before, history_time_note(gap.current)));
-            continue;
-        }
-        if needs_bubble_boundary && index > 0 {
-            let prev_end = times[index - 1].after_bytes as usize;
-            let prev_start = index
-                .checked_sub(2)
-                .map_or(0, |i| times[i].after_bytes as usize);
-            let prev_non_empty = turn
-                .content
-                .get(prev_start..prev_end)
-                .is_some_and(|s| !s.trim().is_empty());
-            let curr_non_empty = turn
-                .content
-                .get(before..end)
-                .is_some_and(|s| !s.trim().is_empty());
-            let has_quote_at_boundary = turn
-                .reply_quotes
-                .as_deref()
-                .is_some_and(|quotes| quotes.iter().any(|q| q.after_bytes as usize == before));
-            if prev_non_empty && curr_non_empty && !has_quote_at_boundary {
-                notes.push((before, super::super::directives::BUBBLE_SEPARATOR.to_owned()));
+        if !line.is_empty() {
+            if !out.is_empty() && !out.ends_with('\n') && !line.starts_with('\n') {
+                out.push('\n');
             }
+            out.push_str(&line);
+        }
+        if let Some(note) = quote_note {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&note);
+        }
+        if !turn.is_legacy || !line.is_empty() || bubble.reply_quote.is_some() {
+            prev_bubble = Some(bubble);
         }
     }
-    reply_quote::annotate(turn, notes.into_iter()).into_owned()
+    out
+}
+
+fn image_part_placeholder(protocol: ApiProtocol, img: &crate::api::chat_completion::ChatImageInput) -> Value {
+    match protocol {
+        ApiProtocol::OpenAiCompatible => {
+            json!({"type": "image_url", "image_url": {"url": "", "detail": "auto"}})
+        }
+        ApiProtocol::Anthropic => json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": img.mime_type, "data": ""}
+        }),
+        ApiProtocol::Gemini => {
+            json!({"inline_data": {"mime_type": img.mime_type, "data": ""}})
+        }
+    }
+}
+
+fn text_part(protocol: ApiProtocol, text: String) -> Value {
+    match protocol {
+        ApiProtocol::OpenAiCompatible | ApiProtocol::Anthropic => json!({"type": "text", "text": text}),
+        ApiProtocol::Gemini => json!({"text": text}),
+    }
 }
 
 fn push_image_patch<'a>(
@@ -176,62 +187,162 @@ fn push_image_patch<'a>(
     });
 }
 
-/// Build provider turns without copying multi-MB base64 image payloads into `Value`.
-/// Returned patches carry borrowed references into `turns` to be spliced during serialization.
-pub(super) fn build_provider_turns_borrowed<'a>(
+fn push_fallback_images<'a>(
+    protocol: ApiProtocol,
+    turn_index: usize,
+    fallback: &[(&'a str, &'a crate::api::chat_completion::ChatImageInput)],
+    parts: &mut Vec<Value>,
+    patches: &mut Vec<ImagePatch<'a>>,
+) {
+    let mut last_label: Option<&str> = None;
+    for &(label, img) in fallback {
+        if last_label != Some(label) && !label.is_empty() {
+            parts.push(text_part(protocol, label.to_owned()));
+            last_label = Some(label);
+        }
+        push_image_patch(patches, turn_index, parts.len(), img);
+        parts.push(image_part_placeholder(protocol, img));
+    }
+}
+
+fn encode_text_turn(protocol: ApiProtocol, wire_role: &str, content: &str) -> Value {
+    let role = match (protocol, wire_role) {
+        (ApiProtocol::Gemini, "assistant") => "model",
+        (ApiProtocol::Gemini, _) => "user",
+        (ApiProtocol::OpenAiCompatible, "system") => "system",
+        (_, "assistant") => "assistant",
+        _ => "user",
+    };
+    match protocol {
+        ApiProtocol::Gemini => json!({"role": role, "parts": [{"text": content}]}),
+        _ => json!({"role": role, "content": content}),
+    }
+}
+
+/// Build provider turns from the canonical bubble IR without copying multi-MB base64
+/// payloads into `Value`. Historical turns NEVER inspect `is_current_turn`.
+pub(in crate::api::chat_completion) fn build_provider_turns_borrowed<'a>(
     protocol: ApiProtocol,
     turns: &'a [ChatTurnInput],
     local_time: Option<&str>,
     context: Option<&str>,
     system_present: bool,
 ) -> (Vec<Value>, Vec<ImagePatch<'a>>) {
-    let mut encoded = Vec::with_capacity(turns.len());
+    let canonical = normalize_turns(turns);
+    let mut encoded = Vec::with_capacity(canonical.len());
     let mut patches = Vec::new();
-    let mut previous = None;
+    let mut previous_time = None;
+    let mut labeled_group_date: Option<&'a str> = None;
     let index_offset = usize::from(protocol == ApiProtocol::OpenAiCompatible && system_present);
-    for (turn_pos, turn) in turns.iter().enumerate() {
-        let content = annotate_turn(turn, &mut previous);
-        let role = match (protocol, turn.role.as_str()) {
-            (_, "assistant" | "model") if protocol == ApiProtocol::Gemini => "model",
-            (_, "assistant" | "model") => "assistant",
+    for (turn_pos, turn) in canonical.iter().enumerate() {
+        let role = match (protocol, turn.wire_role) {
+            (ApiProtocol::Gemini, "assistant") => "model",
+            (_, "assistant") => "assistant",
             (ApiProtocol::OpenAiCompatible, "system") => "system",
             _ => "user",
         };
-        if turn.images.is_empty() || role != "user" {
-            encoded.push(match protocol {
-                ApiProtocol::Gemini => build_gemini_content(turn, &content),
-                ApiProtocol::Anthropic => build_anthropic_message(turn, &content),
-                ApiProtocol::OpenAiCompatible => build_openai_message(turn, &content),
-            });
+        if !turn.has_wire_images() {
+            let content = render_turn_text(turn, &mut previous_time, &mut labeled_group_date);
+            encoded.push(encode_text_turn(protocol, turn.wire_role, &content));
             continue;
         }
         let turn_index = turn_pos + index_offset;
-        let mut parts: Vec<Value> = Vec::with_capacity(turn.images.len() + 1);
-        let has_text = !content.trim().is_empty();
-        if has_text && protocol != ApiProtocol::Anthropic {
-            parts.push(match protocol {
-                ApiProtocol::OpenAiCompatible => json!({"type": "text", "text": content}),
-                ApiProtocol::Gemini => json!({"text": content}),
-                ApiProtocol::Anthropic => unreachable!(),
-            });
-        }
-        for img in &turn.images {
-            push_image_patch(&mut patches, turn_index, parts.len(), img);
-            parts.push(match protocol {
-                ApiProtocol::OpenAiCompatible => {
-                    json!({"type": "image_url", "image_url": {"url": "", "detail": "auto"}})
+        let single_or_legacy = turn.is_legacy
+            || (turn.bubbles.len() == 1 && turn.fallback_images.is_empty());
+        if single_or_legacy {
+            let content = render_turn_text(turn, &mut previous_time, &mut labeled_group_date);
+            let images: Vec<&'a crate::api::chat_completion::ChatImageInput> = if turn.is_legacy {
+                turn.legacy_images.iter().collect()
+            } else {
+                turn.bubbles[0].images.clone()
+            };
+            let mut parts: Vec<Value> = Vec::with_capacity(images.len() + 1);
+            let has_text = !content.trim().is_empty();
+            if has_text && protocol != ApiProtocol::Anthropic {
+                parts.push(text_part(protocol, content));
+                for img in &images {
+                    push_image_patch(&mut patches, turn_index, parts.len(), img);
+                    parts.push(image_part_placeholder(protocol, img));
                 }
-                ApiProtocol::Anthropic => json!({
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": img.mime_type, "data": ""}
-                }),
-                ApiProtocol::Gemini => {
-                    json!({"inline_data": {"mime_type": img.mime_type, "data": ""}})
+            } else {
+                for img in &images {
+                    push_image_patch(&mut patches, turn_index, parts.len(), img);
+                    parts.push(image_part_placeholder(protocol, img));
                 }
-            });
+                if has_text {
+                    parts.push(text_part(protocol, content));
+                }
+            }
+            let key = if protocol == ApiProtocol::Gemini { "parts" } else { "content" };
+            encoded.push(json!({"role": role, key: parts}));
+            continue;
         }
-        if has_text && protocol == ApiProtocol::Anthropic {
-            parts.push(json!({"type": "text", "text": content}));
+        // Multi-bubble turn with images (or single bubble + fallback images):
+        // interleave [text, image, text, image], coalescing adjacent text-only bubbles.
+        let needs_boundary = needs_bubble_boundary(turn);
+        let mut parts: Vec<Value> = Vec::with_capacity(turn.total_image_count() + 2);
+        let mut pending_text = String::new();
+        let mut prev_bubble = None;
+        for bubble in &turn.bubbles {
+            let body = render_bubble_body(bubble, turn.wire_role, false);
+            let line = if bubble.is_group() {
+                render_group_labeled_line(bubble, turn.wire_role, body, &mut labeled_group_date)
+            } else {
+                body
+            };
+            let prefix =
+                dm_bubble_prefix_note(bubble, prev_bubble, &mut previous_time, needs_boundary);
+            let quote_note = (!bubble.is_group())
+                .then_some(bubble.reply_quote.as_ref())
+                .flatten()
+                .map(format_quote_note);
+            if let Some(note) = prefix {
+                if !pending_text.is_empty() {
+                    pending_text.push('\n');
+                }
+                pending_text.push_str(&note);
+            }
+            if !line.is_empty() {
+                if !pending_text.is_empty()
+                    && !pending_text.ends_with('\n')
+                    && !line.starts_with('\n')
+                {
+                    pending_text.push('\n');
+                }
+                pending_text.push_str(&line);
+            }
+            if let Some(note) = quote_note {
+                if !pending_text.is_empty() && !pending_text.ends_with('\n') {
+                    pending_text.push('\n');
+                }
+                pending_text.push_str(&note);
+            }
+            if !bubble.images.is_empty() {
+                if !pending_text.trim().is_empty() {
+                    parts.push(text_part(protocol, std::mem::take(&mut pending_text)));
+                } else {
+                    pending_text.clear();
+                }
+                for &img in &bubble.images {
+                    push_image_patch(&mut patches, turn_index, parts.len(), img);
+                    parts.push(image_part_placeholder(protocol, img));
+                }
+                prev_bubble = Some(bubble);
+            } else {
+                prev_bubble = Some(bubble);
+            }
+        }
+        if !pending_text.trim().is_empty() {
+            parts.push(text_part(protocol, pending_text));
+        }
+        if !turn.fallback_images.is_empty() {
+            push_fallback_images(
+                protocol,
+                turn_index,
+                &turn.fallback_images,
+                &mut parts,
+                &mut patches,
+            );
         }
         let key = if protocol == ApiProtocol::Gemini { "parts" } else { "content" };
         encoded.push(json!({"role": role, key: parts}));
@@ -240,7 +351,7 @@ pub(super) fn build_provider_turns_borrowed<'a>(
     (encoded, patches)
 }
 
-pub(super) fn serialize_payload(
+pub(in crate::api::chat_completion) fn serialize_payload(
     protocol: ApiProtocol,
     payload: &Value,
     patches: &[ImagePatch<'_>],
@@ -460,19 +571,15 @@ pub(super) fn build_provider_turns(
     local_time: Option<&str>,
     context: Option<&str>,
 ) -> Vec<Value> {
-    let encode: fn(&ChatTurnInput, &str) -> Value = match protocol {
-        ApiProtocol::OpenAiCompatible => build_openai_message,
-        ApiProtocol::Anthropic => build_anthropic_message,
-        ApiProtocol::Gemini => build_gemini_content,
-    };
-    let mut encoded = Vec::with_capacity(turns.len());
-    let mut previous = None;
-    for turn in turns {
-        let content = annotate_turn(turn, &mut previous);
-        encoded.push(encode(turn, &content));
+    let (wire, patches) = build_provider_turns_borrowed(protocol, turns, local_time, context, false);
+    if patches.is_empty() {
+        return wire;
     }
-    append_tail_notes(protocol, turns, &mut encoded, local_time, context);
-    encoded
+    let key = if protocol == ApiProtocol::Gemini { "contents" } else { "messages" };
+    let mut wrapper = json!({ key: wire });
+    let bytes = serialize_payload(protocol, &wrapper, &patches).expect("serialize wire");
+    wrapper = serde_json::from_slice(&bytes).expect("parse wire");
+    wrapper[key].take().as_array().cloned().unwrap_or_default()
 }
 
 pub(in crate::api::chat_completion) fn build_openai_message(turn: &ChatTurnInput, content: &str) -> Value {

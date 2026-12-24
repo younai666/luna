@@ -584,3 +584,179 @@ fn earlier_peer_exchange_is_directional_and_disappears_on_recall() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn group_photo_attribution_assistant_fallback_and_synthetic_isolation() {
+    let (card, mut group, speaker) = prompt_fixture();
+    group.members[1].nickname = "Luna".into();
+    group.members[2].nickname = "Momo".into();
+    let img = |id: Option<&str>, data: &str| crate::api::chat_completion::ChatImageInput {
+        mime_type: "image/png".into(),
+        base64_data: data.into(),
+        file_path: None,
+        is_sticker: Some(false),
+        source_message_id: id.map(str::to_owned),
+    };
+
+    // 1. Visible user photo, own assistant photo, off-window quoted photo, and bubble-level @addressed.
+    let mut off_window = message("q_off", Some("card_2"), "Momo", "很久前的海边");
+    off_window.photo_count = 1;
+    off_window.photo_desc = Some("sunset beach".into());
+
+    let mut u_hist = message("u_hist", None, "我", "@Luna 看这张");
+    u_hist.mentioned_card_ids = vec!["card_1".into()];
+    u_hist.photo_count = 1;
+    u_hist.photo_desc = Some("window cat".into());
+
+    let mut a_self = message("a_self", Some("card_0"), "晚晚", "这是我之前拍的");
+    a_self.photo_count = 1;
+    a_self.photo_desc = Some("my tea cup".into());
+
+    let mut peer = message("p_old", Some("card_1"), "Luna", "@Momo 收到");
+    peer.mentioned_card_ids = vec!["card_2".into()];
+
+    let mut u_curr = message("u_curr", None, "我", "@所有人 对比一下");
+    u_curr.is_mention_all = true;
+    u_curr.reply_to_message_id = Some("q_off".into());
+
+    let rows = [u_hist, a_self, peer, u_curr];
+    let prompt = formatter::format(
+        &card,
+        &group,
+        &rows,
+        formatter::Current {
+            search_user_id: Some("u_curr"),
+            quoted: Some(&off_window),
+            photos: vec![
+                img(Some("u_hist"), "VV9ISVNU"),
+                img(Some("a_self"), "QV9TRUxG"),
+                img(Some("q_off"), "UV9PRkY="),
+            ],
+            ..base_current(&speaker, rows[3].sent_at_ms)
+        },
+    );
+
+    // Bubble-level addressed_names, is_peer, and is_mention_all are preserved.
+    let hist_bubbles = prompt.turns[0].bubbles.as_ref().unwrap();
+    assert_eq!(hist_bubbles[0].addressed_names.as_deref(), Some(&["Luna".to_owned()][..]));
+    assert_eq!(hist_bubbles[0].is_peer, None);
+    assert_eq!(hist_bubbles[0].images.len(), 1);
+    assert_eq!(hist_bubbles[0].images[0].base64_data, "VV9ISVNU");
+    assert_eq!(hist_bubbles[0].photo_caption.as_deref(), Some("window cat"));
+
+    let assistant_bubbles = prompt.turns[1].bubbles.as_ref().unwrap();
+    assert!(assistant_bubbles[0].images.is_empty());
+    assert!(assistant_bubbles[0].has_unencoded_photo);
+    assert_eq!(assistant_bubbles[0].photo_caption.as_deref(), Some("my tea cup"));
+
+    let tail_bubbles = prompt.turns[2].bubbles.as_ref().unwrap();
+    assert_eq!(tail_bubbles[0].is_peer, Some(true));
+    assert_eq!(tail_bubbles[0].addressed_names.as_deref(), Some(&["Momo".to_owned()][..]));
+    assert!(!tail_bubbles[0].is_current_turn);
+    assert!(tail_bubbles[1].is_mention_all);
+    assert!(tail_bubbles[1].is_current_turn);
+    assert!(prompt.turns[2].images.iter().any(|p| p.source_message_id.as_deref() == Some("a_self")));
+    assert!(prompt.turns[2].images.iter().any(|p| p.source_message_id.as_deref() == Some("q_off")));
+
+    // Mixed old peer + current user batch populates LUNA_CONTEXT.turn.current_turn.
+    assert!(prompt.tail.contains(r#""current_turn":{"earlier_count":1,"new_messages":["#));
+
+    // Wire payload puts assistant photo under [你此前发出的图片] and off-window quote under [所引用历史消息的附图].
+    let wire = String::from_utf8(group_wire_prefix(
+        ApiProtocol::OpenAiCompatible,
+        &prompt.system,
+        &prompt.turns,
+        &prompt.tail,
+    ))
+    .unwrap();
+    // Full rendered turn check via message_flow normalization (prefix stops before final turn).
+    let canonical = crate::api::chat_completion::message_flow::normalize_turns(&prompt.turns);
+    assert_eq!(canonical[2].fallback_images.len(), 2);
+    assert_eq!(
+        canonical[2].fallback_images[0].0,
+        crate::api::chat_completion::message_flow::FALLBACK_LABEL_ASSISTANT_PHOTO
+    );
+    assert_eq!(
+        canonical[2].fallback_images[1].0,
+        crate::api::chat_completion::message_flow::FALLBACK_LABEL_QUOTED_HISTORY
+    );
+    assert!(wire.contains("[图片: window cat]"));
+    assert!(wire.contains("[图片: my tea cup]"));
+
+    // 2. Legacy unattributed photo attaches to last real non-synthetic user bubble, NEVER to "接续当前群聊。".
+    let trail_rows = [
+        message("u_real", None, "我", "刚拍的猫"),
+        message("a_last", Some("card_0"), "晚晚", "让我看看"),
+    ];
+    let trail_prompt = formatter::format(
+        &card,
+        &group,
+        &trail_rows,
+        formatter::Current {
+            photos: vec![img(None, "TEVHQUNZ")],
+            ..base_current(&speaker, trail_rows[1].sent_at_ms)
+        },
+    );
+    let last_turn = trail_prompt.turns.last().unwrap();
+    assert_eq!(
+        last_turn.bubbles.as_ref().unwrap()[0].kind,
+        crate::api::chat_completion::ChatBubbleKind::SyntheticTrigger
+    );
+    assert!(last_turn.bubbles.as_ref().unwrap()[0].images.is_empty());
+    assert!(last_turn.images.is_empty());
+    assert_eq!(trail_prompt.turns[0].bubbles.as_ref().unwrap()[0].images.len(), 1);
+    assert_eq!(trail_prompt.turns[0].bubbles.as_ref().unwrap()[0].images[0].base64_data, "TEVHQUNZ");
+
+    // 3. Real human search turns strictly exclude peer AI bubbles and synthetic triggers.
+    assert!(formatter::user_search_turns(&trail_rows, "a_last", &group).is_empty());
+    let search = formatter::user_search_turns(&rows, "u_curr", &group);
+    assert_eq!(search.len(), 2);
+    assert!(search.iter().all(|t| t.bubbles.as_ref().unwrap()[0].is_peer != Some(true)));
+
+    // 4. Uncaptioned attached photo omits duplicate [图片] with vision and restores [图片]
+    //    after clear_turn_images (non-vision fallback); system/recalled bubbles reject photos.
+    let mut uncaptioned = message("u_nocap", None, "我", "快看");
+    uncaptioned.photo_count = 1;
+    let mut sys_event = message("sys_ev", None, "我", "改了群名");
+    sys_event.is_system_event = true;
+    let mut recalled_msg = message("rec_msg", None, "我", "撤回内容");
+    recalled_msg.recalled = true;
+    let mut nv_prompt = formatter::format(
+        &card,
+        &group,
+        &[uncaptioned, sys_event, recalled_msg],
+        formatter::Current {
+            search_user_id: Some("u_nocap"),
+            photos: vec![
+                img(Some("u_nocap"), "Tk9DQVA="),
+                img(Some("sys_ev"), "U1lT"),
+                img(Some("rec_msg"), "UkVD"),
+            ],
+            ..base_current(&speaker, rows[3].sent_at_ms)
+        },
+    );
+    let nv_bubbles = nv_prompt.turns[0].bubbles.as_ref().unwrap();
+    assert_eq!(nv_bubbles[0].images.len(), 1);
+    assert!(nv_bubbles[0].has_unencoded_photo);
+    assert!(nv_bubbles[1].images.is_empty());
+    assert!(nv_bubbles[2].images.is_empty());
+    let with_vision = crate::api::chat_completion::message_flow::normalize_turns(&nv_prompt.turns);
+    assert_eq!(
+        crate::api::chat_completion::message_flow::render_bubble_body(
+            &with_vision[0].bubbles[0],
+            "user",
+            false,
+        ),
+        "快看"
+    );
+    crate::api::chat_completion::message_flow::clear_turn_images(&mut nv_prompt.turns[0]);
+    let no_vision = crate::api::chat_completion::message_flow::normalize_turns(&nv_prompt.turns);
+    assert_eq!(
+        crate::api::chat_completion::message_flow::render_bubble_body(
+            &no_vision[0].bubbles[0],
+            "user",
+            false,
+        ),
+        "快看\n[图片]"
+    );
+}

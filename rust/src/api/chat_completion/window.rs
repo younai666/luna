@@ -65,6 +65,7 @@ fn compact_background_observations(
     let Some(items) = background.get_mut("observations").and_then(|v| v.as_array_mut()) else {
         return false;
     };
+    let canonical = super::message_flow::normalize_turns(window);
     let count = items.len();
     items.retain(|item| {
         let Some(words) = item
@@ -74,7 +75,25 @@ fn compact_background_observations(
         else {
             return true;
         };
-        !window.iter().any(|t| t.role == "user" && t.content.trim() == words)
+        !canonical.iter().zip(window.iter()).any(|(turn, raw)| {
+            if turn.wire_role != "user" {
+                return false;
+            }
+            let bubble_match = turn.bubbles.iter().any(|bubble| {
+                bubble.source.is_human_authored()
+                    && bubble.kind != super::message_flow::BubbleKind::Recalled
+                    && bubble.pure_text.trim() == words
+            });
+            if bubble_match {
+                return true;
+            }
+            let all_human = !turn.bubbles.is_empty()
+                && turn.bubbles.iter().all(|bubble| {
+                    bubble.source.is_human_authored()
+                        && bubble.kind != super::message_flow::BubbleKind::Recalled
+                });
+            all_human && super::message_flow::turn_plain_text(raw).trim() == words
+        })
     });
     if count == items.len() {
         return false;
@@ -134,20 +153,44 @@ fn tail_units(fields: Option<&super::turn_context::ContextFields>) -> usize {
 }
 
 fn turn_cost(turn: &ChatTurnInput) -> usize {
-    let quotes: usize = turn
-        .reply_quotes
-        .iter()
-        .flatten()
-        .map(|q| units(&q.text) + 32)
-        .sum();
-    units(&turn.content)
-        + quotes
-        + turn.images.len() * 768
-        + 12
-        + turn
-            .message_times
-            .as_ref()
-            .map_or(0, |times| times.len() * 12)
+    if let Some(bubbles) = &turn.bubbles {
+        let body: usize = bubbles
+            .iter()
+            .map(|bubble| {
+                let quote = bubble
+                    .reply_quote
+                    .as_ref()
+                    .map_or(0, |q| units(&q.text) + 32);
+                let sticker = bubble.sticker_caption.as_deref().map_or(0, units);
+                let photo = bubble.photo_caption.as_deref().map_or(0, units);
+                units(&bubble.text) + sticker + photo + quote + 12
+            })
+            .sum();
+        body + super::message_flow::turn_image_count(turn) * 768 + 12
+    } else {
+        let quotes: usize = turn
+            .reply_quotes
+            .iter()
+            .flatten()
+            .map(|q| units(&q.text) + 32)
+            .sum();
+        units(&turn.content)
+            + quotes
+            + turn.images.len() * 768
+            + 12
+            + turn
+                .message_times
+                .as_ref()
+                .map_or(0, |times| times.len() * 12)
+    }
+}
+
+fn turn_has_quotes(turn: &ChatTurnInput) -> bool {
+    turn.reply_quotes.as_ref().is_some_and(|v| !v.is_empty())
+        || turn
+            .bubbles
+            .as_deref()
+            .is_some_and(|bubbles| bubbles.iter().any(|b| b.reply_quote.is_some()))
 }
 
 fn select_fields<'a>(
@@ -291,7 +334,7 @@ fn fit_with_costs<'a>(
     // absolute bubble position, not the index in the current slice. Allow
     // either speaker to open each block; only start on a user boundary.
     const BLOCK: usize = 8;
-    let bubbles = |t: &ChatTurnInput| t.message_times.as_ref().map_or(1, |v| v.len().max(1));
+    let bubbles = super::message_flow::bubble_count;
     let mut position = retained_start as usize % BLOCK + turns.iter().map(bubbles).sum::<usize>();
     let budget = left;
     let mut anchor = None;
@@ -325,7 +368,7 @@ fn fit_with_costs<'a>(
             && used - kept <= used / 12
             && turns[start..cut]
                 .iter()
-                .all(|t| t.images.is_empty() && t.reply_quotes.as_ref().is_none_or(Vec::is_empty))
+                .all(|t| !super::message_flow::turn_has_images(t) && !turn_has_quotes(t))
         {
             start = cut;
         }
@@ -338,6 +381,83 @@ mod tests {
     use super::*;
     fn turn(role: &str, n: usize) -> ChatTurnInput {
         serde_json::from_value(serde_json::json!({"role":role,"content":"月".repeat(n)})).unwrap()
+    }
+    #[test]
+    fn covered_words_deduplicate_individual_user_authored_bubbles_only() {
+        let turns = [ChatTurnInput {
+            role: "user".into(),
+            content: String::new(),
+            images: Vec::new(),
+            reply_quotes: None,
+            reply_targets: None,
+            message_times: None,
+            bubbles: Some(vec![
+                super::super::ChatBubbleInput {
+                    text: "刚才喝了热可可".into(),
+                    kind: super::super::ChatBubbleKind::Normal,
+                    ..Default::default()
+                },
+                super::super::ChatBubbleInput {
+                    text: "晚点去看电影".into(),
+                    kind: super::super::ChatBubbleKind::Normal,
+                    ..Default::default()
+                },
+                super::super::ChatBubbleInput {
+                    text: "系统提示语".into(),
+                    kind: super::super::ChatBubbleKind::SystemEvent,
+                    ..Default::default()
+                },
+                super::super::ChatBubbleInput {
+                    text: "接续当前群聊。".into(),
+                    kind: super::super::ChatBubbleKind::SyntheticTrigger,
+                    ..Default::default()
+                },
+            ]),
+        }];
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert(
+                "memory".into(),
+                serde_json::json!({
+                    "background": {
+                        "observations": [
+                            "用户说「刚才喝了热可可」",
+                            "用户说「晚点去看电影」",
+                            "用户说「系统提示语」",
+                            "用户说「接续当前群聊。」",
+                        ]
+                    }
+                }),
+            );
+        }));
+        prepare(&turns, 0, 2048, "", &mut note).unwrap();
+        let fields = super::super::decode_context(note.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            fields["memory"]["background"]["observations"],
+            serde_json::json!(["用户说「系统提示语」", "用户说「接续当前群聊。」"])
+        );
+    }
+
+    #[test]
+    fn structured_multi_bubble_alignment_uses_ir_bubble_count() {
+        let make_user = |n: usize| ChatTurnInput {
+            role: "user".into(),
+            content: String::new(),
+            images: Vec::new(),
+            reply_quotes: None,
+            reply_targets: None,
+            message_times: None,
+            bubbles: Some(
+                (0..n)
+                    .map(|i| super::super::ChatBubbleInput {
+                        text: format!("气泡{i}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
+        };
+        let multi = make_user(3);
+        assert_eq!(super::super::message_flow::bubble_count(&multi), 3);
+        assert!(turn_cost(&multi) > turn_cost(&make_user(1)));
     }
     #[test]
     fn covered_words_only_disappear_for_the_same_speaker_inside_the_fitted_window() {

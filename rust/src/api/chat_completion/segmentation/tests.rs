@@ -9,6 +9,7 @@ fn quote_turns() -> [ChatTurnInput; 1] {
         images: vec![],
         message_times: None,
         reply_quotes: None,
+        bubbles: None,
         reply_targets: Some(
             [
                 ("older", "第一条"),
