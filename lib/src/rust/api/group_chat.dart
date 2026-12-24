@@ -44,16 +44,6 @@ Future<GroupDetailsDto> createChatGroup({
   members: members,
 );
 
-Future<GroupDetailsDto> updateChatGroup({
-  required String groupId,
-  required String name,
-  required String announcement,
-}) => RustLib.instance.api.crateApiGroupChatUpdateChatGroup(
-  groupId: groupId,
-  name: name,
-  announcement: announcement,
-);
-
 Future<GroupMutationDto> updateChatGroupWithEvent({
   required String groupId,
   required String name,
@@ -215,20 +205,6 @@ Future<GroupScheduledTurnDto> scheduleGroupTurn({
   mergedUserMessageIds: mergedUserMessageIds,
   interruptedMidWave: interruptedMidWave,
   requestId: requestId,
-);
-
-/// Runs one planned speaker. Pass optional current-user photos, never old history images.
-/// A successful result contains already committed messages in display order.
-Future<GroupReplyResultDto> generateGroupReply({
-  required String groupId,
-  required String turnId,
-  required String cardId,
-  required List<ChatImageInput> currentPhotos,
-}) => RustLib.instance.api.crateApiGroupChatGenerateGroupReply(
-  groupId: groupId,
-  turnId: turnId,
-  cardId: cardId,
-  currentPhotos: currentPhotos,
 );
 
 /// Generates a role's draft without publishing a chat bubble.

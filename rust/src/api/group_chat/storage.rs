@@ -146,15 +146,6 @@ pub(super) fn create(
     })
 }
 
-pub(super) fn update(
-    store: &Store,
-    id: &str,
-    name: String,
-    announcement: String,
-) -> DbResult<GroupDetailsDto> {
-    Ok(update_with_event(store, id, name, announcement, None)?.details)
-}
-
 pub(super) fn update_with_event(
     store: &Store, id: &str, name: String, announcement: String, offset: Option<i32>,
 ) -> DbResult<GroupMutationDto> {

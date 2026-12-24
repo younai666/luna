@@ -159,13 +159,6 @@ pub(super) fn extract_anthropic_turn(root: &Value) -> Option<ModelTurn> {
     (!text.is_empty()).then(|| ModelTurn::text_only(text))
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(super) fn extract_anthropic_reply(root: &Value) -> Option<String> {
-    let turn = extract_anthropic_turn(root)?;
-    (!turn.text.is_empty()).then_some(turn.text)
-}
-
 pub(super) fn extract_usage(protocol: ApiProtocol, root: &Value) -> Option<PromptUsage> {
     match protocol {
         ApiProtocol::OpenAiCompatible => PromptUsage::openai(&root["usage"]),
@@ -244,11 +237,4 @@ pub(super) fn extract_gemini_turn(root: &Value) -> Option<ModelTurn> {
         });
     }
     (!text.is_empty()).then(|| ModelTurn::text_only(text))
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(super) fn extract_gemini_reply(root: &Value) -> Option<String> {
-    let turn = extract_gemini_turn(root)?;
-    (!turn.text.is_empty()).then_some(turn.text)
 }

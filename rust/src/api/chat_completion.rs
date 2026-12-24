@@ -72,8 +72,8 @@ pub(crate) fn clean_assistant_display(raw: &str) -> String {
 }
 
 /// Formats a previously retracted assistant bubble for the model's history.
-#[flutter_rust_bridge::frb(sync)]
-pub fn assistant_recall_history_text(raw: String) -> String {
+#[cfg(test)]
+pub(crate) fn assistant_recall_history_text(raw: String) -> String {
     let clean = clean_assistant_display(&raw);
     if clean.is_empty() {
         clean
@@ -88,8 +88,6 @@ use directives::extract_silent_directives;
 mod routing;
 pub(crate) use routing::{GROUP_WEB_SEARCH_GUIDANCE, WEB_SEARCH_GUIDANCE};
 use routing::{complete_native_routed_fields, LOCAL_COMPLETION_DEADLINE};
-#[cfg(test)]
-use routing::complete_routed;
 use protocol::ChatModel;
 use search_grounding::{Lookup, SearchTarget};
 
@@ -1428,7 +1426,7 @@ fn decode_context(note: &str) -> Option<serde_json::Map<String, serde_json::Valu
     serde_json::from_str(body).ok()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn update_runtime_context(
     note: Option<&str>,
     update: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),

@@ -585,60 +585,6 @@ fn read_slot(
     }))
 }
 
-pub(super) async fn generate(
-    store: Store,
-    group: String,
-    turn: String,
-    card: String,
-    current_photos: Vec<ChatImageInput>,
-) -> Result<GroupReplyResultDto, String> {
-    // The G2 entry point still publishes the whole slot. G3 schedules these
-    // same increments in the app engine.
-    let prepared = prepare(
-        store.clone(),
-        group.clone(),
-        turn.clone(),
-        card.clone(),
-        current_photos,
-        None,
-    )
-    .await?;
-    let mut result = dto(prepared.status);
-    if prepared.completed {
-        result.messages = prepared.messages;
-        return Ok(result);
-    }
-    for index in prepared.next_message_index as usize..prepared.messages.len().max(1) {
-        let item = deliver(
-            store.clone(),
-            group.clone(),
-            turn.clone(),
-            card.clone(),
-            index,
-            false,
-            false,
-            None,
-        )
-        .await?;
-        result.status = item.status;
-        result.messages.extend(item.messages);
-        result.reaction_message = item.reaction_message.or(result.reaction_message);
-        result.observer_reactions.extend(item.observer_reactions);
-        if matches!(
-            item.status,
-            GroupReplyStatus::Superseded | GroupReplyStatus::Waiting
-        ) {
-            break;
-        }
-    }
-    if result.status == GroupReplyStatus::Sent {
-        if let Some(reaction) = prepared.pending_reaction {
-            result.reaction_message = apply_reaction(&store, &group, &turn, reaction, None).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(result)
-}
-
 pub(super) async fn prepare(
     store: Store,
     group: String,

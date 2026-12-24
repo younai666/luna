@@ -9,7 +9,9 @@ import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
-import 'package:luna/src/rust/api/chat_completion.dart' show ChatImageInput;
+import 'package:luna/src/rust/api/chat_completion.dart'
+    show ChatImageInput, ReplyTypingRhythm;
+import 'package:luna/src/rust/api/reply_delivery.dart' show ReplyAttention;
 import 'package:luna/src/rust/api/stickers.dart' show StickerMediaDto;
 import 'package:luna/src/rust/frb_generated.dart';
 
@@ -61,7 +63,7 @@ class _Api extends RustLibApi {
   final cursors = <int?>[];
   final snapshotReadStarted = Completer<void>();
   final replyStarted = Completer<void>();
-  final pendingReply = Completer<GroupReplyResultDto>();
+  final pendingReply = Completer<GroupPreparedReplyDto>();
   Completer<void>? blockSnapshotRead;
   int cleared = 0;
   int deleted = 0;
@@ -103,11 +105,12 @@ class _Api extends RustLibApi {
   }
 
   @override
-  Future<GroupReplyResultDto> crateApiGroupChatGenerateGroupReply({
+  Future<GroupPreparedReplyDto> crateApiGroupChatPrepareGroupReply({
     required String groupId,
     required String turnId,
     required String cardId,
     required List<ChatImageInput> currentPhotos,
+    required int requestId,
   }) {
     replyStarted.complete();
     return pendingReply.future;
@@ -134,21 +137,6 @@ void main() {
   });
 
   test('maps SQLite ownership, sender details and recalled media', () {
-    final summary = LunaGroupBridge.toConversationSummary(
-      GroupSummaryDto(
-        groupId: _group,
-        name: '群聊',
-        announcement: '公告',
-        userGroupNickname: '',
-        createdAtMs: PlatformInt64Util.from(1),
-        updatedAtMs: PlatformInt64Util.from(1),
-        memberCount: 2,
-      ),
-    );
-    expect(summary.isGroup, isTrue);
-    expect(summary.characterCardId, isNull);
-    expect(summary.title, '群聊');
-
     final sent = LunaGroupBridge.toChatMessage(
       _message(2, card: 'card_lin', sticker: _frame),
     );
@@ -228,10 +216,12 @@ void main() {
     'clear waits for a mirror write and bypasses in-flight replies',
     () async {
       api.messages.add(_message(1));
-      final reply = LunaGroupBridge.generateReply(
+      final reply = LunaGroupBridge.prepareReply(
         groupId: _group,
         turnId: 'turn_1',
         cardId: 'card_lin',
+        currentPhotos: const [],
+        requestId: 1,
       );
       await api.replyStarted.future;
 
@@ -246,10 +236,14 @@ void main() {
       expect(await LunaGroupBridge.loadCachedMessages(_group), isEmpty);
       expect(api.pendingReply.isCompleted, isFalse);
       api.pendingReply.complete(
-        const GroupReplyResultDto(
+        const GroupPreparedReplyDto(
           status: GroupReplyStatus.superseded,
+          completed: true,
+          nextMessageIndex: 0,
+          attention: ReplyAttention.engaged,
+          rhythm: ReplyTypingRhythm.steady,
+          followup: false,
           messages: [],
-          observerReactions: [],
         ),
       );
       expect((await reply).status, GroupReplyStatus.superseded);

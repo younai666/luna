@@ -172,24 +172,90 @@ async fn assert_group_api_commit_order() {
     assert_eq!(first.speakers[1].after_card_id.as_ref(), Some(&first.speakers[0].card_id));
     let earlier = first.speakers[0].card_id.clone();
     let later = first.speakers[1].card_id.clone();
-    assert_eq!(generate_group_reply(group.clone(), first.turn_id.clone(), later.clone(), vec![])
-        .await.unwrap().status, GroupReplyStatus::Waiting);
-    let one = generate_group_reply(group.clone(), first.turn_id.clone(), earlier.clone(), vec![]).await.unwrap();
+    async fn run_group_reply(
+        group_id: String,
+        turn_id: String,
+        card_id: String,
+    ) -> GroupReplyResultDto {
+        let prepared = prepare_group_reply(
+            group_id.clone(),
+            turn_id.clone(),
+            card_id.clone(),
+            vec![],
+            crate::request_tasks::start(),
+        )
+        .await
+        .unwrap();
+        let mut result = GroupReplyResultDto {
+            status: prepared.status,
+            messages: Vec::new(),
+            reaction_message: None,
+            observer_reactions: Vec::new(),
+        };
+        if prepared.completed {
+            result.messages = prepared.messages;
+            return result;
+        }
+        if matches!(
+            prepared.status,
+            GroupReplyStatus::Superseded | GroupReplyStatus::Waiting | GroupReplyStatus::Failed
+        ) {
+            return result;
+        }
+        for index in prepared.next_message_index..prepared.messages.len().max(1) as u32 {
+            let item = deliver_group_reply(
+                group_id.clone(),
+                turn_id.clone(),
+                card_id.clone(),
+                index,
+                false,
+                false,
+                crate::request_tasks::start(),
+            )
+            .await
+            .unwrap();
+            result.status = item.status;
+            result.messages.extend(item.messages);
+            result.reaction_message = item.reaction_message.or(result.reaction_message);
+            result.observer_reactions.extend(item.observer_reactions);
+            if matches!(
+                item.status,
+                GroupReplyStatus::Superseded | GroupReplyStatus::Waiting
+            ) {
+                break;
+            }
+        }
+        if result.status == GroupReplyStatus::Sent {
+            if let Some(reaction) = prepared.pending_reaction {
+                result.reaction_message = apply_group_reaction(
+                    group_id,
+                    turn_id,
+                    reaction,
+                    crate::request_tasks::start(),
+                )
+                .unwrap();
+            }
+        }
+        result
+    }
+    assert_eq!(run_group_reply(group.clone(), first.turn_id.clone(), later.clone())
+        .await.status, GroupReplyStatus::Waiting);
+    let one = run_group_reply(group.clone(), first.turn_id.clone(), earlier.clone()).await;
     assert_eq!(one.status, GroupReplyStatus::Sent);
     assert_eq!(plan_group_turn(group.clone(), input("hello", "重试", vec![])).await.unwrap(), first);
-    let replay = generate_group_reply(group.clone(), first.turn_id.clone(), earlier, vec![]).await.unwrap();
+    let replay = run_group_reply(group.clone(), first.turn_id.clone(), earlier).await;
     assert_eq!(replay, one);
-    let two = generate_group_reply(group.clone(), first.turn_id.clone(), later, vec![]).await.unwrap();
+    let two = run_group_reply(group.clone(), first.turn_id.clone(), later).await;
     assert_eq!(two.messages[0].reply_to_message_id.as_deref(), Some(one.messages[0].message_id.as_str()));
     let history = list_group_messages(group.clone(), None, 80).unwrap();
     assert_eq!(history.len(), 3);
 
     let waiting = plan_group_turn(group.clone(), input("in_flight", "这句话问你", vec![primary.clone()])).await.unwrap();
-    let old = tokio::spawn(generate_group_reply(group.clone(), waiting.turn_id, primary.clone(), vec![]));
+    let old = tokio::spawn(run_group_reply(group.clone(), waiting.turn_id, primary.clone()));
     tokio::time::timeout(Duration::from_secs(2), pending_call).await.unwrap().unwrap();
     let next = plan_group_turn(group.clone(), input("new", "这句才是问题", vec![primary])).await.unwrap();
     assert_eq!(next.speakers.len(), 1);
-    assert_eq!(tokio::time::timeout(Duration::from_secs(2), old).await.unwrap().unwrap().unwrap().status, GroupReplyStatus::Superseded);
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), old).await.unwrap().unwrap().status, GroupReplyStatus::Superseded);
     let wires = tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
     assert_eq!(wires[0]["max_tokens"], 384);
     assert_eq!(wires[0]["reasoning_effort"], "none");

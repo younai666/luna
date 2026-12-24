@@ -54,8 +54,6 @@ const CONSOLIDATION_RULES: &str = r#"你在安静时间整理这个角色的私�
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DreamMode {
-    #[allow(dead_code)]
-    Local,
     Sleep,
     Manual,
     Idle,
@@ -64,7 +62,6 @@ pub(crate) enum DreamMode {
 impl DreamMode {
     pub(super) fn as_str(self) -> &'static str {
         match self {
-            Self::Local => "local",
             Self::Sleep => "sleep",
             Self::Manual => "manual",
             Self::Idle => "idle",
@@ -123,13 +120,9 @@ pub(super) struct TopicSummaryRow {
 pub(super) struct StagingPlan {
     pub run_id: String,
     pub card: String,
-    #[allow(dead_code)]
-    pub mode: DreamMode,
     pub today: String,
     pub base_revision: i64,
     pub base_epoch: i64,
-    #[allow(dead_code)]
-    pub manual_impression: bool,
     pub revoice_pending: bool,
     pub overwrite_manual_impression: bool,
     pub update_impression: bool,

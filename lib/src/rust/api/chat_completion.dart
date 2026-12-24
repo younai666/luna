@@ -10,17 +10,13 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'provider_config.dart';
 import 'stickers.dart';
 
-// These functions are ignored because they are not marked as `pub`: `asks_for_dm_sticker`, `chat_protocols_block`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_memory_json`, `complete_plain_prompt`, `decode_context`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `memory_json_request`, `normalize_image_mime`, `parse_model_reply`, `private_timeline`, `proactive_reply_body`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `sanitize_image_input`, `should_inject_sticker_labels`, `sticker_vision_provider`, `turn_times`, `update_runtime_context`, `within_image_budget`
+// These functions are ignored because they are not marked as `pub`: `asks_for_dm_sticker`, `chat_protocols_block`, `chat`, `clean_assistant_display`, `complete_chat_internal`, `complete_memory_json`, `complete_plain_prompt`, `decode_context`, `describe_photo`, `err_reply`, `keep_reaction`, `label`, `memory_json_request`, `normalize_image_mime`, `parse_model_reply`, `private_timeline`, `proactive_reply_body`, `sanitize_assistant_history_content`, `sanitize_chat_turn`, `sanitize_image_input`, `should_inject_sticker_labels`, `sticker_vision_provider`, `turn_times`, `within_image_budget`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PrivateTimeline`, `StickerVisionProvider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Cleans AI text read from a pre-existing local conversation snapshot.
 String assistantDisplayText({required String raw}) =>
     RustLib.instance.api.crateApiChatCompletionAssistantDisplayText(raw: raw);
-
-/// Formats a previously retracted assistant bubble for the model's history.
-String assistantRecallHistoryText({required String raw}) => RustLib.instance.api
-    .crateApiChatCompletionAssistantRecallHistoryText(raw: raw);
 
 /// Sends a real chat completion request to the configured provider using the active
 /// Character Card persona, optional silent compacted memory state, global ReasoningEffort,

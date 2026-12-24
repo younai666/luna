@@ -41,7 +41,7 @@ impl Default for ScoringSpec {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PipelineReport {
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub projection_epoch: i64,
     pub canonical_filtered_out: usize,
     pub missing_features: Vec<&'static str>,
@@ -87,8 +87,6 @@ pub(crate) struct PipelineCandidate {
 #[derive(Debug)]
 pub(crate) struct HydratedHit {
     pub note: Memory,
-    #[allow(dead_code)]
-    pub phase: Option<String>,
     pub score: f64,
     pub from_graph: bool,
 }
@@ -96,7 +94,7 @@ pub(crate) struct HydratedHit {
 #[derive(Debug)]
 pub(crate) struct PipelineOutput {
     pub hits: Vec<HydratedHit>,
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub report: PipelineReport,
 }
 
@@ -521,9 +519,9 @@ fn top_k(mut ranked: Vec<PipelineCandidate>, limit: usize) -> Vec<PipelineCandid
     ranked
 }
 
-/// Stage 6: hydrate canonical `note_context` phases under deadline & byte budget.
+/// Stage 6: hydrate candidates under deadline & byte budget.
 fn canonical_hydration(
-    conn: &Connection,
+    _conn: &Connection,
     selected: Vec<PipelineCandidate>,
     query: &PipelineQuery<'_>,
     report: &mut PipelineReport,
@@ -531,25 +529,6 @@ fn canonical_hydration(
     if selected.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<&str> = selected.iter().map(|c| c.note.id.as_str()).collect();
-    let mut phases: HashMap<String, String> = HashMap::new();
-    if !budget_exceeded(query.deadline) {
-        let mut stmt = conn.prepare_cached(
-            "SELECT c.note_id, c.phase FROM json_each(?2) ids
-             JOIN note_context c ON c.card_id=?1 AND c.note_id=ids.value",
-        )?;
-        let rows = stmt.query_map(
-            params![query.card, serde_json::to_string(&ids)?],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )?;
-        for row in rows {
-            let (id, phase) = row?;
-            phases.insert(id, phase);
-        }
-    } else {
-        report.truncated_by_budget = true;
-    }
-
     let mut used_bytes = 0usize;
     let mut hits = Vec::with_capacity(selected.len());
     for cand in selected {
@@ -563,10 +542,8 @@ fn canonical_hydration(
             break;
         }
         used_bytes += line_len;
-        let phase = phases.remove(&cand.note.id);
         hits.push(HydratedHit {
             note: cand.note,
-            phase,
             score: cand.score,
             from_graph: cand.from_graph,
         });

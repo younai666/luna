@@ -172,11 +172,9 @@ impl Store {
             Ok(Some(StagingPlan {
                 run_id,
                 card: card.to_owned(),
-                mode,
                 today: today.to_owned(),
                 base_revision: revision,
                 base_epoch: epoch,
-                manual_impression: manual,
                 revoice_pending,
                 overwrite_manual_impression,
                 update_impression,

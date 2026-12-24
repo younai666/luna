@@ -21,7 +21,7 @@ pub(in crate::memory) const ROW_FIELDS: &str =
     m.created_at_ms,m.updated_at_ms,m.strength,m.strength_on,m.evidence_count,
     m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first,
     m.source_scope,m.is_private,m.group_summary,m.self_contained,m.tags,
-    m.is_current,m.access_count";
+    m.is_current";
 
 #[derive(Debug, Clone)]
 pub(in crate::memory) struct Memory {
@@ -53,8 +53,6 @@ pub(in crate::memory) struct Memory {
     pub group_summary: Option<String>,
     pub self_contained: bool,
     pub is_current: bool,
-    #[allow(dead_code)]
-    pub access_count: i64,
 }
 
 impl Memory {
@@ -92,7 +90,6 @@ impl Memory {
             self_contained: row.get(27)?,
             tags: row.get(28)?,
             is_current: row.get(29)?,
-            access_count: row.get(30)?,
         })
     }
 

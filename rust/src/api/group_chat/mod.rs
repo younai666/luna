@@ -255,12 +255,13 @@ pub fn create_chat_group(
     call_store(|s| storage::create(s, name, announcement, members))
 }
 
-pub fn update_chat_group(
+#[cfg(test)]
+pub(crate) fn update_chat_group(
     group_id: String,
     name: String,
     announcement: String,
 ) -> Result<GroupDetailsDto, String> {
-    call_store(|s| storage::update(s, &group_id, name, announcement))
+    call_store(|s| storage::update_with_event(s, &group_id, name, announcement, None).map(|m| m.details))
 }
 
 #[cfg(test)]
@@ -427,17 +428,6 @@ pub async fn schedule_group_turn(
         request_id,
     )
     .await
-}
-
-/// Runs one planned speaker. Pass optional current-user photos, never old history images.
-/// A successful result contains already committed messages in display order.
-pub async fn generate_group_reply(
-    group_id: String,
-    turn_id: String,
-    card_id: String,
-    current_photos: Vec<ChatImageInput>,
-) -> Result<GroupReplyResultDto, String> {
-    execution::generate(store()?, group_id, turn_id, card_id, current_photos).await
 }
 
 /// Generates a role's draft without publishing a chat bubble.

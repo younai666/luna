@@ -374,7 +374,9 @@ fn grounded_retry_keeps_card_and_cached_prefix_in_all_protocols() {
     let remembered = update_runtime_context(Some(&initial), |context| {
         context.insert("memory_search_results".into(), serde_json::json!(["旧日原话"]));
     });
-    let ungrounded = no_search_note(Some(&initial));
+    let ungrounded = update_runtime_context(Some(&initial), |context| {
+        context.insert("search_action".into(), SILENT_SEARCH_CONTINUATION.into());
+    });
     for protocol in [
         ApiProtocol::OpenAiCompatible,
         ApiProtocol::Anthropic,
@@ -432,6 +434,42 @@ fn test_search_query() -> SearchQuery {
         platform: None,
         refresh: false,
     }
+}
+
+async fn complete_routed<C, S, M>(
+    lookup: Option<Lookup>,
+    note: Option<String>,
+    english: bool,
+    route_directive: Option<impl Fn(&str) -> Option<Lookup>>,
+    local_search: Option<impl Fn(MemorySearch) -> M>,
+    complete: impl Fn(Option<String>) -> C,
+    search: impl Fn(SearchTarget) -> S,
+) -> (protocol::DetailedReply, bool)
+where
+    C: std::future::Future<Output = protocol::DetailedReply> + Send,
+    S: std::future::Future<Output = Vec<WebSearchHit>> + Send,
+    M: std::future::Future<Output = Option<Vec<String>>> + Send,
+{
+    let fields = note.as_deref().and_then(decode_context);
+    complete_native_routed_fields(
+        lookup,
+        fields,
+        english,
+        protocol::ToolSet::None,
+        |_, _| search_grounding::ToolDecision::Blocked("text fallback".into()),
+        |_| search_grounding::ToolDecision::Blocked("text fallback".into()),
+        route_directive,
+        local_search,
+        |updated, _, _, _| {
+            let fut = complete(updated.and_then(encode_context));
+            async move {
+                fut.await
+                    .map(|(status, text, usage)| (status, protocol::ModelTurn::text_only(text), usage))
+            }
+        },
+        search,
+    )
+    .await
 }
 
 #[tokio::test]

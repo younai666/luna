@@ -52,18 +52,6 @@ abstract final class LunaGroupBridge {
     ),
   );
 
-  static Future<rust.GroupDetailsDto> update(
-    String groupId, {
-    required String name,
-    required String announcement,
-  }) => _withRust(
-    () => rust.updateChatGroup(
-      groupId: groupId,
-      name: name,
-      announcement: announcement,
-    ),
-  );
-
   static Future<rust.GroupDetailsDto> setUserNickname(
     String groupId,
     String nickname,
@@ -440,20 +428,6 @@ abstract final class LunaGroupBridge {
     );
   }
 
-  static Future<rust.GroupReplyResultDto> generateReply({
-    required String groupId,
-    required String turnId,
-    required String cardId,
-    List<ChatImageInput> currentPhotos = const [],
-  }) => _withRust(
-    () => rust.generateGroupReply(
-      groupId: groupId,
-      turnId: turnId,
-      cardId: cardId,
-      currentPhotos: currentPhotos,
-    ),
-  );
-
   static Future<rust.GroupMessageDto?> applyReaction({
     required String groupId,
     required String turnId,
@@ -480,14 +454,6 @@ abstract final class LunaGroupBridge {
       cardId: cardId,
       requestId: requestId,
     ),
-  );
-
-  static LunaConversationSummary toConversationSummary(
-    rust.GroupSummaryDto group,
-  ) => LunaConversationSummary(
-    id: group.groupId,
-    title: group.name,
-    groupId: group.groupId,
   );
 
   static LunaChatMessage toChatMessage(

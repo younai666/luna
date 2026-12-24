@@ -260,7 +260,6 @@ struct Candidate {
 
 impl StickerMenu {
     // Numbers belong to this request, never to the mutable gallery order.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn suggest(
         conn: &Connection,
         card: &CharacterCardDto,
