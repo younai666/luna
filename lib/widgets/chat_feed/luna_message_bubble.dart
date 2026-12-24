@@ -571,25 +571,39 @@ class _LunaMessageBubbleState extends State<_LunaMessageBubble>
         );
       } else if (message.hasText) {
         final ranges = message.groupMentionRanges;
-        textChild = ranges.isEmpty
-            ? Text(
-                message.text,
-                key: canSelect ? _textKey : null,
-                textWidthBasis: TextWidthBasis.longestLine,
-                style: textStyle,
-              )
-            : Text.rich(
-                TextSpan(
-                  children: _mentionSpans(
-                    message.text,
-                    ranges,
-                    LunaColors.accentOnFill(resolved.accentColor, bubbleColor),
-                  ),
-                ),
-                key: canSelect ? _textKey : null,
-                textWidthBasis: TextWidthBasis.longestLine,
-                style: textStyle,
-              );
+        final bool renderMarkdown = hasLunaMarkdownSyntax(message.text);
+        if (!renderMarkdown && ranges.isEmpty) {
+          textChild = Text(
+            message.text,
+            key: canSelect ? _textKey : null,
+            textWidthBasis: TextWidthBasis.longestLine,
+            style: textStyle,
+          );
+        } else {
+          final Color mentionColor = LunaColors.accentOnFill(
+            resolved.accentColor,
+            bubbleColor,
+          );
+          textChild = Text.rich(
+            TextSpan(
+              children: renderMarkdown
+                  ? buildLunaMarkdownSpans(
+                      text: message.text,
+                      baseStyle: textStyle,
+                      foreground: foreground,
+                      mentionColor: mentionColor,
+                      mentionRanges: [
+                        for (final range in ranges)
+                          TextRange(start: range.start, end: range.end),
+                      ],
+                    )
+                  : _mentionSpans(message.text, ranges, mentionColor),
+            ),
+            key: canSelect ? _textKey : null,
+            textWidthBasis: TextWidthBasis.longestLine,
+            style: textStyle,
+          );
+        }
       } else {
         textChild = null;
       }

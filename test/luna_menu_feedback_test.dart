@@ -274,6 +274,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     final row = find.byKey(SettingsScreen.aboutRowKey);
+    await tester.scrollUntilVisible(
+      row,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     expect(

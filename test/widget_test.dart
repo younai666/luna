@@ -59,11 +59,11 @@ Finder _findAiBubbles() => find.byWidgetPredicate((Widget w) {
 void _expectWhiteSparkle(WidgetTester tester, Key rowKey) {
   final finder = find.descendant(
     of: find.byKey(rowKey),
-    matching: _glyph(const LunaGlyph.sparkleStar()),
+    matching: _glyph(const LunaGlyph.catalog()),
   );
-  final sparkle = tester.widget<LunaGlyph>(finder);
+  final icon = tester.widget<LunaGlyph>(finder);
   expect(
-    sparkle.color,
+    icon.color,
     LunaBackdropStyle.glassForegroundOf(tester.element(finder)),
   );
 }
@@ -368,10 +368,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(SettingsScreen.screenKey), findsOneWidget);
       expect(find.byKey(SettingsScreen.backButtonKey), findsNothing);
-      expect(find.text('人设集'), findsOneWidget);
+      expect(find.text('我的角色'), findsOneWidget);
       expect(find.text('记忆集'), findsOneWidget);
 
-      // Switch back to Tab 1「Luna」 and tap the default character row.
+      // Switch back to Tab 1「消息」 and tap the default character row.
       await tester.tap(find.byKey(LunaHomePage.tabLunaKey));
       await tester.pumpAndSettle();
       await _openRoleChat(tester);
@@ -1594,11 +1594,17 @@ void main() {
       expect(scaffold.backgroundColor, Colors.transparent);
       expect(find.text('设置'), findsOneWidget);
       expect(find.text('自定义'), findsNothing);
-      expect(find.text('人设集'), findsOneWidget);
+      expect(find.text('我的角色'), findsOneWidget);
       expect(find.text('记忆集'), findsOneWidget);
       expect(find.text('沉浸模式'), findsNothing);
       expect(find.text('当前人设'), findsNothing);
       expect(find.text('主题'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(SettingsScreen.aboutRowKey),
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       final transferCard = find.ancestor(
         of: find.byKey(SettingsScreen.aboutRowKey),
         matching: find.byType(LunaSurface),
@@ -1612,6 +1618,17 @@ void main() {
         ['备份与恢复', '检查更新', '全局日志', '关于 Luna'],
       );
 
+      await tester.scrollUntilVisible(
+        find.byKey(SettingsScreen.personaEntryKey),
+        -240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.byKey(SettingsScreen.personaEntryKey));
+      await tester.drag(
+        find.byType(Scrollable).first,
+        const Offset(0, 180),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(SettingsScreen.personaEntryKey));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(ValueKey(id)));

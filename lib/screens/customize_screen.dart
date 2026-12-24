@@ -122,6 +122,21 @@ class _CustomizeHubState extends State<CustomizeScreen> {
                 onBack: () => Navigator.of(context).maybePop(),
               ),
               buildChildren: (context) => [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 12),
+                  child: Text(
+                    '当前为「${LunaRustBridge.displayNameFor(_cardId)}」的独立模型配置',
+                    style: TextStyle(
+                      color: LunaSurface.isStandardOf(context)
+                          ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+                          : LunaBackdropStyle.pageForegroundOf(
+                              context,
+                            ).withValues(alpha: 0.65),
+                      fontSize: 12.8,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
                 _modelEntry(
                   key: CustomizeScreen.textModelEntryKey,
                   title: '文本模型',

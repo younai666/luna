@@ -17,6 +17,7 @@ import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/chat_feed/luna_scroll_to_bottom_pill.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_composer_drawer.dart';
@@ -36,6 +37,7 @@ class LunaChatScreen extends StatefulWidget {
   static const Key backButtonKey = Key('luna_chat_back_button');
   static const Key topCenterCapsuleKey = Key('luna_top_center_capsule');
   static const Key settingsButtonKey = Key('luna_chat_settings_button');
+  static const Key scrollToBottomKey = Key('luna_chat_scroll_to_bottom');
 
   @override
   State<LunaChatScreen> createState() => _LunaChatScreenState();
@@ -56,6 +58,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
   static const double _topVerticalOffset = 10.0;
 
   final TextEditingController _composerController = TextEditingController();
+  final LunaFeedScrollController _feedScroll = LunaFeedScrollController();
   late final ValueNotifier<_ChatFeedView> _feedView;
   LunaChatMessage? _renderedReplySource;
   bool _renderedCanSend = false;
@@ -104,6 +107,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
       widget.engine.leaveRoleChat(widget.cardId, fromDispose: true);
     }
     _composerController.dispose();
+    _feedScroll.dispose();
     _feedView.dispose();
     super.dispose();
   }
@@ -401,6 +405,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                                           id,
                                         ),
                                   replyPreviewVisible: replySource != null,
+                                  feedScrollController: _feedScroll,
                                   inputBarHeightListenable:
                                       inputBarVisibleHeight,
                                   drawerHeightListenable: drawerHeight,
@@ -484,6 +489,46 @@ class _LunaChatScreenState extends State<LunaChatScreen>
                         onVisibleHeightChanged: updateInputBarHeight,
                       ),
                     ),
+                  ),
+
+                  // 2.5 Floating scroll-to-bottom pill above the composer
+                  ListenableBuilder(
+                    listenable: Listenable.merge(<Listenable>[
+                      _feedScroll,
+                      inputBarVisibleHeight,
+                      drawerHeight,
+                    ]),
+                    builder: (BuildContext context, _) {
+                      final state = _feedScroll.value;
+                      final double ime = MediaQuery.viewInsetsOf(context).bottom;
+                      final double safeBottom =
+                          MediaQuery.viewPaddingOf(context).bottom;
+                      final bool emphasized = state.unseen > 0;
+                      final String label = emphasized
+                          ? '${state.unseen} 条新消息'
+                          : '回到底部';
+                      return Positioned(
+                        right: MediaQuery.paddingOf(context).right + 18.0,
+                        bottom:
+                            lunaComposerBottomSpacing(
+                              safeBottom,
+                              ime,
+                              drawerHeight.value,
+                            ) +
+                            inputBarVisibleHeight.value +
+                            8.0,
+                        child: LunaScrollToBottomPill(
+                          pillKey: LunaChatScreen.scrollToBottomKey,
+                          visible: state.away,
+                          label: label,
+                          emphasized: emphasized,
+                          onTap: () {
+                            closeComposer();
+                            _feedScroll.jumpToLatest();
+                          },
+                        ),
+                      );
+                    },
                   ),
 
                   // 3. Top-left circular Liquid Glass back button (`←`)

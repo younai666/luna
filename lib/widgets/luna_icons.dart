@@ -369,6 +369,15 @@ abstract final class LunaGlyphs {
     ),
   ]);
 
+  static const prism_icons.Glyph heart = prism_icons.Glyph([
+    prism_icons.GlyphPath(
+      'M12 20.2C11.6 20.2 11.2 20.0 10.9 19.7L5.1 14.1'
+      'C3.1 12.2 3.0 8.9 4.9 6.9C6.8 4.9 9.9 4.9 11.8 6.9L12 7.1L12.2 6.9'
+      'C14.1 4.9 17.2 4.9 19.1 6.9C21.0 8.9 20.9 12.2 18.9 14.1L13.1 19.7'
+      'C12.8 20.0 12.4 20.2 12 20.2Z',
+    ),
+  ]);
+
   static const prism_icons.Glyph pulseBolt = prism_icons.Glyph([
     prism_icons.GlyphPolyline([
       prism_icons.GlyphVertex(13.4, 3.6, 0.8),
@@ -1045,6 +1054,19 @@ class LunaGlyph extends StatelessWidget {
          key: key,
        );
 
+  const LunaGlyph.heart({
+    Key? key,
+    double size = 20.0,
+    Color? color,
+    bool filled = false,
+  }) : this._(
+         glyph: LunaGlyphs.heart,
+         filled: filled,
+         size: size,
+         color: color,
+         key: key,
+       );
+
   const LunaGlyph.pulseBolt({Key? key, double size = 19.0, Color? color})
     : this._(glyph: LunaGlyphs.pulseBolt, size: size, color: color, key: key);
 
@@ -1087,8 +1109,18 @@ class LunaGlyph extends StatelessWidget {
   const LunaGlyph.thinking({Key? key, double size = 19.0, Color? color})
     : this._(glyph: LunaGlyphs.thinking, size: size, color: color, key: key);
 
-  const LunaGlyph.pin({Key? key, double size = 18.0, Color? color})
-    : this._(glyph: LunaGlyphs.pin, size: size, color: color, key: key);
+  const LunaGlyph.pin({
+    Key? key,
+    double size = 18.0,
+    Color? color,
+    bool filled = false,
+  }) : this._(
+         glyph: LunaGlyphs.pin,
+         filled: filled,
+         size: size,
+         color: color,
+         key: key,
+       );
 
   const LunaGlyph.rename({Key? key, double size = 18.0, Color? color})
     : this._(glyph: LunaGlyphs.rename, size: size, color: color, key: key);

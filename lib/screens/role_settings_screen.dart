@@ -363,7 +363,7 @@ class _PersonaCollectionScreenState extends State<PersonaCollectionScreen> {
     context,
     screenKey: const Key('luna_role_collection'),
     controller: _scroll,
-    title: '人设集',
+    title: '我的角色',
     trailing: Builder(
       builder: (context) => LiquidGlassCircleButton(
         key: PersonaCollectionScreen.addKey,
@@ -477,12 +477,74 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
   );
 }
 
+class ModelCollectionScreen extends StatefulWidget {
+  const ModelCollectionScreen({super.key});
+
+  static const screenKey = Key('luna_model_collection');
+
+  @override
+  State<ModelCollectionScreen> createState() => _ModelCollectionScreenState();
+}
+
+class _ModelCollectionScreenState extends State<ModelCollectionScreen> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isStandard = LunaSurface.isStandardOf(context);
+    final Color noteColor = isStandard
+        ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+        : LunaBackdropStyle.pageForegroundOf(context).withValues(alpha: 0.65);
+    return _cardCollectionPage(
+      context,
+      screenKey: ModelCollectionScreen.screenKey,
+      controller: _scroll,
+      title: '模型与 API',
+      headerSliver: SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 0, 6, 12),
+          child: Text(
+            '模型配置按角色独立保存，点击角色即可配置文本、生图或语音模型。',
+            style: TextStyle(color: noteColor, fontSize: 12.8, height: 1.45),
+          ),
+        ),
+      ),
+      itemBuilder: (context, card) => ValueListenableBuilder<ProviderConfigDto>(
+        valueListenable: LunaRustBridge.textModelFor(card.id),
+        builder: (context, textCfg, _) => LunaSettingsRow(
+          leading: LunaCharacterAvatar(
+            cardId: card.id,
+            displayName: card.displayName,
+            avatarPath: card.avatarPath,
+            size: 34,
+          ),
+          title: card.displayName,
+          trailingText: textCfg.primaryModel.isEmpty
+              ? '未配置'
+              : textCfg.primaryModel,
+          wrapValue: textCfg.primaryModel.isNotEmpty,
+          highlightValue: textCfg.primaryModel.isNotEmpty,
+          verticalPadding: 12,
+          onTap: () => _open(context, CustomizeScreen(cardId: card.id)),
+        ),
+      ),
+    );
+  }
+}
+
 Widget _cardCollectionPage(
   BuildContext context, {
   required Key screenKey,
   required ScrollController controller,
   required String title,
   Widget? trailing,
+  Widget? headerSliver,
   required Widget Function(BuildContext, CharacterCardDto) itemBuilder,
 }) => ValueListenableBuilder(
   valueListenable: LunaRustBridge.personaLibrary,
@@ -496,6 +558,7 @@ Widget _cardCollectionPage(
       trailing: trailing,
     ),
     slivers: [
+      ?headerSliver,
       SliverList.separated(
         itemCount: library.cards.length,
         separatorBuilder: (_, _) => const SizedBox(height: 10),

@@ -424,7 +424,13 @@ class LunaSurface extends StatelessWidget {
   }
 }
 
-/// Tactile `prism_ui` switch wrapper with consistent selection haptic feedback.
+/// Tactile switch wrapper with consistent selection haptic feedback.
+///
+/// - In `standard` mode: renders a Material Design 3 switch (`52×32dp` track,
+///   `2dp` outline when off, `16dp` off / `24dp` on / `28dp` pressed thumb,
+///   `40dp` state layer, `48dp` touch target) with tap & drag support.
+/// - In `liquid_glass` mode: delegates to `prism_ui`'s [prism.Switch] to keep
+///   its refractive lens thumb lift physics.
 class LunaPrismSwitch extends StatelessWidget {
   const LunaPrismSwitch({
     super.key,
@@ -439,15 +445,294 @@ class LunaPrismSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return prism.Switch(
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final ValueChanged<bool>? handler = onChanged == null
+        ? null
+        : (bool next) {
+            HapticFeedback.selectionClick();
+            onChanged!(next);
+          };
+    if (!isStandard) {
+      return prism.Switch(
+        value: value,
+        semanticLabel: semanticLabel,
+        onChanged: handler,
+      );
+    }
+    return _LunaM3Switch(
       value: value,
       semanticLabel: semanticLabel,
-      onChanged: onChanged == null
-          ? null
-          : (bool next) {
-              HapticFeedback.selectionClick();
-              onChanged!(next);
-            },
+      onChanged: handler,
+    );
+  }
+}
+
+class _LunaM3Switch extends StatefulWidget {
+  const _LunaM3Switch({
+    required this.value,
+    required this.onChanged,
+    this.semanticLabel,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final String? semanticLabel;
+
+  static const double trackWidth = 52.0;
+  static const double trackHeight = 32.0;
+  static const double _outlineWidth = 2.0;
+  static const double _thumbOff = 16.0;
+  static const double _thumbOn = 24.0;
+  static const double _thumbPressed = 28.0;
+  static const double _stateLayer = 40.0;
+  static const double _touchHeight = 48.0;
+
+  @override
+  State<_LunaM3Switch> createState() => _LunaM3SwitchState();
+}
+
+class _LunaM3SwitchState extends State<_LunaM3Switch>
+    with TickerProviderStateMixin {
+  static const Duration _toggleDuration = Duration(milliseconds: 220);
+  static const Duration _pressDuration = Duration(milliseconds: 140);
+
+  late final AnimationController _toggle = AnimationController(
+    vsync: this,
+    duration: _toggleDuration,
+    value: widget.value ? 1.0 : 0.0,
+  );
+  late final CurvedAnimation _position = CurvedAnimation(
+    parent: _toggle,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  late final AnimationController _press = AnimationController(
+    vsync: this,
+    duration: _pressDuration,
+  );
+  late final CurvedAnimation _pressCurve = CurvedAnimation(
+    parent: _press,
+    curve: Curves.easeOutCubic,
+  );
+  late final Listenable _motion = Listenable.merge(<Listenable>[
+    _position,
+    _pressCurve,
+  ]);
+  bool _dragging = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _toggle.duration = context.motionDuration(_toggleDuration);
+    _press.duration = context.motionDuration(_pressDuration);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LunaM3Switch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _toggle.value = widget.value ? 1.0 : 0.0;
+      } else {
+        widget.value ? _toggle.forward() : _toggle.reverse();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _position.dispose();
+    _pressCurve.dispose();
+    _toggle.dispose();
+    _press.dispose();
+    super.dispose();
+  }
+
+  void _flip() => widget.onChanged?.call(!widget.value);
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    final bool rtl = Directionality.of(context) == TextDirection.rtl;
+    final double delta = details.primaryDelta ?? 0.0;
+    _toggle.value +=
+        (rtl ? -delta : delta) /
+        (_LunaM3Switch.trackWidth - _LunaM3Switch.trackHeight);
+  }
+
+  void _handleDragEnd(DragEndDetails _) {
+    _press.reverse();
+    _dragging = false;
+    final bool next = _toggle.value >= 0.5;
+    if (next != widget.value) {
+      widget.onChanged?.call(next);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.value ? _toggle.forward() : _toggle.reverse();
+      });
+    } else {
+      widget.value ? _toggle.forward() : _toggle.reverse();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final bool enabled = widget.onChanged != null;
+    final bool rtl = Directionality.of(context) == TextDirection.rtl;
+    final double height =
+        Theme.of(context).materialTapTargetSize ==
+            MaterialTapTargetSize.shrinkWrap
+        ? 40.0
+        : _LunaM3Switch._touchHeight;
+    final Size targetSize = Size(_LunaM3Switch.trackWidth + 8.0, height);
+
+    return Semantics(
+      label: widget.semanticLabel,
+      toggled: widget.value,
+      enabled: enabled,
+      onTap: enabled ? _flip : null,
+      child: FocusableActionDetector(
+        enabled: enabled,
+        mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) => _flip(),
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          onTapDown: enabled ? (_) => _press.forward() : null,
+          onTapUp: enabled ? (_) => _press.reverse() : null,
+          onTapCancel: enabled
+              ? () {
+                  _press.reverse();
+                  if (_dragging) {
+                    _dragging = false;
+                    widget.value ? _toggle.forward() : _toggle.reverse();
+                  }
+                }
+              : null,
+          onTap: enabled ? _flip : null,
+          onHorizontalDragStart: enabled
+              ? (_) {
+                  _dragging = true;
+                  _press.forward();
+                }
+              : null,
+          onHorizontalDragUpdate: enabled ? _handleDragUpdate : null,
+          onHorizontalDragEnd: enabled ? _handleDragEnd : null,
+          onHorizontalDragCancel: enabled
+              ? () {
+                  _dragging = false;
+                  _press.reverse();
+                  widget.value ? _toggle.forward() : _toggle.reverse();
+                }
+              : null,
+          child: SizedBox.fromSize(
+            size: targetSize,
+            child: AnimatedBuilder(
+              animation: _motion,
+              builder: (BuildContext context, _) {
+                final double t = _position.value.clamp(0.0, 1.0);
+                final double p = _pressCurve.value.clamp(0.0, 1.0);
+                final Color trackFill = enabled
+                    ? Color.lerp(
+                        scheme.surfaceContainerHighest,
+                        scheme.primary,
+                        t,
+                      )!
+                    : Color.lerp(
+                        scheme.surfaceContainerHighest.withValues(alpha: 0.12),
+                        scheme.onSurface.withValues(alpha: 0.12),
+                        t,
+                      )!;
+                final Color outlineColor = enabled
+                    ? scheme.outline
+                    : scheme.onSurface.withValues(alpha: 0.12);
+                final Color thumbColor = enabled
+                    ? Color.lerp(scheme.outline, scheme.onPrimary, t)!
+                    : Color.lerp(
+                        scheme.onSurface.withValues(alpha: 0.38),
+                        scheme.surface,
+                        t,
+                      )!;
+                final double baseThumb =
+                    _LunaM3Switch._thumbOff +
+                    (_LunaM3Switch._thumbOn - _LunaM3Switch._thumbOff) * t;
+                final double thumbSize =
+                    baseThumb + (_LunaM3Switch._thumbPressed - baseThumb) * p;
+                final Rect track = Rect.fromCenter(
+                  center: Offset(targetSize.width * 0.5, targetSize.height * 0.5),
+                  width: _LunaM3Switch.trackWidth,
+                  height: _LunaM3Switch.trackHeight,
+                );
+                final double along =
+                    track.height * 0.5 + (track.width - track.height) * t;
+                final Offset thumbCenter = Offset(
+                  rtl ? track.right - along : track.left + along,
+                  track.center.dy,
+                );
+                final double borderWidth =
+                    _LunaM3Switch._outlineWidth * (1.0 - t);
+
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Positioned.fromRect(
+                      rect: track,
+                      child: DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: trackFill,
+                          shape: prism.AppShape.full.copyWith(
+                            side: borderWidth > 0.05
+                                ? BorderSide(
+                                    color: outlineColor,
+                                    width: borderWidth,
+                                  )
+                                : BorderSide.none,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (p > 0.01)
+                      Positioned.fromRect(
+                        rect: Rect.fromCenter(
+                          center: thumbCenter,
+                          width: _LunaM3Switch._stateLayer,
+                          height: _LunaM3Switch._stateLayer,
+                        ),
+                        child: DecoratedBox(
+                          decoration: ShapeDecoration(
+                            color: Color.lerp(
+                              scheme.onSurface,
+                              scheme.primary,
+                              t,
+                            )!.withValues(alpha: 0.10 * p),
+                            shape: const CircleBorder(),
+                          ),
+                        ),
+                      ),
+                    Positioned.fromRect(
+                      rect: Rect.fromCenter(
+                        center: thumbCenter,
+                        width: thumbSize,
+                        height: thumbSize,
+                      ),
+                      child: DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: thumbColor,
+                          shape: const CircleBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -730,6 +1015,35 @@ Future<T?> showLunaPrismSnapSheet<T>({
   );
 }
 
+/// Material Design 3 calibrated drag handle (`32×4dp`, subtle opacity,
+/// generous vertical breathing room) replacing `prism.SheetDragHandle`.
+class LunaSheetDragHandle extends StatelessWidget {
+  const LunaSheetDragHandle({super.key});
+
+  static const double width = 32.0;
+  static const double height = 4.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isLiquid =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.liquidGlass;
+    final Color color = isLiquid
+        ? LunaBackdropStyle.glassForegroundOf(context).withValues(alpha: 0.34)
+        : prism.Theme.of(context).colorScheme.onSurfaceVariant.withValues(
+            alpha: 0.40,
+          );
+    return Padding(
+      padding: const EdgeInsets.only(top: 16.0, bottom: 10.0),
+      child: Container(
+        alignment: Alignment.center,
+        width: width,
+        height: height,
+        decoration: ShapeDecoration(color: color, shape: prism.AppShape.full),
+      ),
+    );
+  }
+}
+
 /// Dual-material content shell placed inside [showLunaPrismSnapSheet] so both
 /// Material You standard and optional `liquid_glass` modes share one spring
 /// drag-to-dismiss sheet with crisp drag handle & safe-area spacing.
@@ -737,7 +1051,7 @@ class LunaPrismSheetContent extends StatelessWidget {
   const LunaPrismSheetContent({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.fromLTRB(22.0, 10.0, 22.0, 20.0),
+    this.padding = const EdgeInsets.fromLTRB(22.0, 4.0, 22.0, 20.0),
   });
 
   final Widget child;
@@ -753,7 +1067,7 @@ class LunaPrismSheetContent extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const Center(child: prism.SheetDragHandle()),
+          const Center(child: LunaSheetDragHandle()),
           Padding(
             padding: EdgeInsets.fromLTRB(
               padding.left,

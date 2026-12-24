@@ -19,10 +19,10 @@ import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/liquid_glass_input_bar.dart';
 import 'package:luna/widgets/liquid_glass_surface.dart';
+import 'package:luna/widgets/chat_feed/luna_scroll_to_bottom_pill.dart';
 import 'package:luna/widgets/luna_chat_feed.dart';
 import 'package:luna/widgets/luna_composer_drawer.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
-import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_group_mention_controller.dart';
 import 'package:luna/widgets/luna_group_mention_picker.dart';
 import 'package:luna/widgets/luna_icons.dart';
@@ -713,34 +713,9 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                       builder: (context, _) {
                         final ime = MediaQuery.viewInsetsOf(context).bottom;
                         final unread = _feed.value;
-                        final bool isStandard =
-                            LunaThemeScope.surfaceStyleOf(context) ==
-                            LunaSurfaceStyle.standard;
-                        final prism.ColorScheme scheme = prism.Theme.of(context)
-                            .colorScheme;
-                        final Color color = unread.mentionsUser
-                            ? (isStandard
-                                  ? scheme.onPrimaryContainer
-                                  : LunaColors.accentOnGlass(context, accent))
-                            : (isStandard ? scheme.onSurface : ink);
                         final label = unread.mentionsUser
                             ? '有人@我'
                             : '${unread.count} 条新消息';
-                        final Widget pillContent = Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 7,
-                          children: [
-                            LunaGlyph.downArrow(size: 13, color: color),
-                            Text(
-                              label,
-                              style: TextStyle(
-                                color: color,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        );
                         return Positioned(
                           right: safe.right + 18,
                           bottom:
@@ -751,67 +726,15 @@ class _LunaGroupChatScreenState extends State<LunaGroupChatScreen>
                               ) +
                               _totalComposerHeight.value +
                               8,
-                          child: LunaGlassReveal(
-                            child: unread.count == 0 || _query.value != null
-                                ? null
-                                : (isStandard
-                                      ? Semantics(
-                                          button: true,
-                                          label: label,
-                                          child: DecoratedBox(
-                                            decoration: ShapeDecoration(
-                                              shape: prism.AppShape.full,
-                                              shadows:
-                                                  LunaSurface.floatingShadowsOf(
-                                                    context,
-                                                  ),
-                                            ),
-                                            child: prism.PressSurface(
-                                              key: LunaGroupChatScreen
-                                                  .catchUpKey,
-                                              fill: unread.mentionsUser
-                                                  ? scheme.primaryContainer
-                                                  : LunaSurface.floatingFillOf(
-                                                      context,
-                                                    ),
-                                              shape: prism.AppShape.full,
-                                              side: unread.mentionsUser
-                                                  ? BorderSide.none
-                                                  : LunaSurface.floatingBorderSideOf(
-                                                      context,
-                                                      alwaysOnPureBlack: true,
-                                                    ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 13,
-                                                    vertical: 9,
-                                                  ),
-                                              onPressed: () {
-                                                HapticFeedback.selectionClick();
-                                                _closeComposer();
-                                                _feed.jumpToLatest();
-                                              },
-                                              child: pillContent,
-                                            ),
-                                          ),
-                                        )
-                                      : LiquidGlassCard(
-                                          key: LunaGroupChatScreen.catchUpKey,
-                                          semanticsLabel: label,
-                                          interactive: true,
-                                          onTap: () {
-                                            _closeComposer();
-                                            _feed.jumpToLatest();
-                                          },
-                                          overlayStyle:
-                                              LiquidGlassOverlayStyle.frosted,
-                                          borderRadius: 99,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 9,
-                                          ),
-                                          child: pillContent,
-                                        )),
+                          child: LunaScrollToBottomPill(
+                            pillKey: LunaGroupChatScreen.catchUpKey,
+                            visible: unread.count > 0 && _query.value == null,
+                            label: label,
+                            emphasized: unread.mentionsUser,
+                            onTap: () {
+                              _closeComposer();
+                              _feed.jumpToLatest();
+                            },
                           ),
                         );
                       },

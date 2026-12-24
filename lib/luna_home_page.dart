@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart';
 import 'package:luna/screens/luna_group_chat_screen.dart';
 import 'package:luna/screens/luna_group_editor_screen.dart';
 import 'package:luna/screens/moments_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
+import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/screens/settings_screen.dart';
 import 'package:luna/services/luna_background_bridge.dart';
 import 'package:luna/services/luna_diagnostics.dart';
@@ -66,6 +68,7 @@ class _LunaHomePageState extends State<LunaHomePage>
   late final Widget _chatListTab;
   late final Widget _momentsTab;
   bool _settingsVisited = false;
+  bool _apiBannerDismissed = false;
   int _selectedTab = 0;
   bool _creatingRole = false;
   bool _navigatingGroup = false;
@@ -92,43 +95,59 @@ class _LunaHomePageState extends State<LunaHomePage>
     _chatListListenable = Listenable.merge([_engine, _groups]);
     _chatListTab = ListenableBuilder(
       listenable: _chatListListenable,
-      builder: (context, _) => LunaChatListScreen(
-        conversations: _engine.conversations,
-        conversationPreview: _engine.conversationPreview,
-        draftPreviewFor: _engine.draftPreviewForCard,
-        isTypingFor: _engine.isTypingForCard,
-        lastDeliveredReply: _engine.lastDeliveredReply,
-        onOpenRole: _openRoleChat,
-        onCreateRole: _createRole,
-        onTogglePinRole: _engine.togglePinRole,
-        onClearRoleChat: (cardId) async {
-          try {
-            await _engine.clearRoleChat(cardId);
-            if (context.mounted) {
-              showLunaToast(
-                context,
-                '已清空聊天记录',
-                anchor: LunaToastAnchor.floating,
+      builder: (context, _) => ValueListenableBuilder<PersonaLibraryDto>(
+        valueListenable: LunaRustBridge.personaLibrary,
+        builder: (context, library, _) {
+          final bool needsApiSetup =
+              !_apiBannerDismissed &&
+              widget.chatCompletion == null &&
+              LunaRustBridge.hasNativeEngine &&
+              !library.cards.any(
+                (card) => LunaRustBridge.isLiveProviderReadyFor(card.id),
               );
-            }
-          } on String catch (error) {
-            if (context.mounted) {
-              showLunaToast(
-                context,
-                error,
-                isError: true,
-                anchor: LunaToastAnchor.floating,
-              );
-            }
-          }
+          return LunaChatListScreen(
+            conversations: _engine.conversations,
+            conversationPreview: _engine.conversationPreview,
+            draftPreviewFor: _engine.draftPreviewForCard,
+            isTypingFor: _engine.isTypingForCard,
+            lastDeliveredReply: _engine.lastDeliveredReply,
+            onOpenRole: _openRoleChat,
+            onCreateRole: _createRole,
+            onTogglePinRole: _engine.togglePinRole,
+            onClearRoleChat: (cardId) async {
+              try {
+                await _engine.clearRoleChat(cardId);
+                if (context.mounted) {
+                  showLunaToast(
+                    context,
+                    '已清空聊天记录',
+                    anchor: LunaToastAnchor.floating,
+                  );
+                }
+              } on String catch (error) {
+                if (context.mounted) {
+                  showLunaToast(
+                    context,
+                    error,
+                    isError: true,
+                    anchor: LunaToastAnchor.floating,
+                  );
+                }
+              }
+            },
+            onDeleteRole: _deleteRole,
+            groups: _groups.entries,
+            onCreateGroup: _createGroup,
+            onOpenGroup: _openGroup,
+            onTogglePinGroup: _groups.togglePin,
+            onClearGroup: (id) => _manageGroup(id, delete: false),
+            onDeleteGroup: (id) => _manageGroup(id, delete: true),
+            showApiSetupBanner: needsApiSetup,
+            onOpenModelSetup: _openModelSetup,
+            onDismissApiSetupBanner: () =>
+                setState(() => _apiBannerDismissed = true),
+          );
         },
-        onDeleteRole: _deleteRole,
-        groups: _groups.entries,
-        onCreateGroup: _createGroup,
-        onOpenGroup: _openGroup,
-        onTogglePinGroup: _groups.togglePin,
-        onClearGroup: (id) => _manageGroup(id, delete: false),
-        onDeleteGroup: (id) => _manageGroup(id, delete: true),
       ),
     );
     _momentsTab = MomentsScreen(profileReady: _profileReady);
@@ -359,6 +378,18 @@ class _LunaHomePageState extends State<LunaHomePage>
     }
   }
 
+  void _openModelSetup() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final cards = LunaRustBridge.personaLibrary.value.cards;
+    Navigator.of(context).push<void>(
+      LunaGlassPageRoute<void>(
+        builder: (_) => cards.length <= 1
+            ? CustomizeScreen(cardId: LunaRustBridge.activeCharacterCard.id)
+            : const ModelCollectionScreen(),
+      ),
+    );
+  }
+
   void _openRoleChat(String cardId) {
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).push<void>(_roleChatRoute(cardId));
@@ -487,7 +518,7 @@ class _LunaHomePageState extends State<LunaHomePage>
     final List<LunaDockDestination> destinations = <LunaDockDestination>[
       LunaDockDestination(
         key: LunaHomePage.tabLunaKey,
-        label: 'Luna',
+        label: '消息',
         icon: (color, selected) =>
             LunaGlyph.chatTab(size: 22.5, color: color, filled: selected),
         progressIcon: (color, fill) =>

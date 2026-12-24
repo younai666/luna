@@ -89,11 +89,7 @@ class LunaModelPicker extends StatelessWidget {
           trailingText: primaryModel.isEmpty ? '未选择' : primaryModel,
           highlightValue: primaryModel.isNotEmpty,
           wrapValue: primaryModel.isNotEmpty,
-          icon: (color) => LunaGlyph.sparkleStar(
-            size: 19.5,
-            color: color,
-            filled: filledGlyph,
-          ),
+          icon: (color) => LunaGlyph.catalog(size: 19.5, color: color),
           chevronProgress: motion,
           onTap: onToggle,
         ),

@@ -26,6 +26,7 @@ import 'package:luna/widgets/luna_composer_drawer.dart'
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_photo_actions.dart';
 import 'package:luna/widgets/luna_photo_viewer.dart';
+import 'package:luna/widgets/chat_feed/luna_inline_markdown.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_reply_excerpt.dart';
 import 'package:luna/widgets/luna_soft_scroll_edges.dart';
@@ -57,6 +58,16 @@ class LunaGroupFeedController
   Future<void> jumpToMessage(String id) async {
     await _feed?._jumpToReplySource(id);
   }
+}
+
+/// Lightweight scroll-to-bottom state controller for single-role DM feeds.
+class LunaFeedScrollController
+    extends ValueNotifier<({bool away, int unseen})> {
+  LunaFeedScrollController() : super((away: false, unseen: 0));
+
+  _LunaChatFeedState? _feed;
+
+  void jumpToLatest() => _feed?._jumpToLatest();
 }
 
 /// Minimalist OLED-black conversation feed sitting behind Luna's floating
@@ -92,6 +103,7 @@ class LunaChatFeed extends StatefulWidget {
     this.sourceMessageId,
     this.groupReactionNameFor,
     this.groupController,
+    this.feedScrollController,
     this.onReply,
     this.onRetry,
     this.onEarlier,
@@ -121,6 +133,7 @@ class LunaChatFeed extends StatefulWidget {
   final String? sourceMessageId;
   final String Function(String)? groupReactionNameFor;
   final LunaGroupFeedController? groupController;
+  final LunaFeedScrollController? feedScrollController;
   final ValueChanged<String>? onReply;
   final ValueChanged<String>? onRetry;
   final AsyncCallback? onEarlier;
@@ -195,6 +208,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   bool _metricScrollScheduled = false;
   bool _catchUpUpdateScheduled = false;
   final _unseenGroupMessages = <String, bool>{};
+  bool _awayFromBottom = false;
+  int _unseenDmCount = 0;
+  bool _scrollStateScheduled = false;
+  static const double _awayFromBottomThreshold = 180.0;
 
   String? _selectingMessageId;
   TextSelection _initialSelection = const TextSelection.collapsed(offset: 0);
@@ -205,6 +222,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void initState() {
     super.initState();
     widget.groupController?._feed = this;
+    widget.feedScrollController?._feed = this;
     WidgetsBinding.instance.addObserver(this);
     final now = widget.localNow();
     _localDay = DateUtils.dateOnly(now);
@@ -236,6 +254,10 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     if (oldWidget.groupController != widget.groupController) {
       oldWidget.groupController?._feed = null;
       widget.groupController?._feed = this;
+    }
+    if (oldWidget.feedScrollController != widget.feedScrollController) {
+      oldWidget.feedScrollController?._feed = null;
+      widget.feedScrollController?._feed = this;
     }
     final messagesChanged = !identical(oldWidget.messages, widget.messages);
     final bool conversationChanged =
@@ -284,6 +306,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
 
     if (loadingHistory && !localEntry) {
       _clearGroupCatchUp();
+      _setDmScrollState(away: false, unseen: 0);
       _quoteJumpGeneration++;
       _jumpingToQuote = false;
       _highlightedQuoteSource = null;
@@ -316,6 +339,16 @@ class _LunaChatFeedState extends State<LunaChatFeed>
           }
         }
         _reportGroupCatchUp();
+      } else if (widget.feedScrollController != null && _awayFromBottom) {
+        int added = 0;
+        for (final message in widget.messages) {
+          if (!message.isUser && _freshMessageIds.contains(message.id)) {
+            added++;
+          }
+        }
+        if (added > 0) {
+          _setDmScrollState(away: true, unseen: _unseenDmCount + added);
+        }
       }
     }
 
@@ -343,9 +376,29 @@ class _LunaChatFeedState extends State<LunaChatFeed>
     _jumpingToQuote = false;
     _switchController.forward();
     _clearGroupCatchUp();
+    _setDmScrollState(away: false, unseen: 0);
     _pendingScrollToBottom = true;
     _followExpandingFeed = true;
     _scheduleScrollAdjustment();
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _setDmScrollState({required bool away, required int unseen}) {
+    final controller = widget.feedScrollController;
+    if (controller == null) return;
+    if (_awayFromBottom == away && _unseenDmCount == unseen) return;
+    _awayFromBottom = away;
+    _unseenDmCount = unseen;
+    if (_scrollStateScheduled) return;
+    _scrollStateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollStateScheduled = false;
+      if (!mounted) return;
+      final next = (away: _awayFromBottom, unseen: _unseenDmCount);
+      if (widget.feedScrollController?.value != next) {
+        widget.feedScrollController?.value = next;
+      }
+    });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
@@ -652,6 +705,18 @@ class _LunaChatFeedState extends State<LunaChatFeed>
         notification.metrics.extentAfter <= 12) {
       _clearGroupCatchUp();
     }
+    if (widget.feedScrollController != null &&
+        notification is ScrollNotification &&
+        notification.depth == 0 &&
+        !_pendingScrollReset &&
+        !_jumpingToQuote) {
+      final double extentAfter = notification.metrics.extentAfter;
+      if (extentAfter <= 24.0) {
+        _setDmScrollState(away: false, unseen: 0);
+      } else if (extentAfter > _awayFromBottomThreshold) {
+        _setDmScrollState(away: true, unseen: _unseenDmCount);
+      }
+    }
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null) {
       if (_pendingScrollReset) {
@@ -727,6 +792,7 @@ class _LunaChatFeedState extends State<LunaChatFeed>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.groupController?._feed = null;
+    widget.feedScrollController?._feed = null;
     _midnightTimer?.cancel();
     _quoteHighlightTimer?.cancel();
     _switchOpacity.dispose();

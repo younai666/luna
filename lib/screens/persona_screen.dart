@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/services/luna_chat_storage.dart';
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
@@ -13,6 +14,7 @@ import 'package:luna/widgets/luna_character_avatar.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
+import 'package:luna/widgets/luna_page_route.dart';
 import 'package:luna/widgets/luna_surface.dart';
 import 'package:luna/widgets/luna_text_menu.dart';
 
@@ -680,10 +682,7 @@ Widget _buildAvatarCard(BuildContext context) {
                     _singleLineFieldRow(
                       context,
                       fieldKey: PersonaScreen.remarkNameFieldKey,
-                      icon: LunaGlyph.sparkleStar(
-                        color: foreground,
-                        size: 18.5,
-                      ),
+                      icon: LunaGlyph.tag(color: foreground, size: 18.5),
                       label: '备注名称',
                       controller: _remarkNameController,
                       hint: '留空则显示角色名称…',
@@ -747,7 +746,7 @@ Widget _buildAvatarCard(BuildContext context) {
                 _multilineSection(
                   context,
                   fieldKey: PersonaScreen.chatStyleFieldKey,
-                  icon: LunaGlyph.sparkleStar(size: 18.5, color: foreground),
+                  icon: LunaGlyph.bubble(size: 18.5, color: foreground),
                   title: '对话风格与称呼',
                   controller: _chatStyleController,
                   hint: '自称、对你的称呼、口癖、情绪节奏…',

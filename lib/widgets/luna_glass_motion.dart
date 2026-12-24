@@ -174,9 +174,7 @@ Future<T?> showLunaGlassPopup<T>(
   final route = _LunaGlassPopupRoute<T>(
     builder: builder,
     alignment: alignment,
-    label:
-        barrierLabel ??
-        MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    label: barrierLabel ?? lunaCloseLabelOf(context),
     resolved: resolved,
     backdrop: LunaBackdropStyle.solidColorOf(context),
     adaptive:

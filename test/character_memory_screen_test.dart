@@ -689,7 +689,7 @@ void main() {
     await tester.tap(find.text('喜欢无糖乌龙茶。'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '喜欢无糖茉莉茶。');
-    await tester.tap(find.text('星标置顶'));
+    await tester.tap(find.text('置顶记忆'));
     await tester.tap(save);
     await tester.pumpAndSettle();
     final vault = await LunaRustBridge.loadMemoryVault(cardId: role.id);

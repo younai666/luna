@@ -304,11 +304,37 @@ void main() {
       );
 
       expect(find.byType(LunaPrismSwitch), findsOneWidget);
-      expect(find.byType(prism.Switch), findsOneWidget);
+      expect(find.byType(prism.Switch), findsNothing);
 
       await tester.tap(find.byType(LunaGlassSwitch));
       await tester.pumpAndSettle();
       expect(value, isTrue);
+
+      final prev = LunaRustBridge.appearanceConfig.value;
+      addTearDown(() => LunaRustBridge.appearanceConfig.value = prev);
+      LunaRustBridge.appearanceConfig.value = prev.copyWith(
+        surfaceStyle: 'liquid_glass',
+      );
+      await tester.pumpWidget(
+        LunaThemeScope(
+          resolved: LunaThemeResolver.resolve(
+            LunaRustBridge.appearanceConfig.value,
+            platformBrightness: Brightness.light,
+          ),
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: LunaGlassSwitch(
+                  value: value,
+                  semanticsLabel: '主动发消息',
+                  onChanged: (next) => value = next,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(prism.Switch), findsOneWidget);
     },
   );
 

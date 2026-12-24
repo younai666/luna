@@ -280,7 +280,7 @@ void main() {
       // Open nickname snap sheet, edit, and save.
       await tester.tap(find.byKey(SettingsScreen.nicknameKey));
       await tester.pumpAndSettle();
-      expect(find.byType(prism.SheetDragHandle), findsOneWidget);
+      expect(find.byType(LunaSheetDragHandle), findsOneWidget);
       final field = find.byKey(const Key('luna_user_nickname_edit'));
       expect(field, findsOneWidget);
       await tester.enterText(field, '晚风');
@@ -299,7 +299,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(aboutRow);
       await tester.pumpAndSettle();
-      expect(find.byType(prism.SheetDragHandle), findsOneWidget);
+      expect(find.byType(LunaSheetDragHandle), findsOneWidget);
       expect(find.text('作者 · younai666'), findsOneWidget);
       await tester.tap(find.text('好的'));
       await tester.pumpAndSettle();

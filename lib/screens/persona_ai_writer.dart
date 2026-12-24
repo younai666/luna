@@ -261,13 +261,54 @@ class _AiDraftWriterDialogState extends State<_AiDraftWriterDialog> {
                         if (_errorText != null)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8.0),
-                            child: Text(
-                              _errorText!,
-                              style: TextStyle(
-                                color: lunaSettingsErrorColor(context),
-                                fontSize: 13.0,
-                                height: 1.4,
-                              ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  _errorText!,
+                                  style: TextStyle(
+                                    color: lunaSettingsErrorColor(context),
+                                    fontSize: 13.0,
+                                    height: 1.4,
+                                  ),
+                                ),
+                                if (_errorText!.contains('请先配置文本模型')) ...[
+                                  const SizedBox(height: 8.0),
+                                  prism.PressSurface(
+                                    key: target.controlKey('configure_model'),
+                                    fill: secondaryBtnFill,
+                                    shape: prism.AppShape.full,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12.0,
+                                      vertical: 6.5,
+                                    ),
+                                    onPressed: () {
+                                      HapticFeedback.selectionClick();
+                                      final String targetCardId =
+                                          widget.cardId ??
+                                          LunaRustBridge.activeCharacterCard.id;
+                                      final NavigatorState navigator =
+                                          Navigator.of(context);
+                                      navigator.pop();
+                                      navigator.push<void>(
+                                        LunaGlassPageRoute<void>(
+                                          builder: (_) => TextModelConfigScreen(
+                                            cardId: targetCardId,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    child: Text(
+                                      '去配置',
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 12.8,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                         if (_hasResult) ...[

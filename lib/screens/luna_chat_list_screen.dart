@@ -120,6 +120,9 @@ class LunaChatListScreen extends StatefulWidget {
     this.onTogglePinGroup,
     this.onClearGroup,
     this.onDeleteGroup,
+    this.showApiSetupBanner = false,
+    this.onOpenModelSetup,
+    this.onDismissApiSetupBanner,
   });
 
   final List<LunaConversationSummary> conversations;
@@ -139,6 +142,13 @@ class LunaChatListScreen extends StatefulWidget {
   final Future<void> Function(String id)? onTogglePinGroup;
   final Future<void> Function(String id)? onClearGroup;
   final Future<void> Function(String id)? onDeleteGroup;
+  final bool showApiSetupBanner;
+  final VoidCallback? onOpenModelSetup;
+  final VoidCallback? onDismissApiSetupBanner;
+
+  static const Key apiSetupBannerKey = Key('luna_home_api_setup_banner');
+  static const Key apiSetupButtonKey = Key('luna_home_api_setup_action');
+  static const Key apiSetupDismissKey = Key('luna_home_api_setup_dismiss');
 
   static const Key screenKey = Key('luna_chat_list_screen');
   static const Key plusButtonKey = Key('luna_home_plus_button');
@@ -545,9 +555,29 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                           parent: AlwaysScrollableScrollPhysics(),
                         ),
                         slivers: <Widget>[
+                          if (widget.showApiSetupBanner &&
+                              widget.onOpenModelSetup != null)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  16.0,
+                                  safe.top + 74.0,
+                                  16.0,
+                                  6.0,
+                                ),
+                                child: _ApiSetupBanner(
+                                  onConfigure: widget.onOpenModelSetup!,
+                                  onDismiss: widget.onDismissApiSetupBanner,
+                                ),
+                              ),
+                            ),
                           SliverPadding(
                             padding: EdgeInsets.only(
-                              top: safe.top + 76.0,
+                              top:
+                                  widget.showApiSetupBanner &&
+                                      widget.onOpenModelSetup != null
+                                  ? 4.0
+                                  : safe.top + 76.0,
                               bottom: bottomInset,
                             ),
                             sliver: SliverList(
@@ -580,23 +610,17 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
                   ),
                 ),
 
-                // Top bar: left Luna wordmark, right `+` morphing popup trigger
+                // Top bar: right `+` morphing popup trigger
                 Positioned(
-                  left: 17.0 + safe.left,
                   right: 16.0 + safe.right,
                   top: safe.top + 10.0,
                   height: 46.0,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: <Widget>[
-                      LunaGlyph.wordmark(height: 25.5, color: pageInk),
-                      const Spacer(),
-                      _LunaHomePlusMenuButton(
-                        buttonKey: LunaChatListScreen.plusButtonKey,
-                        menuKey: LunaChatListScreen.plusMenuKey,
-                        itemsBuilder: _buildPlusMenuItems,
-                      ),
-                    ],
+                  child: Center(
+                    child: _LunaHomePlusMenuButton(
+                      buttonKey: LunaChatListScreen.plusButtonKey,
+                      menuKey: LunaChatListScreen.plusMenuKey,
+                      itemsBuilder: _buildPlusMenuItems,
+                    ),
                   ),
                 ),
               ],
@@ -634,7 +658,177 @@ class _LunaChatListRow extends StatefulWidget {
   State<_LunaChatListRow> createState() => _LunaChatListRowState();
 }
 
-class _LunaHomePlusMenuButton extends StatefulWidget {
+/// Shared circular top-bar action button matching the home tab `+` trigger.
+class LunaTopBarCircleButton extends StatefulWidget {
+  const LunaTopBarCircleButton({
+    super.key,
+    required this.semanticsLabel,
+    required this.onPressed,
+    required this.child,
+    this.buttonKey,
+    this.size = 44.0,
+  });
+
+  final Key? buttonKey;
+  final String semanticsLabel;
+  final VoidCallback onPressed;
+  final Widget child;
+  final double size;
+
+  @override
+  State<LunaTopBarCircleButton> createState() => _LunaTopBarCircleButtonState();
+}
+
+class _LunaTopBarCircleButtonState extends State<LunaTopBarCircleButton>
+    with LiquidGlassShaderState<LunaTopBarCircleButton> {
+  @override
+  Widget build(BuildContext context) {
+    final bool isStandard =
+        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
+    final double dpr = MediaQuery.devicePixelRatioOf(context);
+    final Widget button = isStandard
+        ? DecoratedBox(
+            decoration: ShapeDecoration(
+              shape: const CircleBorder(),
+              shadows: LunaSurface.floatingShadowsOf(context),
+            ),
+            child: prism.PressSurface(
+              key: widget.buttonKey,
+              fill: LunaSurface.floatingFillOf(context),
+              shape: const CircleBorder(),
+              side: LunaSurface.floatingBorderSideOf(
+                context,
+                alwaysOnPureBlack: true,
+              ),
+              clipsChild: true,
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                widget.onPressed();
+              },
+              child: Center(child: widget.child),
+            ),
+          )
+        : LiquidGlassBackdrop(
+            shader: glassShader,
+            dpr: dpr,
+            geometryBuilder: (Size boxSize) => LiquidGlassGeometry(
+              barRect: (Offset.zero & boxSize).deflate(0.5),
+              barRadius: boxSize.shortestSide * 0.5,
+              rimIntensity: 0.70,
+              frostStrength: 0.36,
+              rimAngleRad: 0.48,
+            ),
+            child: prism.PressSurface(
+              key: widget.buttonKey,
+              fill: const Color(0x00000000),
+              shape: const CircleBorder(),
+              clipsChild: true,
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                widget.onPressed();
+              },
+              child: Center(child: widget.child),
+            ),
+          );
+    return Tooltip(
+      message: widget.semanticsLabel,
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: widget.semanticsLabel,
+        child: SizedBox(width: widget.size, height: widget.size, child: button),
+      ),
+    );
+  }
+}
+
+class _ApiSetupBanner extends StatelessWidget {
+  const _ApiSetupBanner({required this.onConfigure, this.onDismiss});
+
+  final VoidCallback onConfigure;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isStandard = LunaSurface.isStandardOf(context);
+    final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+    final Color ink = isStandard
+        ? scheme.onSurface
+        : LunaBackdropStyle.glassForegroundOf(context);
+    final Color muted = isStandard
+        ? scheme.onSurfaceVariant
+        : ink.withValues(alpha: 0.72);
+    final Color accent = LunaSurface.accentOf(context);
+    final Color onAccent = LunaSurface.onAccentOf(context);
+
+    return LunaSurface(
+      key: LunaChatListScreen.apiSetupBannerKey,
+      borderRadius: prism.AppCorner.xl,
+      padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
+      child: Row(
+        children: <Widget>[
+          LunaGlyph.customize(size: 19.5, color: accent),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  '还没配置 API 模型',
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 14.0,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '接上 API 后就能开始聊天',
+                  style: TextStyle(color: muted, fontSize: 12.2),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          prism.PressSurface(
+            key: LunaChatListScreen.apiSetupButtonKey,
+            fill: accent,
+            shape: prism.AppShape.full,
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            onPressed: () {
+              HapticFeedback.selectionClick();
+              onConfigure();
+            },
+            child: Text(
+              '去配置',
+              style: TextStyle(
+                color: onAccent,
+                fontSize: 12.6,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (onDismiss != null) ...[
+            const SizedBox(width: 2),
+            IconButton(
+              key: LunaChatListScreen.apiSetupDismissKey,
+              tooltip: '关闭配置提示',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                HapticFeedback.selectionClick();
+                onDismiss!();
+              },
+              icon: LunaGlyph.close(size: 16, color: muted),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LunaHomePlusMenuButton extends StatelessWidget {
   const _LunaHomePlusMenuButton({
     required this.buttonKey,
     required this.menuKey,
@@ -646,79 +840,18 @@ class _LunaHomePlusMenuButton extends StatefulWidget {
   final List<prism.PopupMenuItem> Function() itemsBuilder;
 
   @override
-  State<_LunaHomePlusMenuButton> createState() =>
-      _LunaHomePlusMenuButtonState();
-}
-
-class _LunaHomePlusMenuButtonState extends State<_LunaHomePlusMenuButton>
-    with LiquidGlassShaderState<_LunaHomePlusMenuButton> {
-  static const double _size = 44.0;
-
-  @override
   Widget build(BuildContext context) {
-    final bool isStandard =
-        LunaThemeScope.surfaceStyleOf(context) == LunaSurfaceStyle.standard;
     final Color ink = LunaBackdropStyle.glassForegroundOf(context);
-    final double dpr = MediaQuery.devicePixelRatioOf(context);
-
     return prism.PopupAnchor(
       placement: prism.PopupPlacement.overAnchorEnd,
-      targetBuilder: (prism.PopupOpen open) {
-        final Widget icon = Center(
-          child: LunaGlyph.plus(size: 21.0, color: ink),
-        );
-        final Widget button = isStandard
-            ? DecoratedBox(
-                decoration: ShapeDecoration(
-                  shape: const CircleBorder(),
-                  shadows: LunaSurface.floatingShadowsOf(context),
-                ),
-                child: prism.PressSurface(
-                  key: widget.buttonKey,
-                  fill: LunaSurface.floatingFillOf(context),
-                  shape: const CircleBorder(),
-                  side: LunaSurface.floatingBorderSideOf(
-                    context,
-                    alwaysOnPureBlack: true,
-                  ),
-                  clipsChild: true,
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    open();
-                  },
-                  child: icon,
-                ),
-              )
-            : LiquidGlassBackdrop(
-                shader: glassShader,
-                dpr: dpr,
-                geometryBuilder: (Size boxSize) => LiquidGlassGeometry(
-                  barRect: (Offset.zero & boxSize).deflate(0.5),
-                  barRadius: boxSize.shortestSide * 0.5,
-                  rimIntensity: 0.70,
-                  frostStrength: 0.36,
-                  rimAngleRad: 0.48,
-                ),
-                child: prism.PressSurface(
-                  key: widget.buttonKey,
-                  fill: const Color(0x00000000),
-                  shape: const CircleBorder(),
-                  clipsChild: true,
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    open();
-                  },
-                  child: icon,
-                ),
-              );
-        return Semantics(
-          button: true,
-          label: '添加角色与更多操作',
-          child: SizedBox(width: _size, height: _size, child: button),
-        );
-      },
+      targetBuilder: (prism.PopupOpen open) => LunaTopBarCircleButton(
+        buttonKey: buttonKey,
+        semanticsLabel: '添加角色与更多操作',
+        onPressed: open,
+        child: LunaGlyph.plus(size: 21.0, color: ink),
+      ),
       popupBuilder: (_) =>
-          prism.PopupMenu(key: widget.menuKey, items: widget.itemsBuilder()),
+          prism.PopupMenu(key: menuKey, items: itemsBuilder()),
     );
   }
 }

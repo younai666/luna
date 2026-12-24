@@ -265,7 +265,7 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
               left: 0.0,
               right: 0.0,
               top: 0.0,
-              height: topInset + 72.0,
+              height: topInset + 84.0,
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -275,11 +275,11 @@ class _LunaGlassPageHeaderState extends State<LunaGlassPageHeader>
                       colors: <Color>[
                         veilBase.withValues(alpha: 0.98),
                         veilBase.withValues(alpha: 0.92),
-                        veilBase.withValues(alpha: 0.72),
+                        veilBase.withValues(alpha: 0.70),
                         veilBase.withValues(alpha: 0.28),
                         veilBase.withValues(alpha: 0.0),
                       ],
-                      stops: const <double>[0.0, 0.56, 0.76, 0.90, 1.0],
+                      stops: const <double>[0.0, 0.52, 0.74, 0.88, 1.0],
                     ),
                   ),
                 ),

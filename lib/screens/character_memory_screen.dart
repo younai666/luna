@@ -523,7 +523,7 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
               ),
             if (!entry.pendingReview)
               IconButton(
-                tooltip: entry.pinned ? '取消置顶' : '星标置顶',
+                tooltip: entry.pinned ? '取消置顶' : '置顶记忆',
                 onPressed: busy
                     ? null
                     : () {
@@ -535,11 +535,11 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
                               cardId: vault.cardId,
                               entryId: entry.id,
                             ),
-                            failure: '无法更改星标',
+                            failure: '无法更改置顶',
                           ),
                         );
                       },
-                icon: LunaGlyph.sparkleStar(
+                icon: LunaGlyph.pin(
                   size: 17,
                   color: entry.pinned
                       ? (isStandard ? scheme.primary : ink)
@@ -980,7 +980,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        LunaGlyph.sparkleStar(
+                        LunaGlyph.pin(
                           size: 16,
                           color: _pinned
                               ? (isStandard
@@ -991,7 +991,7 @@ class _MemoryEditorState extends State<_MemoryEditor> {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          '星标置顶',
+                          '置顶记忆',
                           style: TextStyle(
                             color: _pinned
                                 ? (isStandard

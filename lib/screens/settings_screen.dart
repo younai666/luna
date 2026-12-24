@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:luna/screens/appearance_screen.dart';
+import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/luna_backup.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
 import 'package:luna/screens/luna_sticker_library_screen.dart';
 import 'package:luna/screens/proactive_settings_screen.dart';
 import 'package:luna/screens/role_settings_screen.dart';
+import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_sticker_library.dart';
@@ -35,6 +37,7 @@ class SettingsScreen extends StatefulWidget {
   static const Key backButtonKey = Key('luna_settings_back');
   static const Key nicknameKey = Key('luna_settings_nickname');
   static const Key genderKey = Key('luna_settings_gender');
+  static const Key modelEntryKey = Key('luna_settings_model_entry');
   static const Key personaEntryKey = Key('luna_settings_persona_entry');
   static const Key memoryEntryKey = Key('luna_settings_memory_entry');
   static const Key stickerEntryKey = Key('luna_settings_sticker_entry');
@@ -278,7 +281,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final double bottomPad = widget.embeddedInTab
         ? LunaFloatingNavigationDock.insetOf(context) -
-              MediaQuery.paddingOf(context).bottom
+              MediaQuery.paddingOf(context).bottom +
+              16.0
         : 32.0;
     return LunaSettingsPage(
       screenKey: SettingsScreen.screenKey,
@@ -344,6 +348,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 16.0),
+          ValueListenableBuilder(
+            valueListenable: LunaRustBridge.personaLibrary,
+            builder: (_, library, _) {
+              final CharacterCardDto activeCard =
+                  LunaRustBridge.activeCharacterCard;
+              final bool singleRole = library.cards.length <= 1;
+              return ValueListenableBuilder<ProviderConfigDto>(
+                valueListenable: LunaRustBridge.textModelFor(activeCard.id),
+                builder: (_, textCfg, _) => _settingsCapsule(
+                  LunaSettingsRow(
+                    rowKey: SettingsScreen.modelEntryKey,
+                    icon: (color) =>
+                        LunaGlyph.customize(size: 20, color: color),
+                    title: '模型与 API',
+                    trailingText: singleRole
+                        ? (textCfg.primaryModel.isEmpty
+                              ? '未配置'
+                              : textCfg.primaryModel)
+                        : '各角色独立',
+                    wrapValue: singleRole && textCfg.primaryModel.isNotEmpty,
+                    highlightValue:
+                        singleRole && textCfg.primaryModel.isNotEmpty,
+                    onTap: () => _pushScreen(
+                      singleRole
+                          ? CustomizeScreen(cardId: activeCard.id)
+                          : const ModelCollectionScreen(),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 16.0),
           LunaSurface(
             borderRadius: prism.AppCorner.xl,
             child: Column(
@@ -354,8 +391,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   builder: (_, library, _) => LunaSettingsRow(
                     rowKey: SettingsScreen.personaEntryKey,
                     icon: (color) => LunaGlyph.persona(size: 20, color: color),
-                    title: '人设集',
-                    trailingText: '${library.cards.length} 张',
+                    title: '我的角色',
+                    trailingText: '${library.cards.length} 位',
                     onTap: () => _pushScreen(const PersonaCollectionScreen()),
                   ),
                 ),

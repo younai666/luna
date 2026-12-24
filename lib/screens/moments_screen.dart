@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:luna/screens/luna_chat_list_screen.dart'
-    show formatLunaChatListTime;
+    show LunaTopBarCircleButton, formatLunaChatListTime;
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_user_profile.dart';
@@ -497,7 +497,7 @@ class _MomentsState extends State<MomentsScreen> {
                           () => changeMoment(id: post.id, delete: false),
                           like: true,
                         ),
-                  icon: LunaGlyph.sparkleStar(
+                  icon: LunaGlyph.heart(
                     color: liked
                         ? prism.Theme.of(context).colorScheme.primary
                         : ink,
@@ -542,38 +542,42 @@ class _MomentsState extends State<MomentsScreen> {
             child: Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 10, 12, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Semantics(
-                          header: true,
-                          child: Text(
-                            '朋友圈',
-                            style: TextStyle(
-                              color: ink,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w700,
+                  padding: const EdgeInsets.fromLTRB(20, 10, 16, 8),
+                  child: SizedBox(
+                    height: 46,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Semantics(
+                            header: true,
+                            child: Text(
+                              '朋友圈',
+                              style: TextStyle(
+                                color: ink,
+                                fontSize: 22,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      if (_busy || _pending.containsKey(null))
-                        const Padding(
-                          padding: EdgeInsets.all(14),
-                          child: SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                        if (_busy || _pending.containsKey(null))
+                          const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                        else
+                          LunaTopBarCircleButton(
+                            buttonKey: const Key('luna_moments_add'),
+                            semanticsLabel: '发布动态',
+                            onPressed: _actions,
+                            child: LunaGlyph.plus(size: 21, color: ink),
                           ),
-                        )
-                      else
-                        IconButton(
-                          key: const Key('luna_moments_add'),
-                          tooltip: '发布动态',
-                          onPressed: _actions,
-                          icon: LunaGlyph.plus(color: ink),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 Expanded(

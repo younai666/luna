@@ -171,9 +171,9 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
     double barTop,
   ) {
     final chat = widget._isChat;
-    final topInset = chat ? 34.0 : (widget.hasWallpaper ? 26.0 : 24.0);
+    final topInset = chat ? 52.0 : (widget.hasWallpaper ? 26.0 : 24.0);
     final topZero = (safeTop + topInset).clamp(0.0, h * (chat ? 0.44 : 0.40));
-    final topFull = (chat ? safeTop + 88.0 : topCrisp).clamp(
+    final topFull = (chat ? safeTop + 104.0 : topCrisp).clamp(
       topZero + 1.0,
       h * (chat ? 0.48 : 0.46),
     );
@@ -341,7 +341,29 @@ class _LunaSoftScrollEdgesState extends State<LunaSoftScrollEdges> {
               child: ColoredBox(color: canvas, child: widget.child),
             ),
           );
-          if (chat) return blurred;
+          if (chat) {
+            final double headerFadeHeight = (safeTop + 96.0).clamp(
+              safeTop + 44.0,
+              h * 0.40,
+            );
+            return Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                blurred,
+                _gradientScrim(
+                  0.0,
+                  headerFadeHeight,
+                  <Color>[
+                    canvas.withValues(alpha: 0.86),
+                    canvas.withValues(alpha: 0.56),
+                    canvas.withValues(alpha: 0.22),
+                    canvas.withValues(alpha: 0.0),
+                  ],
+                  const <double>[0.0, 0.46, 0.78, 1.0],
+                ),
+              ],
+            );
+          }
           final double headerFadeHeight = (safeTop + 74.0).clamp(
             safeTop + 32.0,
             h * 0.35,
