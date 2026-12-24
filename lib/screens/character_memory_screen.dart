@@ -685,11 +685,14 @@ class _CharacterMemoryScreenState extends State<CharacterMemoryScreen> {
               child: !_recentExpanded
                   ? null
                   : vault.recentBackground.isEmpty
-                  ? Padding(
-                      padding: EdgeInsets.fromLTRB(12, 12, 12, 0),
-                      child: Text(
-                        '暂无近期语境',
-                        style: TextStyle(color: _muted(context)),
+                  ? SizedBox(
+                      width: double.infinity,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                        child: Text(
+                          '暂无近期语境',
+                          style: TextStyle(color: _muted(context)),
+                        ),
                       ),
                     )
                   : ConstrainedBox(

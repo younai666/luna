@@ -372,7 +372,13 @@ class LunaModelNetworkActions extends StatelessWidget {
                 : (testing ? '测试中…' : '测试连接'),
             busy: testing,
             rimAngle: .38,
-            icon: LunaGlyph.pulseBolt(color: ink, size: 18),
+            icon: preview
+                ? LunaSmoothGlyphIcon(
+                    LunaGlyphs.speaker,
+                    color: ink,
+                    size: 18,
+                  )
+                : LunaGlyph.pulseBolt(color: ink, size: 18),
             onTap: onTest,
           ),
         ),
@@ -540,10 +546,12 @@ final class DraftEndpointKeyBinding {
     _origin = origin;
   }
 
-  void retainIfSameOrigin(EndpointValidationDto endpoint) {
+  bool retainIfSameOrigin(EndpointValidationDto endpoint) {
     if (_origin != null && originOf(endpoint) != _origin) {
       clear();
+      return true;
     }
+    return false;
   }
 
   String? authorizedSlotFor(EndpointValidationDto endpoint) {

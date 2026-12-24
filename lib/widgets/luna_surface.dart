@@ -301,7 +301,7 @@ class LunaSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final LunaSurfaceStyle style = LunaThemeScope.surfaceStyleOf(context);
     if (style == LunaSurfaceStyle.liquidGlass) {
-      return LiquidGlassCard(
+      final Widget card = LiquidGlassCard(
         borderRadius: borderRadius,
         rimAngleRad: rimAngleRad,
         rimIntensity: rimIntensity,
@@ -312,6 +312,28 @@ class LunaSurface extends StatelessWidget {
         onTap: onTap,
         semanticsLabel: semanticsLabel,
         child: child,
+      );
+      if (!selected && borderSide == null) return card;
+      final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
+      final BorderSide side =
+          borderSide ??
+          BorderSide(
+            color: LunaColors.accentOnGlass(context, scheme.primary),
+            width: 1.8,
+          );
+      return Stack(
+        children: <Widget>[
+          card,
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  shape: _cachedShape(borderRadius).copyWith(side: side),
+                ),
+              ),
+            ),
+          ),
+        ],
       );
     }
 
@@ -693,7 +715,10 @@ Future<T?> showLunaPrismSnapSheet<T>({
           child: LunaBackdropStyle(
             solidColor: backdrop,
             adaptiveGlass: adaptive,
-            child: builder(sheetContext, controller),
+            child: Builder(
+              builder: (BuildContext innerContext) =>
+                  builder(innerContext, controller),
+            ),
           ),
         );
       },

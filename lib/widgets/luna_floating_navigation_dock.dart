@@ -756,6 +756,7 @@ class _DockDestinationItem extends StatelessWidget {
       button: true,
       selected: selected,
       label: destination.label,
+      excludeSemantics: true,
       onTap: onActivate,
       child: AnimatedBuilder(
         animation: Listenable.merge(<Listenable>[lens, lift]),

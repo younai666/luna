@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:luna/screens/luna_chat_list_screen.dart'
+    show formatLunaChatListTime;
 import 'package:luna/services/luna_photo_picker.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/luna_user_profile.dart';
@@ -428,11 +430,7 @@ class _MomentsState extends State<MomentsScreen> {
     final busy = _busy || _pending.containsKey(post.id);
     final liked = (_pending[post.id] ?? false) != post.liked;
     final ink = LunaBackdropStyle.glassForegroundOf(context);
-    final date = DateTime.fromMillisecondsSinceEpoch(post.createdMs);
-    final time = TimeOfDay.fromDateTime(date).format(context);
-    final label = DateUtils.isSameDay(date, DateTime.now())
-        ? time
-        : '${date.month}月${date.day}日 $time';
+    final label = formatLunaChatListTime(post.createdMs);
     return LunaSurface(
       key: ValueKey(post.id),
       borderRadius: prism.AppCorner.xl,

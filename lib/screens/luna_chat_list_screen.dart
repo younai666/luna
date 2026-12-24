@@ -199,7 +199,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
           : _previewForMessage(
               lastMsg,
               fallbackDescription:
-                  conv == null && card.openingStatement.trim().isNotEmpty
+                  lastMsg == null && card.openingStatement.trim().isNotEmpty
                   ? card.openingStatement
                   : card.description,
             );
@@ -426,7 +426,7 @@ class _LunaChatListScreenState extends State<LunaChatListScreen> {
         item(isPinned ? '取消置顶' : '置顶聊天', LunaGlyphs.pin, onTogglePin),
         item(
           clearLabel,
-          LunaGlyphs.archive,
+          LunaGlyphs.trash,
           onClear,
           danger: true,
           section: const prism.PopupMenuSection(),

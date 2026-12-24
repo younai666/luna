@@ -53,13 +53,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _editingNickname = false;
   bool _transferring = false;
 
-  Future<void> _transfer() async {
+  Future<void> _transfer(BuildContext anchor) async {
     if (_transferring) return;
-    setState(() => _transferring = true);
+    bool started = false;
     try {
-      await showLunaTransfer(context);
+      await showLunaTransfer(
+        anchor,
+        onActionStarted: () {
+          started = true;
+          if (mounted) setState(() => _transferring = true);
+        },
+      );
     } finally {
-      if (mounted) setState(() => _transferring = false);
+      if (started && mounted) setState(() => _transferring = false);
     }
   }
 
@@ -423,12 +429,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                LunaSettingsRow(
-                  icon: (color) => LunaGlyph.upArrow(color: color, size: 20),
-                  title: '备份与恢复',
-                  rowKey: const Key('luna_settings_transfer'),
-                  trailingText: _transferring ? '处理中…' : null,
-                  onTap: _transferring ? null : _transfer,
+                Builder(
+                  builder: (anchor) => LunaSettingsRow(
+                    icon: (color) => LunaGlyph.upArrow(color: color, size: 20),
+                    title: '备份与恢复',
+                    rowKey: const Key('luna_settings_transfer'),
+                    trailingText: _transferring ? '处理中…' : null,
+                    onTap: _transferring ? null : () => _transfer(anchor),
+                  ),
                 ),
                 const LunaGlassCardDivider(indent: 52.0),
                 LunaSettingsRow(
@@ -543,8 +551,11 @@ class _LunaNicknameEditSheetState extends State<_LunaNicknameEditSheet> {
             inputFormatters: <TextInputFormatter>[
               LengthLimitingTextInputFormatter(32),
             ],
-            onSubmitted: (String value) =>
-                Navigator.of(context).pop(value.trim()),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (String value) {
+              final trimmed = value.trim();
+              if (trimmed.isNotEmpty) Navigator.of(context).pop(trimmed);
+            },
             style: TextStyle(color: ink, fontSize: 15.5, height: 1.4),
             decoration: InputDecoration(
               isDense: true,
@@ -590,19 +601,29 @@ class _LunaNicknameEditSheetState extends State<_LunaNicknameEditSheet> {
               const SizedBox(width: 10.0),
               Expanded(
                 child: prism.PressSurface(
-                  fill: accent,
+                  fill: _controller.text.trim().isEmpty
+                      ? cancelFill
+                      : accent,
                   shape: prism.AppShape.full,
+                  inert: _controller.text.trim().isEmpty,
+                  showsHover: _controller.text.trim().isNotEmpty,
                   padding: const EdgeInsets.symmetric(vertical: 12.0),
-                  onPressed: () {
-                    HapticFeedback.selectionClick();
-                    Navigator.of(context).pop(_controller.text.trim());
-                  },
+                  onPressed: _controller.text.trim().isEmpty
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          Navigator.of(context).pop(_controller.text.trim());
+                        },
                   child: Center(
                     child: Text(
                       '保存',
                       style: prism.AppTextStyle.subheadline
                           .of(context, emphasized: true)
-                          .copyWith(color: onAccent),
+                          .copyWith(
+                            color: _controller.text.trim().isEmpty
+                                ? ink.withValues(alpha: 0.45)
+                                : onAccent,
+                          ),
                     ),
                   ),
                 ),

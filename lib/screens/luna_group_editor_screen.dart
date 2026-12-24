@@ -243,6 +243,25 @@ class _LunaGroupEditorScreenState extends State<LunaGroupEditorScreen> {
                   ),
                 ),
               ),
+            if (widget._edit == _GroupEdit.create &&
+                selected.length < _minimumSelection)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                  child: Text(
+                    '至少选择 2 位角色才能发起群聊',
+                    style: TextStyle(
+                      color: LunaThemeScope.surfaceStyleOf(context) ==
+                              LunaSurfaceStyle.standard
+                          ? prism.Theme.of(context).colorScheme.onSurfaceVariant
+                          : LunaBackdropStyle.glassForegroundOf(
+                              context,
+                            ).withValues(alpha: 0.65),
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ),
             SliverList.builder(
               itemCount: options.length,
               itemBuilder: (context, index) {
@@ -415,7 +434,9 @@ class _RoleRow extends StatelessWidget {
     final prism.ColorScheme scheme = prism.Theme.of(context).colorScheme;
     final Color ink = LunaBackdropStyle.glassForegroundOf(context);
     final Color accent = Theme.of(context).colorScheme.primary;
-    final Color onAccent = LunaColors.onFill(accent);
+    final Color onAccent = isStandard && accent == scheme.primary
+        ? scheme.onPrimary
+        : LunaColors.onFill(accent);
     final Color rowFill = selected
         ? (isStandard
               ? scheme.primaryContainer.withValues(

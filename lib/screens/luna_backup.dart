@@ -13,7 +13,10 @@ const _files = MethodChannel('com.luna.luna/backup');
 
 enum _Transfer { backup, restore, exportCard, importCard }
 
-Future<void> showLunaTransfer(BuildContext context) async {
+Future<void> showLunaTransfer(
+  BuildContext context, {
+  VoidCallback? onActionStarted,
+}) async {
   final action = await showLunaChoices<_Transfer>(context, [
     (_Transfer.backup, '本地加密备份', (c) => LunaGlyph.upArrow(color: c)),
     (_Transfer.restore, '恢复备份', (c) => LunaGlyph.downArrow(color: c)),
@@ -21,6 +24,7 @@ Future<void> showLunaTransfer(BuildContext context) async {
     (_Transfer.importCard, '角色卡导入', (c) => LunaGlyph.downArrow(color: c)),
   ]);
   if (action == null || !context.mounted) return;
+  onActionStarted?.call();
   if (action == _Transfer.exportCard) {
     return LunaCharacterCardTransfer.export(context);
   }

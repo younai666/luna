@@ -12,6 +12,7 @@ import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
 import 'package:luna/widgets/luna_cute_controls.dart';
+import 'package:luna/widgets/luna_destructive_confirmation.dart';
 import 'package:luna/widgets/luna_glass_motion.dart';
 import 'package:luna/widgets/luna_icons.dart';
 import 'package:luna/widgets/luna_model_key_island.dart';
@@ -264,11 +265,14 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
 
   void _handleBaseUrlChanged() {
     final EndpointValidationDto next = _validateBaseUrl();
-    _draftKey.retainIfSameOrigin(next);
+    final bool clearedDraftKey = _draftKey.retainIfSameOrigin(next);
     setState(() {
       _endpointCheck = next;
       _dirty = true;
     });
+    if (clearedDraftKey && mounted) {
+      showLunaToast(context, '接口地址已变更，请重新选择或输入密钥');
+    }
   }
 
   void _handleContextLengthTyped() {
@@ -945,10 +949,24 @@ class _CustomizeScreenState extends State<TextModelConfigScreen>
       builder: (BuildContext context, AppearanceConfigDto appearance, _) {
         final Color accent = LunaThemeScope.of(context).accentColor;
         return PopScope<Object?>(
-          canPop: !isModelPickerOpen,
-          onPopInvokedWithResult: (bool didPop, Object? _) {
-            if (!didPop && isModelPickerOpen) {
+          canPop: !isModelPickerOpen && !_dirty,
+          onPopInvokedWithResult: (bool didPop, Object? _) async {
+            if (didPop) return;
+            if (isModelPickerOpen) {
               setModelPickerOpen(false);
+              return;
+            }
+            if (_dirty) {
+              final discard = await showLunaDestructiveConfirmation(
+                context,
+                title: '放弃未保存的修改？',
+                message: '接口地址或模型配置尚未保存，返回将丢弃这些改动。',
+                confirmLabel: '放弃',
+              );
+              if (discard && context.mounted) {
+                setState(() => _dirty = false);
+                Navigator.of(context).pop();
+              }
             }
           },
           child: LunaSettingsPage(

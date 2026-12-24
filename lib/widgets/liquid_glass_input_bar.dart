@@ -514,7 +514,7 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                               size: 21.5,
                               fill: 0.25,
                               color: widget.moreOpen
-                                  ? LunaColors.onFill(accent)
+                                  ? LunaSurface.onAccentOf(context)
                                   : foreground,
                             ),
                           ),
@@ -818,6 +818,16 @@ class LiquidGlassInputBarState extends State<LiquidGlassInputBar>
                             duration: reducedMotion
                                 ? Duration.zero
                                 : const Duration(milliseconds: 150),
+                            layoutBuilder: (current, previous) => Stack(
+                              alignment: Alignment.centerLeft,
+                              children: [
+                                for (final child in previous)
+                                  IgnorePointer(
+                                    child: ExcludeSemantics(child: child),
+                                  ),
+                                ?current,
+                              ],
+                            ),
                             child: LunaReplyExcerpt(
                               key: ValueKey(source.id),
                               source: source,
