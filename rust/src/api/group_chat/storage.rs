@@ -68,7 +68,7 @@ pub(super) fn social_context(
     let mut relations = db.prepare_cached(
         "SELECT m.nickname,r.impression FROM group_member_relations r
          JOIN chat_group_members m ON m.group_id=r.group_id AND m.card_id=r.to_card_id
-         WHERE r.group_id=?1 AND r.from_card_id=?2 ORDER BY r.updated_at_ms DESC,r.to_card_id",
+         WHERE r.group_id=?1 AND r.from_card_id=?2 ORDER BY r.updated_at_ms DESC,r.to_card_id LIMIT 8",
     )?;
     let relations: Vec<_> = relations.query_map(params![group, card], |row| {
         Ok(MemberImpression { member: row.get(0)?, impression: row.get(1)? })

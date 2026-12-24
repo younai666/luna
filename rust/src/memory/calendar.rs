@@ -52,7 +52,7 @@ pub(super) fn day(text: &str) -> Option<NaiveDate> {
     (text.len() == 10 && day.to_string() == text).then_some(day)
 }
 
-pub(super) fn utc_day(ms: i64) -> Option<String> {
+pub(crate) fn utc_day(ms: i64) -> Option<String> {
     let date = chrono::DateTime::from_timestamp_millis(ms)?.date_naive();
     (ms > 0 && (0..=9999).contains(&date.year())).then(|| date.to_string())
 }

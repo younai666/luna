@@ -139,9 +139,26 @@ fn dream(
     };
     let _guard = HeadlessVaultGuard::enter(text, &[])?;
     let today = crate::living_timeline::resolve_local_clock(at, offset).local_date;
-    // Rebuild from current sources under the same per-card flight as manual refresh.
-    let changed = runtime()?.block_on(crate::memory::reflect(card.id, today, true, false, true, None))?;
-    Ok(json!({"ok":true, "changed":changed}))
+    // Run CoW-staged sleep consolidation under the same per-card flight as manual refresh.
+    let outcome = runtime()?.block_on(crate::memory::consolidate(
+        card.id,
+        today,
+        crate::memory::DreamMode::Sleep,
+        false,
+        true,
+        None,
+    ))?;
+    Ok(json!({
+        "ok": true,
+        "changed": outcome.changed,
+        "status": outcome.status,
+        "merged": outcome.merged,
+        "superseded": outcome.superseded,
+        "reviews": outcome.reviews,
+        "topics_updated": outcome.topics_updated,
+        "impression_updated": outcome.impression_updated,
+        "error_code": outcome.error_code,
+    }))
 }
 
 pub(crate) fn jni_list_proactive_schedules(

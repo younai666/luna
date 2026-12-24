@@ -7,6 +7,8 @@ import 'package:luna/luna_home_page.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
 import 'package:luna/screens/luna_diagnostics_screen.dart';
+import 'package:luna/screens/memory/dm_chat_search_screen.dart';
+import 'package:luna/screens/memory/group_memory_screen.dart';
 import 'package:luna/screens/moments_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/proactive_settings_screen.dart';
@@ -369,6 +371,13 @@ void main() {
         const RoleSettingsScreen(cardId: 'default_luna'),
         const PersonaCollectionScreen(),
         const MemoryCollectionScreen(),
+        const CharacterMemoryScreen(cardId: 'default_luna'),
+        const GroupMemoryScreen(groupId: 'group_test'),
+        const DmChatSearchScreen(
+          conversationId: 'conv_test',
+          cardId: 'default_luna',
+          cardName: 'Luna',
+        ),
         const PersonaScreen(isCreating: true),
         const CustomizeScreen(cardId: 'default_luna'),
         const TextModelConfigScreen(cardId: 'default_luna'),

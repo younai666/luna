@@ -358,6 +358,8 @@ fn dialogue_positions_use_exact_local_windows_then_fall_back() {
             local_date: at.date_naive().to_string(),
             local_minute: Some(at.hour() * 60 + at.minute()),
             sticker_sha256: None,
+            reply_to_message_id: None,
+            call_id: None,
         }
     };
     let write = |chat, card, messages: Vec<MemoryHistoryMessageDto>| {

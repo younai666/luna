@@ -4,12 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:luna/screens/character_memory_screen.dart';
+import 'package:luna/screens/memory/dm_chat_search_screen.dart';
+import 'package:luna/screens/memory/group_memory_screen.dart';
+import 'package:luna/screens/memory/memory_conflict_banner.dart';
+import 'package:luna/screens/memory/memory_list_item.dart';
+import 'package:luna/screens/role_settings_screen.dart';
 import 'package:luna/services/luna_diagnostics.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/src/rust/api/character_memory.dart';
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/src/rust/frb_generated.dart';
+import 'package:luna/theme/luna_appearance.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
+import 'package:luna/theme/luna_prism_localizations.dart';
+import 'package:luna/theme/luna_theme.dart';
 
 CharacterCardDto _role(String id, String name) => CharacterCardDto(
   id: id,
@@ -32,6 +40,14 @@ class _MemoryApi extends RustLibApi {
   CharacterMemoryVaultDto vault;
   final removedBackgrounds = <(String, String, String)>[];
   final refreshes = <(String, int?)>[];
+  final refreshOverwrites = <bool>[];
+  final resolvedReviews = <(String, bool, String?)>[];
+  final deletedLore = <String>[];
+  final deletedRelations = <(String, String)>[];
+  final revokedNotes = <(String, String, List<String>)>[];
+  final dmSearches = <(String, String?)>[];
+  GroupMemoryVaultDto? groupVault;
+  MemoryVaultCountDto? summaryCount;
   Object? refreshError;
   VoidCallback? beforeRefresh;
   int _request = 0;
@@ -40,6 +56,9 @@ class _MemoryApi extends RustLibApi {
     List<MemoryEntryDto>? entries,
     List<RecentMemoryBackgroundDto>? background,
     String? summary,
+    bool? manualImpression,
+    List<PortraitSourceDto>? impressionSources,
+    List<DreamTopicDto>? dreamTopics,
   }) {
     vault = CharacterMemoryVaultDto(
       cardId: vault.cardId,
@@ -50,6 +69,10 @@ class _MemoryApi extends RustLibApi {
       recentBackground: background ?? vault.recentBackground,
       updatedAtMs: vault.updatedAtMs + 1,
       totalTurnsIngested: vault.totalTurnsIngested,
+      manualImpression: manualImpression ?? vault.manualImpression,
+      impressionSources: impressionSources ?? vault.impressionSources,
+      dreamTopics: dreamTopics ?? vault.dreamTopics,
+      lastDreamAtMs: vault.lastDreamAtMs,
     );
   }
 
@@ -57,11 +80,191 @@ class _MemoryApi extends RustLibApi {
   Future<NoteDetailDto> crateApiCharacterMemoryMemoryDetail({
     required String cardId,
     required String entryId,
-  }) async => const NoteDetailDto(
-    source: '私聊 · 2026-12-12',
-    evidence: '只和你说过',
-    audience: [],
-  );
+  }) async {
+    final match = vault.entries.where((e) => e.id == entryId).firstOrNull;
+    if (match?.pendingReview == true) {
+      return NoteDetailDto(
+        source: '私聊 · 2026-12-12',
+        evidence: '其实我搬家啦',
+        previous: match?.previousContent,
+        audience: const [],
+      );
+    }
+    return const NoteDetailDto(
+      source: '私聊 · 2026-12-12',
+      evidence: '只和你说过',
+      projection: '公开摘要',
+      audience: [
+        NoteAudienceDto(groupId: 'g1', name: '周末群', allowed: true),
+        NoteAudienceDto(groupId: 'g2', name: '读书群', allowed: false),
+      ],
+    );
+  }
+
+  @override
+  Future<void> crateApiCharacterMemorySetMemoryAudience({
+    required String cardId,
+    required String entryId,
+    required String projection,
+    required List<String> groups,
+  }) async {
+    revokedNotes.add((cardId, entryId, groups));
+    final gv = groupVault;
+    if (gv != null) {
+      groupVault = GroupMemoryVaultDto(
+        groupId: gv.groupId,
+        lore: gv.lore,
+        relations: gv.relations,
+        sharedNotes: [
+          for (final n in gv.sharedNotes)
+            if (n.noteId != entryId || groups.contains(gv.groupId)) n,
+        ],
+      );
+    }
+  }
+
+  @override
+  Future<MemoryVaultCountDto>
+  crateApiCharacterMemoryCountCharacterMemorySummary({
+    required String cardId,
+    required String today,
+  }) async =>
+      summaryCount ??
+      MemoryVaultCountDto(
+        visibleCount: vault.entries.where((e) => e.active).length,
+        pendingReviewCount: vault.entries
+            .where((e) => e.active && e.pendingReview)
+            .length,
+      );
+
+  @override
+  Future<CharacterMemoryVaultDto> crateApiCharacterMemoryResolvePendingReview({
+    required String cardId,
+    required String entryId,
+    required bool accept,
+    String? editedContent,
+    required String today,
+  }) async {
+    resolvedReviews.add((entryId, accept, editedContent));
+    _update(
+      entries: [
+        for (final e in vault.entries)
+          if (e.id != entryId)
+            e
+          else if (accept)
+            MemoryEntryDto(
+              id: e.id,
+              content: editedContent ?? e.content,
+              editableContent: editedContent ?? e.editableContent,
+              importance: e.importance,
+              pinned: e.pinned,
+              active: true,
+              activation: MemoryActivation.active,
+              pendingReview: false,
+              createdAtMs: e.createdAtMs,
+              updatedAtMs: e.updatedAtMs + 1,
+              sourceScope: e.sourceScope,
+              sourceGroupName: e.sourceGroupName,
+              origin: e.origin,
+              evidenceCount: e.evidenceCount,
+              evidenceOn: e.evidenceOn,
+              sharedGroupCount: e.sharedGroupCount,
+              previousContent: e.previousContent,
+            ),
+      ],
+    );
+    return vault;
+  }
+
+  @override
+  Future<GroupMemoryVaultDto> crateApiCharacterMemoryLoadGroupMemory({
+    required String groupId,
+  }) async =>
+      groupVault ??
+      GroupMemoryVaultDto(
+        groupId: groupId,
+        lore: const [],
+        relations: const [],
+        sharedNotes: const [],
+      );
+
+  @override
+  Future<void> crateApiCharacterMemoryDeleteGroupLore({
+    required String groupId,
+    required String loreId,
+  }) async {
+    deletedLore.add(loreId);
+    final gv = groupVault;
+    if (gv != null) {
+      groupVault = GroupMemoryVaultDto(
+        groupId: gv.groupId,
+        lore: [for (final l in gv.lore) if (l.loreId != loreId) l],
+        relations: gv.relations,
+        sharedNotes: gv.sharedNotes,
+      );
+    }
+  }
+
+  @override
+  Future<void> crateApiCharacterMemoryDeleteGroupRelation({
+    required String groupId,
+    required String fromCardId,
+    required String toCardId,
+  }) async {
+    deletedRelations.add((fromCardId, toCardId));
+    final gv = groupVault;
+    if (gv != null) {
+      groupVault = GroupMemoryVaultDto(
+        groupId: gv.groupId,
+        lore: gv.lore,
+        relations: [
+          for (final r in gv.relations)
+            if (r.fromCardId != fromCardId || r.toCardId != toCardId) r,
+        ],
+        sharedNotes: gv.sharedNotes,
+      );
+    }
+  }
+
+  @override
+  Future<List<PrivateChatSearchHitDto>>
+  crateApiCharacterMemorySearchPrivateChatMessages({
+    required String conversationId,
+    required String cardId,
+    required String query,
+    String? speakerFilter,
+    required int limit,
+  }) async {
+    dmSearches.add((query, speakerFilter));
+    final all = [
+      const PrivateChatSearchHitDto(
+        conversationId: 'conv_dm',
+        messageId: 'm1',
+        position: 1,
+        isUser: true,
+        content: '我周末想去海边吹风',
+        sentAtMs: 1000,
+        localDate: '2026-12-10',
+      ),
+      const PrivateChatSearchHitDto(
+        conversationId: 'conv_dm',
+        messageId: 'm2',
+        position: 2,
+        isUser: false,
+        content: '海边不错，记得带件外套',
+        sentAtMs: 2000,
+        localDate: '2026-12-10',
+      ),
+    ];
+    return [
+      for (final hit in all)
+        if (hit.content.contains(query) &&
+            (speakerFilter == null ||
+                (speakerFilter == 'user' && hit.isUser) ||
+                (speakerFilter == 'assistant' && !hit.isUser)))
+          hit,
+    ];
+  }
 
   @override
   Future<CharacterMemoryVaultDto> crateApiCharacterMemoryLoadCharacterMemory({
@@ -81,8 +284,10 @@ class _MemoryApi extends RustLibApi {
     required String cardId,
     required String today,
     int? requestId,
+    required bool overwriteManualImpression,
   }) {
     refreshes.add((cardId, requestId));
+    refreshOverwrites.add(overwriteManualImpression);
     beforeRefresh?.call();
     if (refreshError case final error?) return Future.error(error);
     return Future.value(vault);
@@ -116,6 +321,13 @@ class _MemoryApi extends RustLibApi {
                   : MemoryActivation.active,
               createdAtMs: entry.createdAtMs,
               updatedAtMs: entry.updatedAtMs + 1,
+              sourceScope: entry.sourceScope,
+              sourceGroupName: entry.sourceGroupName,
+              origin: entry.origin,
+              evidenceCount: entry.evidenceCount,
+              evidenceOn: entry.evidenceOn,
+              sharedGroupCount: entry.sharedGroupCount,
+              previousContent: entry.previousContent,
             ),
       ],
     );
@@ -228,6 +440,10 @@ void main() {
         recentBackground: const [],
         updatedAtMs: 0,
         totalTurnsIngested: 0,
+        manualImpression: false,
+        impressionSources: const [],
+        dreamTopics: const [],
+        lastDreamAtMs: 0,
       ),
     );
     addTearDown(LunaRustBridge.useMockMemoryApi(api));
@@ -260,6 +476,10 @@ void main() {
           recentBackground: const [],
           updatedAtMs: 0,
           totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
         ),
       );
       addTearDown(LunaRustBridge.useMockMemoryApi(api));
@@ -302,6 +522,11 @@ void main() {
             activation: MemoryActivation.active,
             createdAtMs: 1,
             updatedAtMs: 1,
+            sourceScope: 'dm',
+            origin: 0,
+            evidenceCount: 1,
+            evidenceOn: '2026-12-12',
+            sharedGroupCount: 0,
           ),
         ],
       );
@@ -388,11 +613,20 @@ void main() {
           pinned: false,
           active: false,
           activation: MemoryActivation.active,
+          sourceScope: 'dm',
+          origin: 0,
+          evidenceCount: 1,
+          evidenceOn: '2026-12-12',
+          sharedGroupCount: 0,
         ),
       ],
       recentBackground: firstVault.recentBackground,
       updatedAtMs: firstVault.updatedAtMs + 1,
       totalTurnsIngested: firstVault.totalTurnsIngested,
+      manualImpression: false,
+      impressionSources: const [],
+      dreamTopics: const [],
+      lastDreamAtMs: 0,
     );
     LunaRustBridge.activeCharacterMemory.value = newerVault;
     await tester.pump();
@@ -490,6 +724,11 @@ void main() {
               activation: MemoryActivation.faded,
               createdAtMs: 1,
               updatedAtMs: 1,
+              sourceScope: 'dm',
+              origin: 0,
+              evidenceCount: 1,
+              evidenceOn: '2026-12-12',
+              sharedGroupCount: 0,
             ),
           ],
           recentBackground: const [
@@ -506,6 +745,10 @@ void main() {
           ],
           updatedAtMs: 2,
           totalTurnsIngested: 4,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
         ),
       );
       addTearDown(LunaRustBridge.useMockMemoryApi(api));
@@ -566,11 +809,20 @@ void main() {
               activation: MemoryActivation.active,
               createdAtMs: 1,
               updatedAtMs: 1,
+              sourceScope: 'dm',
+              origin: 0,
+              evidenceCount: 1,
+              evidenceOn: '2026-12-12',
+              sharedGroupCount: 0,
             ),
           ],
           recentBackground: [],
           updatedAtMs: 1,
           totalTurnsIngested: 1,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
         ),
       );
       addTearDown(LunaRustBridge.useMockMemoryApi(api));
@@ -609,6 +861,10 @@ void main() {
           recentBackground: const [],
           updatedAtMs: 0,
           totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
         ),
       );
       addTearDown(LunaRustBridge.useMockMemoryApi(api));
@@ -696,4 +952,374 @@ void main() {
     expect(vault.entries.single.content, '喜欢无糖茉莉茶。');
     expect(vault.entries.single.pinned, isTrue);
   });
+
+  testWidgets(
+    'manual impression refresh prompts overwrite vs keep, and edit dialog offers restore auto',
+    (tester) async {
+      final role = _role('mem_manual_imp', '朝露');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '手写印象内容。',
+          impressionLimit: 560,
+          entries: const [],
+          recentBackground: const [],
+          updatedAtMs: 1,
+          totalTurnsIngested: 2,
+          manualImpression: true,
+          impressionSources: const [
+            PortraitSourceDto(
+              noteId: 'n1',
+              content: '喜欢晨跑',
+              faded: false,
+            ),
+          ],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('朝露 · 记忆'), findsOneWidget);
+      expect(find.text('来源（1）'), findsNothing);
+
+      await tester.tap(find.byKey(CharacterMemoryScreen.refreshSummaryKey));
+      await tester.pumpAndSettle();
+      expect(find.text('重新生成核心印象'), findsOneWidget);
+      expect(find.text('仅整理记忆'), findsOneWidget);
+      await tester.tap(find.text('仅整理记忆'));
+      await tester.pumpAndSettle();
+      expect(api.refreshOverwrites, [false]);
+
+      await tester.tap(find.byKey(CharacterMemoryScreen.editSummaryKey));
+      await tester.pumpAndSettle();
+      expect(find.text('恢复自动更新'), findsOneWidget);
+      await tester.tap(find.text('恢复自动更新'));
+      await tester.pumpAndSettle();
+      expect(api.refreshOverwrites, [false, true]);
+    },
+  );
+
+  testWidgets(
+    'pending review surfaces in top banner and resolves via comparison sheet',
+    (tester) async {
+      final role = _role('mem_pending_review', '青柠');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [
+            MemoryEntryDto(
+              id: 'rev-1',
+              content: '搬到了杭州',
+              editableContent: '搬到了杭州',
+              importance: 4,
+              pinned: false,
+              active: true,
+              activation: MemoryActivation.archived,
+              pendingReview: true,
+              createdAtMs: 2,
+              updatedAtMs: 2,
+              sourceScope: 'dm',
+              origin: 0,
+              evidenceCount: 1,
+              evidenceOn: '2026-12-12',
+              sharedGroupCount: 0,
+              previousContent: '住在上海',
+            ),
+          ],
+          recentBackground: const [],
+          updatedAtMs: 2,
+          totalTurnsIngested: 3,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [
+            DreamTopicDto(
+              slug: 'travel',
+              title: '日常足迹',
+              summary: '近期搬迁与通勤变化',
+              body: '用户最近从上海搬到了杭州。',
+              sourceCount: 2,
+              updatedAtMs: 100,
+            ),
+          ],
+          lastDreamAtMs: 100,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+      await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+      await tester.pumpAndSettle();
+
+      // Pending review is surfaced at the top, not buried inside 已归档.
+      expect(find.byKey(MemoryConflictBanner.bannerKey), findsOneWidget);
+      expect(find.text('待确认变更（1）'), findsOneWidget);
+      expect(find.text('已归档'), findsNothing);
+      // Internal L1 dreamTopics stays silent in backend without cluttering UI.
+      expect(find.text('主题脉络'), findsNothing);
+
+      await tester.tap(find.byKey(MemoryConflictBanner.bannerKey));
+      await tester.pumpAndSettle();
+      expect(find.text('原记忆'), findsOneWidget);
+      expect(find.text('住在上海'), findsOneWidget);
+      expect(find.text('新内容'), findsOneWidget);
+      expect(find.text('搬到了杭州'), findsOneWidget);
+      await tester.tap(find.text('确认替换'));
+      await tester.pumpAndSettle();
+      expect(api.resolvedReviews, [('rev-1', true, null)]);
+      expect(find.byKey(MemoryConflictBanner.bannerKey), findsNothing);
+    },
+  );
+
+  testWidgets('search toggle reveals simple memory search without extra filter clutter', (
+    tester,
+  ) async {
+    final role = _role('mem_search_filter', '白露');
+    await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+    final api = _MemoryApi(
+      CharacterMemoryVaultDto(
+        cardId: role.id,
+        cardName: role.name,
+        summary: '',
+        impressionLimit: 560,
+        entries: const [
+          MemoryEntryDto(
+            id: 'e1',
+            content: '喜欢抹茶拿铁',
+            editableContent: '喜欢抹茶拿铁',
+            importance: 3,
+            pinned: false,
+            active: true,
+            activation: MemoryActivation.active,
+            pendingReview: false,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            sourceScope: 'dm',
+            origin: 0,
+            evidenceCount: 1,
+            evidenceOn: '2026-12-10',
+            sharedGroupCount: 1,
+          ),
+          MemoryEntryDto(
+            id: 'e2',
+            content: '以前养过柯基',
+            editableContent: '以前养过柯基',
+            importance: 3,
+            pinned: false,
+            active: true,
+            activation: MemoryActivation.faded,
+            pendingReview: false,
+            createdAtMs: 2,
+            updatedAtMs: 2,
+            sourceScope: 'group:g1',
+            sourceGroupName: '周末群',
+            origin: 0,
+            evidenceCount: 1,
+            evidenceOn: '2026-12-01',
+            sharedGroupCount: 0,
+          ),
+        ],
+        recentBackground: const [],
+        updatedAtMs: 2,
+        totalTurnsIngested: 2,
+        manualImpression: false,
+        impressionSources: const [],
+        dreamTopics: const [],
+        lastDreamAtMs: 0,
+      ),
+    );
+    addTearDown(LunaRustBridge.useMockMemoryApi(api));
+    await tester.pumpWidget(const MaterialApp(home: CharacterMemoryScreen()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已共享'), findsOneWidget);
+    expect(find.text('周末群'), findsOneWidget);
+    expect(find.textContaining('提及'), findsNothing);
+
+    await tester.tap(find.byKey(CharacterMemoryScreen.searchToggleKey));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(MemorySearchBar.searchInputKey), '抹茶');
+    await tester.pumpAndSettle();
+    expect(find.text('喜欢抹茶拿铁'), findsOneWidget);
+    expect(find.text('以前养过柯基'), findsNothing);
+    await tester.enterText(find.byKey(MemorySearchBar.searchInputKey), '');
+    await tester.pumpAndSettle();
+    expect(find.text('以前养过柯基'), findsOneWidget);
+  });
+
+  testWidgets(
+    'MemoryCollectionScreen shows visible count and pending review indicator',
+    (tester) async {
+      final role = _role('mem_collection_badge', '霜降');
+      await LunaRustBridge.saveCharacterCardEntry(role, setActive: true);
+      final api = _MemoryApi(
+        CharacterMemoryVaultDto(
+          cardId: role.id,
+          cardName: role.name,
+          summary: '',
+          impressionLimit: 560,
+          entries: const [],
+          recentBackground: const [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
+        ),
+      )..summaryCount = const MemoryVaultCountDto(
+          visibleCount: 4,
+          pendingReviewCount: 2,
+        );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+      await tester.pumpWidget(const MaterialApp(home: MemoryCollectionScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('4 条 · 2 待确认'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'GroupMemoryScreen deletes lore/relations and revokes shared notes cleanly',
+    (tester) async {
+      final api = _MemoryApi(
+        const CharacterMemoryVaultDto(
+          cardId: 'c1',
+          cardName: '星河',
+          summary: '',
+          impressionLimit: 560,
+          entries: [],
+          recentBackground: [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: [],
+          dreamTopics: [],
+          lastDreamAtMs: 0,
+        ),
+      )..groupVault = const GroupMemoryVaultDto(
+          groupId: 'g1',
+          lore: [
+            GroupLoreDto(loreId: 'l1', content: '周五晚上一起开黑', updatedAtMs: 1),
+          ],
+          relations: [
+            GroupRelationDto(
+              fromCardId: 'c1',
+              fromName: '星河',
+              toCardId: 'c2',
+              toName: '山茶',
+              impression: '经常互怼但很默契',
+              updatedAtMs: 1,
+            ),
+          ],
+          sharedNotes: [
+            GroupSharedNoteDto(
+              cardId: 'c1',
+              cardName: '星河',
+              noteId: 'n1',
+              summary: '喜欢晴天散步',
+              evidenceOn: '2026-12-10',
+            ),
+          ],
+        );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+      await tester.pumpWidget(
+        const MaterialApp(home: GroupMemoryScreen(groupId: 'g1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('群内记忆'), findsOneWidget);
+      expect(find.text('成员印象'), findsOneWidget);
+      expect(find.text('已共享的私聊记忆'), findsOneWidget);
+      expect(find.text('周五晚上一起开黑'), findsOneWidget);
+      expect(find.text('经常互怼但很默契'), findsOneWidget);
+      expect(find.text('喜欢晴天散步'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('删除群内记忆'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(api.deletedLore, ['l1']);
+
+      await tester.tap(find.byTooltip('删除成员印象'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(api.deletedRelations, [('c1', 'c2')]);
+
+      await tester.tap(find.text('撤销共享'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('撤销'));
+      await tester.pumpAndSettle();
+      expect(api.revokedNotes, hasLength(1));
+      expect(api.revokedNotes.single.$1, 'c1');
+      expect(api.revokedNotes.single.$2, 'n1');
+      expect(api.revokedNotes.single.$3, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'DmChatSearchScreen debounces queries and filters by speaker',
+    (tester) async {
+      final api = _MemoryApi(
+        const CharacterMemoryVaultDto(
+          cardId: 'c1',
+          cardName: '星河',
+          summary: '',
+          impressionLimit: 560,
+          entries: [],
+          recentBackground: [],
+          updatedAtMs: 0,
+          totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: [],
+          dreamTopics: [],
+          lastDreamAtMs: 0,
+        ),
+      );
+      addTearDown(LunaRustBridge.useMockMemoryApi(api));
+
+      final resolved = LunaThemeResolver.resolve(
+        lunaDefaultAppearance.copyWith(
+          surfaceStyle: 'standard',
+          chatBgImagePath: '',
+          settingsBgImagePath: '',
+        ),
+        platformBrightness: Brightness.light,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: lunaLocalizationsDelegates,
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          theme: resolved.materialTheme,
+          builder: (context, child) =>
+              LunaPrismHost(resolved: resolved, child: child ?? const SizedBox()),
+          home: const DmChatSearchScreen(
+            conversationId: 'conv_dm',
+            cardId: 'c1',
+            cardName: '星河',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(DmChatSearchScreen.inputKey), '海边');
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pumpAndSettle();
+      expect(find.text('我周末想去海边吹风'), findsOneWidget);
+      expect(find.text('海边不错，记得带件外套'), findsOneWidget);
+
+      await tester.tap(find.text('我').first);
+      await tester.pumpAndSettle();
+      expect(find.text('我周末想去海边吹风'), findsOneWidget);
+      expect(find.text('海边不错，记得带件外套'), findsNothing);
+      expect(api.dmSearches.last, ('海边', 'user'));
+    },
+  );
 }

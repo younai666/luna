@@ -20,6 +20,81 @@ pub struct MemoryEntryDto {
     pub pending_review: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub source_scope: String,
+    pub source_group_name: Option<String>,
+    pub origin: u8,
+    pub evidence_count: u32,
+    pub evidence_on: String,
+    pub shared_group_count: u32,
+    pub previous_content: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortraitSourceDto {
+    pub note_id: String,
+    pub content: String,
+    pub faded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DreamTopicDto {
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub source_count: u32,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryVaultCountDto {
+    pub visible_count: u32,
+    pub pending_review_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupLoreDto {
+    pub lore_id: String,
+    pub content: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRelationDto {
+    pub from_card_id: String,
+    pub from_name: String,
+    pub to_card_id: String,
+    pub to_name: String,
+    pub impression: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupSharedNoteDto {
+    pub card_id: String,
+    pub card_name: String,
+    pub note_id: String,
+    pub summary: String,
+    pub evidence_on: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMemoryVaultDto {
+    pub group_id: String,
+    pub lore: Vec<GroupLoreDto>,
+    pub relations: Vec<GroupRelationDto>,
+    pub shared_notes: Vec<GroupSharedNoteDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivateChatSearchHitDto {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub position: u32,
+    pub is_user: bool,
+    pub content: String,
+    pub sent_at_ms: i64,
+    pub local_date: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +114,10 @@ pub struct CharacterMemoryVaultDto {
     pub recent_background: Vec<RecentMemoryBackgroundDto>,
     pub updated_at_ms: i64,
     pub total_turns_ingested: u32,
+    pub manual_impression: bool,
+    pub impression_sources: Vec<PortraitSourceDto>,
+    pub dream_topics: Vec<DreamTopicDto>,
+    pub last_dream_at_ms: i64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -64,6 +143,8 @@ pub struct MemoryHistoryMessageDto {
     pub local_date: String,
     pub local_minute: Option<u32>,
     pub sticker_sha256: Option<String>,
+    pub reply_to_message_id: Option<String>,
+    pub call_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +197,35 @@ pub fn count_character_memory_entries(card_id: String) -> Result<u32, String> {
     storage()?
         .count_entries(&card_id)
         .map_err(|error| error.to_string())
+}
+
+pub fn count_character_memory_summary(
+    card_id: String,
+    today: String,
+) -> Result<MemoryVaultCountDto, String> {
+    card_name(&card_id)?;
+    storage()?
+        .count_summary(&card_id, &today)
+        .map_err(|error| error.to_string())
+}
+
+pub fn resolve_pending_review(
+    card_id: String,
+    entry_id: String,
+    accept: bool,
+    edited_content: Option<String>,
+    today: String,
+) -> Result<CharacterMemoryVaultDto, String> {
+    mutate_vault(&card_id, &today, |store| {
+        store.resolve_review(
+            &card_id,
+            &entry_id,
+            accept,
+            edited_content.as_deref(),
+            &today,
+            now_ms(),
+        )
+    })
 }
 
 fn mutate_vault(
@@ -273,12 +383,191 @@ pub async fn refresh_character_memory_summary(
     card_id: String,
     today: String,
     request_id: Option<u32>,
+    overwrite_manual_impression: bool,
 ) -> Result<CharacterMemoryVaultDto, String> {
     card_name(&card_id)?;
-    refresh(card_id.clone(), today.clone(), request_id).await?;
+    refresh(
+        card_id.clone(),
+        today.clone(),
+        request_id,
+        overwrite_manual_impression,
+    )
+    .await?;
     tokio::task::spawn_blocking(move || vault(&storage()?, &card_id, &today))
         .await
         .map_err(|error| error.to_string())?
+}
+
+pub fn load_group_memory(group_id: String) -> Result<GroupMemoryVaultDto, String> {
+    use rusqlite::named_params;
+    storage()?
+        .read_with(|db| {
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_groups WHERE group_id=?1 AND deleted=0)",
+                [&group_id],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err("群聊不存在".into());
+            }
+            let lore = {
+                let mut stmt = db.prepare_cached(
+                    "SELECT lore_id, content, updated_at_ms
+                     FROM group_lore WHERE group_id=?1
+                     ORDER BY updated_at_ms DESC, lore_id ASC",
+                )?;
+                let rows = stmt.query_map([&group_id], |r| {
+                    Ok(GroupLoreDto {
+                        lore_id: r.get(0)?,
+                        content: r.get(1)?,
+                        updated_at_ms: r.get(2)?,
+                    })
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let relations = {
+                let mut stmt = db.prepare_cached(
+                    "SELECT r.from_card_id, coalesce(mf.nickname, r.from_card_id),
+                            r.to_card_id, coalesce(mt.nickname, r.to_card_id),
+                            r.impression, r.updated_at_ms
+                     FROM group_member_relations r
+                     LEFT JOIN chat_group_members mf
+                        ON mf.group_id=r.group_id AND mf.card_id=r.from_card_id
+                     LEFT JOIN chat_group_members mt
+                        ON mt.group_id=r.group_id AND mt.card_id=r.to_card_id
+                     WHERE r.group_id=?1
+                     ORDER BY r.updated_at_ms DESC, r.from_card_id ASC, r.to_card_id ASC",
+                )?;
+                let rows = stmt.query_map([&group_id], |r| {
+                    Ok(GroupRelationDto {
+                        from_card_id: r.get(0)?,
+                        from_name: r.get(1)?,
+                        to_card_id: r.get(2)?,
+                        to_name: r.get(3)?,
+                        impression: r.get(4)?,
+                        updated_at_ms: r.get(5)?,
+                    })
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            let group_scope = format!("group:{group_id}");
+            let before = now_ms().saturating_add(1);
+            let today = crate::memory::calendar::utc_day(now_ms())
+                .unwrap_or_else(|| "9999-12-31".into());
+            let shared_notes = {
+                let mut stmt = db.prepare_cached(
+                    "SELECT m.card_id, coalesce(gm.nickname, m.card_id), m.note_id,
+                            m.group_summary, m.evidence_on
+                     FROM memories m
+                     JOIN note_sharing p ON p.card_id=m.card_id AND p.note_id=m.note_id
+                     JOIN role_memory r ON r.card_id=m.card_id AND r.deleted=0
+                     LEFT JOIN chat_group_members gm ON gm.group_id=p.group_id AND gm.card_id=m.card_id
+                     WHERE p.group_id=:group_id
+                       AND m.source_scope='dm'
+                       AND m.retired=0 AND m.archived=0 AND m.is_private=0 AND m.is_current=1
+                       AND (m.expires_on IS NULL OR m.expires_on>=:today)
+                       AND m.group_summary IS NOT NULL
+                       AND m.kind=0 AND m.emotion<4
+                       AND EXISTS(SELECT 1 FROM memory_evidence e
+                                  WHERE e.card_id=m.card_id AND e.note_id=m.note_id)
+                       AND NOT EXISTS(
+                           SELECT 1 FROM memory_evidence e
+                           LEFT JOIN chat_messages s
+                             ON s.conversation_id=e.conversation_id AND s.message_id=e.message_id
+                           LEFT JOIN conversations c
+                             ON c.conversation_id=e.conversation_id AND c.card_id=m.card_id
+                           WHERE e.card_id=m.card_id AND e.note_id=m.note_id AND (
+                               s.row_id IS NULL OR c.card_id IS NULL OR c.deleted=1
+                               OR s.recalled=1 OR s.is_user=0
+                               OR (r.cleared_at_ms>0 AND s.sent_at_ms<=r.cleared_at_ms)
+                               OR s.sent_at_ms>=:before
+                               OR (s.expires_on IS NOT NULL AND s.expires_on<:today)
+                               OR EXISTS(SELECT 1 FROM hidden_memory_sources h
+                                         WHERE h.conversation_id=e.conversation_id AND h.message_id=e.message_id)
+                               OR EXISTS(SELECT 1 FROM forgotten_chat_sources f
+                                         WHERE f.conversation_id=e.conversation_id AND f.message_id=e.message_id)
+                           )
+                       )
+                       AND 'group:'||p.group_id=:group_scope
+                     ORDER BY m.evidence_on DESC, m.updated_at_ms DESC",
+                )?;
+                let rows = stmt.query_map(
+                    named_params! {
+                        ":group_id": &group_id,
+                        ":group_scope": &group_scope,
+                        ":before": before,
+                        ":today": &today,
+                    },
+                    |r| {
+                        Ok(GroupSharedNoteDto {
+                            card_id: r.get(0)?,
+                            card_name: r.get(1)?,
+                            note_id: r.get(2)?,
+                            summary: r.get(3)?,
+                            evidence_on: r.get(4)?,
+                        })
+                    },
+                )?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            Ok(GroupMemoryVaultDto {
+                group_id,
+                lore,
+                relations,
+                shared_notes,
+            })
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub fn delete_group_lore(group_id: String, lore_id: String) -> Result<(), String> {
+    use rusqlite::params;
+    storage()?
+        .write_with(|tx| {
+            tx.execute(
+                "DELETE FROM group_lore WHERE group_id=?1 AND lore_id=?2",
+                params![group_id, lore_id],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub fn delete_group_relation(
+    group_id: String,
+    from_card_id: String,
+    to_card_id: String,
+) -> Result<(), String> {
+    use rusqlite::params;
+    storage()?
+        .write_with(|tx| {
+            tx.execute(
+                "DELETE FROM group_member_relations
+                 WHERE group_id=?1 AND from_card_id=?2 AND to_card_id=?3",
+                params![group_id, from_card_id, to_card_id],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+pub fn search_private_chat_messages(
+    conversation_id: String,
+    card_id: String,
+    query: String,
+    speaker_filter: Option<String>,
+    limit: u32,
+) -> Result<Vec<PrivateChatSearchHitDto>, String> {
+    card_name(&card_id)?;
+    storage()?
+        .search_private_chat(
+            &conversation_id,
+            &card_id,
+            &query,
+            speaker_filter.as_deref(),
+            limit,
+        )
+        .map_err(|e| e.to_string())
 }
 
 #[flutter_rust_bridge::frb(ignore)]

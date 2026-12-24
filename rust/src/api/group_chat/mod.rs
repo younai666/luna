@@ -506,6 +506,9 @@ pub(crate) fn character_persona_hash(card: &super::provider_config::CharacterCar
     social::persona_hash(card)
 }
 
+#[cfg(test)]
+pub(crate) use social::refresh_persona as refresh_persona_for_test;
+
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) fn refresh_character_persona(card_id: &str, previous: Option<&str>) -> Result<(), String> {
     if super::provider_config::storage_dir_clone().is_none() { return Ok(()); }

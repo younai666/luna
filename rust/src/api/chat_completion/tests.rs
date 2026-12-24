@@ -694,6 +694,71 @@ async fn memory_search_uses_one_tail_retry_even_when_the_model_repeats_it() {
 }
 
 #[tokio::test]
+async fn native_memory_search_allows_two_calls_for_retry_or_around_ref() {
+    use std::cell::Cell;
+    use std::future::ready;
+    let round_counter = Cell::new(0usize);
+    let mem_calls = Cell::new(0usize);
+    let (reply, used_web) = complete_native_routed_fields(
+        None,
+        None,
+        false,
+        protocol::ToolSet::WebAndMemory,
+        |_, _| search_grounding::ToolDecision::Blocked("no web".into()),
+        |_| search_grounding::ToolDecision::Blocked("no url".into()),
+        None::<fn(&str) -> Option<Lookup>>,
+        Some(|_q: MemorySearch| {
+            let call_num = mem_calls.replace(mem_calls.get() + 1);
+            ready(Some(if call_num == 0 {
+                vec![]
+            } else {
+                vec!["[ref: msg:chat:2] 2026-12-01 · 对方说「深夜一碗」".into()]
+            }))
+        }),
+        |_, _, choice, exchanges| {
+            let n = round_counter.replace(round_counter.get() + 1);
+            let turn = match n {
+                0 => protocol::ModelTurn {
+                    text: String::new(),
+                    tool_calls: vec![protocol::NativeToolCall {
+                        id: "c1".into(),
+                        provider_id: None,
+                        name: "memory_search".into(),
+                        arguments: serde_json::json!({"keyword": "拉面"}),
+                    }],
+                    raw_assistant_turn: None,
+                },
+                1 => {
+                    assert_eq!(exchanges.len(), 1);
+                    assert!(exchanges[0].results[0].content.contains("describe"));
+                    protocol::ModelTurn {
+                        text: String::new(),
+                        tool_calls: vec![protocol::NativeToolCall {
+                            id: "c2".into(),
+                            provider_id: None,
+                            name: "memory_search".into(),
+                            arguments: serde_json::json!({"around_ref": "msg:chat:2", "window": 2}),
+                        }],
+                        raw_assistant_turn: None,
+                    }
+                }
+                _ => {
+                    assert_eq!(choice, protocol::ToolChoice::None);
+                    assert_eq!(exchanges.len(), 2);
+                    protocol::ModelTurn::text_only("是『深夜一碗』呀。".into())
+                }
+            };
+            ready(Ok((200, turn, None)))
+        },
+        |_| async { panic!("web must stay idle") },
+    )
+    .await;
+    assert!(!used_web);
+    assert_eq!((mem_calls.get(), round_counter.get()), (2, 3));
+    assert_eq!(reply.unwrap().1, "是『深夜一碗』呀。");
+}
+
+#[tokio::test]
 async fn an_incomplete_private_lookup_gets_a_visible_reply_without_accessing_storage() {
     let (reply, web) = complete_routed(
         None,
@@ -1260,7 +1325,7 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |args| search_grounding::from_web_search_tool(args, "那个游戏怎么触发彩蛋", &[], &DialogueContext::default()),
+        |args, taint| search_grounding::from_web_search_tool_with_taint(args, "那个游戏怎么触发彩蛋", &[], &DialogueContext::default(), taint),
         |args| search_grounding::from_read_url_tool(args, "那个游戏怎么触发彩蛋", &[]),
         None::<fn(&str) -> Option<Lookup>>,
         None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
@@ -1337,7 +1402,7 @@ async fn native_tool_loop_supports_retry_refinement_and_text_fallback_with_fille
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |_| search_grounding::ToolDecision::Blocked("unused"),
+        |_, _| search_grounding::ToolDecision::Blocked("unused"),
         |_| search_grounding::ToolDecision::Blocked("unused"),
         Some(|raw: &str| {
             assert_eq!(raw, "八股鱼");
@@ -1524,7 +1589,7 @@ async fn live_e2e_native_dialogue_and_tools() {
                 None,
                 false,
                 protocol::ToolSet::WebAndMemory,
-                |args| search_grounding::from_web_search_tool(args, &user_text, &turns, &memory),
+                |args, taint| search_grounding::from_web_search_tool_with_taint(args, &user_text, &turns, &memory, taint),
                 |args| search_grounding::from_read_url_tool(args, &user_text, &turns),
                 Some(|raw: &str| search_grounding::from_directive(raw, &user_text, &turns, &memory)),
                 Some(move |_q: MemorySearch| {
@@ -1681,7 +1746,15 @@ async fn live_e2e_native_dialogue_and_tools() {
         None,
         false,
         protocol::ToolSet::WebOnly,
-        |args| search_grounding::from_web_search_tool(args, group_user_text, &group_turns, &empty_memory),
+        |args, taint| {
+            search_grounding::from_web_search_tool_with_taint(
+                args,
+                group_user_text,
+                &group_turns,
+                &empty_memory,
+                taint,
+            )
+        },
         |args| search_grounding::from_read_url_tool(args, group_user_text, &group_turns),
         Some(|raw: &str| search_grounding::from_directive(raw, group_user_text, &group_turns, &empty_memory)),
         None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
@@ -1837,7 +1910,7 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |_| search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query())),
+        |_, _| search_grounding::ToolDecision::Run(SearchTarget::Query(test_search_query())),
         |_| search_grounding::ToolDecision::Blocked("unused"),
         None::<fn(&str) -> Option<Lookup>>,
         None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
@@ -1885,7 +1958,7 @@ async fn silent_tool_drop_and_text_tool_call_blocks_recover_without_privacy_fals
         None,
         false,
         protocol::ToolSet::WebAndMemory,
-        |_| search_grounding::ToolDecision::Blocked("unused"),
+        |_, _| search_grounding::ToolDecision::Blocked("unused"),
         |_| search_grounding::ToolDecision::Blocked("unused"),
         Some(|raw: &str| {
             assert_eq!(raw, "八股鱼");

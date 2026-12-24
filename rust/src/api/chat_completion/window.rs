@@ -220,7 +220,50 @@ fn select_fields<'a>(
             }
         }
     }
+    // Tier 2: under extreme pressure, trim the tail of `dream_topics` one entry at
+    // a time while preserving L0 core (impression, boundaries, commitments,
+    // observations, recent_background, earlier_user_words) and active tool results.
+    while pop_dream_topic_tail(&mut fields) {
+        let lean_tail = tail_units(Some(&fields));
+        if let Ok(window) = fit_with_costs(turns, &costs, retained_start, base_left.saturating_sub(lean_tail)) {
+            if window.len() > kept {
+                *note = (!fields.is_empty()).then_some(fields);
+                *changed = true;
+                return Ok(window);
+            }
+        }
+    }
     original
+}
+
+fn pop_dream_topic_tail(fields: &mut super::turn_context::ContextFields) -> bool {
+    let pop_from = |holder: &mut serde_json::Map<String, serde_json::Value>| -> bool {
+        let Some(bg) = holder.get_mut("background").and_then(|v| v.as_object_mut()) else {
+            return false;
+        };
+        let Some(topics) = bg.get_mut("dream_topics").and_then(|v| v.as_array_mut()) else {
+            return false;
+        };
+        if topics.pop().is_none() {
+            return false;
+        }
+        if topics.is_empty() {
+            bg.remove("dream_topics");
+        }
+        if bg.is_empty() {
+            holder.remove("background");
+        }
+        true
+    };
+    if let Some(memory) = fields.get_mut("memory").and_then(|v| v.as_object_mut()) {
+        if pop_from(memory) {
+            if memory.is_empty() {
+                fields.remove("memory");
+            }
+            return true;
+        }
+    }
+    pop_from(fields)
 }
 
 #[cfg(test)]
@@ -460,5 +503,43 @@ mod tests {
         );
         assert!(fit(&turns, 0, 4096, &"月".repeat(3000), None).is_err());
         assert!(fit(&[turn("user", 5000)], 0, 4096, "", None).is_err());
+    }
+
+    #[test]
+    fn extreme_pressure_trims_dream_topics_tail_while_keeping_l0_and_tools() {
+        let turns = [
+            turn("user", 2200),
+            turn("assistant", 400),
+            turn("user", 400),
+        ];
+        let mut note = Some(super::super::update_runtime_context(None, |fields| {
+            fields.insert(
+                "memory".into(),
+                serde_json::json!({
+                    "background": {
+                        "impression": "核心印象：温柔体贴",
+                        "dream_topics": [
+                            format!("主题一：{}", "甲".repeat(200)),
+                            format!("主题二：{}", "乙".repeat(500)),
+                            format!("主题三：{}", "丙".repeat(500)),
+                        ],
+                        "recent_background": ["相处边界：不要叫小名"],
+                        "observations": ["明天下午三点见面"],
+                    }
+                }),
+            );
+            fields.insert(
+                "turn".into(),
+                serde_json::json!({
+                    "search_results": "公开工具结果",
+                }),
+            );
+        }));
+        assert_eq!(prepare(&turns, 0, 4096, "", &mut note).unwrap(), turns);
+        let tail = note.unwrap();
+        assert!(!tail.contains("主题三"), "tail topic must be trimmed first");
+        for keep in ["核心印象", "不要叫小名", "明天下午三点见面", "公开工具结果"] {
+            assert!(tail.contains(keep), "L0/tool field must survive: {keep}");
+        }
     }
 }

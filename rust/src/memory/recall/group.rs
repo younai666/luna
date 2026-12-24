@@ -15,7 +15,7 @@ use super::{
 
 // Unlike durable group facts, a DM projection always needs current evidence.
 // A cleared, expired or withdrawn private source cannot cross into a group.
-const PUBLIC_DM_FACT: &str = "m.source_scope='dm' AND m.group_summary IS NOT NULL
+pub(in crate::memory) const PUBLIC_DM_FACT: &str = "m.source_scope='dm' AND m.group_summary IS NOT NULL
     AND m.kind=0 AND m.emotion<4
     AND EXISTS(SELECT 1 FROM note_sharing p WHERE p.card_id=m.card_id AND p.note_id=m.note_id
         AND 'group:'||p.group_id=:group_scope)

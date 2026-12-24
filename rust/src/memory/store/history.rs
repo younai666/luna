@@ -11,7 +11,7 @@ use crate::memory::input::{
     ambiguous, meta, scene_direction, sentences, signal, statements, Signal, MAX_NOTE, MOMENT_LIFETIME,
 };
 use crate::memory::observer::{Message, Thread};
-use crate::memory::terms::index;
+use crate::memory::terms::{index, index_raw_message};
 
 use super::{changed, touch, valid_day, DbResult, Store};
 
@@ -65,11 +65,13 @@ pub(in crate::memory) fn history(conn: &Connection, id: &str) -> DbResult<Option
 pub(super) struct Indexed {
     pub words: String,
     pub terms: String,
+    pub raw_terms: String,
     pub expires_on: Option<String>,
     moment: Option<String>,
 }
 
 pub(super) fn index_message(text: &str, local_date: &str, authorized: bool) -> Indexed {
+    let raw_terms = index_raw_message(text);
     let text = crate::stickers::without_captions(text);
     let mut raw = Vec::new();
     let mut anchored = Vec::new();
@@ -101,6 +103,7 @@ pub(super) fn index_message(text: &str, local_date: &str, authorized: bool) -> I
     Indexed {
         words: raw.join("\n"),
         terms: index(&anchored.iter().map(String::as_str).collect::<Vec<_>>()),
+        raw_terms,
         expires_on: expiry,
         moment,
     }
@@ -210,8 +213,8 @@ impl Store {
                     ORDER BY position DESC LIMIT 1", [&conversation], |row| row.get(0)).optional()?.unwrap_or(false)
             };
             let mut insert = tx.prepare_cached("INSERT INTO chat_messages(conversation_id,position,message_id,
-                is_user,starts_turn,content,image_count,recalled,sent_at_ms,local_date,searchable,terms,expires_on,local_minute)
-                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)")?;
+                is_user,starts_turn,content,image_count,recalled,sent_at_ms,local_date,searchable,terms,raw_terms,expires_on,local_minute,reply_to_message_id,call_id)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)")?;
             let mut link_sticker = tx.prepare_cached(
                 "INSERT INTO sticker_history_media(conversation_id,message_id,sha256) VALUES(?1,?2,?3)",
             )?;
@@ -224,8 +227,14 @@ impl Store {
             for (message, data) in indexed {
                 current.recalled += u32::from(message.recalled);
                 let starts_turn = message.is_user && !message.recalled && !prior_user;
+                let raw_terms = if message.recalled { "" } else { &data.raw_terms };
+                let reply_to = message
+                    .reply_to_message_id
+                    .as_deref()
+                    .filter(|_| !message.recalled);
+                let call_id = message.call_id.as_deref().filter(|_| !message.recalled);
                 insert.execute(params![conversation,current.indexed,message.id,message.is_user,starts_turn,if message.recalled { "" } else { &message.content },
-                    message.images,message.recalled,message.sent_at_ms,message.local_date,data.words,data.terms,data.expires_on,message.local_minute])?;
+                    message.images,message.recalled,message.sent_at_ms,message.local_date,data.words,data.terms,raw_terms,data.expires_on,message.local_minute,reply_to,call_id])?;
                 if let Some(hash) = message.sticker_sha256.as_deref().filter(|_| !message.recalled) {
                     link_sticker.execute(params![conversation,message.id,hash])?;
                 }
@@ -289,7 +298,7 @@ impl Store {
             let mut updated = false;
             for id in ids {
                 let position: Option<u32> = tx.query_row("UPDATE chat_messages SET recalled=1,starts_turn=0,
-                    content='',searchable='',terms='',expires_on=NULL WHERE conversation_id=?1 AND message_id=?2
+                    content='',searchable='',terms='',raw_terms='',expires_on=NULL WHERE conversation_id=?1 AND message_id=?2
                     AND recalled=0 RETURNING position", params![conversation,id], |r| r.get(0)).optional()?;
                 if let Some(pos) = position {
                     updated = true;
@@ -378,6 +387,14 @@ fn validate(message: &MemoryHistoryMessageDto) -> DbResult<()> {
         || message
             .local_minute
             .is_some_and(|minute| minute >= 1440 || message.local_date.is_empty())
+        || message
+            .reply_to_message_id
+            .as_deref()
+            .is_some_and(|id| id.len() > 128)
+        || message
+            .call_id
+            .as_deref()
+            .is_some_and(|id| id.len() > 128 || id == message.id)
     {
         return Err("聊天索引消息无效".into());
     }
@@ -599,6 +616,30 @@ pub(in crate::memory) fn recent_states(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+pub(super) fn clear_dm_message_raw_terms(
+    conn: &Connection,
+    conversation_id: &str,
+    message_id: &str,
+) -> DbResult<()> {
+    conn.execute(
+        "UPDATE chat_messages SET raw_terms=''
+         WHERE conversation_id=?1 AND raw_terms<>'' AND (
+             message_id=?2 OR (
+                 is_user=0
+                 AND position > (SELECT p.position FROM chat_messages p WHERE p.conversation_id=?1 AND p.message_id=?2 AND p.is_user=1)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM chat_messages u
+                     WHERE u.conversation_id=?1 AND u.is_user=1
+                     AND u.position > (SELECT p.position FROM chat_messages p WHERE p.conversation_id=?1 AND p.message_id=?2 AND p.is_user=1)
+                     AND u.position < chat_messages.position
+                 )
+             )
+         )",
+        params![conversation_id, message_id],
+    )?;
+    Ok(())
+}
+
 pub(super) fn forget_background(
     conn: &Connection,
     card: &str,
@@ -627,6 +668,7 @@ pub(super) fn forget_background(
                     "INSERT OR IGNORE INTO forgotten_chat_sources VALUES(?1,?2)",
                     params![id, source],
                 )?;
+                clear_dm_message_raw_terms(conn, &id, &source)?;
             }
         }
         removed = true;
@@ -653,6 +695,7 @@ pub(super) fn forget_background(
                 "INSERT OR IGNORE INTO forgotten_chat_sources VALUES(?1,?2)",
                 params![id, source],
             )?;
+            clear_dm_message_raw_terms(conn, &id, &source)?;
             conn.execute(
                 "DELETE FROM recent_states WHERE conversation_id=?1 AND message_id=?2",
                 params![id, source],
@@ -661,4 +704,105 @@ pub(super) fn forget_background(
         }
     }
     Ok(removed)
+}
+
+impl Store {
+    pub(crate) fn search_private_chat(
+        &self,
+        conversation_id: &str,
+        card_id: &str,
+        query: &str,
+        speaker_filter: Option<&str>,
+        limit: u32,
+    ) -> DbResult<Vec<crate::api::character_memory::PrivateChatSearchHitDto>> {
+        let trimmed = query.trim();
+        let expression = crate::memory::terms::raw_query_expression(trimmed);
+        if expression.is_empty() && !(trimmed.is_empty() && speaker_filter.is_some()) {
+            return Ok(Vec::new());
+        }
+        let speaker_flag: Option<bool> = match speaker_filter.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("all") => None,
+            Some("user") => Some(true),
+            Some("assistant") => Some(false),
+            Some(_) => return Err("说话人筛选参数无效".into()),
+        };
+        let cap = limit.clamp(1, 100);
+        let conn = self.connect(None)?;
+        let cutoff: i64 = conn
+            .query_row(
+                "SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+                [card_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        let mut out = Vec::new();
+        let guard_sql = "c.card_id=?1 AND c.conversation_id=?2 AND c.deleted=0
+            AND m.recalled=0 AND m.content<>''
+            AND (?3=0 OR m.sent_at_ms>?3)
+            AND (?4 IS NULL OR m.is_user=?4)
+            AND NOT EXISTS (SELECT 1 FROM forgotten_chat_sources f
+                            WHERE f.conversation_id=m.conversation_id AND f.message_id=m.message_id)
+            AND NOT EXISTS (SELECT 1 FROM hidden_memory_sources h
+                            WHERE h.conversation_id=m.conversation_id AND h.message_id=m.message_id)
+            AND (m.is_user=1 OR NOT EXISTS (
+                SELECT 1 FROM chat_messages prev
+                WHERE prev.conversation_id=m.conversation_id
+                  AND prev.is_user=1
+                  AND prev.position = (
+                      SELECT max(p.position) FROM chat_messages p
+                      WHERE p.conversation_id=m.conversation_id AND p.is_user=1 AND p.position<m.position
+                  )
+                  AND (prev.recalled=1
+                       OR EXISTS (SELECT 1 FROM forgotten_chat_sources f
+                                  WHERE f.conversation_id=prev.conversation_id AND f.message_id=prev.message_id)
+                       OR EXISTS (SELECT 1 FROM hidden_memory_sources h
+                                  WHERE h.conversation_id=prev.conversation_id AND h.message_id=prev.message_id))
+            ))";
+        if expression.is_empty() {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT m.conversation_id, m.message_id, m.position, m.is_user, m.content, m.sent_at_ms, m.local_date
+                 FROM chat_messages m
+                 JOIN conversations c USING(conversation_id)
+                 WHERE {guard_sql}
+                 ORDER BY m.sent_at_ms DESC, m.position DESC LIMIT ?5"
+            ))?;
+            for row in stmt.query_map(params![card_id, conversation_id, cutoff, speaker_flag, cap], |r| {
+                Ok(crate::api::character_memory::PrivateChatSearchHitDto {
+                    conversation_id: r.get(0)?,
+                    message_id: r.get(1)?,
+                    position: r.get(2)?,
+                    is_user: r.get(3)?,
+                    content: r.get(4)?,
+                    sent_at_ms: r.get(5)?,
+                    local_date: r.get(6)?,
+                })
+            })? {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT m.conversation_id, m.message_id, m.position, m.is_user, m.content, m.sent_at_ms, m.local_date
+                 FROM chat_raw_fts
+                 JOIN chat_messages m ON m.row_id=chat_raw_fts.rowid
+                 JOIN conversations c USING(conversation_id)
+                 WHERE chat_raw_fts MATCH ?5 AND {guard_sql}
+                 ORDER BY bm25(chat_raw_fts), m.sent_at_ms DESC LIMIT ?6"
+            ))?;
+            for row in stmt.query_map(params![card_id, conversation_id, cutoff, speaker_flag, expression, cap], |r| {
+                Ok(crate::api::character_memory::PrivateChatSearchHitDto {
+                    conversation_id: r.get(0)?,
+                    message_id: r.get(1)?,
+                    position: r.get(2)?,
+                    is_user: r.get(3)?,
+                    content: r.get(4)?,
+                    sent_at_ms: r.get(5)?,
+                    local_date: r.get(6)?,
+                })
+            })? {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
 }

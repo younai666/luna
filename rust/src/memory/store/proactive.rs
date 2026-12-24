@@ -30,6 +30,7 @@ pub(crate) struct StoredChatTurn {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct RoleProactiveContext {
     pub impression: String,
+    pub dream_topics: Vec<String>,
     pub memories: Vec<ProactiveMemorySummary>,
     pub recent_states: Vec<String>,
     pub continuity: crate::memory::continuity::Continuity,
@@ -244,6 +245,45 @@ impl Store {
         Ok(())
     }
 
+    /// Lightweight Stage-1 check: tests whether any active commitment is due
+    /// today without loading impressions, continuity, topics, or chat turns.
+    pub(crate) fn has_due_commitment_fast(
+        &self,
+        card_id: &str,
+        today: &str,
+        before_ms: i64,
+    ) -> DbResult<bool> {
+        let conn = self.connect(None)?;
+        let active: Option<i64> = conn
+            .prepare_cached(
+                "SELECT cleared_at_ms FROM role_memory WHERE card_id=?1 AND deleted=0",
+            )?
+            .query_row([card_id], |row| row.get(0))
+            .optional()?;
+        if active.is_none() {
+            return Ok(false);
+        }
+        let use_mat = crate::memory::pipeline::can_use_materialized_current(&conn, card_id, before_ms)?;
+        let cur = if use_mat {
+            "m.is_current=1".to_owned()
+        } else {
+            current_state("?3")
+        };
+        let sql = format!(
+            "SELECT EXISTS(
+                SELECT 1 FROM memories m
+                WHERE m.card_id=?1 AND m.kind IN (0,1) AND m.retired=0 AND m.archived=0
+                  AND m.source_scope='dm' AND m.note_id NOT LIKE 'import:%'
+                  AND m.source_at_ms<?3 AND m.followed_up_at_ms IS NULL AND {cur}
+                  AND NOT EXISTS(SELECT 1 FROM note_context c WHERE c.card_id=m.card_id AND c.note_id=m.note_id
+                      AND (c.phase IN ('closed','boundary','bond') OR (c.phase='open' AND coalesce(m.event_on,m.expires_on) IS NULL)))
+                  AND (coalesce(m.event_on, m.expires_on)=?2
+                       OR (m.expires_on IS NULL AND m.event_on IS NULL AND m.kind=1 AND instr(m.content, ?2)>0))
+            )"
+        );
+        Ok(conn.query_row(&sql, params![card_id, today, before_ms], |r| r.get(0))?)
+    }
+
     pub(crate) fn role_context_for_proactive(
         &self,
         card_id: &str,
@@ -263,6 +303,9 @@ impl Store {
         out.continuity =
             crate::memory::continuity::current(&tx, card_id, today, before_ms, &activity)?;
         out.impression = super::records::impression(&tx, card_id, today, &activity)?;
+        out.dream_topics = crate::memory::consolidation::load_topic_directory_lines(
+            &tx, card_id, cutoff, before_ms,
+        )?;
         let current = current_state("?3");
         {
             let mut stmt = tx.prepare_cached(&format!(

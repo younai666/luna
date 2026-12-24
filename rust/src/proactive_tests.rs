@@ -1268,3 +1268,94 @@ fn rescheduled_event_suppresses_the_old_checkin_only_after_the_update() {
     drop(held);
     assert!(reserve(60).is_none());
 }
+
+#[tokio::test]
+async fn living_timeline_and_proactive_integrate_impression_and_dream_topics() {
+    let fixture = TempFixture::new("phase3-ecosystem-lt");
+    let store = Store::at(&fixture.0).unwrap();
+    let card = CharacterCardDto {
+        id: "eco_role".into(),
+        name: "月".into(),
+        ..Default::default()
+    };
+    let now = ts_ms(2026, 12, 24, 14, 0);
+    let day = "2026-12-24";
+
+    store.ensure_role(&card.id).unwrap();
+    store
+        .write_with(|tx| {
+            tx.execute(
+                "UPDATE role_memory SET impression='私密印象：对方最近加班很累' WHERE card_id=?1",
+                [&card.id],
+            )?;
+            tx.execute(
+                "INSERT INTO dream_topics(card_id,slug,title,summary,body,display_order,updated_at_ms)
+                 VALUES(?1,'rest','好好休息','提醒早点睡别熬夜','详情',0,?2)",
+                rusqlite::params![card.id, now],
+            )?;
+            tx.execute(
+                "INSERT INTO memories(card_id,note_id,kind,origin,topic,subject,content,normalized,terms,importance,created_at_ms,updated_at_ms,source_at_ms,strength_on,evidence_on,expires_on,source_scope,is_private)
+                 VALUES(?1,'due_1',1,0,'meet','','下午复诊','下午复诊','复诊',4,?2,?2,?2,?3,?3,?3,'dm',0)",
+                rusqlite::params![card.id, now - 10_000, day],
+            )?;
+            tx.execute(
+                "INSERT INTO dream_topic_sources(card_id,slug,source_type,source_id,conversation_id)
+                 VALUES(?1,'rest','note','due_1','')",
+                [&card.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Fast due-commitment check matches true due state.
+    assert!(store.has_due_commitment_fast(&card.id, day, now).unwrap());
+
+    // RoleProactiveContext loads L0 impression + compact L1 dream_topics.
+    let role_ctx = store
+        .role_context_for_proactive(&card.id, day, now, 6)
+        .unwrap();
+    assert!(role_ctx.impression.contains("加班很累"));
+    assert!(!role_ctx.dream_topics.is_empty());
+
+    // Daily plan built with private impression/dream_topics MUST keep group_scene = false!
+    let mut captured_prompt = String::new();
+    let (plan, _) = ensure_daily_plan_with_runner(
+        &store,
+        &card,
+        &role_ctx,
+        "晴",
+        now,
+        480,
+        |_, user| {
+            captured_prompt = user;
+            async { Ok(r#"{"slots":[{"start":"00:00","end":"24:00","label":"全天","location":"家里","activity":"休息","mood":"温和","availability":"available","energy":"normal","tone":"neutral"}]}"#.into()) }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(captured_prompt.contains("长期印象摘要"));
+    assert!(captured_prompt.contains("好好休息"));
+    assert!(plan.slots.iter().all(|s| !s.group_scene));
+
+    // Proactive Stage 1 skips immediately when disabled without invoking runner.
+    let disabled = execute_proactive_tick_with_runner(&store, &card, now, 480, 1, |_, _| async {
+        panic!("disabled role must skip in Stage 1")
+    })
+    .await;
+    assert_eq!(disabled.action, ProactiveTickAction::Skip);
+    assert_eq!(disabled.skip_reason, "disabled");
+
+    // Stage 2 prompt includes dream_topics directory.
+    let mut state = ProactiveRoleState::default_for(&card.id);
+    state.enabled = true;
+    save_proactive_state(&store, &state).unwrap();
+    let mut stage2_user = String::new();
+    let sent = execute_proactive_tick_with_runner(&store, &card, now, 480, 1, |_, user| {
+        stage2_user = user;
+        async { Ok("下午复诊记得带水呀".into()) }
+    })
+    .await;
+    assert_eq!(sent.action, ProactiveTickAction::Sent);
+    assert!(stage2_user.contains("近期沉淀的主题脉络"));
+    assert!(stage2_user.contains("好好休息"));
+}

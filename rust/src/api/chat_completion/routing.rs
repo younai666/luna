@@ -138,28 +138,7 @@ pub(super) fn looks_like_silent_tool_drop(text: &str) -> bool {
 }
 
 pub(super) fn parse_memory_search_tool_args(args: &serde_json::Value) -> Option<MemorySearch> {
-    let keyword = args
-        .get("keyword")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    let from_date = args
-        .get("from_date")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let to_date = args
-        .get("to_date")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let payload = match (from_date, to_date) {
-        (Some(from), Some(to)) => format!("{keyword}|{from}|{to}"),
-        (Some(from), None) => format!("{keyword}|{from}|{from}"),
-        (None, Some(to)) => format!("{keyword}|{to}|{to}"),
-        (None, None) => keyword.to_owned(),
-    };
-    MemorySearch::parse(&payload)
+    MemorySearch::from_tool_args(args)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,7 +147,7 @@ pub(super) async fn complete_native_routed_fields<C, S, M>(
     fields: Option<turn_context::ContextFields>,
     english: bool,
     tool_set: protocol::ToolSet,
-    authorize_web_tool: impl Fn(&serde_json::Value) -> search_grounding::ToolDecision,
+    authorize_web_tool: impl Fn(&serde_json::Value, &search_grounding::MemoryTaintContext) -> search_grounding::ToolDecision,
     authorize_url_tool: impl Fn(&serde_json::Value) -> search_grounding::ToolDecision,
     route_text_directive: Option<impl Fn(&str) -> Option<Lookup>>,
     local_search: Option<impl Fn(MemorySearch) -> M>,
@@ -211,7 +190,8 @@ where
 
     let mut exchanges: Vec<protocol::ToolExchange> = Vec::new();
     let mut used_web_search = false;
-    let mut used_memory_search = false;
+    let mut memory_search_calls: usize = 0;
+    let mut memory_taint = search_grounding::MemoryTaintContext::default();
     let mut active_fields = fields;
     let mut silent_drop_retried = false;
 
@@ -249,7 +229,7 @@ where
             let mut results = Vec::new();
             for call in turn.tool_calls.into_iter().take(MAX_TOOL_CALLS_PER_ROUND) {
                 let content = match call.name.as_str() {
-                    "web_search" => match authorize_web_tool(&call.arguments) {
+                    "web_search" => match authorize_web_tool(&call.arguments, &memory_taint) {
                         search_grounding::ToolDecision::Run(target) => {
                             let hits = search(target.clone()).await;
                             if hits.is_empty() {
@@ -288,21 +268,33 @@ where
                     "memory_search" => {
                         if !tool_set.allows_memory() {
                             "当前会话不支持检索私聊本地记忆。".to_owned()
-                        } else if used_memory_search {
+                        } else if memory_search_calls >= MAX_TOOL_ROUNDS {
                             "本轮已查过本地记忆，请直接按已有原话接话或坦承一时想不起来。".to_owned()
                         } else if let Some(ref run_local) = local_search {
-                            used_memory_search = true;
+                            memory_search_calls += 1;
+                            memory_taint.tainted = true;
                             match parse_memory_search_tool_args(&call.arguments) {
                                 Some(query) => match run_local(query).await {
-                                    Some(lines) if !lines.is_empty() => serde_json::json!({
-                                        "matched_lines": lines,
-                                        "guidance": "按能对上的原话自然接话，不复述标签。"
-                                    })
-                                    .to_string(),
-                                    Some(_) => "本地记忆中未找到对应原话，请坦承一时想不起来，不要编造。".to_owned(),
+                                    Some(lines) if !lines.is_empty() => {
+                                        memory_taint.memory_lines.extend(lines.iter().cloned());
+                                        serde_json::json!({
+                                            "matched_lines": lines,
+                                            "guidance": if memory_search_calls < MAX_TOOL_ROUNDS {
+                                                "按能对上的原话自然接话，不复述标签或坐标；若需补上下文可凭 msg:<conv>:<pos> 用 around_ref 展开或换词再查一次。"
+                                            } else {
+                                                "按能对上的原话自然接话，不复述标签或坐标。"
+                                            }
+                                        })
+                                        .to_string()
+                                    }
+                                    Some(_) => if memory_search_calls < MAX_TOOL_ROUNDS {
+                                        "本地记忆中未找到对应原话。你可以换同义词、放宽日期或用 mode:\"describe\" 查看时间线后再查一次，或坦承一时想不起来。".to_owned()
+                                    } else {
+                                        "本地记忆中未找到对应原话，请坦承一时想不起来，不要编造。".to_owned()
+                                    },
                                     None => "本地记忆暂时读取失败，请坦承一时想不起来，不要编造。".to_owned(),
                                 },
-                                None => "检索参数无效，请提供关键词或 YYYY-MM-DD 格式日期。".to_owned(),
+                                None => "检索参数无效，请提供关键词、YYYY-MM-DD 日期、mode 或 around_ref。".to_owned(),
                             }
                         } else {
                             "本地记忆检索当前不可用。".to_owned()
@@ -450,7 +442,7 @@ where
                 } else {
                     "有一点线索，但还不能确认具体是怎么回事。"
                 }
-            } else if used_memory_search {
+            } else if memory_search_calls > 0 {
                 if english {
                     "I can't quite remember."
                 } else {

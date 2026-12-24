@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `card_name`, `delete_character_memory_storage`, `detail`, `mutate_vault`, `share`, `storage`, `vault`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 Future<CharacterMemoryVaultDto> loadCharacterMemory({
   required String cardId,
@@ -22,6 +22,28 @@ Future<int> countCharacterMemoryEntries({required String cardId}) => RustLib
     .instance
     .api
     .crateApiCharacterMemoryCountCharacterMemoryEntries(cardId: cardId);
+
+Future<MemoryVaultCountDto> countCharacterMemorySummary({
+  required String cardId,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryCountCharacterMemorySummary(
+  cardId: cardId,
+  today: today,
+);
+
+Future<CharacterMemoryVaultDto> resolvePendingReview({
+  required String cardId,
+  required String entryId,
+  required bool accept,
+  String? editedContent,
+  required String today,
+}) => RustLib.instance.api.crateApiCharacterMemoryResolvePendingReview(
+  cardId: cardId,
+  entryId: entryId,
+  accept: accept,
+  editedContent: editedContent,
+  today: today,
+);
 
 Future<CharacterMemoryVaultDto> addOrUpdateMemoryEntry({
   required String cardId,
@@ -173,10 +195,49 @@ Future<CharacterMemoryVaultDto> refreshCharacterMemorySummary({
   required String cardId,
   required String today,
   int? requestId,
+  required bool overwriteManualImpression,
 }) => RustLib.instance.api.crateApiCharacterMemoryRefreshCharacterMemorySummary(
   cardId: cardId,
   today: today,
   requestId: requestId,
+  overwriteManualImpression: overwriteManualImpression,
+);
+
+Future<GroupMemoryVaultDto> loadGroupMemory({required String groupId}) =>
+    RustLib.instance.api.crateApiCharacterMemoryLoadGroupMemory(
+      groupId: groupId,
+    );
+
+Future<void> deleteGroupLore({
+  required String groupId,
+  required String loreId,
+}) => RustLib.instance.api.crateApiCharacterMemoryDeleteGroupLore(
+  groupId: groupId,
+  loreId: loreId,
+);
+
+Future<void> deleteGroupRelation({
+  required String groupId,
+  required String fromCardId,
+  required String toCardId,
+}) => RustLib.instance.api.crateApiCharacterMemoryDeleteGroupRelation(
+  groupId: groupId,
+  fromCardId: fromCardId,
+  toCardId: toCardId,
+);
+
+Future<List<PrivateChatSearchHitDto>> searchPrivateChatMessages({
+  required String conversationId,
+  required String cardId,
+  required String query,
+  String? speakerFilter,
+  required int limit,
+}) => RustLib.instance.api.crateApiCharacterMemorySearchPrivateChatMessages(
+  conversationId: conversationId,
+  cardId: cardId,
+  query: query,
+  speakerFilter: speakerFilter,
+  limit: limit,
 );
 
 Future<NoteDetailDto> memoryDetail({
@@ -247,6 +308,10 @@ class CharacterMemoryVaultDto {
   final List<RecentMemoryBackgroundDto> recentBackground;
   final PlatformInt64 updatedAtMs;
   final int totalTurnsIngested;
+  final bool manualImpression;
+  final List<PortraitSourceDto> impressionSources;
+  final List<DreamTopicDto> dreamTopics;
+  final PlatformInt64 lastDreamAtMs;
 
   const CharacterMemoryVaultDto({
     required this.cardId,
@@ -257,6 +322,10 @@ class CharacterMemoryVaultDto {
     required this.recentBackground,
     required this.updatedAtMs,
     required this.totalTurnsIngested,
+    required this.manualImpression,
+    required this.impressionSources,
+    required this.dreamTopics,
+    required this.lastDreamAtMs,
   });
 
   @override
@@ -268,7 +337,11 @@ class CharacterMemoryVaultDto {
       entries.hashCode ^
       recentBackground.hashCode ^
       updatedAtMs.hashCode ^
-      totalTurnsIngested.hashCode;
+      totalTurnsIngested.hashCode ^
+      manualImpression.hashCode ^
+      impressionSources.hashCode ^
+      dreamTopics.hashCode ^
+      lastDreamAtMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -282,7 +355,179 @@ class CharacterMemoryVaultDto {
           entries == other.entries &&
           recentBackground == other.recentBackground &&
           updatedAtMs == other.updatedAtMs &&
-          totalTurnsIngested == other.totalTurnsIngested;
+          totalTurnsIngested == other.totalTurnsIngested &&
+          manualImpression == other.manualImpression &&
+          impressionSources == other.impressionSources &&
+          dreamTopics == other.dreamTopics &&
+          lastDreamAtMs == other.lastDreamAtMs;
+}
+
+class DreamTopicDto {
+  final String slug;
+  final String title;
+  final String summary;
+  final String body;
+  final int sourceCount;
+  final PlatformInt64 updatedAtMs;
+
+  const DreamTopicDto({
+    required this.slug,
+    required this.title,
+    required this.summary,
+    required this.body,
+    required this.sourceCount,
+    required this.updatedAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      slug.hashCode ^
+      title.hashCode ^
+      summary.hashCode ^
+      body.hashCode ^
+      sourceCount.hashCode ^
+      updatedAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DreamTopicDto &&
+          runtimeType == other.runtimeType &&
+          slug == other.slug &&
+          title == other.title &&
+          summary == other.summary &&
+          body == other.body &&
+          sourceCount == other.sourceCount &&
+          updatedAtMs == other.updatedAtMs;
+}
+
+class GroupLoreDto {
+  final String loreId;
+  final String content;
+  final PlatformInt64 updatedAtMs;
+
+  const GroupLoreDto({
+    required this.loreId,
+    required this.content,
+    required this.updatedAtMs,
+  });
+
+  @override
+  int get hashCode => loreId.hashCode ^ content.hashCode ^ updatedAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupLoreDto &&
+          runtimeType == other.runtimeType &&
+          loreId == other.loreId &&
+          content == other.content &&
+          updatedAtMs == other.updatedAtMs;
+}
+
+class GroupMemoryVaultDto {
+  final String groupId;
+  final List<GroupLoreDto> lore;
+  final List<GroupRelationDto> relations;
+  final List<GroupSharedNoteDto> sharedNotes;
+
+  const GroupMemoryVaultDto({
+    required this.groupId,
+    required this.lore,
+    required this.relations,
+    required this.sharedNotes,
+  });
+
+  @override
+  int get hashCode =>
+      groupId.hashCode ^
+      lore.hashCode ^
+      relations.hashCode ^
+      sharedNotes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupMemoryVaultDto &&
+          runtimeType == other.runtimeType &&
+          groupId == other.groupId &&
+          lore == other.lore &&
+          relations == other.relations &&
+          sharedNotes == other.sharedNotes;
+}
+
+class GroupRelationDto {
+  final String fromCardId;
+  final String fromName;
+  final String toCardId;
+  final String toName;
+  final String impression;
+  final PlatformInt64 updatedAtMs;
+
+  const GroupRelationDto({
+    required this.fromCardId,
+    required this.fromName,
+    required this.toCardId,
+    required this.toName,
+    required this.impression,
+    required this.updatedAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      fromCardId.hashCode ^
+      fromName.hashCode ^
+      toCardId.hashCode ^
+      toName.hashCode ^
+      impression.hashCode ^
+      updatedAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupRelationDto &&
+          runtimeType == other.runtimeType &&
+          fromCardId == other.fromCardId &&
+          fromName == other.fromName &&
+          toCardId == other.toCardId &&
+          toName == other.toName &&
+          impression == other.impression &&
+          updatedAtMs == other.updatedAtMs;
+}
+
+class GroupSharedNoteDto {
+  final String cardId;
+  final String cardName;
+  final String noteId;
+  final String summary;
+  final String evidenceOn;
+
+  const GroupSharedNoteDto({
+    required this.cardId,
+    required this.cardName,
+    required this.noteId,
+    required this.summary,
+    required this.evidenceOn,
+  });
+
+  @override
+  int get hashCode =>
+      cardId.hashCode ^
+      cardName.hashCode ^
+      noteId.hashCode ^
+      summary.hashCode ^
+      evidenceOn.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GroupSharedNoteDto &&
+          runtimeType == other.runtimeType &&
+          cardId == other.cardId &&
+          cardName == other.cardName &&
+          noteId == other.noteId &&
+          summary == other.summary &&
+          evidenceOn == other.evidenceOn;
 }
 
 enum MemoryActivation { active, faded, archived }
@@ -372,6 +617,13 @@ class MemoryEntryDto {
   final bool pendingReview;
   final PlatformInt64 createdAtMs;
   final PlatformInt64 updatedAtMs;
+  final String sourceScope;
+  final String? sourceGroupName;
+  final int origin;
+  final int evidenceCount;
+  final String evidenceOn;
+  final int sharedGroupCount;
+  final String? previousContent;
 
   const MemoryEntryDto({
     required this.id,
@@ -384,6 +636,13 @@ class MemoryEntryDto {
     required this.pendingReview,
     required this.createdAtMs,
     required this.updatedAtMs,
+    required this.sourceScope,
+    this.sourceGroupName,
+    required this.origin,
+    required this.evidenceCount,
+    required this.evidenceOn,
+    required this.sharedGroupCount,
+    this.previousContent,
   });
 
   @override
@@ -397,7 +656,14 @@ class MemoryEntryDto {
       activation.hashCode ^
       pendingReview.hashCode ^
       createdAtMs.hashCode ^
-      updatedAtMs.hashCode;
+      updatedAtMs.hashCode ^
+      sourceScope.hashCode ^
+      sourceGroupName.hashCode ^
+      origin.hashCode ^
+      evidenceCount.hashCode ^
+      evidenceOn.hashCode ^
+      sharedGroupCount.hashCode ^
+      previousContent.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -413,7 +679,14 @@ class MemoryEntryDto {
           activation == other.activation &&
           pendingReview == other.pendingReview &&
           createdAtMs == other.createdAtMs &&
-          updatedAtMs == other.updatedAtMs;
+          updatedAtMs == other.updatedAtMs &&
+          sourceScope == other.sourceScope &&
+          sourceGroupName == other.sourceGroupName &&
+          origin == other.origin &&
+          evidenceCount == other.evidenceCount &&
+          evidenceOn == other.evidenceOn &&
+          sharedGroupCount == other.sharedGroupCount &&
+          previousContent == other.previousContent;
 }
 
 class MemoryHistoryMessageDto {
@@ -426,6 +699,8 @@ class MemoryHistoryMessageDto {
   final String localDate;
   final int? localMinute;
   final String? stickerSha256;
+  final String? replyToMessageId;
+  final String? callId;
 
   const MemoryHistoryMessageDto({
     required this.id,
@@ -437,6 +712,8 @@ class MemoryHistoryMessageDto {
     required this.localDate,
     this.localMinute,
     this.stickerSha256,
+    this.replyToMessageId,
+    this.callId,
   });
 
   @override
@@ -449,7 +726,9 @@ class MemoryHistoryMessageDto {
       sentAtMs.hashCode ^
       localDate.hashCode ^
       localMinute.hashCode ^
-      stickerSha256.hashCode;
+      stickerSha256.hashCode ^
+      replyToMessageId.hashCode ^
+      callId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -464,7 +743,9 @@ class MemoryHistoryMessageDto {
           sentAtMs == other.sentAtMs &&
           localDate == other.localDate &&
           localMinute == other.localMinute &&
-          stickerSha256 == other.stickerSha256;
+          stickerSha256 == other.stickerSha256 &&
+          replyToMessageId == other.replyToMessageId &&
+          callId == other.callId;
 }
 
 class MemoryHistorySyncDto {
@@ -564,6 +845,27 @@ class MemoryPreview {
           runtimeType == other.runtimeType &&
           entries == other.entries &&
           skipped == other.skipped;
+}
+
+class MemoryVaultCountDto {
+  final int visibleCount;
+  final int pendingReviewCount;
+
+  const MemoryVaultCountDto({
+    required this.visibleCount,
+    required this.pendingReviewCount,
+  });
+
+  @override
+  int get hashCode => visibleCount.hashCode ^ pendingReviewCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MemoryVaultCountDto &&
+          runtimeType == other.runtimeType &&
+          visibleCount == other.visibleCount &&
+          pendingReviewCount == other.pendingReviewCount;
 }
 
 class NoteAudienceDto {
@@ -678,6 +980,73 @@ class PortableMemory {
           topic == other.topic &&
           phase == other.phase &&
           conflict == other.conflict;
+}
+
+class PortraitSourceDto {
+  final String noteId;
+  final String content;
+  final bool faded;
+
+  const PortraitSourceDto({
+    required this.noteId,
+    required this.content,
+    required this.faded,
+  });
+
+  @override
+  int get hashCode => noteId.hashCode ^ content.hashCode ^ faded.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PortraitSourceDto &&
+          runtimeType == other.runtimeType &&
+          noteId == other.noteId &&
+          content == other.content &&
+          faded == other.faded;
+}
+
+class PrivateChatSearchHitDto {
+  final String conversationId;
+  final String messageId;
+  final int position;
+  final bool isUser;
+  final String content;
+  final PlatformInt64 sentAtMs;
+  final String localDate;
+
+  const PrivateChatSearchHitDto({
+    required this.conversationId,
+    required this.messageId,
+    required this.position,
+    required this.isUser,
+    required this.content,
+    required this.sentAtMs,
+    required this.localDate,
+  });
+
+  @override
+  int get hashCode =>
+      conversationId.hashCode ^
+      messageId.hashCode ^
+      position.hashCode ^
+      isUser.hashCode ^
+      content.hashCode ^
+      sentAtMs.hashCode ^
+      localDate.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PrivateChatSearchHitDto &&
+          runtimeType == other.runtimeType &&
+          conversationId == other.conversationId &&
+          messageId == other.messageId &&
+          position == other.position &&
+          isUser == other.isUser &&
+          content == other.content &&
+          sentAtMs == other.sentAtMs &&
+          localDate == other.localDate;
 }
 
 class RecentMemoryBackgroundDto {

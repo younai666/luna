@@ -592,7 +592,24 @@ pub(crate) async fn complete_chat_internal(
             let ready = crate::stickers::ready(db)?;
             let menu = match sticker_input {
                 Some((card, text, excluded)) if ready => {
-                    StickerMenu::suggest(db, &card, &text, &excluded, Default::default())?
+                    let mood = crate::living_timeline::read_live(db, &card.id)
+                        .ok()
+                        .flatten()
+                        .map(|live| {
+                            let cond = live.condition_at(timeline_now_ms);
+                            crate::stickers::StickerMood {
+                                tone: cond.tone,
+                                energy: cond.energy,
+                            }
+                        });
+                    StickerMenu::suggest_with_mood(
+                        db,
+                        &card,
+                        &text,
+                        &excluded,
+                        Default::default(),
+                        mood,
+                    )?
                 }
                 _ => StickerMenu::default(),
             };
@@ -819,7 +836,15 @@ pub(crate) async fn complete_chat_internal(
             initial_fields,
             prefers_english,
             tool_set,
-            |args| search_grounding::from_web_search_tool(args, query, &clean_turns, memory_ref),
+            |args, taint| {
+                search_grounding::from_web_search_tool_with_taint(
+                    args,
+                    query,
+                    &clean_turns,
+                    memory_ref,
+                    taint,
+                )
+            },
             |args| search_grounding::from_read_url_tool(args, query, &clean_turns),
             (!history_recall && !memory_command).then_some(|raw: &str| {
                 search_grounding::from_directive(raw, query, &clean_turns, memory_ref)
@@ -1478,6 +1503,33 @@ pub(crate) fn memory_prefix_hash(
     )
     .as_ref()
     .to_vec()
+}
+
+#[cfg(test)]
+pub(crate) fn check_web_search_taint(
+    args: &serde_json::Value,
+    current: &str,
+    memory_lines: Vec<String>,
+) -> Result<Option<String>, &'static str> {
+    let taint = search_grounding::MemoryTaintContext {
+        tainted: true,
+        memory_lines,
+    };
+    match search_grounding::from_web_search_tool_with_taint(
+        args,
+        current,
+        &[],
+        &crate::memory::DialogueContext::default(),
+        &taint,
+    ) {
+        search_grounding::ToolDecision::Run(search_grounding::SearchTarget::Query(q)) => {
+            Ok(Some(q.keywords))
+        }
+        search_grounding::ToolDecision::Run(search_grounding::SearchTarget::Article(_)) => {
+            Ok(None)
+        }
+        search_grounding::ToolDecision::Blocked(reason) => Err(reason),
+    }
 }
 
 #[cfg(test)]

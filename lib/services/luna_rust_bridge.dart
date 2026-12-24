@@ -271,6 +271,13 @@ class LunaRustBridge {
   static const cancelMemoryMaintenance =
       _LunaMemoryBridge.cancelMemoryMaintenance;
   static const countMemoryEntries = _LunaMemoryBridge.countMemoryEntries;
+  static const countMemorySummary = _LunaMemoryBridge.countMemorySummary;
+  static const resolveMemoryPendingReview =
+      _LunaMemoryBridge.resolveMemoryPendingReview;
+  static const loadGroupMemoryVault = _LunaMemoryBridge.loadGroupMemoryVault;
+  static const removeGroupLore = _LunaMemoryBridge.removeGroupLore;
+  static const removeGroupRelation = _LunaMemoryBridge.removeGroupRelation;
+  static const searchDmMessages = _LunaMemoryBridge.searchDmMessages;
   static const conversationMemoryCheckpoint =
       _LunaMemoryBridge.conversationMemoryCheckpoint;
   static const syncMemoryHistory = _LunaMemoryBridge.syncMemoryHistory;

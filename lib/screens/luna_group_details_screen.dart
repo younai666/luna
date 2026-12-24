@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:luna/screens/luna_group_editor_screen.dart';
 import 'package:luna/screens/luna_group_search_screen.dart';
+import 'package:luna/screens/memory/group_memory_screen.dart';
 import 'package:luna/services/luna_group_chats.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
 import 'package:luna/services/rust_bridge/luna_group_bridge.dart';
@@ -40,6 +41,7 @@ class LunaGroupDetailsScreen extends StatefulWidget {
   static const announcementKey = Key('luna_group_details_announcement');
   static const nicknameKey = Key('luna_group_details_nickname');
   static const searchKey = Key('luna_group_details_search');
+  static const groupMemoryKey = Key('luna_group_details_memory');
   static const pinKey = Key('luna_group_details_pin');
   static const clearKey = Key('luna_group_details_clear');
   static const deleteKey = Key('luna_group_details_delete');
@@ -238,6 +240,25 @@ class _LunaGroupDetailsScreenState extends State<LunaGroupDetailsScreen> {
                   icon: (ink) => LunaGlyph.search(color: ink),
                   title: '查找聊天记录',
                   onTap: _working ? null : _openSearch,
+                ),
+                const LunaGlassCardDivider(),
+                LunaSettingsRow(
+                  rowKey: LunaGroupDetailsScreen.groupMemoryKey,
+                  icon: (ink) => LunaGlyph.memory(color: ink),
+                  title: '群聊记忆',
+                  onTap: _working
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          Navigator.of(context).push<void>(
+                            LunaGlassPageRoute<void>(
+                              builder: (_) => GroupMemoryScreen(
+                                groupId: _id,
+                                groupName: _details.group.name,
+                              ),
+                            ),
+                          );
+                        },
                 ),
                 const LunaGlassCardDivider(),
                 LunaSettingsRow(

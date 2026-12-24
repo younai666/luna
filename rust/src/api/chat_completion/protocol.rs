@@ -910,6 +910,9 @@ pub(super) fn tool_fallback_hint(tool_set: ToolSet) -> Option<&'static str> {
         ToolSet::WebAndMemory => Some(
             "[[LUNA_TOOL_FALLBACK:当前模型不支持工具调用。需要联网查公开信息时可单发 [[WEB_SEARCH:公开实体与限定]]；需要核对本地旧聊原话时可单发 [[MEM_SEARCH:关键词]] 或 [[MEM_SEARCH:关键词|起始日期|结束日期]]。]]",
         ),
+        ToolSet::WebAndGroupMemory => Some(
+            "[[LUNA_TOOL_FALLBACK:当前模型不支持工具调用。需要联网查公开信息时可单发 [[WEB_SEARCH:公开实体与限定]]；需要核对本群旧聊原话时可单发 [[MEM_SEARCH:关键词]] 或 [[MEM_SEARCH:关键词|起始日期|结束日期]]。]]",
+        ),
     }
 }
 

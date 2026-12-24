@@ -4,7 +4,9 @@ use crate::api::character_memory::MemoryMaintenanceDto;
 use crate::memory::input::{grounded, has, meta};
 use crate::memory::lifecycle::{spacing, Event, Phase};
 use crate::memory::observer::{Kind, Mode, Note, Observed, Plan, Topic};
-use crate::memory::portrait::{Plan as PortraitPlan, Reflection, REFLECTION_THRESHOLD};
+#[cfg(test)]
+use crate::memory::portrait::{Plan as PortraitPlan, Reflection};
+use crate::memory::portrait::REFLECTION_THRESHOLD;
 use crate::memory::terms::{normalize, terms};
 
 use super::history::{block, history, quoted_messages, visible_threads, History};
@@ -100,23 +102,38 @@ impl Store {
                 .filter(|m| m.is_user && m.position >= old.observed)
                 .flat_map(|m| terms(&m.content).into_iter().take(24))
                 .collect();
+            let entity_tokens: Vec<String> = tokens
+                .iter()
+                .take(32)
+                .map(|word| normalize(word))
+                .filter(|word| word.chars().count() >= 2)
+                .collect();
             let expression = tokens
                 .into_iter()
                 .take(256)
                 .map(|word| format!("\"{word}\""))
                 .collect::<Vec<_>>()
                 .join(" OR ");
+            let entity_json = serde_json::to_string(&entity_tokens)?;
             let mut query = tx.prepare_cached(&format!("WITH relevant AS MATERIALIZED (
                 SELECT m.row_id,rank AS relevance FROM memory_fts JOIN memories m ON memory_fts.rowid=m.row_id
                 WHERE memory_fts MATCH ?3 AND m.card_id=?1 AND m.retired=0 AND m.archived=0
                 AND m.source_scope='dm'
-                AND (expires_on IS NULL OR expires_on>=?2) ORDER BY rank LIMIT 32),
+                AND (expires_on IS NULL OR expires_on>=?2) ORDER BY rank LIMIT 36),
+                entity_hits AS MATERIALIZED (
+                SELECT DISTINCT m.row_id FROM memory_entities e
+                JOIN json_each(?4) t ON e.entity=t.value
+                JOIN memories m ON m.card_id=e.card_id AND m.note_id=e.note_id
+                WHERE e.card_id=?1 AND m.retired=0 AND m.archived=0
+                AND m.source_scope='dm'
+                AND (m.expires_on IS NULL OR m.expires_on>=?2) LIMIT 24),
                 recent AS (SELECT row_id FROM memories WHERE card_id=?1 AND retired=0 AND archived=0
                     AND source_scope='dm' AND kind IN (0,1)
                     AND (expires_on IS NULL OR expires_on>=?2) ORDER BY pinned DESC,updated_at_ms DESC LIMIT 32)
                 SELECT {ROW_FIELDS} FROM memories m LEFT JOIN relevant r ON m.row_id=r.row_id
-                WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM relevant)
-                ORDER BY pinned DESC,r.row_id IS NOT NULL DESC,r.relevance,updated_at_ms DESC LIMIT 32"))?;
+                LEFT JOIN entity_hits eh ON m.row_id=eh.row_id
+                WHERE m.row_id IN (SELECT row_id FROM recent UNION SELECT row_id FROM relevant UNION SELECT row_id FROM entity_hits)
+                ORDER BY pinned DESC,(r.row_id IS NOT NULL OR eh.row_id IS NOT NULL) DESC,r.relevance,updated_at_ms DESC LIMIT 48"))?;
             let rows = query.query_map(
                 params![
                     card,
@@ -125,7 +142,8 @@ impl Store {
                         "\"\""
                     } else {
                         &expression
-                    }
+                    },
+                    entity_json
                 ],
                 Memory::read,
             )?;
@@ -225,6 +243,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::memory) fn portrait(
         &self,
         card: &str,
@@ -279,6 +298,7 @@ impl Store {
         }))
     }
 
+    #[cfg(test)]
     pub(in crate::memory) fn commit_portrait(
         &self,
         plan: &PortraitPlan,
@@ -335,6 +355,7 @@ pub(super) fn portrait_source() -> String {
         AND m.expires_on IS NULL AND {current}")
 }
 
+#[cfg(test)]
 fn add_related_days(
     conn: &Connection,
     card: &str,

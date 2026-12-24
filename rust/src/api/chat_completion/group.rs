@@ -20,7 +20,8 @@ use crate::api::provider_config::{
     normalize_and_validate_endpoint, sanitize_model_id, text_request_config, ApiProtocol,
     ReasoningEffort,
 };
-use crate::memory::{DialogueContext, MemorySearch};
+use crate::memory::{now_ms, DialogueContext, MemorySearch};
+use crate::api::web_search::current_date_ymd;
 
 type ProviderKey = (String, [u8; 32]);
 type ProviderQueues = HashMap<ProviderKey, Weak<Semaphore>>;
@@ -182,15 +183,38 @@ impl GroupProvider {
         let memory = DialogueContext::default();
         let initial_fields = decode_context(tail);
         let deadline = std::time::Instant::now() + budget;
+        let search_group_id = group_id.to_owned();
+        let search_card_id = card_id.to_owned();
+        let search_day = current_date_ymd();
+        let search_before = now_ms();
         let (result, _) = complete_native_routed_fields(
             search_grounding::plan_preflight_for_tools(user_turns, current),
             initial_fields,
             current.is_ascii(),
-            protocol::ToolSet::WebOnly,
-            |args| search_grounding::from_web_search_tool(args, current, user_turns, &memory),
+            protocol::ToolSet::WebAndGroupMemory,
+            |args, taint| {
+                search_grounding::from_web_search_tool_with_taint(
+                    args,
+                    current,
+                    user_turns,
+                    &memory,
+                    taint,
+                )
+            },
             |args| search_grounding::from_read_url_tool(args, current, user_turns),
             Some(|raw: &str| search_grounding::from_directive(raw, current, user_turns, &memory)),
-            None::<fn(MemorySearch) -> std::future::Ready<Option<Vec<String>>>>,
+            Some(move |search: MemorySearch| {
+                let group = search_group_id.clone();
+                let card = search_card_id.clone();
+                let today = search_day.clone();
+                async move {
+                    let scoped = search.for_group(group);
+                    tokio::task::spawn_blocking(move || scoped.run(&card, &today, search_before))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                }
+            }),
             |note: Option<turn_context::ContextFields>,
              active_tools: protocol::ToolSet,
              tool_choice: protocol::ToolChoice,

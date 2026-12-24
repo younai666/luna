@@ -178,7 +178,6 @@ fn system_faults_jokes_questions_and_single_insomnia_stay_out_of_durable_memory(
         "生图又失败了，说有违禁词被审核拦截",
         "今天模型又抽风了，提示词没改，API 还报错。",
         "质问为什么要给角色认错",
-        "我不是喜欢焙茶而是只是凑巧喝到",
         "也许我以后会喜欢日出",
         "有点睡不着",
     ]

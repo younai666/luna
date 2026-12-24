@@ -686,3 +686,84 @@ fn native_web_tool_drops_rigid_keyword_gates_and_keeps_precise_privacy_firewall(
         Some(Lookup::Explicit(_))
     ));
 }
+
+#[test]
+fn memory_search_taint_guard_allows_weather_city_and_blocks_private_quotes() {
+    let mem = DialogueContext::default();
+    let taint = MemoryTaintContext {
+        tainted: true,
+        memory_lines: vec![
+            "[ref: msg:chat_1:3] 2026-12-01 · 对方说「我最近搬去杭州了」".into(),
+            "[ref: msg:chat_1:4] 2026-12-02 · 对方说「秘密暗号是蓝鲸七号」".into(),
+            "[ref: msg:chat_1:5] 2026-12-03 · 对方说「我住在成都天府大道88号」".into(),
+            "[ref: msg:chat_1:6] 2026-12-04 · 对方说「秘密：我是王小明 · 周末爱爬山」".into(),
+            "[ref: msg:chat_1:7] 2026-12-05 · 对方说「我叫张三，住在幸福路」".into(),
+        ],
+    };
+    // Round 2 weather query using verified public city from Round 1 memory_search succeeds & normalizes.
+    match from_web_search_tool_with_taint(
+        &serde_json::json!({"query": "杭州天气", "category": "weather"}),
+        "我那边今天需要带伞吗？",
+        &[],
+        &mem,
+        &taint,
+    ) {
+        ToolDecision::Run(SearchTarget::Query(q)) => assert_eq!(q.keywords, "杭州 天气"),
+        other => panic!("expected normalized weather query, got {other:?}"),
+    }
+    // Detailed street address span does NOT ground a weather city query.
+    assert!(matches!(
+        from_web_search_tool_with_taint(
+            &serde_json::json!({"query": "成都天气", "category": "weather"}),
+            "我那边今天需要带伞吗？",
+            &[],
+            &mem,
+            &taint,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    // Round 2 general query echoing private L2 quote span is blocked!
+    assert!(matches!(
+        from_web_search_tool_with_taint(
+            &serde_json::json!({"query": "蓝鲸七号 什么意思"}),
+            "我那边今天需要带伞吗？",
+            &[],
+            &mem,
+            &taint,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    // Bypass 1 regression: " · " inside a recalled quote must NOT hide earlier private details.
+    assert!(matches!(
+        from_web_search_tool_with_taint(
+            &serde_json::json!({"query": "王小明"}),
+            "我那边今天需要带伞吗？",
+            &[],
+            &mem,
+            &taint,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    // Bypass 2 regression: 2-char CJK personal name bounded by punctuation must be blocked.
+    assert!(matches!(
+        from_web_search_tool_with_taint(
+            &serde_json::json!({"query": "张三"}),
+            "帮我查点东西",
+            &[],
+            &mem,
+            &taint,
+        ),
+        ToolDecision::Blocked(_)
+    ));
+    // Round 2 general query about a public entity authored by the user still passes.
+    assert!(matches!(
+        from_web_search_tool_with_taint(
+            &serde_json::json!({"query": "Rust 最新版本", "category": "release"}),
+            "顺便帮我查一下 Rust 最新版本",
+            &[],
+            &mem,
+            &taint,
+        ),
+        ToolDecision::Run(SearchTarget::Query(_))
+    ));
+}

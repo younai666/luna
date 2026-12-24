@@ -19,6 +19,42 @@ fn is_cjk(ch: char) -> bool {
     matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{3040}'..='\u{30ff}' | '\u{20000}'..='\u{323af}' | '\u{ac00}'..='\u{d7af}')
 }
 
+/// High-signal single-character concrete CJK nouns preserved so single-char
+/// concepts (e.g. 猫, 狗, 茶, 海) stay discoverable without flooding FTS5.
+fn is_high_signal_cjk_noun(ch: char) -> bool {
+    matches!(
+        ch,
+        '猫' | '狗' | '茶' | '酒' | '海' | '雪' | '雨' | '画' | '琴' | '书'
+            | '花' | '树' | '星' | '月' | '云' | '风' | '山' | '河' | '湖' | '岛'
+            | '鸟' | '鱼' | '兔' | '熊' | '鹿' | '龙' | '剑' | '刀' | '车' | '船'
+            | '药' | '糖' | '盐' | '醋' | '粥' | '汤' | '饼' | '奶'
+            | '竹' | '梅' | '兰' | '菊' | '松'
+            | '灯' | '镜' | '钟' | '表' | '伞' | '鞋' | '帽' | '环' | '戒' | '玉'
+            | '金' | '银' | '铁' | '火' | '冰' | '雷' | '电' | '光' | '影' | '梦'
+            | '诗' | '歌' | '舞' | '棋' | '字' | '墨' | '纸' | '笔' | '砚' | '筝'
+            | '笛' | '鼓' | '桥' | '塔' | '寺' | '城' | '村' | '镇' | '湾' | '港'
+            | '房' | '窗' | '门' | '床' | '桌' | '椅' | '碗' | '杯' | '壶'
+    )
+}
+
+const RAW_SYNONYMS: &[(&str, &str)] = &[
+    ("cat", "猫"),
+    ("dog", "狗"),
+    ("coffee", "咖啡"),
+    ("tea", "茶"),
+    ("ramen", "拉面"),
+    ("birthday", "生日"),
+    ("movie", "电影"),
+    ("book", "书"),
+    ("music", "音乐"),
+    ("rain", "雨"),
+    ("snow", "雪"),
+    ("work", "工作"),
+    ("job", "工作"),
+    ("city", "城市"),
+    ("home", "回家"),
+];
+
 fn meaningful(term: &str) -> bool {
     term.chars().nth(1).is_some()
         && !matches!(
@@ -200,15 +236,106 @@ pub(crate) fn index(texts: &[&str]) -> String {
     tokens.into_iter().collect::<Vec<_>>().join(" ")
 }
 
+const MAX_RAW_TOKENS: usize = 512;
+
+fn add_raw_tokens(text: &str, result: &mut BTreeSet<String>) {
+    let mut word = String::new();
+    let mut previous: Option<char> = None;
+    let mut pair_buf = [0u8; 8];
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if result.len() >= MAX_RAW_TOKENS {
+            break;
+        }
+        let cjk = is_cjk(ch);
+        if cjk {
+            if is_high_signal_cjk_noun(ch) {
+                let len = ch.encode_utf8(&mut pair_buf[..4]).len();
+                let single = std::str::from_utf8(&pair_buf[..len]).unwrap();
+                if !result.contains(single) {
+                    result.insert(single.to_owned());
+                }
+            }
+            if let Some(old) = previous {
+                if result.len() < MAX_RAW_TOKENS {
+                    let first = old.encode_utf8(&mut pair_buf[..4]).len();
+                    let second = ch.encode_utf8(&mut pair_buf[first..first + 4]).len();
+                    let pair = std::str::from_utf8(&pair_buf[..first + second]).unwrap();
+                    if !result.contains(pair) {
+                        result.insert(pair.to_owned());
+                    }
+                }
+            }
+            previous = Some(ch);
+        } else {
+            previous = None;
+        }
+        if !cjk && ch.is_alphanumeric() {
+            word.extend(ch.to_lowercase());
+        } else if !word.is_empty() {
+            if word.len() >= 2 || word.bytes().all(|b| b.is_ascii_digit()) {
+                result.insert(std::mem::take(&mut word));
+            } else {
+                word.clear();
+            }
+        }
+    }
+    if result.is_empty() {
+        let trimmed = text.trim();
+        if let Some(ch) = trimmed.chars().next() {
+            if ch.len_utf8() == trimmed.len() && is_cjk(ch) && !"嗯啊哦好是".contains(ch) {
+                result.insert(trimmed.to_owned());
+            }
+        }
+    }
+}
+
+/// Lossless lightweight tokenizer for `chat_raw_fts` (DM raw message index).
+/// Keeps CJK bigrams, high-signal single-char CJK nouns, and lowercase words.
+pub(crate) fn index_raw_message(text: &str) -> String {
+    let cleaned = crate::stickers::without_captions(text);
+    let mut tokens = BTreeSet::new();
+    add_raw_tokens(&cleaned, &mut tokens);
+    tokens.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+/// Builds an FTS5 MATCH expression for `chat_raw_fts`, including lightweight
+/// static CJK/EN synonym expansion strictly for raw-history search.
+pub(crate) fn raw_query_expression(query: &str) -> String {
+    let mut tokens = BTreeSet::new();
+    add_raw_tokens(query, &mut tokens);
+    let extra: Vec<String> = tokens
+        .iter()
+        .filter_map(|token| {
+            RAW_SYNONYMS.iter().find_map(|(en, zh)| {
+                if token == en {
+                    Some((*zh).to_owned())
+                } else if token == zh {
+                    Some((*en).to_owned())
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
+    tokens.extend(extra);
+    tokens
+        .into_iter()
+        .take(48)
+        .map(|term| format!("\"{term}\""))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
 pub(super) fn words_share(first: &str, second: &str) -> bool {
     terms(first)
         .intersection(&terms(second))
         .any(|term| !term.bytes().all(|ch| ch.is_ascii_digit()))
 }
 
+#[derive(Debug)]
 pub(super) struct Keywords(Vec<(String, BTreeSet<String>)>);
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Match {
     pub relevance: f64,
     pub precise: bool,

@@ -166,7 +166,18 @@ pub(super) async fn prepare_current(
                 let sticker_menu = if used < sticker_budget && crate::stickers::playful_context(&context.user.content) {
                     let cue = formatter::body(after.last().unwrap_or(&context.user));
                     let styles = social::style_weights(&tx, &group, &card, at)?;
-                    crate::stickers::StickerMenu::suggest(&tx, &persona, &cue, &excluded, styles)?
+                    let mood = crate::stickers::StickerMood {
+                        tone: condition.tone,
+                        energy: condition.energy,
+                    };
+                    crate::stickers::StickerMenu::suggest_with_mood(
+                        &tx,
+                        &persona,
+                        &cue,
+                        &excluded,
+                        styles,
+                        Some(mood),
+                    )?
                 } else {
                     crate::stickers::StickerMenu::default()
                 };

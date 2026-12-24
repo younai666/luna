@@ -278,19 +278,17 @@ fn tentative(text: &str) -> bool {
             "as a test",
             "hypothetical",
         ],
-    ) || (text.contains("不是") && has(&text, &["而是", "才是", "是说"]))
-        || (text.contains("not ") && (text.contains(" but ") || text.contains(" actually ")))
-        || has(
-            &text,
-            &[
-                "收回刚才",
-                "当我没说",
-                "反悔",
-                "我又改主意",
-                "i take that back",
-                "scratch that",
-            ],
-        )
+    ) || has(
+        &text,
+        &[
+            "收回刚才",
+            "当我没说",
+            "反悔",
+            "我又改主意",
+            "i take that back",
+            "scratch that",
+        ],
+    )
 }
 
 fn instruction(text: &str) -> bool {

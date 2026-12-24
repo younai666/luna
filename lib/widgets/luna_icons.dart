@@ -1265,6 +1265,19 @@ class LunaGlyph extends StatelessWidget {
   const LunaGlyph.battery({Key? key, double size = 19.0, Color? color})
     : this._(glyph: LunaGlyphs.battery, size: size, color: color, key: key);
 
+  const LunaGlyph.moon({
+    Key? key,
+    double size = 19.0,
+    Color? color,
+    bool filled = false,
+  }) : this._(
+         glyph: LunaGlyphs.moon,
+         filled: filled,
+         size: size,
+         color: color,
+         key: key,
+       );
+
   @visibleForTesting
   bool drawsSameGlyph(LunaGlyph other) =>
       _wordmark == other._wordmark && identical(glyph, other.glyph);

@@ -27,7 +27,8 @@ const GAP: TimeDelta = TimeDelta::hours(3);
 
 mod group;
 mod social;
-pub(super) use group::group_excerpt;
+pub(super) use group::{group_excerpt, PUBLIC_DM_FACT};
+pub(super) use social::search_moments;
 use group::recent_group_updates;
 pub(crate) use group::{group_dialogue_context, GroupDialogueContext};
 
@@ -44,10 +45,16 @@ pub(super) fn visible_note(before: &str) -> String {
     format!("m.source_at_ms<{before} AND {UNWITHDRAWN_GROUP_NOTE} AND (m.source_scope<>'dm' OR {current})")
 }
 
+pub(super) fn visible_note_fast(before: &str) -> String {
+    format!("m.source_at_ms<{before} AND {UNWITHDRAWN_GROUP_NOTE} AND (m.source_scope<>'dm' OR m.is_current=1)")
+}
+
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct DialogueContext {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub impression: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dream_topics: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_background: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +91,7 @@ impl DialogueContext {
 
     pub(crate) fn background_is_empty(&self) -> bool {
         self.impression.is_empty()
+            && self.dream_topics.is_empty()
             && self.recent_background.is_empty()
             && self.ambient_group.is_empty()
             && self.observations.is_empty()
@@ -220,7 +228,7 @@ impl Store {
     ) -> DbResult<(DialogueContext, T)> {
         let mut conn = self.connect(deadline)?;
         let tx = conn.transaction()?;
-        let output = self.recall_in_tx(&tx, card, conversation, start, today, query)?;
+        let output = self.recall_in_tx(&tx, card, conversation, start, today, query, deadline)?;
         let side = extra(&tx)?;
         tx.commit()?;
         if request_tasks::cancelled(request) {
@@ -237,6 +245,7 @@ impl Store {
         start: u32,
         today: &str,
         query: &RecallQuery,
+        deadline: Option<Instant>,
     ) -> DbResult<DialogueContext> {
         let mut group_names = HashMap::<String, String>::new();
         let role: Option<(i64, i64, bool)> = tx
@@ -264,6 +273,12 @@ impl Store {
             recent_background: continuity.lines(),
             ambient_group,
             impression: clean(&impression(tx, card, today, &activity)?, IMPRESSION_LIMIT),
+            dream_topics: super::consolidation::load_topic_directory_lines(
+                tx,
+                card,
+                cutoff,
+                query.before_ms,
+            )?,
             learned_expressions: if !query.explicit {
                 self.select_expressions(tx, super::ExpressionScope::Dm, card, &query.raw_text)?
             } else {
@@ -337,13 +352,23 @@ impl Store {
                 .map_or(0, |quotes| quotes.lines.len());
         let mut seen = BTreeSet::new();
         let expression = query.keywords.expression();
+        let use_materialized = super::pipeline::can_use_materialized_current(tx, card, query.before_ms)?;
         static PINS_SQL: LazyLock<String> = LazyLock::new(|| {
             let visible = visible_note("?3");
             format!(
                 "SELECT {ROW_FIELDS} FROM memories m
                  WHERE card_id=?1 AND pinned=1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
                  AND {visible}
-                 ORDER BY importance DESC,updated_at_ms DESC LIMIT ?4"
+                 ORDER BY importance DESC,access_count DESC,updated_at_ms DESC LIMIT ?4"
+            )
+        });
+        static PINS_SQL_FAST: LazyLock<String> = LazyLock::new(|| {
+            let visible = visible_note_fast("?3");
+            format!(
+                "SELECT {ROW_FIELDS} FROM memories m
+                 WHERE card_id=?1 AND pinned=1 AND retired=0 AND archived=0 AND (expires_on IS NULL OR expires_on>=?2)
+                 AND {visible}
+                 ORDER BY importance DESC,access_count DESC,updated_at_ms DESC LIMIT ?4"
             )
         });
         let append_unseen = |sql: &str,
@@ -363,7 +388,16 @@ impl Store {
                 }
                 let note = row?;
                 if !represented.contains(&note.id) {
-                    add_dm_memory(tx, group_names, observations, seen, &note, &activity, today)?;
+                    add_dm_memory(
+                        tx,
+                        group_names,
+                        observations,
+                        seen,
+                        &note,
+                        &activity,
+                        today,
+                        Some((card, cutoff, query.before_ms)),
+                    )?;
                 }
             }
             Ok(())
@@ -374,7 +408,8 @@ impl Store {
             } else {
                 slots.saturating_sub(2)
             };
-            append_unseen(&PINS_SQL, pin_count, &mut group_names, &mut output.observations, &mut seen)?;
+            let pins_sql = if use_materialized { &*PINS_SQL_FAST } else { &*PINS_SQL };
+            append_unseen(pins_sql, pin_count, &mut group_names, &mut output.observations, &mut seen)?;
         }
         if query.explicit && !expression.is_empty() && output.dialogue_quotes.is_none() {
             if let Some(old) = current {
@@ -403,7 +438,15 @@ impl Store {
         let prior = output.observations.len();
 
         if !expression.is_empty() && prior < limit {
-            let ranked = direct(tx, &scope, &expression, query, &activity)?;
+            let ranked = direct_with_pipeline(
+                tx,
+                &scope,
+                &expression,
+                query,
+                &activity,
+                use_materialized,
+                deadline,
+            )?;
             let score_floor = ranked.first().map_or(0.0, |rank| rank.score * 0.56);
             let seed = ranked.first().map(|hit| &hit.note);
             for hit in ranked.iter().take_while(|hit| hit.score >= score_floor) {
@@ -415,6 +458,7 @@ impl Store {
                     &hit.note,
                     &activity,
                     today,
+                    Some((scope.card, scope.cutoff, query.before_ms)),
                 )? {
                     continue;
                 }
@@ -423,17 +467,20 @@ impl Store {
                 }
             }
             if let Some(seed) = seed.filter(|_| output.observations.len() < limit) {
-                if let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)? {
-                    if self.allow_association(card, epoch, &seed.topic) {
-                        add_dm_memory(
-                            tx,
-                            &mut group_names,
-                            &mut output.observations,
-                            &mut seen,
-                            &note,
-                            &activity,
-                            today,
-                        )?;
+                if deadline.is_none_or(|d| Instant::now() < d) {
+                    if let Some(note) = associated(tx, &scope, seed, &activity, &seen, query)? {
+                        if self.allow_association(card, epoch, &seed.topic) {
+                            add_dm_memory(
+                                tx,
+                                &mut group_names,
+                                &mut output.observations,
+                                &mut seen,
+                                &note,
+                                &activity,
+                                today,
+                                Some((scope.card, scope.cutoff, query.before_ms)),
+                            )?;
+                        }
                     }
                 }
             }
@@ -475,141 +522,42 @@ struct Hit {
     score: f64,
 }
 
-fn direct(
+fn direct_with_pipeline(
     conn: &Connection,
     scope: &Scope<'_>,
     expression: &str,
     query: &RecallQuery,
     activity: &Activity,
+    use_materialized: bool,
+    deadline: Option<Instant>,
 ) -> DbResult<Vec<Hit>> {
-    static DIRECT_SQL: LazyLock<String> = LazyLock::new(|| {
-        let visible = visible_note("?3");
-        format!(
-            "SELECT {ROW_FIELDS}
-            FROM memory_fts JOIN memories m ON m.row_id=memory_fts.rowid
-            WHERE memory_fts MATCH ?1 AND m.card_id=?2 AND m.retired=0 AND m.archived=0
-            AND (m.expires_on IS NULL OR m.expires_on>=?4) AND {visible}
-            ORDER BY bm25(memory_fts),m.updated_at_ms DESC LIMIT 36"
-        )
-    });
-    let mut statement = conn.prepare_cached(&DIRECT_SQL)?;
-    let current = Keywords::new([query.raw_text.chars().take(950).collect()]);
-    let query_terms: BTreeSet<&str> = query.keywords.query_terms().into_iter().collect();
-    let mut candidates = Vec::new();
-    let mut entity_ids = Vec::new();
-    for row in statement.query_map(
-        params![expression, scope.card, query.before_ms, scope.today],
-        Memory::read,
-    )? {
-        let note = row?;
-        let matched = query.keywords.grade_indexed(
-            &note.normalized,
-            note.terms.split_ascii_whitespace(),
-            query.explicit,
-        );
-        let needs_entity_check = matched.relevance > 0.0
-            && query.keywords.grade(&note.content, query.explicit).relevance <= 0.0
-            && {
-                let core_text = format!("{} {} {}", note.topic, note.subject, note.content);
-                query.keywords.grade(&core_text, query.explicit).relevance <= 0.0
-            };
-        if needs_entity_check && !query_terms.is_empty() {
-            entity_ids.push(note.id.clone());
-        }
-        candidates.push((note, matched, needs_entity_check));
-    }
-    let mut entities_by_note: HashMap<String, Vec<String>> = HashMap::new();
-    if !entity_ids.is_empty() {
-        let mut stmt = conn.prepare_cached(
-            "SELECT e.note_id,e.entity FROM json_each(?2) ids
-             JOIN memory_entities e ON e.card_id=?1 AND e.note_id=ids.value",
-        )?;
-        let rows = stmt.query_map(
-            params![scope.card, serde_json::to_string(&entity_ids)?],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )?;
-        for row in rows {
-            let (note_id, entity) = row?;
-            entities_by_note.entry(note_id).or_default().push(entity);
-        }
-    }
-    let normalized_raw = if !entity_ids.is_empty() {
-        normalize(&query.raw_text)
-    } else {
-        String::new()
+    let pipe_query = super::pipeline::PipelineQuery {
+        card: scope.card,
+        today: scope.today,
+        before_ms: query.before_ms,
+        cutoff_ms: scope.cutoff,
+        scope: "dm",
+        keywords: &query.keywords,
+        expression,
+        raw_text: &query.raw_text,
+        explicit: query.explicit,
+        top_k: 12,
+        byte_budget: 0,
+        allow_graph_expand: false,
+        use_materialized_current: use_materialized,
+        deadline,
+        spec: super::pipeline::ScoringSpec::default(),
     };
-    let mut hits = Vec::with_capacity(candidates.len());
-    for (note, mut matched, needs_entity_check) in candidates {
-        if needs_entity_check
-            && !pure_tag_allowed_cached(
-                entities_by_note.get(&note.id).map(Vec::as_slice),
-                &note,
-                &query_terms,
-                &normalized_raw,
-            )
-        {
-            continue;
-        }
-        // Prefer a distinctive new topic without suppressing short followups or
-        // changing the group director’s explicit quotation/peer anchors.
-        if current.grade(&note.content, query.explicit).precise {
-            matched.relevance *= 1.35;
-        }
-        hits.extend(rank_hit(note, matched, activity, query));
-    }
-    sort_hits(&mut hits);
-    Ok(hits)
-}
-
-fn pure_tag_allowed_cached(
-    entities: Option<&[String]>,
-    note: &Memory,
-    query_terms: &BTreeSet<&str>,
-    normalized_raw: &str,
-) -> bool {
-    if query_terms.is_empty() {
-        return false;
-    }
-    if let Some(entities) = entities {
-        for entity in entities {
-            if !super::terms::terms(entity)
-                .iter()
-                .all(|t| !query_terms.contains(t.as_str()))
-                || normalized_raw.contains(entity.as_str())
-            {
-                return true;
-            }
-        }
-    }
-    if !note.tags.is_empty() {
-        let mut matched_tags = 0usize;
-        for tag in note.tags.split_ascii_whitespace() {
-            let tag_terms = super::terms::terms(tag);
-            let hits = tag_terms.iter().any(|t| query_terms.contains(t.as_str()));
-            if !hits {
-                continue;
-            }
-            let high_distinction = (tag.is_ascii() && tag.len() >= 4)
-                || (tag.chars().count() >= 4 && normalized_raw.contains(&normalize(tag)));
-            if high_distinction {
-                return true;
-            }
-            matched_tags += 1;
-            if matched_tags >= 2 {
-                return true;
-            }
-        }
-        return false;
-    }
-    let matched_terms = note
-        .terms
-        .split_ascii_whitespace()
-        .filter(|term| query_terms.contains(term))
-        .collect::<BTreeSet<_>>();
-    matched_terms.len() >= 2
-        || matched_terms
-            .iter()
-            .any(|term| term.is_ascii() && term.len() >= 4)
+    let output = super::pipeline::run(conn, &pipe_query, activity)?;
+    Ok(output
+        .hits
+        .into_iter()
+        .filter(|h| !h.from_graph)
+        .map(|h| Hit {
+            note: h.note,
+            score: h.score,
+        })
+        .collect())
 }
 
 fn rank_hit(note: Memory, matched: Match, activity: &Activity, query: &RecallQuery) -> Option<Hit> {
@@ -746,7 +694,7 @@ pub(super) fn delivered_access(
             Event::Access { at }
         });
         db.execute(
-            "UPDATE memories SET strength=?3,strength_on=?4,accessed_at=?5,pending=pending OR ?6
+            "UPDATE memories SET strength=?3,strength_on=?4,accessed_at=?5,access_count=access_count+1,pending=pending OR ?6
             WHERE card_id=?1 AND note_id=?2",
             params![card, note.id, next.strength, today, at, asleep],
         )?;
@@ -884,6 +832,7 @@ fn add(output: &mut Vec<String>, seen: &mut BTreeSet<String>, text: &str) -> boo
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_dm_memory(
     conn: &Connection,
     group_names: &mut HashMap<String, String>,
@@ -892,6 +841,7 @@ fn add_dm_memory(
     note: &Memory,
     activity: &Activity,
     today: &str,
+    ref_ctx: Option<(&str, i64, i64)>,
 ) -> DbResult<bool> {
     if !add_memory(output, seen, note, activity, today) {
         return Ok(false);
@@ -909,6 +859,12 @@ fn add_dm_memory(
             }
         };
         output.last_mut().unwrap().insert_str(0, &format!("{label} "));
+    } else if let Some((card, cutoff, before_ms)) = ref_ctx {
+        if let Some(pointer) =
+            super::consolidation::note_message_ref(conn, card, &note.id, cutoff, before_ms)?
+        {
+            output.last_mut().unwrap().push_str(&format!(" [ref: {pointer}]"));
+        }
     }
     Ok(true)
 }

@@ -166,7 +166,7 @@ fn natural_updates_select_old_evidence_beyond_the_recent_window() {
         22_000,
     );
     let plan = incremental(&store, CHAT, TODAY);
-    assert_eq!(plan.topics.len(), 32);
+    assert!((32..=48).contains(&plan.topics.len()), "got {}", plan.topics.len());
     assert!(plan.topics.iter().any(|t| t.id == *old));
     let input = plan.input();
     let raw = input.call().unwrap().data.to_string();

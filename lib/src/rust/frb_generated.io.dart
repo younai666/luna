@@ -270,6 +270,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DetachedJobStatusDto dco_decode_detached_job_status_dto(dynamic raw);
 
   @protected
+  DreamTopicDto dco_decode_dream_topic_dto(dynamic raw);
+
+  @protected
   EndpointValidationDto dco_decode_endpoint_validation_dto(dynamic raw);
 
   @protected
@@ -285,10 +288,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupDetailsDto dco_decode_group_details_dto(dynamic raw);
 
   @protected
+  GroupLoreDto dco_decode_group_lore_dto(dynamic raw);
+
+  @protected
   GroupMemberDto dco_decode_group_member_dto(dynamic raw);
 
   @protected
   GroupMemberInput dco_decode_group_member_input(dynamic raw);
+
+  @protected
+  GroupMemoryVaultDto dco_decode_group_memory_vault_dto(dynamic raw);
 
   @protected
   GroupMentionDto dco_decode_group_mention_dto(dynamic raw);
@@ -306,6 +315,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupReactionDto dco_decode_group_reaction_dto(dynamic raw);
 
   @protected
+  GroupRelationDto dco_decode_group_relation_dto(dynamic raw);
+
+  @protected
   GroupReplyImageDto dco_decode_group_reply_image_dto(dynamic raw);
 
   @protected
@@ -319,6 +331,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupScheduledTurnDto dco_decode_group_scheduled_turn_dto(dynamic raw);
+
+  @protected
+  GroupSharedNoteDto dco_decode_group_shared_note_dto(dynamic raw);
 
   @protected
   GroupSpeakerPlanDto dco_decode_group_speaker_plan_dto(dynamic raw);
@@ -398,6 +413,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<DreamTopicDto> dco_decode_list_dream_topic_dto(dynamic raw);
+
+  @protected
+  List<GroupLoreDto> dco_decode_list_group_lore_dto(dynamic raw);
+
+  @protected
   List<GroupMemberDto> dco_decode_list_group_member_dto(dynamic raw);
 
   @protected
@@ -411,6 +432,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<GroupReactionDto> dco_decode_list_group_reaction_dto(dynamic raw);
+
+  @protected
+  List<GroupRelationDto> dco_decode_list_group_relation_dto(dynamic raw);
+
+  @protected
+  List<GroupSharedNoteDto> dco_decode_list_group_shared_note_dto(dynamic raw);
 
   @protected
   List<GroupSpeakerPlanDto> dco_decode_list_group_speaker_plan_dto(dynamic raw);
@@ -451,6 +478,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PortableMemory> dco_decode_list_portable_memory(dynamic raw);
 
   @protected
+  List<PortraitSourceDto> dco_decode_list_portrait_source_dto(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -485,6 +515,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PrivateChatPhotoDto> dco_decode_list_private_chat_photo_dto(dynamic raw);
+
+  @protected
+  List<PrivateChatSearchHitDto> dco_decode_list_private_chat_search_hit_dto(
+    dynamic raw,
+  );
 
   @protected
   List<ProactiveGroupConfigDto> dco_decode_list_proactive_group_config_dto(
@@ -563,6 +598,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryPreview dco_decode_memory_preview(dynamic raw);
+
+  @protected
+  MemoryVaultCountDto dco_decode_memory_vault_count_dto(dynamic raw);
 
   @protected
   ModelCatalogEntry dco_decode_model_catalog_entry(dynamic raw);
@@ -752,6 +790,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PortableMemory dco_decode_portable_memory(dynamic raw);
 
   @protected
+  PortraitSourceDto dco_decode_portrait_source_dto(dynamic raw);
+
+  @protected
   PrivateChatBatchDto dco_decode_private_chat_batch_dto(dynamic raw);
 
   @protected
@@ -796,6 +837,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PrivateChatReplyState dco_decode_private_chat_reply_state(dynamic raw);
+
+  @protected
+  PrivateChatSearchHitDto dco_decode_private_chat_search_hit_dto(dynamic raw);
 
   @protected
   PrivateChatSender dco_decode_private_chat_sender(dynamic raw);
@@ -1178,6 +1222,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DreamTopicDto sse_decode_dream_topic_dto(SseDeserializer deserializer);
+
+  @protected
   EndpointValidationDto sse_decode_endpoint_validation_dto(
     SseDeserializer deserializer,
   );
@@ -1199,10 +1246,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupDetailsDto sse_decode_group_details_dto(SseDeserializer deserializer);
 
   @protected
+  GroupLoreDto sse_decode_group_lore_dto(SseDeserializer deserializer);
+
+  @protected
   GroupMemberDto sse_decode_group_member_dto(SseDeserializer deserializer);
 
   @protected
   GroupMemberInput sse_decode_group_member_input(SseDeserializer deserializer);
+
+  @protected
+  GroupMemoryVaultDto sse_decode_group_memory_vault_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   GroupMentionDto sse_decode_group_mention_dto(SseDeserializer deserializer);
@@ -1222,6 +1277,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupReactionDto sse_decode_group_reaction_dto(SseDeserializer deserializer);
 
   @protected
+  GroupRelationDto sse_decode_group_relation_dto(SseDeserializer deserializer);
+
+  @protected
   GroupReplyImageDto sse_decode_group_reply_image_dto(
     SseDeserializer deserializer,
   );
@@ -1239,6 +1297,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupScheduledTurnDto sse_decode_group_scheduled_turn_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupSharedNoteDto sse_decode_group_shared_note_dto(
     SseDeserializer deserializer,
   );
 
@@ -1336,6 +1399,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<DreamTopicDto> sse_decode_list_dream_topic_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupLoreDto> sse_decode_list_group_lore_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<GroupMemberDto> sse_decode_list_group_member_dto(
     SseDeserializer deserializer,
   );
@@ -1357,6 +1430,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<GroupReactionDto> sse_decode_list_group_reaction_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupRelationDto> sse_decode_list_group_relation_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<GroupSharedNoteDto> sse_decode_list_group_shared_note_dto(
     SseDeserializer deserializer,
   );
 
@@ -1413,6 +1496,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PortraitSourceDto> sse_decode_list_portrait_source_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -1453,6 +1541,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PrivateChatPhotoDto> sse_decode_list_private_chat_photo_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PrivateChatSearchHitDto> sse_decode_list_private_chat_search_hit_dto(
     SseDeserializer deserializer,
   );
 
@@ -1555,6 +1648,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MemoryPreview sse_decode_memory_preview(SseDeserializer deserializer);
+
+  @protected
+  MemoryVaultCountDto sse_decode_memory_vault_count_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ModelCatalogEntry sse_decode_model_catalog_entry(
@@ -1780,6 +1878,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PortableMemory sse_decode_portable_memory(SseDeserializer deserializer);
 
   @protected
+  PortraitSourceDto sse_decode_portrait_source_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PrivateChatBatchDto sse_decode_private_chat_batch_dto(
     SseDeserializer deserializer,
   );
@@ -1846,6 +1949,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PrivateChatReplyState sse_decode_private_chat_reply_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PrivateChatSearchHitDto sse_decode_private_chat_search_hit_dto(
     SseDeserializer deserializer,
   );
 
@@ -2332,6 +2440,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_dream_topic_dto(DreamTopicDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_endpoint_validation_dto(
     EndpointValidationDto self,
     SseSerializer serializer,
@@ -2359,6 +2470,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_group_lore_dto(GroupLoreDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_group_member_dto(
     GroupMemberDto self,
     SseSerializer serializer,
@@ -2367,6 +2481,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_group_member_input(
     GroupMemberInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_memory_vault_dto(
+    GroupMemoryVaultDto self,
     SseSerializer serializer,
   );
 
@@ -2401,6 +2521,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_group_relation_dto(
+    GroupRelationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_group_reply_image_dto(
     GroupReplyImageDto self,
     SseSerializer serializer,
@@ -2427,6 +2553,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_group_scheduled_turn_dto(
     GroupScheduledTurnDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_group_shared_note_dto(
+    GroupSharedNoteDto self,
     SseSerializer serializer,
   );
 
@@ -2548,6 +2680,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_dream_topic_dto(
+    List<DreamTopicDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_lore_dto(
+    List<GroupLoreDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_group_member_dto(
     List<GroupMemberDto> self,
     SseSerializer serializer,
@@ -2574,6 +2718,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_group_reaction_dto(
     List<GroupReactionDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_relation_dto(
+    List<GroupRelationDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_group_shared_note_dto(
+    List<GroupSharedNoteDto> self,
     SseSerializer serializer,
   );
 
@@ -2647,6 +2803,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_portrait_source_dto(
+    List<PortraitSourceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -2700,6 +2862,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_private_chat_photo_dto(
     List<PrivateChatPhotoDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_private_chat_search_hit_dto(
+    List<PrivateChatSearchHitDto> self,
     SseSerializer serializer,
   );
 
@@ -2831,6 +2999,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_memory_preview(MemoryPreview self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_memory_vault_count_dto(
+    MemoryVaultCountDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_model_catalog_entry(
@@ -3112,6 +3286,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_portrait_source_dto(
+    PortraitSourceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_private_chat_batch_dto(
     PrivateChatBatchDto self,
     SseSerializer serializer,
@@ -3192,6 +3372,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_private_chat_reply_state(
     PrivateChatReplyState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_private_chat_search_hit_dto(
+    PrivateChatSearchHitDto self,
     SseSerializer serializer,
   );
 

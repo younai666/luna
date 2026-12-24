@@ -151,9 +151,17 @@ fn export(root: &Path, cache: &Path, password: &str, config: &[u8]) -> DbResult<
         let db = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute("VACUUM INTO ?1", [target.to_str().ok_or("路径无效")?])?;
         if name == DB[0].0 {
-            // Discard transient jobs from the snapshot, never from the live DB.
+            // Discard transient jobs and uncommitted dream drafts from the snapshot, never from the live DB.
             let snapshot = Connection::open(&target)?;
             snapshot.execute_batch("PRAGMA secure_delete=ON; DELETE FROM detached_jobs; DELETE FROM background_inbox WHERE consumed=1;")?;
+            let has_staging: bool = snapshot.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='dream_staging')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_staging {
+                snapshot.execute_batch("DELETE FROM dream_staging;")?;
+            }
         }
         files.push((name.into(), target));
     }
@@ -233,15 +241,59 @@ fn executable_schema(db: &Connection) -> DbResult<Vec<String>> {
         .map(|row| row.map(|sql| sql.split_whitespace().collect::<String>()))
         .collect::<Result<_, _>>()?)
 }
+fn executable_schema_named(db: &Connection) -> DbResult<Vec<(String, String)>> {
+    let mut stmt = db.prepare(
+        "SELECT name, sql FROM sqlite_schema WHERE type IN ('trigger','view') OR sql LIKE 'CREATE VIRTUAL TABLE %' ORDER BY type,name",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?
+                .split_whitespace()
+                .collect::<String>(),
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+const V27_EXEC_NAMES: &[&str] = &[
+    "chat_raw_fts",
+    "chat_raw_fts_ai",
+    "chat_raw_fts_ad",
+    "chat_raw_fts_au",
+    "memories_is_current_ai",
+    "memories_is_current_au",
+    "memories_is_current_ad",
+    "note_context_is_current_ai",
+    "note_context_is_current_au",
+    "note_context_is_current_ad",
+];
 fn check(path: &Path, version: i64, expected: &[String]) -> DbResult<Connection> {
+    check_with_v27_objects(path, version, expected, &[])
+}
+fn check_with_v27_objects(
+    path: &Path,
+    version: i64,
+    expected: &[String],
+    v27_only: &[String],
+) -> DbResult<Connection> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let actual = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    // Only additive tables/indexes since v22. Still check every trigger and view.
-    let upgrade = matches!((actual, version), (22..=25, SCHEMA_VERSION));
+    // Only additive tables/indexes since v22 (plus v27 chat_raw_fts objects).
+    // Still check every trigger, view and virtual table strictly before migrating.
+    let upgrade = matches!((actual, version), (22..=26, SCHEMA_VERSION));
     if actual != version && !upgrade {
         return Err("备份数据库版本不兼容".into());
     }
-    if executable_schema(&db)? != expected {
+    let pre_expected: Vec<String> = if upgrade && actual < 27 && !v27_only.is_empty() {
+        expected
+            .iter()
+            .filter(|sql| !v27_only.contains(sql))
+            .cloned()
+            .collect()
+    } else {
+        expected.to_vec()
+    };
+    if executable_schema(&db)? != pre_expected {
         return Err("备份数据库结构异常".into());
     }
     db.execute_batch("PRAGMA foreign_keys=ON")?;
@@ -428,8 +480,14 @@ fn restore(root: &Path, cache: &Path, password: &str) -> DbResult<String> {
     let (state, roles) = backup_state(Some(raw.as_bytes()))?;
     fs::write(config, state)?;
     let reference = scratch(cache.join("schema"))?;
-    let schema = Store::at(&reference.0)?.read_with(executable_schema)?;
-    let memory = check(&stage.0.join(DB[0].0), DB[0].1, &schema)?;
+    let schema_named = Store::at(&reference.0)?.read_with(executable_schema_named)?;
+    let schema: Vec<String> = schema_named.iter().map(|(_, sql)| sql.clone()).collect();
+    let v27_only: Vec<String> = schema_named
+        .iter()
+        .filter(|(name, _)| V27_EXEC_NAMES.contains(&name.as_str()))
+        .map(|(_, sql)| sql.clone())
+        .collect();
+    let memory = check_with_v27_objects(&stage.0.join(DB[0].0), DB[0].1, &schema, &v27_only)?;
     let chat = check(&stage.0.join(DB[1].0), DB[1].1, &[])?;
     let mut drafts = chat.prepare("SELECT photos FROM private_chat_composer_drafts")?;
     for raw in drafts.query_map([], |row| row.get::<_, String>(0))? {
@@ -571,6 +629,7 @@ mod tests {
         assert!(restore(&destination, &cache, "test password")?.contains("媒体文件缺失"));
         fs::create_dir_all(root.join("luna_chat_media/chat"))?;
         fs::write(root.join(voice), b"clip")?;
+        drop_v27_for_test(&db)?;
         db.execute_batch("DROP TABLE plays; PRAGMA user_version=25;")?;
         export(&root, &cache, "test password", &state)?;
         restore(&destination, &cache, "test password")?;
@@ -672,6 +731,84 @@ mod tests {
         assert!(check(&root.join(DB[0].0), DB[0].1, &expected).is_err());
         let raw = r#"{"path":"/old/luna_avatars/a","text":"/old/luna_avatars/a"}"#;
         assert_eq!(media.relocate(raw)?, raw.replacen("old", "new", 1));
+        Ok(())
+    }
+
+    #[test]
+    fn v26_backup_upgrades_to_v27_and_export_strips_dream_staging() -> DbResult<()> {
+        let temp = scratch(std::env::temp_dir().join(format!(
+            "luna-backup-v27-{}-{}",
+            std::process::id(),
+            crate::memory::now_ms()
+        )))?;
+        let root = temp.0.join("files");
+        let cache = temp.0.join("cache");
+        fs::create_dir_all(root.join("luna_config"))?;
+        let _store = Store::at(&root.join("luna_config"))?;
+        let _chat = super::super::private_chat::open_private_chat_database(
+            root.to_string_lossy().into_owned(),
+        )?;
+        let db = Connection::open(root.join(DB[0].0))?;
+        let (state, _) = backup_state(Some(br#"{"character_cards":[{}]}"#))?;
+
+        // Export strips dream_staging rows from snapshot while leaving live DB untouched.
+        db.execute(
+            "INSERT INTO dream_staging(run_id,card_id,base_revision,base_epoch,payload_json,created_at_ms)
+             VALUES('r1','luna',1,1,'{\"secret\":true}',100)",
+            [],
+        )?;
+        export(&root, &cache, "test password", &state)?;
+        let destination = temp.0.join("restored/files");
+        restore(&destination, &cache, "test password")?;
+        let restored_staging: i64 = Connection::open(cache.join("prepared").join(DB[0].0))?
+            .query_row("SELECT count(*) FROM dream_staging", [], |r| r.get(0))?;
+        assert_eq!(restored_staging, 0);
+        let live_staging: i64 =
+            db.query_row("SELECT count(*) FROM dream_staging", [], |r| r.get(0))?;
+        assert_eq!(live_staging, 1);
+
+        // Downgrade DB to exact v26 executable schema and verify backup restore migrates to v27.
+        drop_v27_for_test(&db)?;
+        db.execute_batch("PRAGMA user_version=26;")?;
+        export(&root, &cache, "test password", &state)?;
+        restore(&destination, &cache, "test password")?;
+        let migrated = Connection::open(cache.join("prepared").join(DB[0].0))?;
+        assert_eq!(
+            migrated.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+            SCHEMA_VERSION
+        );
+        let ref_dir = scratch(temp.0.join("ref"))?;
+        let ref_schema = Store::at(&ref_dir.0)?.read_with(executable_schema)?;
+        assert_eq!(executable_schema(&migrated)?, ref_schema);
+        Ok(())
+    }
+
+    fn drop_v27_for_test(db: &Connection) -> DbResult<()> {
+        db.execute_batch(
+            "DROP TRIGGER chat_raw_fts_ai;
+             DROP TRIGGER chat_raw_fts_ad;
+             DROP TRIGGER chat_raw_fts_au;
+             DROP TABLE chat_raw_fts;
+             DROP TRIGGER memories_is_current_ai;
+             DROP TRIGGER memories_is_current_au;
+             DROP TRIGGER memories_is_current_ad;
+             DROP TRIGGER note_context_is_current_ai;
+             DROP TRIGGER note_context_is_current_au;
+             DROP TRIGGER note_context_is_current_ad;
+             DROP INDEX memories_card_current_idx;
+             DROP TABLE dream_topic_sources;
+             DROP TABLE dream_topics;
+             DROP TABLE dream_runs;
+             DROP TABLE dream_staging;
+             ALTER TABLE chat_messages DROP COLUMN reply_to_message_id;
+             ALTER TABLE chat_messages DROP COLUMN call_id;
+             ALTER TABLE chat_messages DROP COLUMN raw_terms;
+             ALTER TABLE memories DROP COLUMN is_current;
+             ALTER TABLE memories DROP COLUMN access_count;
+             ALTER TABLE role_memory DROP COLUMN last_dream_at_ms;
+             ALTER TABLE role_memory DROP COLUMN projection_epoch;
+             ALTER TABLE role_memory DROP COLUMN revoice_pending;",
+        )?;
         Ok(())
     }
 }

@@ -6,10 +6,10 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 
 use super::history::index_message;
-use super::{changed, DbResult, Store};
+use super::{changed, recompute_card_is_current, DbResult, Store};
 use crate::memory::calendar::{anchor, day, utc_day};
 use crate::memory::input::{meta, signal, subject_boundary, Signal, MAX_NOTE, MOMENT_LIFETIME};
-use crate::memory::terms::{index, normalize};
+use crate::memory::terms::{index, index_raw_message, normalize};
 use crate::memory::{now_ms, IMPRESSION_LIMIT};
 
 const CHECKIN_SCHEMA_VERSION: i64 = 7;
@@ -31,7 +31,9 @@ const CONTINUITY_VERSION: i64 = EXPRESSION_VERSION + 1;
 const CONTINUITY_INDEX_VERSION: i64 = CONTINUITY_VERSION + 1;
 const MOMENTS_INDEX_VERSION: i64 = CONTINUITY_INDEX_VERSION + 1;
 const IMPORT_VERSION: i64 = MOMENTS_INDEX_VERSION + 1;
-pub(crate) const SCHEMA_VERSION: i64 = IMPORT_VERSION + 1;
+const PLAYS_VERSION: i64 = IMPORT_VERSION + 1;
+const DREAM_V27_VERSION: i64 = PLAYS_VERSION + 1;
+pub(crate) const SCHEMA_VERSION: i64 = DREAM_V27_VERSION;
 
 pub(super) fn upgrade(conn: &mut Connection) -> DbResult<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -321,7 +323,110 @@ fn upgrade_in_tx(tx: &rusqlite::Transaction<'_>) -> DbResult<()> {
             FOREIGN KEY(card_id,note_id) REFERENCES memories(card_id,note_id) ON DELETE CASCADE
         ) WITHOUT ROWID;")?;
     tx.execute_batch(include_str!("plays.sql"))?;
+    apply_dream_v27(tx, version)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+fn table_has_column(tx: &Connection, table: &str, column: &str) -> DbResult<bool> {
+    Ok(tx.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),
+        [column],
+        |row| row.get(0),
+    )?)
+}
+
+fn apply_dream_v27(tx: &Connection, from_version: i64) -> DbResult<()> {
+    if !table_has_column(tx, "chat_messages", "reply_to_message_id")? {
+        tx.execute("ALTER TABLE chat_messages ADD COLUMN reply_to_message_id TEXT", [])?;
+    }
+    if !table_has_column(tx, "chat_messages", "call_id")? {
+        tx.execute("ALTER TABLE chat_messages ADD COLUMN call_id TEXT", [])?;
+    }
+    if !table_has_column(tx, "chat_messages", "raw_terms")? {
+        tx.execute(
+            "ALTER TABLE chat_messages ADD COLUMN raw_terms TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !table_has_column(tx, "memories", "is_current")? {
+        tx.execute(
+            "ALTER TABLE memories ADD COLUMN is_current INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    if !table_has_column(tx, "memories", "access_count")? {
+        tx.execute(
+            "ALTER TABLE memories ADD COLUMN access_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(tx, "role_memory", "last_dream_at_ms")? {
+        tx.execute(
+            "ALTER TABLE role_memory ADD COLUMN last_dream_at_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(tx, "role_memory", "projection_epoch")? {
+        tx.execute(
+            "ALTER TABLE role_memory ADD COLUMN projection_epoch INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(tx, "role_memory", "revoice_pending")? {
+        tx.execute(
+            "ALTER TABLE role_memory ADD COLUMN revoice_pending INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    tx.execute_batch(include_str!("dream_v27.sql"))?;
+    if from_version > 0 && from_version < DREAM_V27_VERSION {
+        backfill_dream_v27(tx)?;
+    }
+    Ok(())
+}
+
+fn backfill_dream_v27(tx: &Connection) -> DbResult<()> {
+    tx.execute(
+        "UPDATE chat_messages SET raw_terms='' WHERE recalled=1 AND raw_terms<>''",
+        [],
+    )?;
+    let mut cursor = 0_i64;
+    loop {
+        let batch = {
+            let mut query = tx.prepare_cached(
+                "SELECT row_id,content FROM chat_messages
+                 WHERE row_id>?1 AND recalled=0 AND raw_terms='' AND content<>''
+                 ORDER BY row_id LIMIT 256",
+            )?;
+            let rows = query.query_map([cursor], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if batch.is_empty() {
+            break;
+        }
+        let mut update =
+            tx.prepare_cached("UPDATE chat_messages SET raw_terms=?2 WHERE row_id=?1")?;
+        for (row_id, content) in batch {
+            let raw = index_raw_message(&content);
+            if !raw.is_empty() {
+                update.execute(params![row_id, raw])?;
+            }
+            cursor = row_id;
+        }
+    }
+    let cards: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT DISTINCT card_id FROM memories")?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for card in cards {
+        recompute_card_is_current(tx, &card)?;
+    }
     Ok(())
 }
 
@@ -339,7 +444,13 @@ pub(crate) fn remove_memory_context_schema_for_test(db: &Connection) -> DbResult
 pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<()> {
     remove_group_social_schema_for_test(db)?;
     db.execute_batch(
-        "DROP TRIGGER IF EXISTS revoke_note_sharing;
+        "DROP TRIGGER IF EXISTS memories_is_current_ai;
+         DROP TRIGGER IF EXISTS memories_is_current_au;
+         DROP TRIGGER IF EXISTS memories_is_current_ad;
+         DROP TRIGGER IF EXISTS note_context_is_current_ai;
+         DROP TRIGGER IF EXISTS note_context_is_current_au;
+         DROP TRIGGER IF EXISTS note_context_is_current_ad;
+         DROP TRIGGER IF EXISTS revoke_note_sharing;
          DROP TRIGGER IF EXISTS invalidate_note_review;
          DROP TABLE IF EXISTS note_sharing;
          DROP TABLE IF EXISTS note_context;
@@ -347,6 +458,7 @@ pub(crate) fn remove_group_memory_schema_for_test(db: &Connection) -> DbResult<(
          DROP INDEX group_messages_own_recent;
          DROP INDEX memories_dm_recent;
          DROP INDEX IF EXISTS memories_topic_current;
+         DROP INDEX IF EXISTS memories_card_current_idx;
          DROP INDEX memories_group_daily;
          DROP TABLE group_member_relations;
          DROP TABLE group_lore;

@@ -378,3 +378,44 @@ fn historical_labels_outlive_the_libraries_and_are_excluded_from_evidence() {
             .unwrap()
     });
 }
+
+#[test]
+fn suggest_with_mood_suppresses_playful_stickers_when_upset() {
+    with_store(|store| {
+        let card = CharacterCardDto::default();
+        store
+            .write_with(|tx| {
+                for (i, (vibe, emotion)) in [
+                    ("抽象熊猫头", "偷笑"),
+                    ("其他", "开心"),
+                    ("阴阳怪气", "无语"),
+                    ("软萌猫狗", "安慰"),
+                    ("其他", "抱抱"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut label = labels(vibe, emotion);
+                    label.emotion = emotion.into();
+                    add(tx, StickerLibraryScope::Ai, vec![item(emotion, i)])?;
+                    tag_ai(tx, emotion, &label)?;
+                }
+                let upset = StickerMood {
+                    tone: crate::living_timeline::MoodTone::Upset,
+                    energy: crate::living_timeline::Energy::Low,
+                };
+                let menu =
+                    StickerMenu::suggest_with_mood(tx, &card, "", &[], Default::default(), Some(upset))?;
+                assert!(!menu.labels.is_empty());
+                assert!(menu.labels.iter().all(|l| {
+                    !l.contains("抽象熊猫头")
+                        && !l.contains("阴阳怪气")
+                        && !l.contains("开心")
+                        && !l.contains("偷笑")
+                }));
+                assert!(menu.labels.iter().any(|l| l.contains("抱抱") || l.contains("安慰")));
+                Ok(())
+            })
+            .unwrap();
+    });
+}

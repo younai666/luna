@@ -230,11 +230,18 @@ pub(crate) struct StickerQuery {
     pub allow_slot: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StickerMood {
+    pub tone: crate::living_timeline::MoodTone,
+    pub energy: crate::living_timeline::Energy,
+}
+
 #[derive(Default)]
 pub(crate) struct StickerMenu {
     pub labels: Vec<String>,
     ids: Vec<String>,
     style: BTreeMap<String, f64>,
+    mood: Option<StickerMood>,
 }
 
 enum Search<'a> {
@@ -253,6 +260,7 @@ struct Candidate {
 
 impl StickerMenu {
     // Numbers belong to this request, never to the mutable gallery order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn suggest(
         conn: &Connection,
         card: &CharacterCardDto,
@@ -260,8 +268,20 @@ impl StickerMenu {
         excluded: &[String],
         style: BTreeMap<String, f64>,
     ) -> DbResult<Self> {
+        Self::suggest_with_mood(conn, card, context, excluded, style, None)
+    }
+
+    pub(crate) fn suggest_with_mood(
+        conn: &Connection,
+        card: &CharacterCardDto,
+        context: &str,
+        excluded: &[String],
+        style: BTreeMap<String, f64>,
+        mood: Option<StickerMood>,
+    ) -> DbResult<Self> {
         let mut menu = Self {
             style,
+            mood,
             ..Self::default()
         };
         let mut seen = BTreeSet::new();
@@ -273,6 +293,7 @@ impl StickerMenu {
             excluded,
             now_ms(),
             &menu.style,
+            menu.mood,
         )?;
         for item in choices {
             if !seen.insert((item.emotion.clone(), item.vibe.clone())) {
@@ -335,6 +356,7 @@ impl StickerMenu {
                 excluded,
                 now_ms(),
                 &self.style,
+                self.mood,
             )
         })?;
         let mut draw = random_unit() * matches.iter().map(|item| item.score).sum::<f64>();
@@ -348,6 +370,7 @@ impl StickerMenu {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rank(
     conn: &Connection,
     card: &str,
@@ -356,6 +379,7 @@ fn rank(
     excluded: &[String],
     now: i64,
     style: &BTreeMap<String, f64>,
+    mood: Option<StickerMood>,
 ) -> DbResult<Vec<Candidate>> {
     let suggesting = matches!(request, Search::Suggest(_));
     let (keyword, id) = match request {
@@ -486,11 +510,20 @@ fn rank(
         } else {
             0.0
         };
+        let mood_bias = mood_adjustment(mood, &emotion, &vibe, suggesting);
+        if suggesting
+            && mood.is_some_and(|m| m.tone == crate::living_timeline::MoodTone::Upset)
+            && (matches!(vibe.as_str(), "抽象熊猫头" | "阴阳怪气" | "土味")
+                || mentions(&emotion, &["开心", "高兴", "兴奋", "偷笑", "笑死", "哈哈", "大笑", "得意"]))
+        {
+            continue;
+        }
         let score = 3.0
             + lexical
             + variety
             + affinity
             + freshness
+            + mood_bias
             + f64::from(taste.preferred.contains(&vibe))
             + style.get(&vibe).copied().unwrap_or_default()
             - cooldown;
@@ -598,6 +631,58 @@ pub(crate) fn feedback(
     })
 }
 
+fn mood_adjustment(mood: Option<StickerMood>, emotion: &str, vibe: &str, suggesting: bool) -> f64 {
+    if !suggesting {
+        return 0.0;
+    }
+    let Some(mood) = mood else {
+        return 0.0;
+    };
+    use crate::living_timeline::{Energy, MoodTone};
+    let mut delta = 0.0;
+    match mood.tone {
+        MoodTone::Upset => {
+            if mentions(emotion, &["抱抱", "安慰", "安抚", "拍拍", "摸摸头", "委屈", "难过", "伤心"]) {
+                delta += 1.2;
+            }
+            if vibe == "软萌猫狗" {
+                delta += 0.4;
+            }
+        }
+        MoodTone::Reflective => {
+            if mentions(emotion, &["抱抱", "安慰", "疲惫", "困倦", "害羞"]) || vibe == "冷淡极简" {
+                delta += 0.5;
+            }
+            if matches!(vibe, "抽象熊猫头" | "土味") {
+                delta -= 0.8;
+            }
+        }
+        MoodTone::Excited => {
+            if mentions(emotion, &["开心", "高兴", "快乐", "兴奋", "好耶", "赞同", "鼓掌", "棒棒"]) {
+                delta += 0.7;
+            }
+        }
+        MoodTone::Neutral => {}
+    }
+    match mood.energy {
+        Energy::Low => {
+            if mentions(emotion, &["疲惫", "困倦", "想睡", "困困", "抱抱"]) {
+                delta += 0.6;
+            }
+            if matches!(vibe, "抽象熊猫头" | "土味") {
+                delta -= 0.5;
+            }
+        }
+        Energy::High => {
+            if mentions(emotion, &["兴奋", "开心", "好耶", "大笑"]) {
+                delta += 0.4;
+            }
+        }
+        Energy::Normal => {}
+    }
+    delta
+}
+
 #[cfg(test)]
 pub(super) fn ranked_ids(
     conn: &Connection,
@@ -614,6 +699,7 @@ pub(super) fn ranked_ids(
         excluded,
         now,
         &BTreeMap::new(),
+        None,
     )
     .unwrap()
     .into_iter()

@@ -17,7 +17,10 @@ const CHAT: &str = "chat_50";
 const MAX_RECALL: usize = 5;
 const LIMIT: u32 = 200_000;
 
+mod benchmark_suite;
+mod consolidation;
 mod dream;
+mod ecosystem;
 mod group_recall;
 
 struct Fixture(PathBuf);
@@ -60,6 +63,8 @@ fn exchange(turn: u32, text: &str, local_date: &str) -> Vec<MemoryHistoryMessage
             local_date: local_date.to_owned(),
             local_minute: None,
             sticker_sha256: None,
+            reply_to_message_id: None,
+            call_id: None,
         })
         .collect()
 }
@@ -445,3 +450,4 @@ mod lifecycle;
 mod observation;
 mod retrieval;
 mod transfer;
+mod v27;

@@ -285,6 +285,10 @@ extension _LunaConversationMaintenance on LunaChatEngine {
       localDate: local.day,
       localMinute: local.minute,
       stickerSha256: message.isRecalled ? null : message.sticker?.contentHash,
+      replyToMessageId: message.isRecalled ? null : message.replyToMessageId,
+      callId: message.isRecalled || message.isCallRecord
+          ? null
+          : message.callId,
     );
   }
 

@@ -13,7 +13,8 @@ mod tagging;
 
 pub(crate) use media::{archive, archive_group, clear_group_media};
 pub(crate) use selection::{
-    feedback, playful_context, record_delivery, usage_tendency, StickerMenu, StickerQuery,
+    feedback, playful_context, record_delivery, usage_tendency, StickerMenu, StickerMood,
+    StickerQuery,
 };
 pub(crate) use tagging::{schedule_group, schedule_library, schedule_user};
 

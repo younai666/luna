@@ -54,8 +54,8 @@ internal class LunaDreamWorker(context: Context, params: WorkerParameters) : Wor
         } catch (_: LunaVaultLockedException) {
             Result.retry()
         } catch (error: Exception) {
-            // Do not replay an ambiguous, potentially billed provider failure.
-            Log.w(TAG, "Deferred reflection failed", error)
+            // Do not replay an ambiguous, potentially billed provider failure or log raw payloads.
+            Log.w(TAG, "Deferred consolidation failed: ${error.javaClass.simpleName}")
             Result.failure()
         } finally {
             running.set(false)

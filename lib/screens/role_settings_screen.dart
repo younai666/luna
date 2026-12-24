@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import 'package:luna/chat/luna_role_chat_actions.dart';
 import 'package:luna/screens/character_memory_screen.dart';
 import 'package:luna/screens/customize_screen.dart';
+import 'package:luna/screens/memory/dm_chat_search_screen.dart';
 import 'package:luna/screens/persona_screen.dart';
 import 'package:luna/screens/role_chat_background_screen.dart';
 import 'package:luna/services/luna_rust_bridge.dart';
+import 'package:luna/src/rust/api/character_memory.dart' show MemoryVaultCountDto;
 import 'package:luna/src/rust/api/provider_config.dart';
 import 'package:luna/theme/luna_prism.dart' as prism;
 import 'package:luna/theme/luna_theme.dart';
@@ -36,11 +38,13 @@ class RoleSettingsScreen extends StatefulWidget {
   const RoleSettingsScreen({
     super.key,
     required this.cardId,
+    this.conversationId,
     this.onClearChat,
     this.groupActions,
   });
 
   final String cardId;
+  final String? conversationId;
   final Future<void> Function()? onClearChat;
   final LunaGroupRoleActions? groupActions;
 
@@ -48,6 +52,7 @@ class RoleSettingsScreen extends StatefulWidget {
   static const modelRowKey = Key('luna_role_settings_model');
   static const personaRowKey = Key('luna_role_settings_persona');
   static const memoryRowKey = Key('luna_role_settings_memory');
+  static const searchChatRowKey = Key('luna_role_settings_search_chat');
   static const chatBackgroundRowKey = Key('luna_role_settings_chat_bg');
   static const clearChatButtonKey = Key('luna_role_settings_clear_chat');
 
@@ -195,6 +200,24 @@ class _RoleSettingsScreenState extends State<RoleSettingsScreen> {
                         onTap: () =>
                             _open(context, CharacterMemoryScreen(cardId: id)),
                       ),
+                      if (widget.conversationId case final convId?
+                          when convId.isNotEmpty) ...[
+                        const LunaGlassCardDivider(),
+                        LunaSettingsRow(
+                          rowKey: RoleSettingsScreen.searchChatRowKey,
+                          icon: (color) =>
+                              LunaGlyph.search(size: 20, color: color),
+                          title: '查找聊天记录',
+                          onTap: () => _open(
+                            context,
+                            DmChatSearchScreen(
+                              conversationId: convId,
+                              cardId: id,
+                              cardName: card.displayName,
+                            ),
+                          ),
+                        ),
+                      ],
                       const LunaGlassCardDivider(),
                       ValueListenableBuilder<
                         Map<String, RoleChatBackgroundDto>
@@ -431,7 +454,7 @@ class MemoryCollectionScreen extends StatefulWidget {
 
 class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
   final _scroll = ScrollController();
-  final _counts = <String, Future<int>>{};
+  final _counts = <String, Future<MemoryVaultCountDto>>{};
 
   @override
   void dispose() {
@@ -448,16 +471,26 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
     }
   }
 
+  String _formatCount(AsyncSnapshot<MemoryVaultCountDto> snapshot) {
+    if (snapshot.hasError) return '读取失败';
+    final data = snapshot.data;
+    if (data == null) return '读取中…';
+    if (data.pendingReviewCount > 0) {
+      return '${data.visibleCount} 条 · ${data.pendingReviewCount} 待确认';
+    }
+    return '${data.visibleCount} 条';
+  }
+
   @override
   Widget build(BuildContext context) => _cardCollectionPage(
     context,
     screenKey: const Key('luna_memory_collection'),
     controller: _scroll,
     title: '记忆集',
-    itemBuilder: (context, card) => FutureBuilder(
+    itemBuilder: (context, card) => FutureBuilder<MemoryVaultCountDto>(
       future: _counts.putIfAbsent(
         card.id,
-        () => LunaRustBridge.countMemoryEntries(card.id),
+        () => LunaRustBridge.countMemorySummary(card.id),
       ),
       builder: (context, snapshot) => LunaSettingsRow(
         leading: LunaCharacterAvatar(
@@ -467,9 +500,7 @@ class _MemoryCollectionScreenState extends State<MemoryCollectionScreen> {
           size: 34,
         ),
         title: card.displayName,
-        trailingText: snapshot.hasError
-            ? '读取失败'
-            : (snapshot.hasData ? '${snapshot.data} 条' : '读取中…'),
+        trailingText: _formatCount(snapshot),
         verticalPadding: 12,
         onTap: () => _openMemory(card.id),
       ),

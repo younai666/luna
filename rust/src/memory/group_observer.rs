@@ -653,17 +653,6 @@ impl GroupPlan {
             if watermark(tx, &self.group)? != Some((self.epoch,self.observed)) {
                 return Ok(MemoryMaintenanceDto::default());
             }
-            if !observed.expressions.is_empty() {
-                let batch_key = format!("{}:{}", self.group, self.observed);
-                super::expressions::persist(
-                    tx,
-                    super::ExpressionScope::Group,
-                    &self.group,
-                    &batch_key,
-                    &observed.expressions,
-                    at,
-                )?;
-            }
             if self.end > self.observed {
                 let end_id: Option<String> = tx.query_row(
                     "SELECT message_id FROM group_messages WHERE group_id=?1 AND position=?2",

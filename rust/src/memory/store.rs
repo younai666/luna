@@ -29,7 +29,7 @@ use super::expressions::{select as select_expressions, ExpressionCooldowns, Expr
 use super::lifecycle::{Event, State};
 
 pub(super) use history::{background, history, recent_states, visible_threads};
-pub(super) use records::{impression, Memory, ROW_FIELDS};
+pub(in crate::memory) use records::{impression, portrait_status, Memory, ROW_FIELDS};
 
 pub(crate) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -238,7 +238,7 @@ fn limit(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
 }
 
 fn ensure_optional_indexes(conn: &Connection) -> DbResult<()> {
-    // Optional read-acceleration indexes only: memory schema user_version stays v26.
+    // Optional read-acceleration indexes only: memory schema user_version stays v27.
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS chat_messages_recalled
             ON chat_messages(conversation_id) WHERE recalled=1;
@@ -254,14 +254,14 @@ fn ensure_optional_indexes(conn: &Connection) -> DbResult<()> {
 fn configure(conn: &Connection, deadline: Option<Instant>) -> DbResult<()> {
     limit(conn, deadline)?;
     conn.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
+        "PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA synchronous=NORMAL;
          PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;
          PRAGMA mmap_size=67108864;",
     )?;
     Ok(())
 }
 
-fn valid_day(value: &str) -> DbResult<()> {
+pub(super) fn valid_day(value: &str) -> DbResult<()> {
     day(value).map(|_| ()).ok_or_else(|| "本地日期无效".into())
 }
 
@@ -273,9 +273,34 @@ pub(super) fn touch(conn: &Connection, card: &str, at: i64) -> DbResult<()> {
 
 pub(super) fn changed(conn: &Connection, card: &str, at: i64) -> DbResult<()> {
     conn.execute(
-        "UPDATE role_memory SET revision=revision+1,updated_at_ms=max(updated_at_ms+1,?2)
+        "UPDATE role_memory SET revision=revision+1,projection_epoch=projection_epoch+1,updated_at_ms=max(updated_at_ms+1,?2)
                   WHERE card_id=?1 AND deleted=0",
         params![card, at],
+    )?;
+    Ok(())
+}
+
+/// Recomputes materialized `memories.is_current` for a single role using the
+/// exact same supersession contract as `continuity::current_state`.
+pub(super) fn recompute_card_is_current(conn: &Connection, card: &str) -> DbResult<()> {
+    conn.execute(
+        "UPDATE memories SET is_current = CASE
+            WHEN retired<>0 OR archived<>0 THEN 0
+            WHEN source_scope<>'dm' THEN 1
+            WHEN (kind<>2 AND event_on IS NULL AND expires_on IS NULL AND NOT EXISTS (
+                SELECT 1 FROM note_context x WHERE x.card_id=memories.card_id AND x.note_id=memories.note_id
+                AND x.phase IN ('open','closed','boundary','bond'))) THEN 1
+            WHEN NOT EXISTS (
+                SELECT 1 FROM memories n LEFT JOIN note_context v USING(card_id,note_id)
+                WHERE n.card_id=memories.card_id AND n.topic=memories.topic AND n.subject=memories.subject
+                AND n.retired=0 AND n.archived=0 AND n.source_scope='dm'
+                AND (n.source_at_ms,n.row_id)>(memories.source_at_ms,memories.row_id)
+                AND ((n.kind=memories.kind AND (memories.kind=2 OR v.phase IN ('open','closed','boundary','bond')))
+                     OR (memories.kind=1 AND v.phase='boundary'))) THEN 1
+            ELSE 0
+         END
+         WHERE card_id=?1",
+        [card],
     )?;
     Ok(())
 }

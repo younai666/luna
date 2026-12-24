@@ -9,9 +9,9 @@ use crate::api::chat_completion::{complete_memory_json, GroupProvider};
 use crate::api::provider_config::memory_context_threshold;
 use crate::request_tasks;
 
+use super::consolidation::{sanitize_error_code, DreamMode, DreamOutcome};
 use super::group_observer::{GroupPlan, Observed as GroupObserved};
 use super::observer::{Mode, ModelCall};
-use super::portrait::Reflection;
 use super::store::DbResult;
 use super::{now_ms, Store};
 
@@ -245,57 +245,198 @@ pub(crate) async fn reflect(
     allow_remote: bool,
     request: Option<u32>,
 ) -> Result<bool, String> {
-    request_tasks::run(
-        request,
-        reflect_once(card, today, idle, force, allow_remote, request),
-    )
-    .await
-    .unwrap_or(Ok(false))
+    let mode = if force {
+        DreamMode::Manual
+    } else if idle {
+        DreamMode::Idle
+    } else {
+        DreamMode::Sleep
+    };
+    let outcome = consolidate(card, today, mode, false, allow_remote, request).await?;
+    Ok(outcome.changed)
 }
 
-async fn reflect_once(
+pub(crate) async fn consolidate(
     card: String,
     today: String,
-    idle: bool,
-    force: bool,
+    mode: DreamMode,
+    overwrite_manual_impression: bool,
     allow_remote: bool,
     request: Option<u32>,
-) -> Result<bool, String> {
-    let Some(_flight) = Flight::claim(Job::Reflect(card.clone()), force).await else {
-        return Ok(false);
+) -> Result<DreamOutcome, String> {
+    let wait = matches!(mode, DreamMode::Manual);
+    request_tasks::run(
+        request,
+        consolidate_once(
+            card,
+            today,
+            mode,
+            overwrite_manual_impression,
+            allow_remote,
+            wait,
+            request,
+        ),
+    )
+    .await
+    .unwrap_or_else(|| Ok(DreamOutcome::default()))
+}
+
+async fn consolidate_once(
+    card: String,
+    today: String,
+    mode: DreamMode,
+    overwrite_manual_impression: bool,
+    allow_remote: bool,
+    wait: bool,
+    request: Option<u32>,
+) -> Result<DreamOutcome, String> {
+    let Some(_flight) = Flight::claim(Job::Reflect(card.clone()), wait).await else {
+        return Ok(DreamOutcome::default());
     };
-    let model_card = card.clone();
-    let (store, plan) = blocking(move || {
+    let (local_card, local_today) = (card.clone(), today.clone());
+    let (store, local_report) = blocking(move || {
         let store = Store::current()?;
-        let plan = store.portrait(&card, &today, idle, force)?;
-        Ok((store, plan))
+        let report = store.run_local_maintenance(&local_card, &local_today, now_ms())?;
+        Ok((store, report))
+    })
+    .await?;
+
+    let stage_store = store.clone();
+    let stage_card = card.clone();
+    let stage_today = today.clone();
+    let plan = blocking(move || {
+        stage_store.stage_consolidation(
+            &stage_card,
+            &stage_today,
+            mode,
+            overwrite_manual_impression,
+            now_ms(),
+        )
     })
     .await?;
     let Some(plan) = plan else {
-        return Ok(false);
+        return Ok(DreamOutcome {
+            run_id: local_report.run_id,
+            status: "committed",
+            changed: local_report.changed,
+            merged: local_report.exact_merged,
+            ..Default::default()
+        });
     };
-    let reflection = if plan.notes.is_empty() {
-        Reflection {
-            impression: Some(String::new()),
-            sources: Vec::new(),
+
+    if plan.notes.is_empty() && plan.invalidated_impression {
+        let proposal = super::consolidation::ValidatedProposal {
+            merges: Vec::new(),
+            supersessions: Vec::new(),
+            topics: Vec::new(),
+            reflection: Some(super::portrait::Reflection {
+                impression: Some(String::new()),
+                sources: Vec::new(),
+            }),
+        };
+        let commit_store = store.clone();
+        let outcome =
+            blocking(move || commit_store.commit_consolidation(&plan, proposal, now_ms(), request))
+                .await?;
+        return Ok(outcome);
+    }
+
+    /// RAII guard guaranteeing a cancelled `consolidate_once` future immediately
+    /// aborts the `dream_runs` row and deletes its `dream_staging` entry.
+    struct StagingGuard {
+        store: Store,
+        run_id: String,
+        armed: bool,
+    }
+
+    impl StagingGuard {
+        fn disarm(&mut self) {
+            self.armed = false;
         }
-    } else if allow_remote {
-        plan.validate(&ask(&model_card, plan.call()).await?)?
-    } else {
-        return Ok(false);
+    }
+
+    impl Drop for StagingGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                let run_id = self.run_id.clone();
+                let store = self.store.clone();
+                let run = move || {
+                    let _ = store.abort_staged_run(&run_id, "cancelled", now_ms());
+                };
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                        tokio::task::block_in_place(run);
+                        return;
+                    }
+                }
+                run();
+            }
+        }
+    }
+
+    let mut staging_guard = StagingGuard {
+        store: store.clone(),
+        run_id: plan.run_id.clone(),
+        armed: true,
     };
-    let committed =
-        blocking(move || store.commit_portrait(&plan, reflection, now_ms(), request)).await?;
-    if force && !committed {
+
+    if !allow_remote {
+        let run_id = plan.run_id.clone();
+        let fail_store = store.clone();
+        let _ = blocking(move || fail_store.fail_staged_run(&run_id, "offline_skipped", now_ms()))
+            .await;
+        staging_guard.disarm();
+        return Ok(DreamOutcome {
+            run_id: local_report.run_id,
+            status: "committed",
+            changed: local_report.changed,
+            merged: local_report.exact_merged,
+            ..Default::default()
+        });
+    }
+
+    let raw = match ask(&card, plan.call()).await {
+        Ok(raw) => raw,
+        Err(err) => {
+            let code = sanitize_error_code(&err);
+            let run_id = plan.run_id.clone();
+            let fail_store = store.clone();
+            let _ = blocking(move || fail_store.fail_staged_run(&run_id, &code, now_ms())).await;
+            staging_guard.disarm();
+            return Err(err);
+        }
+    };
+
+    let proposal = match store.validate_proposal(&plan, &raw) {
+        Ok(p) => p,
+        Err(err) => {
+            let code = sanitize_error_code(&err);
+            let run_id = plan.run_id.clone();
+            let fail_store = store.clone();
+            let _ = blocking(move || fail_store.fail_staged_run(&run_id, &code, now_ms())).await;
+            staging_guard.disarm();
+            return Err(err);
+        }
+    };
+
+    let outcome =
+        blocking(move || store.commit_consolidation(&plan, proposal, now_ms(), request)).await?;
+    staging_guard.disarm();
+    if wait && outcome.status == "aborted" {
         return Err("记忆已变更，请重新刷新".into());
     }
-    Ok(committed)
+    Ok(DreamOutcome {
+        changed: outcome.changed || local_report.changed,
+        merged: outcome.merged + local_report.exact_merged,
+        ..outcome
+    })
 }
 
 pub(crate) async fn refresh(
     card: String,
     today: String,
     request: Option<u32>,
+    overwrite_manual_impression: bool,
 ) -> Result<(), String> {
     request_tasks::run(request, async {
         let role = card.clone();
@@ -313,9 +454,16 @@ pub(crate) async fn refresh(
             .has_more
             {}
         }
-        reflect_once(card, today, true, true, true, request)
-            .await
-            .map_err(|error| format!("更新核心印象失败：{error}"))?;
+        consolidate(
+            card,
+            today,
+            DreamMode::Manual,
+            overwrite_manual_impression,
+            true,
+            request,
+        )
+        .await
+        .map_err(|error| format!("更新核心印象失败：{error}"))?;
         Ok(())
     })
     .await

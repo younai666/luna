@@ -14,6 +14,10 @@ abstract final class _LunaMemoryBridge {
           recentBackground: <RecentMemoryBackgroundDto>[],
           updatedAtMs: 0,
           totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: <PortraitSourceDto>[],
+          dreamTopics: <DreamTopicDto>[],
+          lastDreamAtMs: 0,
         ),
       );
 
@@ -55,6 +59,129 @@ abstract final class _LunaMemoryBridge {
       return countCharacterMemoryEntries(cardId: cardId);
     }
     return _fallbackMemoryVaults[cardId]?.entries.length ?? 0;
+  }
+
+  static Future<MemoryVaultCountDto> countMemorySummary(String cardId) async {
+    await LunaRustBridge.ensureInitialized();
+    _LunaProfileBridge._requireCard(cardId);
+    if (LunaRustBridge.hasMemoryStorage) {
+      return countCharacterMemorySummary(cardId: cardId, today: _today);
+    }
+    final entries = _fallbackMemoryVaults[cardId]?.entries ?? const [];
+    final visible = entries.where((e) => e.active).length;
+    final pending = entries.where((e) => e.active && e.pendingReview).length;
+    return MemoryVaultCountDto(
+      visibleCount: visible,
+      pendingReviewCount: pending,
+    );
+  }
+
+  static Future<CharacterMemoryVaultDto> resolveMemoryPendingReview({
+    required String cardId,
+    required String entryId,
+    required bool accept,
+    String? editedContent,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (LunaRustBridge.hasMemoryStorage) {
+      return _publishMemory(
+        await resolvePendingReview(
+          cardId: cardId,
+          entryId: entryId,
+          accept: accept,
+          editedContent: editedContent,
+          today: _today,
+        ),
+      );
+    }
+    final previous = await loadMemoryVault(cardId: cardId);
+    final entries = previous.entries.toList();
+    final index = entries.indexWhere((e) => e.id == entryId);
+    if (index < 0) throw StateError('这条记忆已变更');
+    if (!accept) {
+      entries.removeAt(index);
+      return _saveFallbackMemory(cardId, entries: entries);
+    }
+    final entry = entries[index];
+    final nextText = editedContent?.trim().isNotEmpty == true
+        ? editedContent!.trim()
+        : entry.content;
+    entries[index] = MemoryEntryDto(
+      id: entry.id,
+      content: nextText,
+      editableContent: nextText,
+      importance: entry.importance,
+      pinned: entry.pinned,
+      active: true,
+      activation: MemoryActivation.active,
+      pendingReview: false,
+      createdAtMs: entry.createdAtMs,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      sourceScope: entry.sourceScope,
+      sourceGroupName: entry.sourceGroupName,
+      origin: entry.origin,
+      evidenceCount: entry.evidenceCount,
+      evidenceOn: entry.evidenceOn,
+      sharedGroupCount: entry.sharedGroupCount,
+      previousContent: entry.previousContent,
+    );
+    return _saveFallbackMemory(cardId, entries: entries);
+  }
+
+  static Future<GroupMemoryVaultDto> loadGroupMemoryVault(
+    String groupId,
+  ) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) {
+      return GroupMemoryVaultDto(
+        groupId: groupId,
+        lore: const [],
+        relations: const [],
+        sharedNotes: const [],
+      );
+    }
+    return loadGroupMemory(groupId: groupId);
+  }
+
+  static Future<void> removeGroupLore({
+    required String groupId,
+    required String loreId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) return;
+    await deleteGroupLore(groupId: groupId, loreId: loreId);
+  }
+
+  static Future<void> removeGroupRelation({
+    required String groupId,
+    required String fromCardId,
+    required String toCardId,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) return;
+    await deleteGroupRelation(
+      groupId: groupId,
+      fromCardId: fromCardId,
+      toCardId: toCardId,
+    );
+  }
+
+  static Future<List<PrivateChatSearchHitDto>> searchDmMessages({
+    required String conversationId,
+    required String cardId,
+    required String query,
+    String? speakerFilter,
+    int limit = 50,
+  }) async {
+    await LunaRustBridge.ensureInitialized();
+    if (!LunaRustBridge.hasMemoryStorage) return const [];
+    return searchPrivateChatMessages(
+      conversationId: conversationId,
+      cardId: cardId,
+      query: query,
+      speakerFilter: speakerFilter,
+      limit: limit,
+    );
   }
 
   static Future<MemoryCheckpointDto?> conversationMemoryCheckpoint({
@@ -150,6 +277,10 @@ abstract final class _LunaMemoryBridge {
           recentBackground: const [],
           updatedAtMs: 0,
           totalTurnsIngested: 0,
+          manualImpression: false,
+          impressionSources: const [],
+          dreamTopics: const [],
+          lastDreamAtMs: 0,
         ),
       );
 
@@ -197,6 +328,10 @@ abstract final class _LunaMemoryBridge {
       ),
       updatedAtMs: before.updatedAtMs + 1,
       totalTurnsIngested: before.totalTurnsIngested,
+      manualImpression: summary != null ? true : before.manualImpression,
+      impressionSources: before.impressionSources,
+      dreamTopics: before.dreamTopics,
+      lastDreamAtMs: before.lastDreamAtMs,
     );
     _fallbackMemoryVaults[cardId] = updated;
     return _publishMemory(updated);
@@ -247,6 +382,13 @@ abstract final class _LunaMemoryBridge {
               : existing?.activation ?? MemoryActivation.active,
           createdAtMs: existing?.createdAtMs ?? now,
           updatedAtMs: now,
+          sourceScope: existing?.sourceScope ?? 'dm',
+          sourceGroupName: existing?.sourceGroupName,
+          origin: existing?.origin ?? 1,
+          evidenceCount: existing?.evidenceCount ?? 1,
+          evidenceOn: existing?.evidenceOn ?? _today,
+          sharedGroupCount: existing?.sharedGroupCount ?? 0,
+          previousContent: existing?.previousContent,
         ),
       ],
     );
@@ -322,6 +464,13 @@ abstract final class _LunaMemoryBridge {
       activation: activation,
       createdAtMs: entry.createdAtMs,
       updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      sourceScope: entry.sourceScope,
+      sourceGroupName: entry.sourceGroupName,
+      origin: entry.origin,
+      evidenceCount: entry.evidenceCount,
+      evidenceOn: entry.evidenceOn,
+      sharedGroupCount: entry.sharedGroupCount,
+      previousContent: entry.previousContent,
     );
     return _saveFallbackMemory(cardId, entries: entries);
   }
@@ -404,6 +553,7 @@ abstract final class _LunaMemoryBridge {
 
   static Future<CharacterMemoryVaultDto> regenerateMemorySummary({
     required String cardId,
+    bool overwriteManualImpression = false,
   }) async {
     await LunaRustBridge.ensureInitialized();
     if (LunaRustBridge.hasMemoryStorage) {
@@ -416,6 +566,7 @@ abstract final class _LunaMemoryBridge {
             cardId: cardId,
             today: _today,
             requestId: request,
+            overwriteManualImpression: overwriteManualImpression,
           ),
         );
       } finally {

@@ -309,6 +309,7 @@ class _LunaChatScreenState extends State<LunaChatScreen>
       LunaGlassPageRoute<void>(
         builder: (_) => RoleSettingsScreen(
           cardId: widget.cardId,
+          conversationId: widget.engine.conversationForCard(widget.cardId)?.id,
           onClearChat: () async {
             await widget.engine.clearRoleChat(widget.cardId);
             if (mounted) {

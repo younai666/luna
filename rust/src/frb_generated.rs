@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1005271958;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -779968277;
 
 // Section: executor
 
@@ -1399,6 +1399,43 @@ fn wire__crate__api__character_memory__count_character_memory_entries_impl(
         },
     )
 }
+fn wire__crate__api__character_memory__count_character_memory_summary_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "count_character_memory_summary",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_card_id = <String>::sse_decode(&mut deserializer);
+            let api_today = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::character_memory::count_character_memory_summary(
+                        api_card_id,
+                        api_today,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__group_chat__create_chat_group_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1571,6 +1608,80 @@ fn wire__crate__api__character_memory__delete_conversation_memory_history_impl(
                             api_conversation_id,
                             api_card_id,
                         )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__character_memory__delete_group_lore_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_group_lore",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_group_id = <String>::sse_decode(&mut deserializer);
+            let api_lore_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::character_memory::delete_group_lore(api_group_id, api_lore_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__character_memory__delete_group_relation_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_group_relation",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_group_id = <String>::sse_decode(&mut deserializer);
+            let api_from_card_id = <String>::sse_decode(&mut deserializer);
+            let api_to_card_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::character_memory::delete_group_relation(
+                        api_group_id,
+                        api_from_card_id,
+                        api_to_card_id,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -2962,6 +3073,39 @@ fn wire__crate__api__group_chat__load_chat_group_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::group_chat::load_chat_group(api_group_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__character_memory__load_group_memory_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "load_group_memory",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_group_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::character_memory::load_group_memory(api_group_id)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -4646,6 +4790,7 @@ fn wire__crate__api__character_memory__refresh_character_memory_summary_impl(
             let api_card_id = <String>::sse_decode(&mut deserializer);
             let api_today = <String>::sse_decode(&mut deserializer);
             let api_request_id = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_overwrite_manual_impression = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, String>(
@@ -4655,6 +4800,7 @@ fn wire__crate__api__character_memory__refresh_character_memory_summary_impl(
                                 api_card_id,
                                 api_today,
                                 api_request_id,
+                                api_overwrite_manual_impression,
                             )
                             .await?;
                         std::result::Result::Ok(output_ok)
@@ -4771,6 +4917,49 @@ fn wire__crate__api__reply_delivery__reply_reading_ms_impl(
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__character_memory__resolve_pending_review_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "resolve_pending_review",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_card_id = <String>::sse_decode(&mut deserializer);
+            let api_entry_id = <String>::sse_decode(&mut deserializer);
+            let api_accept = <bool>::sse_decode(&mut deserializer);
+            let api_edited_content = <Option<String>>::sse_decode(&mut deserializer);
+            let api_today = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::character_memory::resolve_pending_review(
+                        api_card_id,
+                        api_entry_id,
+                        api_accept,
+                        api_edited_content,
+                        api_today,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
         },
     )
 }
@@ -5184,6 +5373,49 @@ fn wire__crate__api__group_chat__search_group_messages_filtered_impl(
                         api_group_id,
                         api_query,
                         api_sender_card_id,
+                        api_limit,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__character_memory__search_private_chat_messages_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "search_private_chat_messages",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
+            let api_card_id = <String>::sse_decode(&mut deserializer);
+            let api_query = <String>::sse_decode(&mut deserializer);
+            let api_speaker_filter = <Option<String>>::sse_decode(&mut deserializer);
+            let api_limit = <u32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::character_memory::search_private_chat_messages(
+                        api_conversation_id,
+                        api_card_id,
+                        api_query,
+                        api_speaker_filter,
                         api_limit,
                     )?;
                     std::result::Result::Ok(output_ok)
@@ -6588,6 +6820,12 @@ impl SseDecode for crate::api::character_memory::CharacterMemoryVaultDto {
             );
         let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
         let mut var_totalTurnsIngested = <u32>::sse_decode(deserializer);
+        let mut var_manualImpression = <bool>::sse_decode(deserializer);
+        let mut var_impressionSources =
+            <Vec<crate::api::character_memory::PortraitSourceDto>>::sse_decode(deserializer);
+        let mut var_dreamTopics =
+            <Vec<crate::api::character_memory::DreamTopicDto>>::sse_decode(deserializer);
+        let mut var_lastDreamAtMs = <i64>::sse_decode(deserializer);
         return crate::api::character_memory::CharacterMemoryVaultDto {
             card_id: var_cardId,
             card_name: var_cardName,
@@ -6597,6 +6835,10 @@ impl SseDecode for crate::api::character_memory::CharacterMemoryVaultDto {
             recent_background: var_recentBackground,
             updated_at_ms: var_updatedAtMs,
             total_turns_ingested: var_totalTurnsIngested,
+            manual_impression: var_manualImpression,
+            impression_sources: var_impressionSources,
+            dream_topics: var_dreamTopics,
+            last_dream_at_ms: var_lastDreamAtMs,
         };
     }
 }
@@ -6829,6 +7071,26 @@ impl SseDecode for crate::api::proactive::DetachedJobStatusDto {
     }
 }
 
+impl SseDecode for crate::api::character_memory::DreamTopicDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_slug = <String>::sse_decode(deserializer);
+        let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_summary = <String>::sse_decode(deserializer);
+        let mut var_body = <String>::sse_decode(deserializer);
+        let mut var_sourceCount = <u32>::sse_decode(deserializer);
+        let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
+        return crate::api::character_memory::DreamTopicDto {
+            slug: var_slug,
+            title: var_title,
+            summary: var_summary,
+            body: var_body,
+            source_count: var_sourceCount,
+            updated_at_ms: var_updatedAtMs,
+        };
+    }
+}
+
 impl SseDecode for crate::api::provider_config::EndpointValidationDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6918,6 +7180,20 @@ impl SseDecode for crate::api::group_chat::GroupDetailsDto {
     }
 }
 
+impl SseDecode for crate::api::character_memory::GroupLoreDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_loreId = <String>::sse_decode(deserializer);
+        let mut var_content = <String>::sse_decode(deserializer);
+        let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
+        return crate::api::character_memory::GroupLoreDto {
+            lore_id: var_loreId,
+            content: var_content,
+            updated_at_ms: var_updatedAtMs,
+        };
+    }
+}
+
 impl SseDecode for crate::api::group_chat::GroupMemberDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6946,6 +7222,25 @@ impl SseDecode for crate::api::group_chat::GroupMemberInput {
             card_id: var_cardId,
             nickname: var_nickname,
             role_summary: var_roleSummary,
+        };
+    }
+}
+
+impl SseDecode for crate::api::character_memory::GroupMemoryVaultDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_groupId = <String>::sse_decode(deserializer);
+        let mut var_lore =
+            <Vec<crate::api::character_memory::GroupLoreDto>>::sse_decode(deserializer);
+        let mut var_relations =
+            <Vec<crate::api::character_memory::GroupRelationDto>>::sse_decode(deserializer);
+        let mut var_sharedNotes =
+            <Vec<crate::api::character_memory::GroupSharedNoteDto>>::sse_decode(deserializer);
+        return crate::api::character_memory::GroupMemoryVaultDto {
+            group_id: var_groupId,
+            lore: var_lore,
+            relations: var_relations,
+            shared_notes: var_sharedNotes,
         };
     }
 }
@@ -7081,6 +7376,26 @@ impl SseDecode for crate::api::group_chat::GroupReactionDto {
     }
 }
 
+impl SseDecode for crate::api::character_memory::GroupRelationDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_fromCardId = <String>::sse_decode(deserializer);
+        let mut var_fromName = <String>::sse_decode(deserializer);
+        let mut var_toCardId = <String>::sse_decode(deserializer);
+        let mut var_toName = <String>::sse_decode(deserializer);
+        let mut var_impression = <String>::sse_decode(deserializer);
+        let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
+        return crate::api::character_memory::GroupRelationDto {
+            from_card_id: var_fromCardId,
+            from_name: var_fromName,
+            to_card_id: var_toCardId,
+            to_name: var_toName,
+            impression: var_impression,
+            updated_at_ms: var_updatedAtMs,
+        };
+    }
+}
+
 impl SseDecode for crate::api::group_chat::GroupReplyImageDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7149,6 +7464,24 @@ impl SseDecode for crate::api::group_chat::GroupScheduledTurnDto {
         return crate::api::group_chat::GroupScheduledTurnDto {
             plan: var_plan,
             user_message: var_userMessage,
+        };
+    }
+}
+
+impl SseDecode for crate::api::character_memory::GroupSharedNoteDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_cardId = <String>::sse_decode(deserializer);
+        let mut var_cardName = <String>::sse_decode(deserializer);
+        let mut var_noteId = <String>::sse_decode(deserializer);
+        let mut var_summary = <String>::sse_decode(deserializer);
+        let mut var_evidenceOn = <String>::sse_decode(deserializer);
+        return crate::api::character_memory::GroupSharedNoteDto {
+            card_id: var_cardId,
+            card_name: var_cardName,
+            note_id: var_noteId,
+            summary: var_summary,
+            evidence_on: var_evidenceOn,
         };
     }
 }
@@ -7504,6 +7837,34 @@ impl SseDecode for Vec<crate::api::proactive::DetachedJobStatusDto> {
     }
 }
 
+impl SseDecode for Vec<crate::api::character_memory::DreamTopicDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::character_memory::DreamTopicDto>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::character_memory::GroupLoreDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::character_memory::GroupLoreDto>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::group_chat::GroupMemberDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7569,6 +7930,30 @@ impl SseDecode for Vec<crate::api::group_chat::GroupReactionDto> {
             ans_.push(<crate::api::group_chat::GroupReactionDto>::sse_decode(
                 deserializer,
             ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::character_memory::GroupRelationDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::character_memory::GroupRelationDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::character_memory::GroupSharedNoteDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::character_memory::GroupSharedNoteDto>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -7734,6 +8119,18 @@ impl SseDecode for Vec<crate::api::character_memory::PortableMemory> {
     }
 }
 
+impl SseDecode for Vec<crate::api::character_memory::PortraitSourceDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::character_memory::PortraitSourceDto>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7851,6 +8248,20 @@ impl SseDecode for Vec<crate::api::private_chat::PrivateChatPhotoDto> {
             ans_.push(<crate::api::private_chat::PrivateChatPhotoDto>::sse_decode(
                 deserializer,
             ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::character_memory::PrivateChatSearchHitDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::character_memory::PrivateChatSearchHitDto>::sse_decode(deserializer),
+            );
         }
         return ans_;
     }
@@ -8138,6 +8549,13 @@ impl SseDecode for crate::api::character_memory::MemoryEntryDto {
         let mut var_pendingReview = <bool>::sse_decode(deserializer);
         let mut var_createdAtMs = <i64>::sse_decode(deserializer);
         let mut var_updatedAtMs = <i64>::sse_decode(deserializer);
+        let mut var_sourceScope = <String>::sse_decode(deserializer);
+        let mut var_sourceGroupName = <Option<String>>::sse_decode(deserializer);
+        let mut var_origin = <u8>::sse_decode(deserializer);
+        let mut var_evidenceCount = <u32>::sse_decode(deserializer);
+        let mut var_evidenceOn = <String>::sse_decode(deserializer);
+        let mut var_sharedGroupCount = <u32>::sse_decode(deserializer);
+        let mut var_previousContent = <Option<String>>::sse_decode(deserializer);
         return crate::api::character_memory::MemoryEntryDto {
             id: var_id,
             content: var_content,
@@ -8149,6 +8567,13 @@ impl SseDecode for crate::api::character_memory::MemoryEntryDto {
             pending_review: var_pendingReview,
             created_at_ms: var_createdAtMs,
             updated_at_ms: var_updatedAtMs,
+            source_scope: var_sourceScope,
+            source_group_name: var_sourceGroupName,
+            origin: var_origin,
+            evidence_count: var_evidenceCount,
+            evidence_on: var_evidenceOn,
+            shared_group_count: var_sharedGroupCount,
+            previous_content: var_previousContent,
         };
     }
 }
@@ -8165,6 +8590,8 @@ impl SseDecode for crate::api::character_memory::MemoryHistoryMessageDto {
         let mut var_localDate = <String>::sse_decode(deserializer);
         let mut var_localMinute = <Option<u32>>::sse_decode(deserializer);
         let mut var_stickerSha256 = <Option<String>>::sse_decode(deserializer);
+        let mut var_replyToMessageId = <Option<String>>::sse_decode(deserializer);
+        let mut var_callId = <Option<String>>::sse_decode(deserializer);
         return crate::api::character_memory::MemoryHistoryMessageDto {
             id: var_id,
             is_user: var_isUser,
@@ -8175,6 +8602,8 @@ impl SseDecode for crate::api::character_memory::MemoryHistoryMessageDto {
             local_date: var_localDate,
             local_minute: var_localMinute,
             sticker_sha256: var_stickerSha256,
+            reply_to_message_id: var_replyToMessageId,
+            call_id: var_callId,
         };
     }
 }
@@ -8229,6 +8658,18 @@ impl SseDecode for crate::api::character_memory::MemoryPreview {
         return crate::api::character_memory::MemoryPreview {
             entries: var_entries,
             skipped: var_skipped,
+        };
+    }
+}
+
+impl SseDecode for crate::api::character_memory::MemoryVaultCountDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_visibleCount = <u32>::sse_decode(deserializer);
+        let mut var_pendingReviewCount = <u32>::sse_decode(deserializer);
+        return crate::api::character_memory::MemoryVaultCountDto {
+            visible_count: var_visibleCount,
+            pending_review_count: var_pendingReviewCount,
         };
     }
 }
@@ -8919,6 +9360,20 @@ impl SseDecode for crate::api::character_memory::PortableMemory {
     }
 }
 
+impl SseDecode for crate::api::character_memory::PortraitSourceDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_noteId = <String>::sse_decode(deserializer);
+        let mut var_content = <String>::sse_decode(deserializer);
+        let mut var_faded = <bool>::sse_decode(deserializer);
+        return crate::api::character_memory::PortraitSourceDto {
+            note_id: var_noteId,
+            content: var_content,
+            faded: var_faded,
+        };
+    }
+}
+
 impl SseDecode for crate::api::private_chat::PrivateChatBatchDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -9179,6 +9634,28 @@ impl SseDecode for crate::api::private_chat::PrivateChatReplyState {
             0 => crate::api::private_chat::PrivateChatReplyState::Pending,
             1 => crate::api::private_chat::PrivateChatReplyState::Failed,
             _ => unreachable!("Invalid variant for PrivateChatReplyState: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::character_memory::PrivateChatSearchHitDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_conversationId = <String>::sse_decode(deserializer);
+        let mut var_messageId = <String>::sse_decode(deserializer);
+        let mut var_position = <u32>::sse_decode(deserializer);
+        let mut var_isUser = <bool>::sse_decode(deserializer);
+        let mut var_content = <String>::sse_decode(deserializer);
+        let mut var_sentAtMs = <i64>::sse_decode(deserializer);
+        let mut var_localDate = <String>::sse_decode(deserializer);
+        return crate::api::character_memory::PrivateChatSearchHitDto {
+            conversation_id: var_conversationId,
+            message_id: var_messageId,
+            position: var_position,
+            is_user: var_isUser,
+            content: var_content,
+            sent_at_ms: var_sentAtMs,
+            local_date: var_localDate,
         };
     }
 }
@@ -9864,553 +10341,589 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        34 => {
+        34 => wire__crate__api__character_memory__count_character_memory_summary_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        35 => {
             wire__crate__api__group_chat__create_chat_group_impl(port, ptr, rust_vec_len, data_len)
         }
-        36 => wire__crate__api__provider_config__delete_character_card_impl(
+        37 => wire__crate__api__provider_config__delete_character_card_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => {
+        38 => {
             wire__crate__api__group_chat__delete_chat_group_impl(port, ptr, rust_vec_len, data_len)
         }
-        38 => wire__crate__api__character_memory__delete_conversation_memory_history_impl(
+        39 => wire__crate__api__character_memory__delete_conversation_memory_history_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        39 => wire__crate__api__character_memory__delete_memory_entry_impl(
+        40 => wire__crate__api__character_memory__delete_group_lore_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        40 => {
+        41 => wire__crate__api__character_memory__delete_group_relation_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        42 => wire__crate__api__character_memory__delete_memory_entry_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        43 => {
             wire__crate__api__moments__delete_moment_comment_impl(port, ptr, rust_vec_len, data_len)
         }
-        41 => wire__crate__api__character_memory__delete_recent_memory_background_impl(
+        44 => wire__crate__api__character_memory__delete_recent_memory_background_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        42 => wire__crate__api__stickers__delete_stickers_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__group_chat__deliver_group_reply_impl(
+        45 => wire__crate__api__stickers__delete_stickers_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__group_chat__deliver_group_reply_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        44 => wire__crate__api__app_update__download_luna_update_impl(
+        47 => wire__crate__api__app_update__download_luna_update_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        46 => wire__crate__api__provider_config__export_character_cards_impl(
+        49 => wire__crate__api__provider_config__export_character_cards_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        47 => wire__crate__api__character_memory__export_memories_impl(
+        50 => wire__crate__api__character_memory__export_memories_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        48 => wire__crate__api__provider_config__fetch_image_models_impl(
+        51 => wire__crate__api__provider_config__fetch_image_models_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        49 => wire__crate__api__provider_config__fetch_remote_models_impl(
+        52 => wire__crate__api__provider_config__fetch_remote_models_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        50 => wire__crate__api__provider_config__finish_pending_character_deletions_impl(
+        53 => wire__crate__api__provider_config__finish_pending_character_deletions_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        51 => wire__crate__api__provider_config__generate_character_persona_draft_impl(
+        54 => wire__crate__api__provider_config__generate_character_persona_draft_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        52 => wire__crate__api__provider_config__generate_character_scene_draft_impl(
+        55 => wire__crate__api__provider_config__generate_character_scene_draft_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        53 => wire__crate__api__group_chat__generate_group_reply_impl(
+        56 => wire__crate__api__group_chat__generate_group_reply_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        54 => wire__crate__api__image_generation__generate_luna_image_impl(
+        57 => wire__crate__api__image_generation__generate_luna_image_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        55 => wire__crate__api__image_generation__generate_luna_image_cancellable_impl(
+        58 => wire__crate__api__image_generation__generate_luna_image_cancellable_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        56 => wire__crate__api__group_chat__get_user_gender_impl(port, ptr, rust_vec_len, data_len),
-        57 => {
+        59 => wire__crate__api__group_chat__get_user_gender_impl(port, ptr, rust_vec_len, data_len),
+        60 => {
             wire__crate__api__group_chat__get_user_nickname_impl(port, ptr, rust_vec_len, data_len)
         }
-        58 => wire__crate__api__provider_config__image_api_protocol_default_impl(
+        61 => wire__crate__api__provider_config__image_api_protocol_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        59 => wire__crate__api__provider_config__image_quality_default_impl(
+        62 => wire__crate__api__provider_config__image_quality_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        60 => wire__crate__api__provider_config__import_character_cards_impl(
+        63 => wire__crate__api__provider_config__import_character_cards_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        61 => wire__crate__api__character_memory__import_memories_impl(
+        64 => wire__crate__api__character_memory__import_memories_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        62 => wire__crate__api__luna_core__init_app_impl(port, ptr, rust_vec_len, data_len),
-        63 => {
+        65 => wire__crate__api__luna_core__init_app_impl(port, ptr, rust_vec_len, data_len),
+        66 => {
             wire__crate__api__provider_config__init_storage_impl(port, ptr, rust_vec_len, data_len)
         }
-        64 => {
+        67 => {
             wire__crate__api__moments__invite_moment_author_impl(port, ptr, rust_vec_len, data_len)
         }
-        65 => wire__crate__api__proactive__list_active_detached_jobs_impl(
+        68 => wire__crate__api__proactive__list_active_detached_jobs_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        66 => {
+        69 => {
             wire__crate__api__group_chat__list_chat_groups_impl(port, ptr, rust_vec_len, data_len)
         }
-        67 => wire__crate__api__group_chat__list_group_messages_impl(
+        70 => wire__crate__api__group_chat__list_group_messages_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        68 => wire__crate__api__proactive__list_pending_inbox_events_impl(
+        71 => wire__crate__api__proactive__list_pending_inbox_events_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        69 => wire__crate__api__proactive__list_proactive_group_configs_impl(
+        72 => wire__crate__api__proactive__list_proactive_group_configs_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        70 => wire__crate__api__proactive__list_proactive_role_configs_impl(
+        73 => wire__crate__api__proactive__list_proactive_role_configs_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        71 => wire__crate__api__stickers__list_stickers_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__group_chat__load_active_group_plan_impl(
+        74 => wire__crate__api__stickers__list_stickers_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__group_chat__load_active_group_plan_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        74 => wire__crate__api__character_memory__load_character_memory_impl(
+        77 => wire__crate__api__character_memory__load_character_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        75 => wire__crate__api__group_chat__load_chat_group_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__group_chat__load_group_messages_by_id_impl(
+        78 => wire__crate__api__group_chat__load_chat_group_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__character_memory__load_group_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        77 => {
+        80 => wire__crate__api__group_chat__load_group_messages_by_id_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        81 => {
             wire__crate__api__group_chat__load_group_unread_impl(port, ptr, rust_vec_len, data_len)
         }
-        79 => wire__crate__api__proactive__load_live_character_state_impl(
+        83 => wire__crate__api__proactive__load_live_character_state_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        81 => wire__crate__api__group_chat__load_pending_group_trigger_impl(
+        85 => wire__crate__api__group_chat__load_pending_group_trigger_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        83 => wire__crate__api__proactive__load_proactive_group_config_impl(
+        87 => wire__crate__api__proactive__load_proactive_group_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        87 => wire__crate__api__character_memory__memory_batches_impl(
+        91 => wire__crate__api__character_memory__memory_batches_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        88 => wire__crate__api__character_memory__memory_checkpoint_dto_default_impl(
+        92 => wire__crate__api__character_memory__memory_checkpoint_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        89 => wire__crate__api__character_memory__memory_detail_impl(
+        93 => wire__crate__api__character_memory__memory_detail_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        90 => wire__crate__api__character_memory__memory_maintenance_dto_default_impl(
+        94 => wire__crate__api__character_memory__memory_maintenance_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        91 => wire__crate__api__moments__moment_draft_impl(port, ptr, rust_vec_len, data_len),
-        92 => wire__crate__api__moments__moment_photo_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__api__moments__moments_before_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__stickers__move_stickers_to_front_impl(
+        95 => wire__crate__api__moments__moment_draft_impl(port, ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__moments__moment_photo_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__moments__moments_before_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__stickers__move_stickers_to_front_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        95 => wire__crate__api__moments__mute_moment_author_impl(port, ptr, rust_vec_len, data_len),
-        96 => {
+        99 => wire__crate__api__moments__mute_moment_author_impl(port, ptr, rust_vec_len, data_len),
+        100 => {
             wire__crate__api__moments__muted_moment_authors_impl(port, ptr, rust_vec_len, data_len)
         }
-        97 => wire__crate__api__group_chat__next_group_mention_speaker_impl(
+        101 => wire__crate__api__group_chat__next_group_mention_speaker_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        100 => wire__crate__api__character_memory__observe_conversation_memory_impl(
+        104 => wire__crate__api__character_memory__observe_conversation_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        101 => wire__crate__api__group_chat__observe_group_memory_impl(
+        105 => wire__crate__api__group_chat__observe_group_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        102 => wire__crate__api__private_chat__open_private_chat_database_impl(
+        106 => wire__crate__api__private_chat__open_private_chat_database_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        103 => {
+        107 => {
             wire__crate__api__group_chat__pat_group_member_impl(port, ptr, rust_vec_len, data_len)
         }
-        105 => wire__crate__api__provider_config__persona_config_dto_default_impl(
+        109 => wire__crate__api__provider_config__persona_config_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        107 => wire__crate__api__group_chat__prepare_group_followup_impl(
+        111 => wire__crate__api__group_chat__prepare_group_followup_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        108 => wire__crate__api__group_chat__prepare_group_reply_impl(
+        112 => wire__crate__api__group_chat__prepare_group_reply_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        109 => {
+        113 => {
             wire__crate__api__backup__prepare_local_backup_impl(port, ptr, rust_vec_len, data_len)
         }
-        110 => wire__crate__api__provider_config__preview_character_card_import_impl(
+        114 => wire__crate__api__provider_config__preview_character_card_import_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        111 => wire__crate__api__character_memory__preview_memories_impl(
+        115 => wire__crate__api__character_memory__preview_memories_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        112 => wire__crate__api__moments__publish_moment_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__character_memory__read_memory_checkpoint_impl(
+        116 => wire__crate__api__moments__publish_moment_impl(port, ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__character_memory__read_memory_checkpoint_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        114 => wire__crate__api__chat_completion__call__realtime_call_context_impl(
+        118 => wire__crate__api__chat_completion__call__realtime_call_context_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        115 => wire__crate__api__provider_config__reasoning_effort_default_impl(
+        119 => wire__crate__api__provider_config__reasoning_effort_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        116 => wire__crate__api__character_memory__reconcile_memory_history_impl(
+        120 => wire__crate__api__character_memory__reconcile_memory_history_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        117 => wire__crate__api__proactive__record_group_proactive_activity_impl(
+        121 => wire__crate__api__proactive__record_group_proactive_activity_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        118 => wire__crate__api__stickers__record_sticker_delivery_impl(
+        122 => wire__crate__api__stickers__record_sticker_delivery_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        119 => wire__crate__api__proactive__record_user_message_activity_impl(
+        123 => wire__crate__api__proactive__record_user_message_activity_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        120 => wire__crate__api__character_memory__reflect_character_memory_impl(
+        124 => wire__crate__api__character_memory__reflect_character_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        121 => wire__crate__api__character_memory__refresh_character_memory_summary_impl(
+        125 => wire__crate__api__character_memory__refresh_character_memory_summary_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        122 => wire__crate__api__group_chat__remove_chat_group_members_with_event_impl(
+        126 => wire__crate__api__group_chat__remove_chat_group_members_with_event_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        123 => wire__crate__api__reply_delivery__reply_attention_default_impl(
+        127 => wire__crate__api__reply_delivery__reply_attention_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        125 => wire__crate__api__provider_config__role_chat_background_dto_default_impl(
+        129 => wire__crate__api__character_memory__resolve_pending_review_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        126 => wire__crate__api__provider_config__save_appearance_config_impl(
+        130 => wire__crate__api__provider_config__role_chat_background_dto_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        127 => wire__crate__api__provider_config__save_character_card_impl(
+        131 => wire__crate__api__provider_config__save_appearance_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        128 => wire__crate__api__provider_config__save_image_provider_config_impl(
+        132 => wire__crate__api__provider_config__save_character_card_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        129 => wire__crate__api__moments__save_moment_draft_impl(port, ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__provider_config__save_provider_config_impl(
+        133 => wire__crate__api__provider_config__save_image_provider_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        131 => wire__crate__api__provider_config__save_role_chat_background_impl(
+        134 => wire__crate__api__moments__save_moment_draft_impl(port, ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__provider_config__save_provider_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        132 => wire__crate__api__stickers__schedule_ai_sticker_tagging_impl(
+        136 => wire__crate__api__provider_config__save_role_chat_background_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        133 => wire__crate__api__group_chat__schedule_group_turn_impl(
+        137 => wire__crate__api__stickers__schedule_ai_sticker_tagging_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        134 => wire__crate__api__group_chat__search_group_messages_filtered_impl(
+        138 => wire__crate__api__group_chat__schedule_group_turn_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        135 => wire__crate__api__provider_config__select_active_character_card_impl(
+        139 => wire__crate__api__group_chat__search_group_messages_filtered_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        136 => wire__crate__api__chat_completion__send_chat_completion_impl(
+        140 => wire__crate__api__character_memory__search_private_chat_messages_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        137 => wire__crate__api__proactive__set_group_proactive_enabled_impl(
+        141 => wire__crate__api__provider_config__select_active_character_card_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        138 => wire__crate__api__group_chat__set_group_user_nickname_impl(
+        142 => wire__crate__api__chat_completion__send_chat_completion_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        139 => wire__crate__api__character_memory__set_memory_audience_impl(
+        143 => wire__crate__api__proactive__set_group_proactive_enabled_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        140 => wire__crate__api__character_memory__set_memory_entry_archived_impl(
+        144 => wire__crate__api__group_chat__set_group_user_nickname_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        141 => wire__crate__api__proactive__set_role_proactive_enabled_impl(
+        145 => wire__crate__api__character_memory__set_memory_audience_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        142 => wire__crate__api__proactive__set_role_quiet_impl(port, ptr, rust_vec_len, data_len),
-        144 => {
+        146 => wire__crate__api__character_memory__set_memory_entry_archived_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        147 => wire__crate__api__proactive__set_role_proactive_enabled_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        148 => wire__crate__api__proactive__set_role_quiet_impl(port, ptr, rust_vec_len, data_len),
+        150 => {
             wire__crate__api__group_chat__set_user_gender_impl(port, ptr, rust_vec_len, data_len)
         }
-        145 => {
+        151 => {
             wire__crate__api__group_chat__set_user_nickname_impl(port, ptr, rust_vec_len, data_len)
         }
-        146 => wire__crate__api__voice__set_voice_available_impl(port, ptr, rust_vec_len, data_len),
-        148 => {
+        152 => wire__crate__api__voice__set_voice_available_impl(port, ptr, rust_vec_len, data_len),
+        154 => {
             wire__crate__api__stickers__sticker_descriptions_impl(port, ptr, rust_vec_len, data_len)
         }
-        149 => wire__crate__api__character_memory__sync_conversation_memory_history_impl(
+        155 => wire__crate__api__character_memory__sync_conversation_memory_history_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        150 => wire__crate__api__character_memory__sync_memory_retractions_impl(
+        156 => wire__crate__api__character_memory__sync_memory_retractions_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        151 => wire__crate__api__voice__synthesize_voice_impl(port, ptr, rust_vec_len, data_len),
-        152 => wire__crate__api__provider_config__test_image_provider_connection_impl(
+        157 => wire__crate__api__voice__synthesize_voice_impl(port, ptr, rust_vec_len, data_len),
+        158 => wire__crate__api__provider_config__test_image_provider_connection_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        153 => wire__crate__api__provider_config__test_provider_connection_impl(
+        159 => wire__crate__api__provider_config__test_provider_connection_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        154 => wire__crate__api__character_memory__toggle_memory_entry_pin_impl(
+        160 => wire__crate__api__character_memory__toggle_memory_entry_pin_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        155 => wire__crate__api__voice__transcribe_voice_impl(port, ptr, rust_vec_len, data_len),
-        156 => wire__crate__api__character_memory__undo_memory_batch_impl(
+        161 => wire__crate__api__voice__transcribe_voice_impl(port, ptr, rust_vec_len, data_len),
+        162 => wire__crate__api__character_memory__undo_memory_batch_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        157 => wire__crate__api__character_memory__update_character_memory_summary_impl(
+        163 => wire__crate__api__character_memory__update_character_memory_summary_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        158 => {
+        164 => {
             wire__crate__api__group_chat__update_chat_group_impl(port, ptr, rust_vec_len, data_len)
         }
-        159 => wire__crate__api__group_chat__update_chat_group_with_event_impl(
+        165 => wire__crate__api__group_chat__update_chat_group_with_event_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        160 => wire__crate__api__chat_completion__call__voice_call_reply_impl(
+        166 => wire__crate__api__chat_completion__call__voice_call_reply_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        161 => wire__crate__api__voice__voice_models_impl(port, ptr, rust_vec_len, data_len),
+        167 => wire__crate__api__voice__voice_models_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10434,64 +10947,64 @@ fn pde_ffi_dispatcher_sync_impl(
             data_len,
         ),
         22 => wire__crate__api__luna_core__cancel_luna_request_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__provider_config__default_base_url_for_protocol_impl(
+        36 => wire__crate__api__provider_config__default_base_url_for_protocol_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        45 => wire__crate__api__luna_core__engine_status_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__provider_config__load_appearance_config_impl(
+        48 => wire__crate__api__luna_core__engine_status_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__provider_config__load_appearance_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        78 => wire__crate__api__provider_config__load_image_provider_config_impl(
+        82 => wire__crate__api__provider_config__load_image_provider_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        80 => {
+        84 => {
             wire__crate__api__provider_config__load_model_key_slot_impl(ptr, rust_vec_len, data_len)
         }
-        82 => wire__crate__api__provider_config__load_persona_library_impl(
+        86 => wire__crate__api__provider_config__load_persona_library_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        84 => wire__crate__api__provider_config__load_provider_config_impl(
+        88 => wire__crate__api__provider_config__load_provider_config_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        85 => wire__crate__api__provider_config__load_role_chat_backgrounds_impl(
+        89 => wire__crate__api__provider_config__load_role_chat_backgrounds_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        86 => {
+        90 => {
             wire__crate__api__luna_core__luna_request_process_id_impl(ptr, rust_vec_len, data_len)
         }
-        98 => wire__crate__api__provider_config__normalize_and_validate_endpoint_impl(
+        102 => wire__crate__api__provider_config__normalize_and_validate_endpoint_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        99 => wire__crate__api__provider_config__normalize_and_validate_image_endpoint_impl(
+        103 => wire__crate__api__provider_config__normalize_and_validate_image_endpoint_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        104 => wire__crate__api__app_update__pause_luna_download_impl(ptr, rust_vec_len, data_len),
-        106 => {
+        108 => wire__crate__api__app_update__pause_luna_download_impl(ptr, rust_vec_len, data_len),
+        110 => {
             wire__crate__api__reply_delivery__plan_reply_delivery_impl(ptr, rust_vec_len, data_len)
         }
-        124 => wire__crate__api__reply_delivery__reply_reading_ms_impl(ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__provider_config__set_runtime_model_keys_impl(
+        128 => wire__crate__api__reply_delivery__reply_reading_ms_impl(ptr, rust_vec_len, data_len),
+        149 => wire__crate__api__provider_config__set_runtime_model_keys_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        147 => wire__crate__api__luna_core__start_luna_request_impl(ptr, rust_vec_len, data_len),
+        153 => wire__crate__api__luna_core__start_luna_request_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10761,6 +11274,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::character_memory::CharacterMe
             self.recent_background.into_into_dart().into_dart(),
             self.updated_at_ms.into_into_dart().into_dart(),
             self.total_turns_ingested.into_into_dart().into_dart(),
+            self.manual_impression.into_into_dart().into_dart(),
+            self.impression_sources.into_into_dart().into_dart(),
+            self.dream_topics.into_into_dart().into_dart(),
+            self.last_dream_at_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11019,6 +11536,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::proactive::DetachedJobStatusD
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::DreamTopicDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.slug.into_into_dart().into_dart(),
+            self.title.into_into_dart().into_dart(),
+            self.summary.into_into_dart().into_dart(),
+            self.body.into_into_dart().into_dart(),
+            self.source_count.into_into_dart().into_dart(),
+            self.updated_at_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::DreamTopicDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::DreamTopicDto>
+    for crate::api::character_memory::DreamTopicDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::DreamTopicDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::provider_config::EndpointValidationDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -11119,6 +11661,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::group_chat::GroupDetailsDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::GroupLoreDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.lore_id.into_into_dart().into_dart(),
+            self.content.into_into_dart().into_dart(),
+            self.updated_at_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::GroupLoreDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::GroupLoreDto>
+    for crate::api::character_memory::GroupLoreDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::GroupLoreDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::group_chat::GroupMemberDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -11161,6 +11725,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::group_chat::GroupMemberInput>
     for crate::api::group_chat::GroupMemberInput
 {
     fn into_into_dart(self) -> crate::api::group_chat::GroupMemberInput {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::GroupMemoryVaultDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.group_id.into_into_dart().into_dart(),
+            self.lore.into_into_dart().into_dart(),
+            self.relations.into_into_dart().into_dart(),
+            self.shared_notes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::GroupMemoryVaultDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::GroupMemoryVaultDto>
+    for crate::api::character_memory::GroupMemoryVaultDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::GroupMemoryVaultDto {
         self
     }
 }
@@ -11301,6 +11888,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::group_chat::GroupReactionDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::GroupRelationDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.from_card_id.into_into_dart().into_dart(),
+            self.from_name.into_into_dart().into_dart(),
+            self.to_card_id.into_into_dart().into_dart(),
+            self.to_name.into_into_dart().into_dart(),
+            self.impression.into_into_dart().into_dart(),
+            self.updated_at_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::GroupRelationDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::GroupRelationDto>
+    for crate::api::character_memory::GroupRelationDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::GroupRelationDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::group_chat::GroupReplyImageDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -11407,6 +12019,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::group_chat::GroupScheduledTur
     for crate::api::group_chat::GroupScheduledTurnDto
 {
     fn into_into_dart(self) -> crate::api::group_chat::GroupScheduledTurnDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::GroupSharedNoteDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.card_id.into_into_dart().into_dart(),
+            self.card_name.into_into_dart().into_dart(),
+            self.note_id.into_into_dart().into_dart(),
+            self.summary.into_into_dart().into_dart(),
+            self.evidence_on.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::GroupSharedNoteDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::GroupSharedNoteDto>
+    for crate::api::character_memory::GroupSharedNoteDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::GroupSharedNoteDto {
         self
     }
 }
@@ -11840,6 +12476,13 @@ impl flutter_rust_bridge::IntoDart for crate::api::character_memory::MemoryEntry
             self.pending_review.into_into_dart().into_dart(),
             self.created_at_ms.into_into_dart().into_dart(),
             self.updated_at_ms.into_into_dart().into_dart(),
+            self.source_scope.into_into_dart().into_dart(),
+            self.source_group_name.into_into_dart().into_dart(),
+            self.origin.into_into_dart().into_dart(),
+            self.evidence_count.into_into_dart().into_dart(),
+            self.evidence_on.into_into_dart().into_dart(),
+            self.shared_group_count.into_into_dart().into_dart(),
+            self.previous_content.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11868,6 +12511,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::character_memory::MemoryHisto
             self.local_date.into_into_dart().into_dart(),
             self.local_minute.into_into_dart().into_dart(),
             self.sticker_sha256.into_into_dart().into_dart(),
+            self.reply_to_message_id.into_into_dart().into_dart(),
+            self.call_id.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11951,6 +12596,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::MemoryPrevi
     for crate::api::character_memory::MemoryPreview
 {
     fn into_into_dart(self) -> crate::api::character_memory::MemoryPreview {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::MemoryVaultCountDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.visible_count.into_into_dart().into_dart(),
+            self.pending_review_count.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::MemoryVaultCountDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::MemoryVaultCountDto>
+    for crate::api::character_memory::MemoryVaultCountDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::MemoryVaultCountDto {
         self
     }
 }
@@ -12212,6 +12878,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::PortableMem
     for crate::api::character_memory::PortableMemory
 {
     fn into_into_dart(self) -> crate::api::character_memory::PortableMemory {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::PortraitSourceDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.note_id.into_into_dart().into_dart(),
+            self.content.into_into_dart().into_dart(),
+            self.faded.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::PortraitSourceDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::PortraitSourceDto>
+    for crate::api::character_memory::PortraitSourceDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::PortraitSourceDto {
         self
     }
 }
@@ -12546,6 +13234,32 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::private_chat::PrivateChatRepl
     for crate::api::private_chat::PrivateChatReplyState
 {
     fn into_into_dart(self) -> crate::api::private_chat::PrivateChatReplyState {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::character_memory::PrivateChatSearchHitDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.conversation_id.into_into_dart().into_dart(),
+            self.message_id.into_into_dart().into_dart(),
+            self.position.into_into_dart().into_dart(),
+            self.is_user.into_into_dart().into_dart(),
+            self.content.into_into_dart().into_dart(),
+            self.sent_at_ms.into_into_dart().into_dart(),
+            self.local_date.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::character_memory::PrivateChatSearchHitDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::character_memory::PrivateChatSearchHitDto>
+    for crate::api::character_memory::PrivateChatSearchHitDto
+{
+    fn into_into_dart(self) -> crate::api::character_memory::PrivateChatSearchHitDto {
         self
     }
 }
@@ -13412,6 +14126,16 @@ impl SseEncode for crate::api::character_memory::CharacterMemoryVaultDto {
         );
         <i64>::sse_encode(self.updated_at_ms, serializer);
         <u32>::sse_encode(self.total_turns_ingested, serializer);
+        <bool>::sse_encode(self.manual_impression, serializer);
+        <Vec<crate::api::character_memory::PortraitSourceDto>>::sse_encode(
+            self.impression_sources,
+            serializer,
+        );
+        <Vec<crate::api::character_memory::DreamTopicDto>>::sse_encode(
+            self.dream_topics,
+            serializer,
+        );
+        <i64>::sse_encode(self.last_dream_at_ms, serializer);
     }
 }
 
@@ -13571,6 +14295,18 @@ impl SseEncode for crate::api::proactive::DetachedJobStatusDto {
     }
 }
 
+impl SseEncode for crate::api::character_memory::DreamTopicDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.slug, serializer);
+        <String>::sse_encode(self.title, serializer);
+        <String>::sse_encode(self.summary, serializer);
+        <String>::sse_encode(self.body, serializer);
+        <u32>::sse_encode(self.source_count, serializer);
+        <i64>::sse_encode(self.updated_at_ms, serializer);
+    }
+}
+
 impl SseEncode for crate::api::provider_config::EndpointValidationDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13626,6 +14362,15 @@ impl SseEncode for crate::api::group_chat::GroupDetailsDto {
     }
 }
 
+impl SseEncode for crate::api::character_memory::GroupLoreDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.lore_id, serializer);
+        <String>::sse_encode(self.content, serializer);
+        <i64>::sse_encode(self.updated_at_ms, serializer);
+    }
+}
+
 impl SseEncode for crate::api::group_chat::GroupMemberDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13643,6 +14388,22 @@ impl SseEncode for crate::api::group_chat::GroupMemberInput {
         <String>::sse_encode(self.card_id, serializer);
         <String>::sse_encode(self.nickname, serializer);
         <String>::sse_encode(self.role_summary, serializer);
+    }
+}
+
+impl SseEncode for crate::api::character_memory::GroupMemoryVaultDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.group_id, serializer);
+        <Vec<crate::api::character_memory::GroupLoreDto>>::sse_encode(self.lore, serializer);
+        <Vec<crate::api::character_memory::GroupRelationDto>>::sse_encode(
+            self.relations,
+            serializer,
+        );
+        <Vec<crate::api::character_memory::GroupSharedNoteDto>>::sse_encode(
+            self.shared_notes,
+            serializer,
+        );
     }
 }
 
@@ -13723,6 +14484,18 @@ impl SseEncode for crate::api::group_chat::GroupReactionDto {
     }
 }
 
+impl SseEncode for crate::api::character_memory::GroupRelationDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.from_card_id, serializer);
+        <String>::sse_encode(self.from_name, serializer);
+        <String>::sse_encode(self.to_card_id, serializer);
+        <String>::sse_encode(self.to_name, serializer);
+        <String>::sse_encode(self.impression, serializer);
+        <i64>::sse_encode(self.updated_at_ms, serializer);
+    }
+}
+
 impl SseEncode for crate::api::group_chat::GroupReplyImageDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -13787,6 +14560,17 @@ impl SseEncode for crate::api::group_chat::GroupScheduledTurnDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::group_chat::GroupTurnPlanDto>::sse_encode(self.plan, serializer);
         <crate::api::group_chat::GroupMessageDto>::sse_encode(self.user_message, serializer);
+    }
+}
+
+impl SseEncode for crate::api::character_memory::GroupSharedNoteDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.card_id, serializer);
+        <String>::sse_encode(self.card_name, serializer);
+        <String>::sse_encode(self.note_id, serializer);
+        <String>::sse_encode(self.summary, serializer);
+        <String>::sse_encode(self.evidence_on, serializer);
     }
 }
 
@@ -14049,6 +14833,26 @@ impl SseEncode for Vec<crate::api::proactive::DetachedJobStatusDto> {
     }
 }
 
+impl SseEncode for Vec<crate::api::character_memory::DreamTopicDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::character_memory::DreamTopicDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::character_memory::GroupLoreDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::character_memory::GroupLoreDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::group_chat::GroupMemberDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14095,6 +14899,26 @@ impl SseEncode for Vec<crate::api::group_chat::GroupReactionDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::group_chat::GroupReactionDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::character_memory::GroupRelationDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::character_memory::GroupRelationDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::character_memory::GroupSharedNoteDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::character_memory::GroupSharedNoteDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -14219,6 +15043,16 @@ impl SseEncode for Vec<crate::api::character_memory::PortableMemory> {
     }
 }
 
+impl SseEncode for Vec<crate::api::character_memory::PortraitSourceDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::character_memory::PortraitSourceDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -14305,6 +15139,16 @@ impl SseEncode for Vec<crate::api::private_chat::PrivateChatPhotoDto> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::private_chat::PrivateChatPhotoDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::character_memory::PrivateChatSearchHitDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::character_memory::PrivateChatSearchHitDto>::sse_encode(item, serializer);
         }
     }
 }
@@ -14524,6 +15368,13 @@ impl SseEncode for crate::api::character_memory::MemoryEntryDto {
         <bool>::sse_encode(self.pending_review, serializer);
         <i64>::sse_encode(self.created_at_ms, serializer);
         <i64>::sse_encode(self.updated_at_ms, serializer);
+        <String>::sse_encode(self.source_scope, serializer);
+        <Option<String>>::sse_encode(self.source_group_name, serializer);
+        <u8>::sse_encode(self.origin, serializer);
+        <u32>::sse_encode(self.evidence_count, serializer);
+        <String>::sse_encode(self.evidence_on, serializer);
+        <u32>::sse_encode(self.shared_group_count, serializer);
+        <Option<String>>::sse_encode(self.previous_content, serializer);
     }
 }
 
@@ -14539,6 +15390,8 @@ impl SseEncode for crate::api::character_memory::MemoryHistoryMessageDto {
         <String>::sse_encode(self.local_date, serializer);
         <Option<u32>>::sse_encode(self.local_minute, serializer);
         <Option<String>>::sse_encode(self.sticker_sha256, serializer);
+        <Option<String>>::sse_encode(self.reply_to_message_id, serializer);
+        <Option<String>>::sse_encode(self.call_id, serializer);
     }
 }
 
@@ -14574,6 +15427,14 @@ impl SseEncode for crate::api::character_memory::MemoryPreview {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<crate::api::character_memory::PortableMemory>>::sse_encode(self.entries, serializer);
         <u32>::sse_encode(self.skipped, serializer);
+    }
+}
+
+impl SseEncode for crate::api::character_memory::MemoryVaultCountDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.visible_count, serializer);
+        <u32>::sse_encode(self.pending_review_count, serializer);
     }
 }
 
@@ -15087,6 +15948,15 @@ impl SseEncode for crate::api::character_memory::PortableMemory {
     }
 }
 
+impl SseEncode for crate::api::character_memory::PortraitSourceDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.note_id, serializer);
+        <String>::sse_encode(self.content, serializer);
+        <bool>::sse_encode(self.faded, serializer);
+    }
+}
+
 impl SseEncode for crate::api::private_chat::PrivateChatBatchDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -15281,6 +16151,19 @@ impl SseEncode for crate::api::private_chat::PrivateChatReplyState {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::character_memory::PrivateChatSearchHitDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.conversation_id, serializer);
+        <String>::sse_encode(self.message_id, serializer);
+        <u32>::sse_encode(self.position, serializer);
+        <bool>::sse_encode(self.is_user, serializer);
+        <String>::sse_encode(self.content, serializer);
+        <i64>::sse_encode(self.sent_at_ms, serializer);
+        <String>::sse_encode(self.local_date, serializer);
     }
 }
 

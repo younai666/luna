@@ -1,5 +1,6 @@
-//! Plan only work that the automatic portrait pass would already have done.
-//! The durable pending flags, not a second copy of the conversation, are the queue.
+//! Plan only work that the automatic consolidation pass would already do.
+//! Strictly read-only: never generates daily plans or mutates presence.
+//! The durable pending flags, candidates, and 24h adaptive throttle govern scheduling.
 use crate::api::provider_config::CharacterCardDto;
 use crate::living_timeline::{group_wake_awake, group_wake_plan, resolve_local_clock};
 
@@ -15,11 +16,30 @@ impl Store {
         offset: i32,
     ) -> DbResult<Option<i64>> {
         let clock = resolve_local_clock(at, offset);
-        let Some(plan) = self.portrait(&card.id, &clock.local_date, true, false)? else {
+        // Check if an invalidated non-manual portrait needs $0 local cleanup immediately.
+        let needs_local_cleanup = self.read_with(|db| {
+            let row: Option<(bool, String)> = rusqlite::OptionalExtension::optional(
+                db.query_row(
+                    "SELECT manual_impression, impression FROM role_memory WHERE card_id=?1 AND deleted=0",
+                    [&card.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ),
+            )?;
+            let Some((manual, stored)) = row else {
+                return Ok(false);
+            };
+            if manual || stored.is_empty() {
+                return Ok(false);
+            }
+            let activity = super::store::Activity::read(db, &card.id, &clock.local_date)?;
+            let status = super::store::portrait_status(db, &card.id, &clock.local_date, &activity)?;
+            Ok(status.text.is_empty())
+        })?;
+        if needs_local_cleanup {
+            return Ok(Some(0));
+        }
+        if !self.needs_consolidation(&card.id, &clock.local_date, at)? {
             return Ok(None);
-        };
-        if plan.notes.is_empty() {
-            return Ok(Some(0)); // Invalidated portrait: local cleanup, no network.
         }
         self.read_with(|db| {
             // Read the existing day plan and card defaults, never generate one or

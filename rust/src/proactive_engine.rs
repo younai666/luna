@@ -521,10 +521,9 @@ fn due_for_role(
     offset_minutes: i32,
 ) -> Result<bool, String> {
     let clock = resolve_local_clock(now_ms, offset_minutes);
-    let ctx = store
-        .role_context_for_proactive(card_id, &clock.local_date, now_ms, 2)
-        .map_err(|e| e.to_string())?;
-    Ok(has_due_commitment(&ctx, &clock.local_date))
+    store
+        .has_due_commitment_fast(card_id, &clock.local_date, now_ms)
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn has_due_commitment(role_ctx: &RoleProactiveContext, today: &str) -> bool {
@@ -624,18 +623,22 @@ where
             outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
             return Ok(());
         }
-        let role_ctx = store
-            .role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
-            .map_err(|e| e.to_string())?;
-        if let Some(conversation_id) = &role_ctx.conversation_id {
-            outcome.conversation_id.clone_from(conversation_id);
-        }
-        let has_due = has_due_commitment(&role_ctx, &clock.local_date);
-        if let Stage1Decision::Skip(reason) =
-            evaluate_stage1_gate(&state, has_due, now_ms, &clock.local_date)
+        // Stage 1 fast path: skip memory scans entirely when disabled, capped,
+        // or paused for unread backoff.
+        if !state.enabled
+            || state.sent_count_for_day(&clock.local_date) >= state.daily_cap.max(1)
+            || state.is_paused_for_unread()
         {
+            let Stage1Decision::Skip(reason) =
+                evaluate_stage1_gate(&state, false, now_ms, &clock.local_date)
+            else {
+                unreachable!("fast path covers only disabled/cap/unread skips");
+            };
             outcome.skip_reason = reason.as_str().to_owned();
-            if state.enabled && reason != SkipReason::NotYetDue {
+            if state.enabled {
+                let has_due = store
+                    .has_due_commitment_fast(&card.id, &clock.local_date, now_ms)
+                    .map_err(|e| e.to_string())?;
                 let plan = load_daily_plan(store, &card.id, now_ms, offset_minutes)?;
                 state.pending_followup = false;
                 state.next_wake_at_ms = compute_next_wake_at_ms(
@@ -649,6 +652,34 @@ where
                 outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
             }
             return Ok(());
+        }
+        let has_due = store
+            .has_due_commitment_fast(&card.id, &clock.local_date, now_ms)
+            .map_err(|e| e.to_string())?;
+        if let Stage1Decision::Skip(reason) =
+            evaluate_stage1_gate(&state, has_due, now_ms, &clock.local_date)
+        {
+            outcome.skip_reason = reason.as_str().to_owned();
+            if reason != SkipReason::NotYetDue {
+                let plan = load_daily_plan(store, &card.id, now_ms, offset_minutes)?;
+                state.pending_followup = false;
+                state.next_wake_at_ms = compute_next_wake_at_ms(
+                    &state,
+                    plan.as_ref(),
+                    has_due,
+                    now_ms,
+                    offset_minutes,
+                    rng_roll,
+                );
+                outcome.accept_commit(&state, commit_tick(store, &state, |_| Ok(()))?);
+            }
+            return Ok(());
+        }
+        let role_ctx = store
+            .role_context_for_proactive(&card.id, &clock.local_date, now_ms, 10)
+            .map_err(|e| e.to_string())?;
+        if let Some(conversation_id) = &role_ctx.conversation_id {
+            outcome.conversation_id.clone_from(conversation_id);
         }
 
         let (plan, live) =
@@ -841,6 +872,12 @@ fn build_stage2_prompt(
 
     if !role_ctx.impression.trim().is_empty() {
         user_sections.push(format!("[长期印象]\n{}", role_ctx.impression.trim()));
+    }
+    if !role_ctx.dream_topics.is_empty() {
+        user_sections.push(format!(
+            "[近期沉淀的主题脉络]\n{}",
+            role_ctx.dream_topics.join("\n")
+        ));
     }
     if !role_ctx.memories.is_empty() {
         user_sections.push(format!(

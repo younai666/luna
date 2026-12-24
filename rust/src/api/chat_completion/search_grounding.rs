@@ -22,6 +22,16 @@ pub(super) enum ToolDecision {
     Blocked(&'static str),
 }
 
+/// Tracks whether `memory_search` ran in an earlier tool round of the same turn,
+/// enabling safe public-city weather grounding while preventing private L2 quote
+/// spans or personal details from leaking verbatim into external web queries.
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Clone, Debug, Default)]
+pub(super) struct MemoryTaintContext {
+    pub tainted: bool,
+    pub memory_lines: Vec<String>,
+}
+
 /// Fast-path preflight for native-tool sessions: only run zero-RTT lookups for
 /// explicit search commands and pasted public HTTPS links; let the model decide
 /// naturally via native tools for everything else.
@@ -518,13 +528,132 @@ pub(super) fn from_directive(
     Some(Lookup::Automatic(query))
 }
 
+fn extract_quote_spans(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (open, close) in [('「', '」'), ('“', '”'), ('"', '"')] {
+        let mut rest = text;
+        while let Some(pos) = rest.find(open) {
+            let after = &rest[pos + open.len_utf8()..];
+            let Some(end) = after.find(close) else {
+                break;
+            };
+            let span = after[..end].trim();
+            if !span.is_empty() {
+                out.push(span);
+            }
+            rest = &after[end + close.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn memory_line_body(line: &str) -> &str {
+    let stripped = line.trim();
+    let stripped = if let Some(idx) = stripped.find("] ") {
+        &stripped[idx + 2..]
+    } else {
+        stripped
+    };
+    if let Some((_, tail)) = stripped.split_once(" · ") {
+        tail.trim()
+    } else {
+        stripped.trim()
+    }
+}
+
+fn normalize_for_taint(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation() && !"，。！？；：、‘’“”「」『』（）【】［］·…—～".contains(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn has_tainted_leak(query: &str, current_user: &str, memory_lines: &[String]) -> bool {
+    let q_norm = normalize_for_taint(query);
+    if q_norm.chars().count() < 2 {
+        return false;
+    }
+    let cur_norm = normalize_for_taint(current_user);
+    let q_chars: Vec<char> = q_norm.chars().collect();
+    for line in memory_lines {
+        let body = memory_line_body(line);
+        let spans = extract_quote_spans(body);
+        let candidates: Vec<&str> = if spans.is_empty() {
+            vec![body]
+        } else {
+            spans
+        };
+        for span in candidates {
+            // Check clause-bounded personal-detail markers (handles 2-char CJK
+            // names/secrets like "我叫张三，住在幸福路" without bleeding across clauses).
+            for part in span.split(['，', '。', '！', '？', '；', '：', '、', ',', '.', '!', '?', ';', ':', '\n', '·']) {
+                let p_norm = normalize_for_taint(part);
+                if p_norm.is_empty() {
+                    continue;
+                }
+                for marker in ["我叫", "名叫", "全名", "真名", "姓名", "我是", "暗号", "秘密", "住址", "电话", "账号", "mynameis", "realname"] {
+                    if let Some(idx) = p_norm.find(marker) {
+                        let tail = &p_norm[idx + marker.len()..];
+                        let tail = tail
+                            .strip_prefix("叫做")
+                            .or_else(|| tail.strip_prefix('是'))
+                            .or_else(|| tail.strip_prefix('叫'))
+                            .or_else(|| tail.strip_prefix('为'))
+                            .or_else(|| tail.strip_prefix("is"))
+                            .unwrap_or(tail);
+                        let min_len = if tail.is_ascii() { 4 } else { 2 };
+                        let token: String = tail.chars().take(min_len).collect();
+                        if token.chars().count() >= min_len
+                            && q_norm.contains(&token)
+                            && !cur_norm.contains(&token)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            let s_norm = normalize_for_taint(span);
+            if s_norm.is_empty() {
+                continue;
+            }
+            // Block any verbatim private quote span overlap (>=4 CJK or >=6 ASCII chars)
+            // that was not already authored by the user in the current turn.
+            let win = if s_norm.is_ascii() && q_norm.is_ascii() {
+                6
+            } else {
+                4
+            };
+            if q_chars.len() >= win {
+                for chunk in q_chars.windows(win) {
+                    let sub: String = chunk.iter().collect();
+                    if s_norm.contains(&sub) && !cur_norm.contains(&sub) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Authorize and normalize a native `web_search` tool call from the model.
 /// Drops rigid keyword/punctuation gates while keeping the privacy firewall intact.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn from_web_search_tool(
     args: &serde_json::Value,
     current: &str,
     turns: &[ChatTurnInput],
     memory: &DialogueContext,
+) -> ToolDecision {
+    from_web_search_tool_with_taint(args, current, turns, memory, &MemoryTaintContext::default())
+}
+
+pub(super) fn from_web_search_tool_with_taint(
+    args: &serde_json::Value,
+    current: &str,
+    turns: &[ChatTurnInput],
+    memory: &DialogueContext,
+    taint: &MemoryTaintContext,
 ) -> ToolDecision {
     let authored = without_captions(current);
     let current = authored.trim();
@@ -586,8 +715,9 @@ pub(super) fn from_web_search_tool(
         let Some(place) = public_weather_place(raw_query) else {
             return ToolDecision::Blocked("查询天气需要明确的公开城市或行政区名称。");
         };
-        // Authorize the public city from user dialogue or non-private memory,
-        // never from the character's fictional persona/impression.
+        // Authorize the public city from user dialogue, non-private memory, or
+        // Round-1 `memory_search` results (strictly normalized to `<city> 天气`).
+        // Never from the character's fictional persona/impression.
         let recent: Vec<_> = turns
             .iter()
             .rev()
@@ -601,9 +731,29 @@ pub(super) fn from_web_search_tool(
             .chain(&memory.earlier_user_words)
             .map(|source| without_captions(source))
             .collect();
+        let round1_sources: Vec<String> = if taint.tainted {
+            taint
+                .memory_lines
+                .iter()
+                .flat_map(|line| {
+                    let body = memory_line_body(line);
+                    let spans = extract_quote_spans(body);
+                    if spans.is_empty() {
+                        vec![body.to_owned()]
+                    } else {
+                        spans.into_iter().map(str::to_owned).collect()
+                    }
+                })
+                .filter(|span| !contains_detailed_location(span))
+                .flat_map(|span| clauses(&span).map(str::to_owned).collect::<Vec<_>>())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let city_grounded = std::iter::once(current)
             .chain(recent.iter().map(|text| text.as_ref()))
             .chain(memory_sources.iter().map(|text| text.as_ref()))
+            .chain(round1_sources.iter().map(String::as_str))
             .filter(|source| {
                 !asks_about_chat(source)
                     && !private_search_text(source)
@@ -626,6 +776,15 @@ pub(super) fn from_web_search_tool(
             platform: None,
             refresh,
         }));
+    }
+
+    // Taint / Anti-Leak Guard: once `memory_search` has run in this turn, block
+    // external non-weather queries that echo verbatim private L2 quote spans or
+    // personal details returned from memory that were not in the user's message.
+    if taint.tainted && has_tainted_leak(raw_query, current, &taint.memory_lines) {
+        return ToolDecision::Blocked(
+            "搜索词包含本轮本地记忆召回的私人原话或个人信息，禁止发送到外部搜索引擎。",
+        );
     }
 
     let cleaned_base = sanitize_search_query(raw_query);

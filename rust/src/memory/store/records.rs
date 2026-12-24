@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use crate::api::character_memory::{CharacterMemoryVaultDto, MemoryActivation, MemoryEntryDto};
+use crate::api::character_memory::{
+    CharacterMemoryVaultDto, MemoryActivation, MemoryEntryDto, MemoryVaultCountDto,
+    PortraitSourceDto,
+};
 
 use super::{background, changed, recent_states, valid_day, Activity, DbResult, Store};
 use crate::memory::commands::{ForgetTarget, RememberNote};
@@ -17,9 +20,10 @@ pub(in crate::memory) const ROW_FIELDS: &str =
     m.normalized,m.terms,m.importance,m.emotion,m.pinned,m.archived,m.retired,m.expires_on,
     m.created_at_ms,m.updated_at_ms,m.strength,m.strength_on,m.evidence_count,
     m.evidence_on,m.accessed_at,m.pending,m.role_quote,m.role_first,
-    m.source_scope,m.is_private,m.group_summary,m.self_contained,m.tags";
+    m.source_scope,m.is_private,m.group_summary,m.self_contained,m.tags,
+    m.is_current,m.access_count";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::memory) struct Memory {
     pub id: String,
     pub kind: u8,
@@ -48,6 +52,9 @@ pub(in crate::memory) struct Memory {
     pub is_private: bool,
     pub group_summary: Option<String>,
     pub self_contained: bool,
+    pub is_current: bool,
+    #[allow(dead_code)]
+    pub access_count: i64,
 }
 
 impl Memory {
@@ -84,6 +91,8 @@ impl Memory {
             group_summary: row.get(26)?,
             self_contained: row.get(27)?,
             tags: row.get(28)?,
+            is_current: row.get(29)?,
+            access_count: row.get(30)?,
         })
     }
 
@@ -175,7 +184,15 @@ impl Memory {
         }
     }
 
-    fn dto(&self, today: &str, clock: &Activity, pending_review: bool) -> MemoryEntryDto {
+    fn dto(
+        &self,
+        today: &str,
+        clock: &Activity,
+        pending_review: bool,
+        source_group_name: Option<String>,
+        shared_group_count: u32,
+        previous_content: Option<String>,
+    ) -> MemoryEntryDto {
         let active = self.current(today);
         let activation = if self.archived || !active {
             MemoryActivation::Archived
@@ -188,7 +205,11 @@ impl Memory {
         };
         MemoryEntryDto {
             id: self.id.clone(),
-            content: if self.id.starts_with("import:") {self.content.clone()} else {self.display_text()},
+            content: if self.id.starts_with("import:") {
+                self.content.clone()
+            } else {
+                self.display_text()
+            },
             editable_content: self.content.clone(),
             importance: self.importance,
             pinned: self.pinned,
@@ -197,6 +218,13 @@ impl Memory {
             pending_review,
             created_at_ms: self.created_at,
             updated_at_ms: self.updated_at,
+            source_scope: self.source_scope.clone(),
+            source_group_name,
+            origin: self.origin,
+            evidence_count: self.state.evidence,
+            evidence_on: self.evidence_on.clone(),
+            shared_group_count,
+            previous_content,
         }
     }
 }
@@ -211,14 +239,14 @@ pub(in crate::memory) fn impression(
 }
 
 #[derive(Default)]
-pub(super) struct PortraitStatus {
+pub(in crate::memory) struct PortraitStatus {
     pub text: String,
     pub sources: Vec<String>,
     pub newly_faded: Vec<String>,
 }
 
 // Decay changes when to reconsider an impression. Only invalid evidence hides it.
-pub(super) fn portrait_status(
+pub(in crate::memory) fn portrait_status(
     conn: &Connection,
     card: &str,
     today: &str,
@@ -315,11 +343,31 @@ impl Store {
     }
 
     pub(crate) fn count_entries(&self, card: &str) -> DbResult<u32> {
-        Ok(self.connect(None)?.query_row(
-            "SELECT count(*) FROM memories WHERE card_id=?1",
-            [card],
+        let today = crate::memory::calendar::utc_day(now_ms()).unwrap_or_else(|| "9999-12-31".into());
+        Ok(self.count_summary(card, &today)?.visible_count)
+    }
+
+    pub(crate) fn count_summary(&self, card: &str, today: &str) -> DbResult<MemoryVaultCountDto> {
+        valid_day(today)?;
+        let conn = self.connect(None)?;
+        let visible_count: u32 = conn.query_row(
+            "SELECT count(*) FROM memories
+             WHERE card_id=?1 AND retired=0 AND (expires_on IS NULL OR expires_on>=?2)",
+            params![card, today],
             |row| row.get(0),
-        )?)
+        )?;
+        let pending_review_count: u32 = conn.query_row(
+            "SELECT count(*) FROM memories m
+             JOIN note_context c USING(card_id, note_id)
+             WHERE m.card_id=?1 AND m.retired=0 AND c.phase='review'
+               AND (m.expires_on IS NULL OR m.expires_on>=?2)",
+            params![card, today],
+            |row| row.get(0),
+        )?;
+        Ok(MemoryVaultCountDto {
+            visible_count,
+            pending_review_count,
+        })
     }
 
     pub(crate) fn vault(
@@ -334,23 +382,63 @@ impl Store {
         let tx = conn.transaction()?;
         let clock = Activity::read(&tx, card, today)?;
         let summary = impression(&tx, card, today, &clock)?;
+        let (updated_at_ms, cutoff, manual_impression, last_dream_at_ms): (i64, i64, bool, i64) =
+            tx.query_row(
+                "SELECT updated_at_ms, cleared_at_ms, manual_impression, last_dream_at_ms
+                 FROM role_memory WHERE card_id=?1 AND deleted=0",
+                [card],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
         let entries = {
-            let mut query = tx.prepare_cached(&format!("SELECT {ROW_FIELDS},c.phase IS 'review' AS review FROM memories m
-                LEFT JOIN note_context c USING(card_id,note_id)
-                WHERE m.card_id=?1 ORDER BY m.retired,m.pinned DESC,m.created_at_ms DESC,m.row_id DESC"))?;
-            let rows = query.query_map([card], |r| Ok((Memory::read(r)?, r.get("review")?)))?;
+            let mut query = tx.prepare_cached(&format!(
+                "SELECT {ROW_FIELDS},
+                    c.phase IS 'review' AS review,
+                    g.name AS source_group_name,
+                    (SELECT count(*) FROM note_sharing p WHERE p.card_id=m.card_id AND p.note_id=m.note_id) AS shared_count,
+                    old.content AS previous_content
+                 FROM memories m
+                 LEFT JOIN note_context c USING(card_id,note_id)
+                 LEFT JOIN chat_groups g
+                    ON m.source_scope='group:'||g.group_id AND g.deleted=0
+                 LEFT JOIN memories old
+                    ON old.card_id=m.card_id AND old.note_id=c.previous_id
+                   AND c.phase='review' AND old.retired=0 AND old.archived=0
+                 WHERE m.card_id=?1
+                 ORDER BY m.retired,m.pinned DESC,m.created_at_ms DESC,m.row_id DESC"
+            ))?;
+            let rows = query.query_map([card], |r| {
+                Ok((
+                    Memory::read(r)?,
+                    r.get::<_, bool>("review")?,
+                    r.get::<_, Option<String>>("source_group_name")?,
+                    r.get::<_, u32>("shared_count")?,
+                    r.get::<_, Option<String>>("previous_content")?,
+                ))
+            })?;
             rows.map(|row| {
-                let (entry, review) = row?;
-                Ok(entry.dto(today, &clock, review))
+                let (entry, review, group_name, shared_count, prev_content) = row?;
+                Ok(entry.dto(today, &clock, review, group_name, shared_count, prev_content))
             })
             .collect::<DbResult<_>>()?
         };
-        let (updated_at_ms, cutoff): (i64, i64) = tx.query_row(
-            "SELECT updated_at_ms,cleared_at_ms FROM role_memory
-            WHERE card_id=?1 AND deleted=0",
-            [card],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let impression_sources = {
+            let mut q = tx.prepare_cached(
+                "SELECT m.note_id, m.content, p.faded_at_reflection
+                 FROM portrait_sources p
+                 JOIN memories m USING(card_id, note_id)
+                 WHERE p.card_id=?1 AND m.retired=0 AND m.archived=0
+                 ORDER BY m.pinned DESC, m.importance DESC, m.updated_at_ms DESC",
+            )?;
+            let rows = q.query_map([card], |r| {
+                Ok(PortraitSourceDto {
+                    note_id: r.get(0)?,
+                    content: r.get(1)?,
+                    faded: r.get(2)?,
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let dream_topics = crate::memory::consolidation::load_dream_topic_dtos(&tx, card)?;
         let turns = tx.query_row(
             "SELECT count(*) FROM chat_messages m JOIN conversations c USING(conversation_id)
             WHERE c.card_id=?1 AND c.deleted=0 AND m.starts_turn=1 AND m.recalled=0
@@ -369,6 +457,10 @@ impl Store {
             recent_background,
             updated_at_ms,
             total_turns_ingested: turns,
+            manual_impression,
+            impression_sources,
+            dream_topics,
+            last_dream_at_ms,
         })
     }
 
@@ -613,6 +705,7 @@ impl Store {
             let background = super::history::forget_background(tx, card, target)? || removed;
             if !matched.is_empty() {
                 for note in matched {
+                    clear_dm_raw_terms_for_note(tx, card, &note.id)?;
                     set_visibility(tx, card, &note.id, false, true, today, at)?;
                 }
                 Ok(true)
@@ -679,9 +772,90 @@ impl Store {
         })
     }
 
+    pub(crate) fn resolve_review(
+        &self,
+        card: &str,
+        entry_id: &str,
+        accept: bool,
+        edited_content: Option<&str>,
+        today: &str,
+        at: i64,
+    ) -> DbResult<()> {
+        valid_day(today)?;
+        self.write(None, |tx| {
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT previous_id FROM note_context
+                     WHERE card_id=?1 AND note_id=?2 AND phase='review'",
+                    params![card, entry_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(old_id) = previous else {
+                return Err("这条记忆变更已处理".into());
+            };
+            if !accept {
+                tx.execute(
+                    "UPDATE memories SET retired=1, is_current=0, pending=0, updated_at_ms=max(updated_at_ms+1, ?3)
+                     WHERE card_id=?1 AND note_id=?2 AND retired=0",
+                    params![card, entry_id, at],
+                )?;
+                tx.execute(
+                    "DELETE FROM note_context WHERE card_id=?1 AND note_id=?2 AND phase='review'",
+                    params![card, entry_id],
+                )?;
+                return revisions(tx, card, at);
+            }
+            let edited = edited_content.map(str::trim).filter(|s| !s.is_empty());
+            if let Some(text) = edited {
+                if text.chars().count() > MAX_NOTE {
+                    return Err("记忆内容或重要度无效".into());
+                }
+            }
+            // Promote proposal first so existing triggers discard only competing reviews.
+            tx.execute(
+                "UPDATE note_context SET phase=?3 WHERE card_id=?1 AND note_id=?2",
+                params![card, entry_id, if edited.is_some() { "edited" } else { "update" }],
+            )?;
+            let old_pinned: bool = tx
+                .query_row(
+                    "UPDATE memories SET retired=1, is_current=0, pending=0, updated_at_ms=max(updated_at_ms+1, ?3)
+                     WHERE card_id=?1 AND note_id=?2 AND retired=0 AND archived=0
+                     RETURNING pinned",
+                    params![card, old_id, at],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or("原记忆已变更，请重新检查")?;
+            if let Some(text) = edited {
+                let normalized = normalize(text);
+                let subject = subject_boundary(text).unwrap_or_default();
+                let terms = index(&[text, subject]);
+                tx.execute(
+                    "UPDATE memories SET content=?3, subject=?4, normalized=?5, terms=?6,
+                        origin=1, archived=0, pinned=?7, strength=1, strength_on=?8,
+                        pending=1, tags='', group_summary=NULL, updated_at_ms=max(updated_at_ms+1, ?9)
+                     WHERE card_id=?1 AND note_id=?2 AND retired=0",
+                    params![card, entry_id, text, subject, normalized, terms, old_pinned, today, at],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE memories SET archived=0, pinned=?3, strength=1, strength_on=?4,
+                        pending=1, updated_at_ms=max(updated_at_ms+1, ?5)
+                     WHERE card_id=?1 AND note_id=?2 AND retired=0",
+                    params![card, entry_id, old_pinned, today, at],
+                )?;
+            }
+            link_explicit_source(tx, card, entry_id)?;
+            super::recompute_card_is_current(tx, card)?;
+            revisions(tx, card, at)
+        })
+    }
+
     pub(crate) fn remove_note(&self, card: &str, id: &str, at: i64) -> DbResult<()> {
         self.write(None, |tx| {
             link_explicit_source(tx, card, id)?;
+            clear_dm_raw_terms_for_note(tx, card, id)?;
             if !retire(tx, card, id, at)? {
                 return Err("这条记忆已变更".into());
             }
@@ -695,7 +869,7 @@ impl Store {
             delete_contents(tx, card)?;
             tx.execute("UPDATE conversations SET rolling_summary='[]',observed_count=max(observed_count,ready_count)
                 WHERE card_id=?1", [card])?;
-            tx.execute("UPDATE role_memory SET impression='',manual_impression=0,cleared_at_ms=?2 WHERE card_id=?1", params![card,at])?;
+            tx.execute("UPDATE role_memory SET impression='',manual_impression=0,last_dream_at_ms=0,revoice_pending=0,cleared_at_ms=?2 WHERE card_id=?1", params![card,at])?;
             revisions(tx, card, at)
         })?;
         self.clear_expression_cooldown(crate::memory::ExpressionScope::Dm, card);
@@ -718,7 +892,7 @@ impl Store {
             tx.execute("DELETE FROM detached_jobs WHERE card_id=?1", [card])?;
             tx.execute("DELETE FROM background_inbox WHERE card_id=?1", [card])?;
             tx.execute("INSERT INTO role_memory(card_id,migrated,deleted) VALUES(?1,1,1)
-                ON CONFLICT(card_id) DO UPDATE SET deleted=1,impression='',manual_impression=0,epoch=epoch+1,revision=revision+1", [card])?;
+                ON CONFLICT(card_id) DO UPDATE SET deleted=1,impression='',manual_impression=0,last_dream_at_ms=0,revoice_pending=0,projection_epoch=projection_epoch+1,epoch=epoch+1,revision=revision+1", [card])?;
             Ok(())
         })?;
         self.clear_expression_cooldown(crate::memory::ExpressionScope::Dm, card);
@@ -763,7 +937,28 @@ fn set_visibility(
         return Err("这条记忆已变更".into());
     }
     link_explicit_source(conn, card, id)?;
+    if archived {
+        clear_dm_raw_terms_for_note(conn, card, id)?;
+    }
     revisions(conn, card, at)
+}
+
+fn clear_dm_raw_terms_for_note(conn: &Connection, card: &str, note_id: &str) -> DbResult<()> {
+    let sources: Vec<(String, String)> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT e.conversation_id, e.message_id FROM memory_evidence e
+             JOIN memories m USING(card_id, note_id)
+             WHERE e.card_id=?1 AND e.note_id=?2 AND m.source_scope='dm'",
+        )?;
+        let rows = stmt
+            .query_map(params![card, note_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (conv, msg_id) in sources {
+        super::history::clear_dm_message_raw_terms(conn, &conv, &msg_id)?;
+    }
+    Ok(())
 }
 
 fn link_explicit_source(conn: &Connection, card: &str, id: &str) -> DbResult<()> {
@@ -786,7 +981,14 @@ fn delete_contents(conn: &Connection, card: &str) -> DbResult<()> {
         (SELECT conversation_id FROM conversations WHERE card_id=?1)",
         [card],
     )?;
-    for table in ["memories", "recent_states", "memory_activity_days"] {
+    for table in [
+        "memories",
+        "recent_states",
+        "memory_activity_days",
+        "dream_topics",
+        "dream_runs",
+        "dream_staging",
+    ] {
         conn.execute(&format!("DELETE FROM {table} WHERE card_id=?1"), [card])?;
     }
     conn.execute(

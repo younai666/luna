@@ -377,5 +377,9 @@ pub(crate) fn refresh_persona(
     db.execute("DELETE FROM character_daily_plans WHERE card_id=?1", [&card.id])?;
     db.execute("DELETE FROM character_live_states WHERE card_id=?1", [&card.id])?;
     db.execute("DELETE FROM role_sticker_taste WHERE card_id=?1", [&card.id])?;
+    db.execute(
+        "UPDATE role_memory SET revoice_pending=1 WHERE card_id=?1 AND deleted=0",
+        [&card.id],
+    )?;
     Ok(())
 }

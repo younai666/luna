@@ -919,6 +919,8 @@ where
         .unwrap_or_else(|| fallback_slots(card, &clock));
     if role_ctx.memories.is_empty()
         && role_ctx.continuity.self_events.is_empty()
+        && role_ctx.impression.trim().is_empty()
+        && role_ctx.dream_topics.is_empty()
         && night_chat.is_none()
     {
         for slot in &mut slots {
@@ -1010,6 +1012,16 @@ fn build_daily_plan_prompt(
                 Energy::Normal => "平常",
                 Energy::High => "还很精神",
             },
+        ));
+    }
+    if !role_ctx.impression.trim().is_empty() {
+        let brief_imp: String = role_ctx.impression.trim().chars().take(180).collect();
+        lines.push(format!("长期印象摘要（私密，仅影响节奏与心境）：{brief_imp}"));
+    }
+    if !role_ctx.dream_topics.is_empty() {
+        lines.push(format!(
+            "近期沉淀主题脉络：\n{}",
+            role_ctx.dream_topics.join("\n")
         ));
     }
     if !role_ctx.memories.is_empty() {

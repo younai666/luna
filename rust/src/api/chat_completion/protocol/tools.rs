@@ -8,14 +8,16 @@ use crate::api::provider_config::ApiProtocol;
 pub(in crate::api::chat_completion) enum ToolSet {
     #[default]
     None,
+    #[cfg_attr(not(test), allow(dead_code))]
     WebOnly,
     WebAndMemory,
+    WebAndGroupMemory,
 }
 
 impl ToolSet {
     #[flutter_rust_bridge::frb(ignore)]
     pub(in crate::api::chat_completion) fn allows_memory(self) -> bool {
-        matches!(self, Self::WebAndMemory)
+        matches!(self, Self::WebAndMemory | Self::WebAndGroupMemory)
     }
 }
 
@@ -136,9 +138,14 @@ fn memory_search_params() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "mode": {
+                "type": "string",
+                "enum": ["search", "describe"],
+                "description": "search（默认）按词/日期检索；describe 查看时间线跨度、月度分布和主题目录。"
+            },
             "keyword": {
                 "type": "string",
-                "description": "要查的本地历史聊天关键词；仅按日期查时可留空。"
+                "description": "要查的本地历史聊天关键词；仅按日期或 describe 时可留空。"
             },
             "from_date": {
                 "type": "string",
@@ -147,6 +154,21 @@ fn memory_search_params() -> Value {
             "to_date": {
                 "type": "string",
                 "description": "可选结束日期，格式 YYYY-MM-DD。"
+            },
+            "speaker": {
+                "type": "string",
+                "enum": ["user", "assistant"],
+                "description": "可选按说话人筛选：user 对方，assistant 自己。"
+            },
+            "around_ref": {
+                "type": "string",
+                "description": "凭命中坐标 msg:<conv>:<pos> 展开该消息前后的完整对话。"
+            },
+            "window": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6,
+                "description": "around_ref 前后展开的条数，默认 3，最大 6。"
             }
         }
     })
@@ -171,6 +193,12 @@ const MEMORY_TOOL: ToolSpec = ToolSpec {
     parameters: memory_search_params,
 };
 
+const GROUP_MEMORY_TOOL: ToolSpec = ToolSpec {
+    name: "memory_search",
+    description: "检索本群聊的可见历史原话、群内记忆和已共享摘要。仅在群里提到旧事且当前上下文缺细节时调用。",
+    parameters: memory_search_params,
+};
+
 fn specs(set: ToolSet) -> Vec<&'static ToolSpec> {
     match set {
         ToolSet::None => Vec::new(),
@@ -178,6 +206,10 @@ fn specs(set: ToolSet) -> Vec<&'static ToolSpec> {
         ToolSet::WebAndMemory => WEB_TOOLS
             .iter()
             .chain(std::iter::once(&MEMORY_TOOL))
+            .collect(),
+        ToolSet::WebAndGroupMemory => WEB_TOOLS
+            .iter()
+            .chain(std::iter::once(&GROUP_MEMORY_TOOL))
             .collect(),
     }
 }
